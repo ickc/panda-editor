@@ -1,0 +1,7 @@
+/target
+node_modules/
+dist/
+.pixi/
+test-results/
+playwright-report/
+*.local
