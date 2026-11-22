@@ -8,6 +8,7 @@
 pub mod changes;
 pub mod document;
 pub mod encoding;
+pub mod git_export;
 pub mod history;
 pub mod merge;
 pub mod protocol;

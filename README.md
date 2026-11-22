@@ -13,9 +13,9 @@ Markdown files in a browser.
   its settings file, documents, CodeMirror's change sets, the integrity
   rules, the history database (SQLite), the three-way merge, rendering
   through pandadown, protocol 0's types.
-- `crates/panda-server`: the command `panda` (`panda serve`): HTTP and a
-  WebSocket over the core, with axum and tokio; the journal before each
-  acknowledgement, the watcher of the vault.
+- `crates/panda-server`: the command `panda` (`panda serve`, `panda
+  export-git`): HTTP and a WebSocket over the core, with axum and tokio;
+  the journal before each acknowledgement, the watcher of the vault.
 - `ui/`: the interface: Vite, strict TypeScript, CodeMirror 6, MathJax 4
   (loaded when a document has a formula), no framework. The folder tree,
   the filter and the quick-open (Ctrl-P or Cmd-P), the editor, the
@@ -53,6 +53,27 @@ The vault gets a small settings file, `.panda/vault.toml`: its identifier
 (keep it when the vault is copied or synced: it finds the history) and
 its reading format (`pfm`; for example `pfm+wikilinks_title_after_pipe`
 for `[[wikilinks]]`). DESIGN.md says what each does.
+
+### The history as a Git repository
+
+`panda export-git FOLDER` writes the vault's whole history (every
+version of every file that Panda recorded) as a `git fast-import`
+stream, to standard output or to a file with `-o FILE`:
+
+```sh
+git init history
+target/release/panda export-git path/to/folder | git -C history fast-import
+git -C history checkout main
+```
+
+Each version is one commit on the branch `main`, oldest first, holding
+the file's bytes exactly, at the time it was recorded. `--data DIR` is
+the data folder, as for `serve`; `--author "Name <address>"` names the
+commits' author (by default `Panda <panda@panda.invalid>`). It only
+reads, and can run while a server has the vault open. The editor needs
+no `git` for it; the repository is made by whichever Git reads the
+stream. DESIGN.md ("Exporting the history to Git") says exactly what is
+written and what is not.
 
 For work on the interface, `cd ui && npm run dev` serves it with Vite and
 sends `/ws` and `/vault` to a `panda serve` on port 7263.

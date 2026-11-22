@@ -1,0 +1,458 @@
+//! The history as a `git fast-import` stream (DESIGN.md, decision 3, and
+//! "Exporting the history to Git"): one commit for each version, oldest
+//! first, each changing the one file its version belongs to.
+//!
+//! A stream and not a Git library: it needs no dependency and no `git`
+//! where the editor runs, the format is documented and stable (`git help
+//! fast-import`), and any Git reads it. What is written:
+//!
+//! ```text
+//! feature done
+//! commit refs/heads/main
+//! mark :N                                 (N: the version's number)
+//! author NAME <ADDRESS> SECONDS +0000
+//! committer NAME <ADDRESS> SECONDS +0000
+//! data LENGTH
+//! MESSAGE
+//! M 100644 inline PATH
+//! data LENGTH
+//! BYTES
+//!
+//! ...
+//! done
+//! ```
+//!
+//! `feature done` makes `git fast-import` refuse a stream that ends without
+//! `done`, so an export that stopped half way is never taken for a whole
+//! one.
+
+use std::borrow::Cow;
+use std::fmt;
+use std::io::{self, Write};
+
+use crate::history::{self, History, VersionRecord};
+
+/// The author and committer when none is given: a name that says where
+/// the commits come from, at an address that cannot be anyone's (the
+/// `.invalid` domain is reserved for that).
+pub const DEFAULT_IDENTITY: &str = "Panda <panda@panda.invalid>";
+
+/// The branch the commits are made on.
+pub const BRANCH: &str = "refs/heads/main";
+
+#[derive(Debug)]
+pub enum ExportError {
+    /// Reading the history.
+    Db(history::Error),
+    /// Writing the stream.
+    Io(io::Error),
+}
+
+impl From<history::Error> for ExportError {
+    fn from(e: history::Error) -> Self {
+        ExportError::Db(e)
+    }
+}
+
+impl From<io::Error> for ExportError {
+    fn from(e: io::Error) -> Self {
+        ExportError::Io(e)
+    }
+}
+
+impl fmt::Display for ExportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ExportError::Db(e) => write!(f, "reading the history: {e}"),
+            ExportError::Io(e) => write!(f, "writing the stream: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ExportError {}
+
+/// What was written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Summary {
+    /// Commits written.
+    pub versions: u64,
+    /// Versions left out: their path passes through a folder named
+    /// `.git`, which Git refuses (see [`git_refuses`]).
+    pub skipped: u64,
+    pub bytes: u64,
+}
+
+/// Whether Git refuses `path` in a tree: a part named `.git`, in any case.
+/// `git fast-import` stops the whole import at such a path ("invalid
+/// path"), so those versions are left out and counted instead. The editor
+/// never lists such a file, but a link in a document can open one.
+pub fn git_refuses(path: &str) -> bool {
+    path.split('/')
+        .any(|part| part.eq_ignore_ascii_case(".git"))
+}
+
+/// Checks an identity given as `Name <address>`, as Git writes one: a
+/// name, then an address in `<` and `>`; neither may hold `<`, `>` or a
+/// line break (the stream could not say where they end).
+pub fn parse_identity(s: &str) -> Result<String, String> {
+    let bad = || format!("{s:?}: give the identity as \"Name <address>\"");
+    let (name, rest) = s.split_once('<').ok_or_else(bad)?;
+    let address = rest.strip_suffix('>').ok_or_else(bad)?;
+    let forbidden = |t: &str| t.contains(['<', '>', '\n', '\r', '\0']);
+    if forbidden(name) || forbidden(address) || name.trim().is_empty() {
+        return Err(bad());
+    }
+    Ok(format!("{} <{address}>", name.trim()))
+}
+
+/// Writes the whole history of `history` to `out` as a fast-import stream;
+/// `identity` is `Name <address>` (see [`parse_identity`]). Only one
+/// version's bytes are in memory at a time.
+pub fn write_stream(
+    history: &History,
+    out: impl Write,
+    identity: &str,
+) -> Result<Summary, ExportError> {
+    let mut out = Counting {
+        inner: io::BufWriter::with_capacity(1 << 16, out),
+        bytes: 0,
+    };
+    let mut versions = 0;
+    out.write_all(b"feature done\n")?;
+    let mut skipped = 0;
+    history.each_version(|v| -> Result<(), ExportError> {
+        if git_refuses(v.path) {
+            skipped += 1;
+        } else {
+            write_commit(&mut out, v, identity)?;
+            versions += 1;
+        }
+        Ok(())
+    })?;
+    out.write_all(b"done\n")?;
+    out.flush()?;
+    Ok(Summary {
+        versions,
+        skipped,
+        bytes: out.bytes,
+    })
+}
+
+fn write_commit(out: &mut impl Write, v: &VersionRecord<'_>, identity: &str) -> io::Result<()> {
+    // Git's times are whole seconds; the history's are milliseconds (the
+    // message keeps the version's number, which leads back to them)
+    let seconds = v.time.div_euclid(1000);
+    let message = message(v);
+    write!(
+        out,
+        "commit {BRANCH}\nmark :{}\nauthor {identity} {seconds} +0000\n\
+         committer {identity} {seconds} +0000\ndata {}\n{message}\n",
+        v.n,
+        message.len(),
+    )?;
+    write!(
+        out,
+        "M 100644 inline {}\ndata {}\n",
+        quote_path(v.path),
+        v.bytes.len()
+    )?;
+    out.write_all(v.bytes)?;
+    // (the line break after the bytes, and the empty line after the
+    // commit, are the format's optional ones: not part of the file)
+    out.write_all(b"\n\n")
+}
+
+/// The commit's message: what happened to which file, in words, then the
+/// version's place in Panda's history.
+fn message(v: &VersionRecord<'_>) -> String {
+    // a line break in a name would split the subject: such a name is
+    // shown quoted, as in the stream
+    let path = if v.path.chars().any(char::is_control) {
+        quote_path(v.path)
+    } else {
+        Cow::Borrowed(v.path)
+    };
+    let subject = match v.origin {
+        "opened" => format!("Opened {path}"),
+        "saved" => format!("Saved {path}"),
+        "disk" => format!("Changed outside Panda: {path}"),
+        "merged" => format!("Merged a change from outside into {path}"),
+        "restored" => format!("Restored an earlier version of {path}"),
+        other => format!("{other}: {path}"),
+    };
+    let parent = match v.parent {
+        Some(p) => format!("its parent is version {p}"),
+        None => "the file's first".to_string(),
+    };
+    format!(
+        "{subject}\n\nPanda's history: version {}, {parent}; origin {}; time {} ms.\n",
+        v.n, v.origin, v.time
+    )
+}
+
+/// A path as the stream takes it: as it is when it holds only printable
+/// ASCII other than `"`, `\` and space; otherwise C-style quoted, with
+/// `\"`, `\\`, `\t`, `\n`, `\r` and every other byte that is not printable
+/// ASCII in octal (`\303\251` for `é`), as Git shows such names itself.
+/// (The format requires quoting only for a line break or a leading `"`;
+/// quoting every unusual name keeps each line of the stream plain ASCII.)
+pub fn quote_path(path: &str) -> Cow<'_, str> {
+    let plain = |b: u8| b.is_ascii_graphic() && b != b'"' && b != b'\\';
+    if path.bytes().all(plain) {
+        return Cow::Borrowed(path);
+    }
+    let mut q = String::with_capacity(path.len() + 8);
+    q.push('"');
+    for b in path.bytes() {
+        match b {
+            b'"' => q.push_str("\\\""),
+            b'\\' => q.push_str("\\\\"),
+            b'\t' => q.push_str("\\t"),
+            b'\n' => q.push_str("\\n"),
+            b'\r' => q.push_str("\\r"),
+            b' ' => q.push(' '),
+            b if plain(b) => q.push(char::from(b)),
+            b => {
+                use fmt::Write as _;
+                let _ = write!(q, "\\{b:03o}");
+            }
+        }
+    }
+    q.push('"');
+    Cow::Owned(q)
+}
+
+/// Counts what passes, for the summary.
+struct Counting<W> {
+    inner: W,
+    bytes: u64,
+}
+
+impl<W: Write> Write for Counting<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.bytes += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::Origin;
+
+    /// A small history with every awkward case: line endings, a byte
+    /// order mark, no final line break, bytes that are not UTF-8, names
+    /// with a space, a quote, a line break, a backslash and non-ASCII
+    /// letters, every origin, and two versions in the same second.
+    fn small() -> History {
+        let mut h = History::in_memory().unwrap();
+        let t = 1_790_000_000_000;
+        let versions: [(&str, &[u8], Origin, i64); 9] = [
+            ("a.md", b"# A\n", Origin::Opened, t + 123),
+            (
+                "notes/b c.md",
+                "\u{feff}x\r\ny".as_bytes(),
+                Origin::Opened,
+                t + 1_000,
+            ),
+            ("a.md", b"# A\n\nmore\n", Origin::Saved, t + 1_500),
+            ("a.md", b"caf\xe9\n", Origin::Disk, t + 2_000),
+            ("say \"hi\".md", b"", Origin::Opened, t + 2_000),
+            ("line\nbreak.md", b"one\rtwo\r", Origin::Opened, t + 2_999),
+            (
+                "caf\u{e9}/\u{1f600}\\x.md",
+                "é\n".as_bytes(),
+                Origin::Merged,
+                t + 3_000,
+            ),
+            ("a.md", b"# A\n", Origin::Restored, t + 4_000),
+            (
+                "notes/b c.md",
+                "\u{feff}x\r\ny\r\n".as_bytes(),
+                Origin::Saved,
+                t + 5_000,
+            ),
+        ];
+        for (path, bytes, origin, time) in versions {
+            h.record_at(path, bytes, origin, time).unwrap();
+        }
+        h
+    }
+
+    fn stream(h: &History, identity: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        let summary = write_stream(h, &mut out, identity).unwrap();
+        assert_eq!(summary.bytes, out.len() as u64);
+        out
+    }
+
+    #[test]
+    fn the_stream_is_exactly_the_expected_bytes() {
+        let got = stream(&small(), DEFAULT_IDENTITY);
+        let mut want: Vec<u8> = Vec::new();
+        let id = "Panda <panda@panda.invalid>";
+        let mut commit = |n: u32, secs: u64, msg: &str, path: &str, bytes: &[u8]| {
+            want.extend(
+                format!(
+                    "commit refs/heads/main\nmark :{n}\nauthor {id} {secs} +0000\n\
+                     committer {id} {secs} +0000\ndata {}\n{msg}\nM 100644 inline {path}\n\
+                     data {}\n",
+                    msg.len(),
+                    bytes.len()
+                )
+                .as_bytes(),
+            );
+            want.extend(bytes);
+            want.extend(b"\n\n");
+        };
+        commit(
+            1,
+            1_790_000_000,
+            "Opened a.md\n\nPanda's history: version 1, the file's first; origin opened; \
+             time 1790000000123 ms.\n",
+            "a.md",
+            b"# A\n",
+        );
+        commit(
+            2,
+            1_790_000_001,
+            "Opened notes/b c.md\n\nPanda's history: version 2, the file's first; origin \
+             opened; time 1790000001000 ms.\n",
+            "\"notes/b c.md\"",
+            b"\xef\xbb\xbfx\r\ny",
+        );
+        commit(
+            3,
+            1_790_000_001,
+            "Saved a.md\n\nPanda's history: version 3, its parent is version 1; origin saved; \
+             time 1790000001500 ms.\n",
+            "a.md",
+            b"# A\n\nmore\n",
+        );
+        commit(
+            4,
+            1_790_000_002,
+            "Changed outside Panda: a.md\n\nPanda's history: version 4, its parent is version \
+             3; origin disk; time 1790000002000 ms.\n",
+            "a.md",
+            b"caf\xe9\n",
+        );
+        commit(
+            5,
+            1_790_000_002,
+            "Opened say \"hi\".md\n\nPanda's history: version 5, the file's first; origin \
+             opened; time 1790000002000 ms.\n",
+            "\"say \\\"hi\\\".md\"",
+            b"",
+        );
+        commit(
+            6,
+            1_790_000_002,
+            "Opened \"line\\nbreak.md\"\n\nPanda's history: version 6, the file's first; \
+             origin opened; time 1790000002999 ms.\n",
+            "\"line\\nbreak.md\"",
+            b"one\rtwo\r",
+        );
+        commit(
+            7,
+            1_790_000_003,
+            "Merged a change from outside into caf\u{e9}/\u{1f600}\\x.md\n\nPanda's history: \
+             version 7, the file's first; origin merged; time 1790000003000 ms.\n",
+            "\"caf\\303\\251/\\360\\237\\230\\200\\\\x.md\"",
+            "é\n".as_bytes(),
+        );
+        commit(
+            8,
+            1_790_000_004,
+            "Restored an earlier version of a.md\n\nPanda's history: version 8, its parent is \
+             version 4; origin restored; time 1790000004000 ms.\n",
+            "a.md",
+            b"# A\n",
+        );
+        commit(
+            9,
+            1_790_000_005,
+            "Saved notes/b c.md\n\nPanda's history: version 9, its parent is version 2; origin \
+             saved; time 1790000005000 ms.\n",
+            "\"notes/b c.md\"",
+            b"\xef\xbb\xbfx\r\ny\r\n",
+        );
+        let mut whole = b"feature done\n".to_vec();
+        whole.extend(want);
+        whole.extend(b"done\n");
+        assert_eq!(
+            String::from_utf8_lossy(&got),
+            String::from_utf8_lossy(&whole)
+        );
+        assert_eq!(got, whole);
+    }
+
+    #[test]
+    fn two_runs_give_the_same_bytes() {
+        let h = small();
+        assert_eq!(stream(&h, DEFAULT_IDENTITY), stream(&h, DEFAULT_IDENTITY));
+        // and another identity changes only the identity's lines
+        let other = stream(&h, "Someone <someone@example.org>");
+        let text = String::from_utf8_lossy(&other);
+        assert_eq!(text.matches("Someone <someone@example.org> ").count(), 18);
+        assert!(!text.contains("panda.invalid"));
+    }
+
+    #[test]
+    fn an_empty_history_is_a_stream_with_nothing_in_it() {
+        let h = History::in_memory().unwrap();
+        assert_eq!(stream(&h, DEFAULT_IDENTITY), b"feature done\ndone\n");
+    }
+
+    #[test]
+    fn paths_through_a_git_folder_are_left_out_and_counted() {
+        let mut h = History::in_memory().unwrap();
+        for path in [".git/x.md", "a/.GIT/y.md", "a.git/z.md", ".gitx.md"] {
+            h.record_at(path, b"x", Origin::Opened, 1000).unwrap();
+        }
+        let mut out = Vec::new();
+        let summary = write_stream(&h, &mut out, DEFAULT_IDENTITY).unwrap();
+        assert_eq!((summary.versions, summary.skipped), (2, 2));
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("inline a.git/z.md\n") && text.contains("inline .gitx.md\n"));
+        assert!(!text.contains(".git/x.md") && !text.contains("y.md"));
+    }
+
+    #[test]
+    fn identities() {
+        assert_eq!(
+            parse_identity("Ann Example <ann@example.org>").unwrap(),
+            "Ann Example <ann@example.org>"
+        );
+        assert_eq!(parse_identity("  Ann   <a@b>").unwrap(), "Ann <a@b>");
+        // an empty address is Git's own way to say there is none
+        assert_eq!(parse_identity("Ann <>").unwrap(), "Ann <>");
+        for bad in [
+            "Ann",
+            "<a@b>",
+            "Ann <a@b",
+            "Ann <a@b> x",
+            "A<n <a@b>",
+            "Ann <a<b>",
+            "Ann\n <a@b>",
+            "Ann <a\n@b>",
+        ] {
+            assert!(parse_identity(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn quoting() {
+        assert_eq!(quote_path("a/b-c_d.md"), "a/b-c_d.md");
+        assert_eq!(quote_path("a b.md"), "\"a b.md\"");
+        assert_eq!(quote_path("\"q.md"), "\"\\\"q.md\"");
+        assert_eq!(quote_path("t\tr\r.md"), "\"t\\tr\\r.md\"");
+        assert_eq!(quote_path("\u{7}.md"), "\"\\007.md\"");
+        assert_eq!(quote_path("é.md"), "\"\\303\\251.md\"");
+    }
+}

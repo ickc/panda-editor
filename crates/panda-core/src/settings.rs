@@ -86,6 +86,18 @@ const NEW_FILE: &str = "\
 /// fails: what goes wrong is said in `notes`, and the identifier then comes
 /// from the vault's path.
 pub fn load(root: &Path) -> Settings {
+    read(root, true)
+}
+
+/// As [`load`], but never writes to the vault: with no settings file, the
+/// identifier is the one from the vault's path, which is what a server
+/// that could not make the file used (`panda export-git`, which only
+/// reads).
+pub fn peek(root: &Path) -> Settings {
+    read(root, false)
+}
+
+fn read(root: &Path, make: bool) -> Settings {
     let file = root.join(SETTINGS_FILE);
     let mut notes = Vec::new();
     let fallback = |notes: &mut Vec<String>, why: String| {
@@ -115,6 +127,10 @@ pub fn load(root: &Path) -> Settings {
                 None,
             ),
         },
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !make => (
+            fallback(&mut notes, format!("the vault has no {SETTINGS_FILE}")),
+            None,
+        ),
         Err(e) if e.kind() == io::ErrorKind::NotFound => match create(root) {
             Ok(id) => (id, None),
             Err(e) => (
@@ -308,6 +324,18 @@ mod tests {
             (s.id.as_str(), s.format.as_str()),
             ("abc", "pfm+wikilinks_title_after_pipe")
         );
+    }
+
+    #[test]
+    fn peek_never_makes_the_file() {
+        let v = tempfile::tempdir().unwrap();
+        let root = v.path().canonicalize().unwrap();
+        let s = peek(&root);
+        assert_eq!(s.id, path_id(&root));
+        assert!(s.notes[0].contains("has no"), "{:?}", s.notes);
+        assert!(!root.join(".panda").exists());
+        let made = load(&root);
+        assert_eq!(peek(&root).id, made.id);
     }
 
     #[test]

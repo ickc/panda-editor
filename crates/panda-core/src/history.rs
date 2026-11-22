@@ -6,7 +6,8 @@
 //! - `versions`: a file's states, each with its parent (the file's previous
 //!   version), its time and its origin. A version is added when it differs
 //!   from the file's newest one. Kept so that it exports as Git commits
-//!   exactly later: a version is a file's whole bytes; ordered by `n`.
+//!   exactly (`git_export.rs`): a version is a file's whole bytes; ordered
+//!   by `n`.
 //! - `documents` and `updates`: the journal. For each document edited, the
 //!   version its replay starts from (`base`, whose text is `hash`), what
 //!   the file held before that (`previous`: a save is recorded before the
@@ -89,8 +90,15 @@ CREATE TABLE IF NOT EXISTS updates (
 ) WITHOUT ROWID;
 ";
 
-/// Adds a version, within a transaction (see [`History::record`]).
-fn record(tx: &rusqlite::Transaction, path: &str, bytes: &[u8], origin: Origin) -> Result<i64> {
+/// Adds a version, within a transaction (see [`History::record`]), at
+/// `time` (milliseconds since 1970).
+fn record(
+    tx: &rusqlite::Transaction,
+    path: &str,
+    bytes: &[u8],
+    origin: Origin,
+    time: i64,
+) -> Result<i64> {
     let h = hash(bytes);
     tx.execute(
         "INSERT OR IGNORE INTO texts (hash, bytes) VALUES (?1, ?2)",
@@ -110,7 +118,7 @@ fn record(tx: &rusqlite::Transaction, path: &str, bytes: &[u8], origin: Origin) 
     }
     tx.execute(
         "INSERT INTO versions (path, parent, hash, time, origin) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![path, head.map(|x| x.0), h, now_ms(), origin.as_str()],
+        params![path, head.map(|x| x.0), h, time, origin.as_str()],
     )?;
     Ok(tx.last_insert_rowid())
 }
@@ -151,6 +159,23 @@ pub struct Sizes {
     pub versions: u64,
     pub updates: u64,
     pub file_bytes: u64,
+}
+
+/// One version as [`History::each_version`] reads it, borrowed from the
+/// database's row.
+#[derive(Clone, Copy, Debug)]
+pub struct VersionRecord<'a> {
+    pub n: i64,
+    /// Relative to the vault's root, with `/`.
+    pub path: &'a str,
+    /// The file's previous version; none for its first.
+    pub parent: Option<i64>,
+    /// Milliseconds since 1970 (UTC).
+    pub time: i64,
+    /// `opened`, `saved`, `disk`, `merged` or `restored` ([`Origin`]).
+    pub origin: &'a str,
+    /// The file's bytes exactly.
+    pub bytes: &'a [u8],
 }
 
 pub struct History {
@@ -225,6 +250,26 @@ impl History {
         History::setup(Connection::open_in_memory()?)
     }
 
+    /// Opens an existing database for reading only (`panda export-git`):
+    /// nothing is made, checked or changed, and the schema is not applied.
+    /// A server may have it open meanwhile: in WAL mode a reader sees the
+    /// database as it was when its read began, and neither waits for the
+    /// writer nor makes it wait (only a checkpoint cannot pass the
+    /// reader's snapshot until the read ends, so the WAL file may grow
+    /// meanwhile).
+    pub fn open_read_only(path: &Path) -> Result<History> {
+        use rusqlite::OpenFlags;
+        let db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        // (the WAL's recovery after a crash can hold the database briefly)
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        // the connection refuses any write, whatever a caller tries
+        db.pragma_update(None, "query_only", "ON")?;
+        Ok(History { db })
+    }
+
     fn setup(db: Connection) -> Result<History> {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))?;
@@ -273,8 +318,20 @@ impl History {
     /// Records `bytes` as the newest version of `path`, unless it already
     /// is. Returns the version's number.
     pub fn record(&mut self, path: &str, bytes: &[u8], origin: Origin) -> Result<i64> {
+        self.record_at(path, bytes, origin, now_ms())
+    }
+
+    /// As [`History::record`], with the time given: for the tests, whose
+    /// histories must be the same at every run.
+    pub(crate) fn record_at(
+        &mut self,
+        path: &str,
+        bytes: &[u8],
+        origin: Origin,
+        time: i64,
+    ) -> Result<i64> {
         let tx = self.db.transaction()?;
-        let n = record(&tx, path, bytes, origin)?;
+        let n = record(&tx, path, bytes, origin, time)?;
         tx.commit()?;
         Ok(n)
     }
@@ -293,7 +350,7 @@ impl History {
         on_disk: &[u8],
     ) -> Result<i64> {
         let tx = self.db.transaction()?;
-        let n = record(&tx, path, bytes, origin)?;
+        let n = record(&tx, path, bytes, origin, now_ms())?;
         let before = hash(on_disk);
         tx.execute(
             "INSERT OR IGNORE INTO texts (hash, bytes) VALUES (?1, ?2)",
@@ -417,6 +474,42 @@ impl History {
                 |r| r.get(0),
             )
             .optional()
+    }
+
+    /// Calls `f` with every version of every file, in the order they were
+    /// recorded (`n`, which also puts each after its parent), with its
+    /// bytes. One statement reads them all, so `f` sees one consistent
+    /// state of the database even while a server writes to it, and only
+    /// one version's bytes are in memory at a time.
+    pub fn each_version<E: From<Error>>(
+        &self,
+        mut f: impl FnMut(&VersionRecord<'_>) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        let mut stmt = self.db.prepare(
+            "SELECT v.n, v.path, v.parent, v.time, v.origin, t.bytes FROM versions v
+             JOIN texts t ON t.hash = v.hash ORDER BY v.n",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            // (borrowed from the row: the bytes are not copied)
+            let text = |i| -> Result<&str> {
+                r.get_ref(i)?.as_str().map_err(|e| {
+                    Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, e.into())
+                })
+            };
+            let version = VersionRecord {
+                n: r.get(0)?,
+                path: text(1)?,
+                parent: r.get(2)?,
+                time: r.get(3)?,
+                origin: text(4)?,
+                bytes: r.get_ref(5)?.as_blob().map_err(|e| {
+                    Error::FromSqlConversionFailure(5, rusqlite::types::Type::Blob, e.into())
+                })?,
+            };
+            f(&version)?;
+        }
+        Ok(())
     }
 
     pub fn sizes(&self) -> Result<Sizes> {
