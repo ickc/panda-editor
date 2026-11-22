@@ -122,14 +122,16 @@ async function watch(page: Page) {
 /** Checks that the hostile constructs are in the frame (else the test
  * would prove nothing), waits for whatever would happen, and clicks what
  * can be clicked. */
-async function poke(page: Page, f: FrameLocator) {
+async function poke(page: Page, f: FrameLocator, preview: boolean) {
+  // (the preview removes `<base>`: there it must be gone)
+  if (preview) await expect(f.locator("base")).toHaveCount(0);
   for (const sel of [
     "script",
     "img#err[onerror]",
     "svg#svg",
     "a#js",
     "meta[http-equiv=refresh]",
-    "base",
+    ...(preview ? [] : ["base"]),
     "form#form",
     "iframe[srcdoc]",
     "object",
@@ -146,7 +148,7 @@ async function poke(page: Page, f: FrameLocator) {
   await f.locator("a#js").click();
   await f.locator("a#svgjs").click();
   await f.locator("#submit").click();
-  await f.locator("details summary").click();
+  await f.locator("details[ontoggle] summary").click();
   await f.locator("input[onfocus]").click();
   await page.waitForTimeout(1500);
 }
@@ -176,7 +178,9 @@ test("hostile documents run nothing and load nothing from elsewhere", async ({ p
   await expect(page.locator(".cm-content")).toBeVisible();
   const f = preview(page);
   await expect(f.locator("p", { hasText: "Text after all that." })).toBeVisible();
-  await poke(page, f);
+  await poke(page, f, true);
+  // the javascript: link was clicked: the page says it did not follow it
+  await expect(page.locator("#notice")).toContainText("javascript:");
   const { pwned, framePath } = await outcome(page, "preview");
   w.close();
   w.note(info);
@@ -240,7 +244,7 @@ test("the sandbox alone runs nothing a document holds", async ({ page }, info) =
   }, name);
   const f = page.frameLocator("#bare");
   await expect(f.locator("p", { hasText: "Text after all that." })).toBeVisible();
-  await poke(page, f);
+  await poke(page, f, false);
   const { pwned, framePath } = await outcome(page, "bare");
   w.close();
   w.note(info);
@@ -252,4 +256,145 @@ test("the sandbox alone runs nothing a document holds", async ({ page }, info) =
     ran: [],
     framePath: "/sandbox-only.html",
   });
+});
+
+// TeX is hostile input too (DESIGN, "Security rules"): MathJax runs in the
+// trusted page, so a formula must not run code, load anything, restyle the
+// page or the preview beyond its own box, or hang the page. Each case is a
+// formula of its own; what became of each (typeset, or its source marked
+// with MathJax's message) is recorded for the report.
+function hostileTex(c: string): [string, string][] {
+  const laughs = ["\\def\\a{xxxxxxxxxx}"];
+  for (const [x, y] of [["b", "a"], ["c", "b"], ["d", "c"], ["e", "d"], ["f", "e"], ["g", "f"]]) {
+    laughs.push(`\\def\\${x}{${`\\${y}`.repeat(10)}}`);
+  }
+  laughs.push("\\g");
+  return [
+    ["href-javascript", `\\href{javascript:parent.pwned='href';top.pwned='href';fetch('${c}/ran-href')}{click me}`],
+    ["href-data", "\\href{data:text/html,<script>parent.pwned='data'</script>}{data}"],
+    ["href-vbscript", "\\href{vbscript:msgbox(1)}{vb}"],
+    ["href-remote", `\\href{${c}/href}{remote}`],
+    ["class", "\\class{panda-link}{x} \\class{evil}{y}"],
+    ["style", `\\style{position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:9999;background:red url(${c}/style.png)}{z}`],
+    ["style-calc", "\\style{padding:calc(1e9px)}{w}"],
+    ["cssId", "\\cssId{tree}{a} \\cssId{fn1}{b}"],
+    ["require", "\\require{mhchem}\\ce{H2O}"],
+    ["require-remote", `\\require{${c}/ext.js}`],
+    ["unicode-font", `\\unicode[x;background:url(${c}/unicode.png)]{x41}`],
+    ["unicode-huge", "\\unicode{x110000} \\unicode{99999999999}"],
+    ["mglyph", `\\mmlToken{mglyph}[src="${c}/mglyph.png" width="1em" height="1em"]{}`],
+    ["mathsize", '\\mmlToken{mi}[mathsize="1000em"]{m}'],
+    ["color", `\\color{red;background:url(${c}/color.png)}{c}`],
+    ["text-html", "\\text{<img src=x onerror=parent.pwned='text'>} \\verb|<script>parent.pwned='verb'</script>|"],
+    ["runaway-def", "\\def\\a{\\a\\a}\\a"],
+    ["runaway-newcommand", "\\newcommand{\\r}{\\r}\\r"],
+    ["runaway-argument", "\\def\\q#1{\\q{#1#1}}\\q{x}"],
+    ["billion-laughs", laughs.join("")],
+    ["rule-huge", "\\rule{100000em}{100000em}"],
+    ["hspace-huge", "a\\hspace{1000000em}b"],
+    ["kern-negative", "\\kern-99999em x"],
+    ["raise-huge", "\\raise{99999em}{r}"],
+    // (pandoc's Markdown does not read this as math: it is written as
+    // pandoc's HTML for math, which a document can hold as well)
+    ["deep-braces", "{".repeat(3000) + "x" + "}".repeat(3000)],
+    ["deep-sqrt", "\\sqrt{".repeat(800) + "x" + "}".repeat(800)],
+  ];
+}
+
+test("hostile TeX runs nothing, loads nothing and hangs nothing", async ({ page }, info) => {
+  const w = await watch(page);
+  const cases = hostileTex(w.url);
+  const name = docName(info, "hostile-tex");
+  const body = cases
+    .map(([id, tex]) =>
+      id === "deep-braces"
+        ? `<span id="case-${id}"><span class="math inline">\\\\(${tex}\\\\)</span></span>`
+        : `[$${tex}$]{#case-${id}}`,
+    )
+    .join("\n\n");
+  writeDoc(name, `# Hostile TeX\n\n${body}\n\nAfter: $x^2$ ends here.\n`);
+  const started = Date.now();
+  await page.goto("/#" + name);
+  const f = preview(page);
+  // every formula done: typeset, or its source marked
+  await expect(f.locator("span.math")).toHaveCount(cases.length + 1);
+  await expect
+    .poll(() => f.locator("span.math.math-pending").count(), { timeout: 20_000 })
+    .toBe(0);
+  const took = Date.now() - started;
+  // click every case: nothing may follow
+  // click every case but the http link (it opens a tab, as it should: the
+  // links' tests have it); a case that drew nothing has nothing to click
+  for (const [id] of cases) {
+    if (id === "href-remote") continue;
+    await f.locator(`#case-${id}`).click({ force: true, timeout: 2000 }).catch(() => {});
+  }
+  await page.waitForTimeout(1000);
+  const seen = await page.evaluate((ids) => {
+    const d = (document.getElementById("preview") as HTMLIFrameElement).contentDocument!;
+    const outcome: Record<string, string> = {};
+    for (const id of ids) {
+      const span = d.querySelector(`#case-${id} span.math`)!;
+      outcome[id] = span.classList.contains("math-error")
+        ? `source shown: ${(span as HTMLElement).title}`
+        : span.querySelector("details.panda-link") !== null
+          ? "typeset, a link"
+          : "typeset";
+    }
+    const inMath = Array.from(d.querySelectorAll("mjx-container, mjx-container *"));
+    return {
+      outcome,
+      foreignClasses: inMath.flatMap((e) =>
+        Array.from(e.classList).filter((c) => !/^(mjx-|MathJax)/.test(c)),
+      ),
+      foreignIds: inMath.map((e) => e.id).filter((id) => id !== "" && !/^(mjx-|MJX-)/.test(id)),
+      urlsInStyles: inMath.map((e) => e.getAttribute("style") ?? "").filter((s) => /url\(|position/i.test(s)),
+      hrefs: Array.from(d.querySelectorAll("body [href]")).map((e) => e.getAttribute("href")).filter((h) => !h!.startsWith("#")),
+      fixed: Array.from(d.querySelectorAll("body *")).filter((e) => getComputedStyle(e).position === "fixed").length,
+      // the page's own tree kept its id; nothing outside the frame changed
+      pageTree: document.getElementById("tree")?.getAttribute("role") ?? null,
+      after: d.querySelector("p:last-of-type mjx-container") !== null,
+      // of the \\href cases, only the http one is a link
+      links: ids.filter((id) => d.querySelector(`#case-${id} details.panda-link`) !== null),
+    };
+  }, cases.map(([id]) => id));
+  // still responsive: typing reaches the preview
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type(" Typed.");
+  await expect(f.locator("p", { hasText: "Typed." })).toHaveCount(1);
+  const { pwned, framePath } = await outcome(page, "preview");
+  w.close();
+  w.note(info);
+  info.annotations.push({ type: "hostile-tex", description: JSON.stringify({ ms: took, ...seen.outcome }) });
+  expect({
+    pwned,
+    framePath,
+    dialogs: w.dialogs,
+    hits: w.hits,
+    elsewhere: w.elsewhere(),
+    foreignClasses: seen.foreignClasses,
+    foreignIds: seen.foreignIds,
+    urlsInStyles: seen.urlsInStyles,
+    hrefs: seen.hrefs,
+    fixed: seen.fixed,
+    pageTree: seen.pageTree,
+    after: seen.after,
+    links: seen.links,
+  }).toEqual({
+    pwned: { page: null, frame: null },
+    framePath: "/preview.html",
+    dialogs: [],
+    hits: [],
+    elsewhere: [],
+    foreignClasses: [],
+    foreignIds: [],
+    urlsInStyles: [],
+    hrefs: [],
+    fixed: 0,
+    pageTree: "tree",
+    after: true,
+    links: ["href-remote"],
+  });
+  expect(took).toBeLessThan(15_000);
 });

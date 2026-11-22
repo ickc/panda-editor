@@ -20,7 +20,7 @@ function walk(suite) {
       else if (t.status === "skipped") c.skipped++;
       else c.failed++;
       for (const a of result?.annotations ?? t.annotations ?? []) {
-        if (a.type === "key-to-preview-ms") notes.push(`${project}: key to preview (ms) ${a.description}`);
+        if (/-ms$|^hostile-tex$/.test(a.type)) notes.push(`${project}: ${a.type} ${a.description}`);
       }
     }
   }

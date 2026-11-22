@@ -35,7 +35,8 @@ test("pandoc's HTML, updated in place", async ({ page }, info) => {
   await expect(f.locator("table td")).toHaveText(["a", "1"]);
   await expect(f.locator("a.footnote-ref")).toHaveCount(1);
   await expect(f.locator("section.footnotes li")).toContainText("The note.");
-  await expect(f.locator("span.math.inline")).toHaveText("\\(x^2\\)");
+  // typeset by the page (MathJax's SVG) into the frame
+  await expect(f.locator("span.math.inline mjx-container svg")).toHaveCount(1);
   // a vault's image, relative to the document's folder
   const img = f.locator("img[alt='a dot']");
   await expect(img).toHaveAttribute("src", new URL("/vault/notes/dot.svg", page.url()).href);

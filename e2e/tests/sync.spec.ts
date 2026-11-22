@@ -4,7 +4,7 @@
 
 import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
 
-import { docName, editorText, expectOnDisk, openDoc, readDoc, toEnd, toStart, writeDoc } from "./helpers";
+import { docName, expectState, editorText, expectOnDisk, openDoc, readDoc, toEnd, toStart, writeDoc } from "./helpers";
 
 test("two pages on one file converge", async ({ browser }, info) => {
   const name = docName(info, "two");
@@ -33,8 +33,8 @@ test("two pages on one file converge", async ({ browser }, info) => {
     expect(text).toContain(`b${i}é😀 `);
   }
   await expectOnDisk(name, text);
-  await expect(pa.locator("#status")).toHaveText("saved");
-  await expect(pb.locator("#status")).toHaveText("saved");
+  await expectState(pa, "saved");
+  await expectState(pb, "saved");
   await Promise.all([a.close(), b.close()]);
 });
 
@@ -71,7 +71,7 @@ test("typing while the connection is cut loses nothing", async ({ page }, info) 
 
   cut = true;
   for (const ws of live.splice(0)) await ws.close();
-  await expect(page.locator("#status")).toContainText("offline");
+  await expectState(page, "reconnecting");
   await page.keyboard.type("typed while cut é😀");
   await page.keyboard.press("Enter");
   await page.keyboard.type("two lines");
@@ -80,6 +80,6 @@ test("typing while the connection is cut loses nothing", async ({ page }, info) 
 
   cut = false;
   await expectOnDisk(name, "Start\nonline typed while cut é😀\ntwo lines");
-  await expect(page.locator("#status")).toHaveText("saved");
+  await expectState(page, "saved");
   expect(await editorText(page)).toBe("Start\nonline typed while cut é😀\ntwo lines");
 });

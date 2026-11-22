@@ -69,6 +69,13 @@ export class Session {
     });
   }
 
+  /** Scrolls the cursor into view (the visible area changed: the
+   * on-screen keyboard came). */
+  keepCursorInView(): void {
+    const head = this.view.state.selection.main.head;
+    this.view.dispatch({ effects: EditorView.scrollIntoView(head, { y: "nearest", yMargin: 24 }) });
+  }
+
   /** Whether everything typed is on disk. */
   isSaved(): boolean {
     const state = this.view.state;

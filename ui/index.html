@@ -2,23 +2,55 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- viewport-fit=cover: the page reaches under a phone's rounded
+         corners and notch, and pads itself by the safe-area insets -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
     <title>Panda</title>
   </head>
-  <body>
+  <body data-pane="editor">
     <header id="bar">
+      <button id="files-toggle" class="icon" type="button" aria-controls="sidebar" aria-expanded="true" title="Show or hide the files">
+        <span aria-hidden="true">☰</span><span class="label">Files</span>
+      </button>
       <strong id="vault">Panda</strong>
-      <span id="file"></span>
-      <span id="status" role="status" aria-live="polite"></span>
+      <span id="file" aria-live="off"></span>
+      <button id="find" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+P Meta+P" title="Open a file by name (Ctrl-P or Cmd-P)">
+        Open…
+      </button>
+      <span id="status" role="status" data-state="connecting">Connecting…</span>
     </header>
-    <nav id="files" aria-label="Files"></nav>
+    <div id="alert" role="alert" hidden></div>
+    <div id="notice" role="status" hidden>
+      <p></p>
+      <button type="button" aria-label="Dismiss the notice">×</button>
+    </div>
+    <nav id="sidebar" aria-label="Files">
+      <input id="filter" type="search" placeholder="Filter by path" aria-label="Filter files by path" />
+      <p id="filter-summary" class="summary" aria-live="polite"></p>
+      <ul id="matches" class="matches" aria-label="Matching files"></ul>
+      <ul id="tree" aria-label="Files of the vault"></ul>
+    </nav>
     <main id="work">
       <section id="editor" aria-label="Editor"></section>
-      <!-- The preview: scripts are off (no allow-scripts); same origin so
-           that this page can fill it in place; its own policy (preview.html
-           and the server's header) allows no script and no other host. -->
-      <iframe id="preview" title="Preview" sandbox="allow-same-origin" src="/preview.html"></iframe>
+      <section id="preview-pane" aria-label="Preview">
+        <!-- The preview: scripts are off (no allow-scripts); same origin so
+             that this page can fill it in place; its own policy (preview.html
+             and the server's header) allows no script and no other host. -->
+        <iframe id="preview" title="Preview" sandbox="allow-same-origin" src="/preview.html"></iframe>
+      </section>
     </main>
+    <!-- On a narrow screen one pane at a time; these switch between them. -->
+    <nav id="panes" aria-label="Panes">
+      <button type="button" data-pane="files" aria-pressed="false">Files</button>
+      <button type="button" data-pane="editor" aria-pressed="true">Editor</button>
+      <button type="button" data-pane="preview" aria-pressed="false">Preview</button>
+    </nav>
+    <dialog id="quick-open" aria-label="Open a file">
+      <input id="quick-input" type="text" placeholder="Type part of a file’s name or path" aria-label="File name or path" />
+      <p id="quick-summary" class="summary" aria-live="polite"></p>
+      <ul id="quick-list" class="matches" aria-label="Files"></ul>
+    </dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

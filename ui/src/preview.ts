@@ -2,16 +2,58 @@
 // `allow-scripts`) whose document's own policy allows no script and nothing
 // from another host (public/preview.html; DESIGN, decision 7). This page,
 // which is trusted, fills the frame's body; the frame's document parses the
-// HTML, so nothing in it ever belongs to this page. Only the top-level
-// nodes that changed are replaced: the rest, and the scrolling, stay.
+// HTML, so nothing in it ever belongs to this page.
+//
+// Updates are in place: the body's top-level nodes are blocks, each keyed
+// by the HTML the core sent for it, and only the run of blocks between the
+// first and the last that changed is replaced. Formulas are typeset by
+// this page (typesetter.ts) into the frame's document, so a typeset block
+// is kept as long as its HTML is.
+//
+// Links: WebKit runs none of this page's event listeners on a document
+// whose scripts are off (Chromium and Firefox do), so a click cannot be
+// caught there. Instead each link loses its address, which stays here, and
+// its content goes into a `<details>`, whose opening by a click or a key
+// is a change of the DOM that a `MutationObserver` of this page sees in
+// every engine. The frame is never navigated: it has nothing to follow.
+
+import { blockOf, type Block, type Formula, Typesetter } from "./typesetter";
+
+export interface LinkClick {
+  /** The address as the document wrote it. */
+  href: string;
+  /** pandoc's wikilink (`class="wikilink"`): `href` is a page's name. */
+  wikilink: boolean;
+}
+
+const XLINK = "http://www.w3.org/1999/xlink";
 
 export class Preview {
   private html = "";
+  private path = "";
   private dir = "";
+  /** The frame's document that `blocks` belong to. */
+  private doc: Document | null = null;
+  private blocks: Block[] = [];
+  /** Each link's activator (`<details>`), and where it goes. */
+  private readonly links = new WeakMap<Element, LinkClick>();
+  private mathStyles = "";
+  /** A place to show once the document is shown. */
+  private pending = "";
+  private readonly typesetter: Typesetter;
 
-  constructor(private readonly frame: HTMLIFrameElement) {
-    // A click on a link can take the frame to another page (still without
-    // scripts); come back to the preview when it does.
+  constructor(
+    private readonly frame: HTMLIFrameElement,
+    private readonly onLink: (link: LinkClick) => void,
+  ) {
+    this.typesetter = new Typesetter(
+      (css) => {
+        this.mathStyles = css;
+        if (this.doc !== null) this.addStyles(this.doc);
+      },
+      (f, ok) => this.formulaShown(f, ok),
+    );
+    // Whatever takes the frame elsewhere (nothing should), come back.
     frame.addEventListener("load", () => {
       if (this.document() === null) frame.src = "/preview.html";
       else this.fill();
@@ -27,40 +69,184 @@ export class Preview {
 
   /** Shows pandoc's HTML for the file at `path` (relative to the vault). */
   show(path: string, html: string): void {
+    if (path !== this.path) {
+      this.path = path;
+      this.dir = path.split("/").slice(0, -1).map(encodeURIComponent).join("/");
+      this.clear();
+    }
     this.html = html;
-    this.dir = path.split("/").slice(0, -1).map(encodeURIComponent).join("/");
     this.fill();
+    if (this.pending && this.scrollTo(this.pending)) this.pending = "";
+  }
+
+  /** Empties the preview (another file is being opened). */
+  clear(): void {
+    this.typesetter.cancel();
+    this.blocks = [];
+    this.html = "";
+    this.doc?.body.replaceChildren();
+  }
+
+  /** Shows the element `id` names (or a named anchor); false if none. */
+  scrollTo(id: string): boolean {
+    const doc = this.document();
+    if (doc === null || id === "") return false;
+    const target = doc.getElementById(id) ?? doc.getElementsByName(id)[0] ?? null;
+    if (target === null) return false;
+    target.scrollIntoView({ block: "start" });
+    return true;
+  }
+
+  /** Shows `id` as soon as the next document shown has it. */
+  scrollLater(id: string): void {
+    this.pending = id;
   }
 
   private fill(): void {
     const doc = this.document();
     if (doc === null) return; // the load event fills it
+    if (doc !== this.doc) {
+      // a new frame document (the first, or after a reload): start again
+      this.doc = doc;
+      this.blocks = [];
+      doc.body.replaceChildren();
+      this.addStyles(doc);
+      this.watchLinks(doc);
+    }
     // parsed by the frame's document, in a template: inert until inserted
     const t = doc.createElement("template");
     t.innerHTML = this.html;
+    const fresh = Array.from(t.content.childNodes);
+    const keys = fresh.map(keyOf);
+    const old = this.blocks;
+    let start = 0;
+    while (start < old.length && start < fresh.length && old[start]!.key === keys[start]) start++;
+    let endOld = old.length;
+    let endNew = fresh.length;
+    while (endOld > start && endNew > start && old[endOld - 1]!.key === keys[endNew - 1]) {
+      endOld--;
+      endNew--;
+    }
+    const added: Block[] = [];
+    for (let i = start; i < endNew; i++) {
+      added.push(blockOf(keys[i]!, this.prepare(fresh[i]!, doc)));
+    }
+    const after = old[endOld]?.node ?? null;
+    for (const b of old.slice(start, endOld)) b.node.remove();
+    for (const b of added) doc.body.insertBefore(b.node, after);
+    this.blocks = [...old.slice(0, start), ...added, ...old.slice(endOld)];
+    void this.typesetter.run(this.blocks, doc);
+  }
+
+  private addStyles(doc: Document): void {
+    if (this.mathStyles === "" || doc.getElementById("panda-math") !== null) return;
+    const style = doc.createElement("style");
+    style.id = "panda-math";
+    style.textContent = this.mathStyles;
+    doc.head.append(style);
+  }
+
+  /** Makes a fresh node ready for the frame: images from the vault, links
+   * that this page follows, nothing that could navigate. Returns what to
+   * insert in its place. */
+  private prepare(node: ChildNode, doc: Document): ChildNode {
+    if (node.nodeType !== Node.ELEMENT_NODE) return node;
+    let top: ChildNode = node;
+    const root = node as Element;
+    const wanted = "img[src], [*|href], base, input, table";
+    const all = [root, ...root.querySelectorAll(wanted)].filter((e, i) => i > 0 || e.matches(wanted));
     // relative images are the vault's files, beside the document
     const base = new URL(`/vault/${this.dir ? this.dir + "/" : ""}`, location.origin);
-    for (const img of t.content.querySelectorAll("img[src]")) {
-      img.setAttribute("src", new URL(img.getAttribute("src") ?? "", base).href);
+    for (const e of all) {
+      const tag = e.localName;
+      const html = e.namespaceURI === "http://www.w3.org/1999/xhtml";
+      if (html && tag === "img" && e.hasAttribute("src")) {
+        e.setAttribute("src", new URL(e.getAttribute("src") ?? "", base).href);
+      } else if (html && tag === "a" && e.hasAttribute("href")) {
+        this.arm(e, { href: e.getAttribute("href") ?? "", wikilink: e.classList.contains("wikilink") }, doc);
+      } else if (html && tag === "base") {
+        if (e === root) top = doc.createComment("base");
+        e.remove();
+      } else if (html && tag === "table") {
+        // a wide table scrolls in its own box
+        const box = doc.createElement("div");
+        box.className = "panda-scroll";
+        if (e === root) top = box;
+        else e.replaceWith(box);
+        box.append(e);
+      } else if (html && tag === "input" && e.getAttribute("type") === "checkbox") {
+        // a task list's box: the preview shows the source, it does not
+        // change it
+        e.setAttribute("disabled", "");
+      } else if (!(html && (tag === "link" || tag === "input")) && tag !== "use") {
+        // any other link (SVG's `<a>`, an image map's `<area>`, MathML's
+        // `href`): not followed
+        e.removeAttribute("href");
+        e.removeAttributeNS(XLINK, "href");
+      }
     }
-    morph(doc.body, t.content);
+    return top;
+  }
+
+  /** Makes `a` a link this page follows: no address, its content in an
+   * activator. */
+  private arm(a: Element, link: LinkClick, doc: Document): void {
+    a.removeAttribute("href");
+    a.removeAttribute("target");
+    a.removeAttribute("ping");
+    a.append(this.activator(link, Array.from(a.childNodes), doc));
+  }
+
+  private activator(link: LinkClick, content: Node[], doc: Document): HTMLElement {
+    const details = doc.createElement("details");
+    details.className = "panda-link";
+    const summary = doc.createElement("summary");
+    summary.setAttribute("role", "link");
+    summary.title = link.href;
+    summary.append(...content);
+    details.append(summary);
+    this.links.set(details, link);
+    return details;
+  }
+
+  private watchLinks(doc: Document): void {
+    new MutationObserver((records) => {
+      for (const r of records) {
+        const details = r.target as Element;
+        const link = this.links.get(details);
+        if (link === undefined || !details.hasAttribute("open")) continue;
+        details.removeAttribute("open");
+        this.onLink(link);
+      }
+    }).observe(doc.body, { subtree: true, attributes: true, attributeFilter: ["open"] });
+  }
+
+  /** A typeset formula's links (`\eqref`, `\href`): an inline formula
+   * becomes a link to the first; a display formula's are not followed.
+   * MathJax's SVG anchors become plain groups: a click inside one does
+   * not open a `<details>` in Chromium and WebKit, even without its
+   * address. */
+  private formulaShown(f: Formula, ok: boolean): void {
+    if (!ok) return;
+    const anchors = Array.from(f.span.querySelectorAll("a"));
+    if (anchors.length === 0) return;
+    const href = anchors[0]!.getAttribute("href") ?? anchors[0]!.getAttributeNS(XLINK, "href");
+    const doc = f.span.ownerDocument;
+    for (const a of anchors) {
+      const g = doc.createElementNS(a.namespaceURI ?? "http://www.w3.org/2000/svg", "g");
+      for (const attr of Array.from(a.attributes)) {
+        if (attr.localName !== "href") g.setAttributeNS(attr.namespaceURI, attr.name, attr.value);
+      }
+      g.append(...Array.from(a.childNodes));
+      a.replaceWith(g);
+    }
+    if (f.display || href === null) return;
+    f.span.replaceChildren(this.activator({ href, wikilink: false }, Array.from(f.span.childNodes), doc));
   }
 }
 
-/** Makes `body`'s children those of `fresh`, replacing only the run of
- * nodes between the first and the last that differ. */
-function morph(body: HTMLElement, fresh: DocumentFragment): void {
-  const old = Array.from(body.childNodes);
-  const next = Array.from(fresh.childNodes);
-  let start = 0;
-  while (start < old.length && start < next.length && old[start]!.isEqualNode(next[start]!)) start++;
-  let endOld = old.length;
-  let endNew = next.length;
-  while (endOld > start && endNew > start && old[endOld - 1]!.isEqualNode(next[endNew - 1]!)) {
-    endOld--;
-    endNew--;
-  }
-  const after = old[endOld] ?? null;
-  for (const n of old.slice(start, endOld)) n.remove();
-  for (const n of next.slice(start, endNew)) body.insertBefore(n, after);
+/** A top-level node's key: its HTML as the core sent it. */
+function keyOf(node: ChildNode): string {
+  if (node.nodeType === Node.ELEMENT_NODE) return (node as Element).outerHTML;
+  return `${node.nodeType}:${node.textContent ?? ""}`;
 }

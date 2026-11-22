@@ -1,12 +1,25 @@
-/* The page: a bar, the file list, the editor and the preview side by side;
-   stacked on a narrow screen. */
+/* The page: a bar, the files, the editor and the preview. On a wide screen
+   the three side by side (the files can be hidden); under 720 px one pane
+   at a time, switched by the buttons at the bottom (layout.ts has the same
+   width). The page's height is the visible area's (--app-height, set from
+   visualViewport), so that an on-screen keyboard does not cover the
+   editor. System fonts, light and dark from the system. */
 :root {
   color-scheme: light dark;
   --text: #1f2328;
   --muted: #59636e;
   --line: #d1d9e0;
   --bar: #f6f8fa;
+  --hover: #eef1f4;
+  --selected: #ddf4ff;
   --accent: #0969da;
+  --warn-bg: #fff8c5;
+  --warn: #7d4e00;
+  --danger-bg: #cf222e;
+  --danger-text: #ffffff;
+  --side: 16rem;
+  --target: 2.25rem;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -14,63 +27,260 @@
     --muted: #9198a1;
     --line: #3d444d;
     --bar: #151b23;
+    --hover: #1f2630;
+    --selected: #102a44;
     --accent: #4493f8;
+    --warn-bg: #3a2d05;
+    --warn: #e3b341;
+    --danger-bg: #da3633;
   }
 }
+/* a finger needs larger targets than a pointer */
+@media (pointer: coarse) {
+  :root {
+    --target: 2.75rem;
+  }
+}
+
 html,
 body {
-  height: 100%;
+  height: var(--app-height, 100dvh);
   margin: 0;
+  overflow: hidden;
 }
 body {
   display: grid;
-  grid-template: "bar bar" auto "files work" 1fr / 14rem 1fr;
-  font: 14px/1.4 system-ui, sans-serif;
+  grid-template:
+    "bar bar" auto
+    "alert alert" auto
+    "notice notice" auto
+    "side work" minmax(0, 1fr)
+    / var(--side) minmax(0, 1fr);
+  font-size: 14px;
+  line-height: 1.4;
   color: var(--text);
   background: Canvas;
 }
+body[data-sidebar="hidden"] {
+  grid-template-columns: 0 minmax(0, 1fr);
+}
+body[data-sidebar="hidden"] #sidebar {
+  display: none;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  min-height: var(--target);
+  padding: 0 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: Canvas;
+  cursor: pointer;
+}
+button:hover {
+  background: var(--hover);
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+/* Safari zooms into a text field whose text is under 16 px */
+input,
+.cm-editor {
+  font-size: 16px;
+}
+input {
+  font-family: inherit;
+  color: inherit;
+  min-height: var(--target);
+  padding: 0 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: Canvas;
+  box-sizing: border-box;
+  width: 100%;
+}
+
 #bar {
   grid-area: bar;
   display: flex;
-  gap: 1rem;
-  align-items: baseline;
-  padding: 0.4rem 0.75rem;
+  gap: 0.75rem;
+  align-items: center;
+  min-width: 0;
+  padding: max(0.35rem, env(safe-area-inset-top)) max(0.75rem, env(safe-area-inset-right)) 0.35rem
+    max(0.75rem, env(safe-area-inset-left));
   border-bottom: 1px solid var(--line);
   background: var(--bar);
 }
-#status {
-  margin-left: auto;
+#bar .icon .label {
+  margin-left: 0.4rem;
+}
+#vault {
+  white-space: nowrap;
+}
+#file {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--muted);
 }
-#files {
-  grid-area: files;
-  overflow: auto;
-  border-right: 1px solid var(--line);
+#find {
+  margin-left: auto;
+  white-space: nowrap;
 }
-#files ul {
+#status {
+  white-space: nowrap;
+  color: var(--muted);
+  min-width: 5.5em;
+  text-align: right;
+}
+#status[data-state="reconnecting"],
+#status[data-state="offline"] {
+  color: var(--warn);
+  font-weight: 600;
+}
+#status[data-state="failed"] {
+  color: var(--danger-bg);
+  font-weight: 700;
+}
+
+/* A failed save: across the page, red, until the file is saved. */
+#alert {
+  grid-area: alert;
+  padding: 0.6rem max(0.75rem, env(safe-area-inset-right)) 0.6rem max(0.75rem, env(safe-area-inset-left));
+  background: var(--danger-bg);
+  color: var(--danger-text);
+  font-weight: 600;
+}
+#notice {
+  grid-area: notice;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.25rem max(0.75rem, env(safe-area-inset-right)) 0.25rem max(0.75rem, env(safe-area-inset-left));
+  background: var(--warn-bg);
+  border-bottom: 1px solid var(--line);
+}
+#notice p {
+  margin: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+#notice button {
+  border: 0;
+  background: transparent;
+  font-size: 1.2em;
+}
+[hidden] {
+  display: none !important;
+}
+
+#sidebar {
+  grid-area: side;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--line);
+  padding-left: env(safe-area-inset-left);
+}
+#filter {
+  margin: 0.5rem;
+  width: calc(100% - 1rem);
+}
+.summary {
+  margin: 0 0.75rem;
+  color: var(--muted);
+  font-size: 0.9em;
+}
+.summary:empty,
+.matches:empty {
+  display: none;
+}
+#tree,
+.matches {
   list-style: none;
   margin: 0;
-  padding: 0.5rem 0;
+  padding: 0.25rem 0 1rem;
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
 }
-#files a {
-  display: block;
-  padding: 0.2rem 0.75rem;
+#tree ul {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 0.9rem;
+}
+#tree .row {
+  display: flex;
+  align-items: center;
+  min-height: var(--target);
+  padding: 0 0.75rem 0 0.5rem;
   color: inherit;
   text-decoration: none;
   overflow-wrap: anywhere;
+  cursor: pointer;
+  border-radius: 4px;
 }
-#files a[aria-current] {
-  color: var(--accent);
+#tree .row:hover {
+  background: var(--hover);
+}
+#tree [data-kind="folder"] > .row::before {
+  content: "▸";
+  display: inline-block;
+  width: 1em;
+  color: var(--muted);
+  transition: transform 0.1s;
+}
+#tree [data-kind="folder"][aria-expanded="true"] > .row::before {
+  transform: rotate(90deg);
+}
+#tree [data-kind="file"] > .row {
+  padding-left: 1.5rem;
+}
+#tree [aria-selected="true"] > .row {
+  background: var(--selected);
   font-weight: 600;
 }
+#tree [role="treeitem"]:focus {
+  outline: none;
+}
+#tree [role="treeitem"]:focus-visible > .row {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.matches [role="option"] {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: var(--target);
+  padding: 0.15rem 0.75rem;
+  cursor: pointer;
+}
+.matches [role="option"]:hover {
+  background: var(--hover);
+}
+.matches [role="option"][aria-selected="true"] {
+  background: var(--selected);
+}
+.matches .dir {
+  color: var(--muted);
+  font-size: 0.85em;
+}
+.matches .dir:empty {
+  display: none;
+}
+
 #work {
   grid-area: work;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   min-height: 0;
 }
 #editor {
   min-width: 0;
+  min-height: 0;
   overflow: hidden;
   border-right: 1px solid var(--line);
 }
@@ -78,31 +288,110 @@ body {
   height: 100%;
 }
 #editor .cm-scroller {
-  font-family: ui-monospace, monospace;
-  line-height: 1.5;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  line-height: 1.55;
+}
+#editor .cm-content {
+  padding: 0.75rem 0 4rem;
+}
+#editor .cm-line {
+  padding: 0 0.9rem;
+}
+#editor .cm-focused {
+  outline: none;
+}
+#preview-pane {
+  min-width: 0;
+  min-height: 0;
 }
 #preview {
+  display: block;
   width: 100%;
   height: 100%;
   border: 0;
-  min-width: 0;
 }
 
-@media (max-width: 800px) {
-  body {
-    grid-template: "bar" auto "files" auto "work" 1fr / 1fr;
+#panes {
+  display: none;
+}
+
+#quick-open {
+  width: min(40rem, calc(100vw - 2rem));
+  max-height: min(32rem, calc(var(--app-height, 100dvh) - 4rem));
+  margin: 4rem auto auto;
+  padding: 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--text);
+  background: Canvas;
+  box-shadow: 0 10px 40px rgb(0 0 0 / 0.25);
+}
+#quick-open[open] {
+  display: flex;
+  flex-direction: column;
+}
+#quick-open::backdrop {
+  background: rgb(0 0 0 / 0.25);
+}
+#quick-open .summary {
+  margin: 0.35rem 0.25rem;
+}
+
+@media (max-width: 719.98px) {
+  body,
+  body[data-sidebar="hidden"] {
+    grid-template:
+      "bar" auto
+      "alert" auto
+      "notice" auto
+      "main" minmax(0, 1fr)
+      "panes" auto
+      / minmax(0, 1fr);
   }
-  #files {
-    max-height: 8rem;
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
+  #files-toggle,
+  #file {
+    display: none;
+  }
+  #sidebar,
+  #work {
+    grid-area: main;
+    border: 0;
+  }
+  body[data-sidebar] #sidebar {
+    display: flex;
+  }
+  body:not([data-pane="files"]) #sidebar,
+  body[data-pane="files"] #work {
+    display: none;
   }
   #work {
-    grid-template-columns: 1fr;
-    grid-template-rows: 1fr 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   #editor {
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
+    border: 0;
+  }
+  body[data-pane="editor"] #preview-pane,
+  body[data-pane="preview"] #editor {
+    display: none;
+  }
+  #panes {
+    grid-area: panes;
+    display: flex;
+    gap: 0.25rem;
+    padding: 0.25rem max(0.5rem, env(safe-area-inset-right)) max(0.25rem, env(safe-area-inset-bottom))
+      max(0.5rem, env(safe-area-inset-left));
+    border-top: 1px solid var(--line);
+    background: var(--bar);
+  }
+  #panes button {
+    flex: 1;
+    min-height: 2.75rem;
+    border: 0;
+    background: transparent;
+  }
+  #panes button[aria-pressed="true"] {
+    color: var(--accent);
+    font-weight: 700;
+    background: var(--selected);
   }
 }

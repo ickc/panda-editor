@@ -40,11 +40,21 @@ export async function editorText(page: Page): Promise<string> {
   return lines.join("\n");
 }
 
+/** The address of a document. */
+export function hrefOf(name: string): string {
+  return "/#" + name.split("/").map(encodeURIComponent).join("/");
+}
+
 /** Opens a document by its address and waits for its text. */
 export async function openDoc(page: Page, name: string, text: string): Promise<void> {
-  await page.goto("/#" + name.split("/").map(encodeURIComponent).join("/"));
+  await page.goto(hrefOf(name));
   await expect.poll(() => editorText(page), { message: "the editor's text" }).toBe(text);
-  await expect(page.locator("#status")).toContainText(/saved|editing/);
+  await expect(page.locator("#status")).toHaveAttribute("data-state", /saved|saving/);
+}
+
+/** Waits for the status line's state (status.ts). */
+export async function expectState(page: Page, state: string): Promise<void> {
+  await expect(page.locator("#status")).toHaveAttribute("data-state", state);
 }
 
 /** Puts the cursor at the end of the document. */
@@ -59,3 +69,52 @@ export async function toStart(page: Page): Promise<void> {
 }
 
 export const preview = (page: Page) => page.frameLocator("#preview");
+
+/** Types `chars` one at a time after `before` (the paragraph's text so
+ * far, cursor already at its end) and returns, for each key, the time
+ * from the key's event to the moment the preview shows it, typeset (no
+ * formula left untypeset), measured in the page. */
+export async function timeKeys(page: Page, before: string, chars: string): Promise<number[]> {
+  await page.evaluate(() => {
+    const w = window as unknown as { probe: { key: number; times: number[]; want: string } };
+    w.probe = { key: 0, times: [], want: "" };
+    document.addEventListener("keydown", (e) => (w.probe.key = e.timeStamp), true);
+    const d = (document.getElementById("preview") as HTMLIFrameElement).contentDocument!;
+    new MutationObserver(() => {
+      const p = w.probe;
+      if (
+        p.want &&
+        d.body.textContent?.includes(p.want) &&
+        d.querySelector("span.math.math-pending") === null
+      ) {
+        p.times.push(performance.now() - p.key);
+        p.want = "";
+      }
+    }).observe(d.body, { childList: true, subtree: true, characterData: true });
+  });
+  const f = preview(page);
+  let typed = before;
+  for (const c of chars) {
+    typed += c;
+    await page.evaluate((want) => {
+      (window as unknown as { probe: { want: string } }).probe.want = want;
+    }, typed);
+    await page.keyboard.type(c);
+    await expect(f.locator("p", { hasText: typed })).toHaveCount(1);
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { probe: { want: string } }).probe.want))
+      .toBe("");
+  }
+  return page.evaluate(() => (window as unknown as { probe: { times: number[] } }).probe.times);
+}
+
+/** The median and the largest of some times, rounded, for an annotation. */
+export function summary(times: number[]): string {
+  const sorted = [...times].sort((a, b) => a - b);
+  return JSON.stringify({
+    median: Math.round(sorted[Math.floor(sorted.length / 2)]!),
+    max: Math.round(sorted[sorted.length - 1]!),
+    all: times.map(Math.round),
+  });
+}
+

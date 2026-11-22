@@ -9,9 +9,14 @@ if (!process.env.PANDA_URL || !process.env.PANDA_VAULT) {
 
 export default defineConfig({
   testDir: "tests",
+  globalSetup: "./global-setup.ts",
   timeout: 30_000,
   expect: { timeout: 10_000 },
   fullyParallel: true,
+  // Each worker is a browser of many processes and threads, and the
+  // container allows 2048 of them: sixteen workers (half of 32 cores)
+  // ran out. Fewer also keeps the recorded times steadier.
+  workers: 8,
   forbidOnly: true,
   retries: 0,
   reporter: [["list"], ["json", { outputFile: "test-results/results.json" }]],
@@ -24,5 +29,9 @@ export default defineConfig({
     { name: "webkit", use: { ...devices["Desktop Safari"] } },
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
     { name: "firefox", use: { ...devices["Desktop Firefox"] } },
+    // An iPhone and an iPad (Safari, so WebKit): the small screens'
+    // tests only. A real on-screen keyboard cannot be tested here.
+    { name: "iphone", use: { ...devices["iPhone 15"] }, testMatch: "small.spec.ts" },
+    { name: "ipad", use: { ...devices["iPad Pro 11"] }, testMatch: "small.spec.ts" },
   ],
 });

@@ -2,7 +2,7 @@
 # Everything that checks this repository, run here (DESIGN, "Testing and
 # the loop":). Run from anywhere; stops at the first failure.
 #
-#     scripts/ci-local               # all: lint test licences ui e2e
+#     scripts/ci-local               # all: lint test ui licences e2e
 #     scripts/ci-local lint test     # some
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -20,8 +20,10 @@ test_() {
     cargo test --workspace
 }
 licences_() {
-    # Rust: deny.toml; JavaScript that ships in the page: its lock file
+    # Rust: deny.toml; JavaScript that ships in the page: what the build
+    # put in it (ui/dist/shipped.json), so the interface is built first
     pixi run deny
+    [ -f ui/dist/shipped.json ] || ui_
     node scripts/check-js-licences.mjs
 }
 ui_() {
@@ -35,7 +37,7 @@ e2e_() {
 }
 
 jobs=("$@")
-[ ${#jobs[@]} -eq 0 ] && jobs=(lint test licences ui e2e)
+[ ${#jobs[@]} -eq 0 ] && jobs=(lint test ui licences e2e)
 for j in "${jobs[@]}"; do
     echo "== $j"
     "${j}_"

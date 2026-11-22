@@ -4,7 +4,7 @@
 
 import { expect, test } from "@playwright/test";
 
-import { docName, editorText, expectOnDisk, openDoc, toEnd, toStart, writeDoc } from "./helpers";
+import { docName, expectState, editorText, expectOnDisk, openDoc, toEnd, toStart, writeDoc } from "./helpers";
 
 test("a \\n file", async ({ page }, info) => {
   const name = docName(info, "lf");
@@ -19,7 +19,7 @@ test("a \\n file", async ({ page }, info) => {
   const want = "Ça 🎉 First line\nSecond: héllo wörld, ñ, 中文, 😀 and 👩‍🔬.\nend";
   await expectOnDisk(name, want);
   expect(await editorText(page)).toBe(want);
-  await expect(page.locator("#status")).toHaveText("saved");
+  await expectState(page, "saved");
 });
 
 test("a \\r\\n file with a byte order mark", async ({ page }, info) => {

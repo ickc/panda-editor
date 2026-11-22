@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 // The JavaScript that ships in the page must be permissively licensed, as
-// the Rust is (DESIGN, decision 9; deny.toml). This reads the licences the
-// production dependencies declare in ui/package-lock.json (npm records
-// them there) and fails on any outside the list. Development tools (Vite,
-// TypeScript, the tests' Playwright) do not ship and are exempt.
+// the Rust is (DESIGN, decision 9; deny.toml). The build records which
+// packages' code is in the page (ui/dist/shipped.json, from vite.config.ts);
+// this reads the licence each declares in ui/package-lock.json (npm
+// records them there) and fails on any outside the list. What does not
+// reach the page does not ship: development tools (Vite, TypeScript,
+// Playwright), and what a package lists but the page never imports
+// (MathJax lists its build tools, rimraf and glob, under BlueOak-1.0.0).
 //
-//     node scripts/check-js-licences.mjs [ui/package-lock.json]
+//     node scripts/check-js-licences.mjs     # after building the interface
 
 import { readFileSync } from "node:fs";
 
@@ -55,16 +58,20 @@ function allowed(expression) {
   return v && i === tokens.length;
 }
 
-const lockFile = process.argv[2] ?? new URL("../ui/package-lock.json", import.meta.url);
-const lock = JSON.parse(readFileSync(lockFile, "utf8"));
+const lock = JSON.parse(readFileSync(new URL("../ui/package-lock.json", import.meta.url), "utf8"));
+let shipped;
+try {
+  shipped = JSON.parse(readFileSync(new URL("../ui/dist/shipped.json", import.meta.url), "utf8"));
+} catch {
+  console.error("ui/dist/shipped.json is missing: build the interface first (cd ui && npm run build)");
+  process.exit(1);
+}
 let bad = 0;
-let shipped = 0;
-for (const [path, pkg] of Object.entries(lock.packages ?? {})) {
-  if (path === "" || pkg.dev || pkg.devOptional) continue;
-  shipped++;
-  const licence = typeof pkg.license === "string" ? pkg.license : "";
+for (const folder of shipped) {
+  const pkg = lock.packages?.[folder];
+  const licence = typeof pkg?.license === "string" ? pkg.license : "";
   if (!allowed(licence)) {
-    console.error(`${path.replace(/^.*node_modules\//, "")}@${pkg.version}: ${licence || "no licence declared"}`);
+    console.error(`${folder.replace(/^.*node_modules\//, "")}@${pkg?.version}: ${licence || "no licence declared"}`);
     bad++;
   }
 }
@@ -72,4 +79,4 @@ if (bad > 0) {
   console.error(`${bad} shipped package(s) without a permissive licence (DESIGN, decision 9)`);
   process.exit(1);
 }
-console.log(`JavaScript licences ok: ${shipped} shipped packages`);
+console.log(`JavaScript licences ok: ${shipped.length} shipped packages`);

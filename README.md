@@ -14,10 +14,14 @@ Markdown files in a browser.
   through pandadown, protocol 0's types.
 - `crates/panda-server`: the command `panda` (`panda serve`): HTTP and a
   WebSocket over the core, with axum and tokio.
-- `ui/`: the interface: Vite, strict TypeScript, CodeMirror 6, no
-  framework.
+- `ui/`: the interface: Vite, strict TypeScript, CodeMirror 6, MathJax 4
+  (loaded when a document has a formula), no framework. The folder tree,
+  the filter and the quick-open (Ctrl-P or Cmd-P), the editor, the
+  preview in a sandboxed frame, the status line, one pane at a time on a
+  phone. DESIGN.md's "Architecture" lists its modules.
 - `e2e/`: the end-to-end tests (Playwright) and their small vault of
-  invented text.
+  invented text; `global-setup.ts` adds 3000 generated files to the
+  tests' copy of it.
 - `scripts/`: `ci-local` (everything), `e2e`, `check-js-licences.mjs`,
   `deploy-dev` (the working server on this machine, published to a
   tailnet with `tailscale serve`).
@@ -45,7 +49,7 @@ sends `/ws` and `/vault` to a `panda serve` on port 7263.
 ## Test
 
 ```sh
-scripts/ci-local                  # format, clippy, Rust tests, licences, the interface's build, end to end
+scripts/ci-local                  # format, clippy, Rust tests, the interface's build, licences, end to end
 scripts/ci-local lint test        # some of them
 cargo test --workspace            # the Rust tests alone
 scripts/e2e                       # the browsers alone; arguments go to Playwright:
@@ -54,13 +58,18 @@ scripts/e2e --project webkit tests/hostile.spec.ts
 
 `scripts/e2e` builds the server and the interface, starts the server on
 the host on a free port against a temporary copy of `e2e/vault`, and runs
-Playwright in the container, in Chromium, Firefox and WebKit. It prints
-each engine's count and the time from a key to the preview's update.
+Playwright in the container, in WebKit, Chromium and Firefox, and the
+small screens' tests also as Playwright's iPhone and iPad (WebKit,
+`--project iphone`, `--project ipad`). It prints each project's count and
+the times the tests record (a key to the preview, 500 formulas, 3000
+files) and what became of each hostile TeX case.
 
 Licences: every dependency, Rust or JavaScript, must be permissive (DESIGN,
 decision 9). `pixi run deny` checks the Rust ones (`deny.toml`);
 `node scripts/check-js-licences.mjs` checks the JavaScript that ships in
-the page.
+the page: the packages the build put in it (`ui/dist/shipped.json`, so
+build the interface first). The build also writes their licences' texts
+to `ui/dist/third-party-licences.txt`, served beside the page.
 
 ## Licence
 
