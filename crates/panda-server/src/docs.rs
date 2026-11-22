@@ -12,9 +12,18 @@
 //! again (after a restart) is its journal replayed. Rule 6: the file is
 //! read again before each save, when the watcher reports a change, and
 //! when a page opens a document whose file's size or time changed; what
-//! the core did not write is followed or merged (`outside`). The locks are
-//! taken in one order: a document's `io`, then its `state`, then the
-//! database.
+//! the core did not write is followed or merged (`outside`).
+//!
+//! Notes and folders made, renamed, moved and removed by a page (`create`,
+//! `rename`, `remove`...): the file system's part is the core's
+//! (`panda_core::files`); here the open documents follow (a rename keeps
+//! them open under the new path, a removal closes them), and the history
+//! records it.
+//!
+//! The locks are taken in one order: `loading` (one document loaded, or
+//! one operation on files, at a time), a document's `io` (several at once
+//! only by an operation, in the order of their paths), its `state` (the
+//! same), then the database. A document's `place` is taken alone.
 
 use std::collections::HashMap;
 use std::fs;
@@ -24,8 +33,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use panda_core::files::{self, OpError};
 use panda_core::history::{self, History, Origin};
-use panda_core::protocol::{Answer, ErrorCode, FileEntry, Message, Update, VersionInfo};
+use panda_core::protocol::{Answer, ErrorCode, FileEntry, Message, Removal, Update, VersionInfo};
 use panda_core::render::{self, Extensions};
 use panda_core::{Document, Vault, encoding, merge, save};
 use tokio::sync::{Notify, mpsc};
@@ -94,6 +104,14 @@ impl Outbox {
 /// An error to answer a request with.
 pub type Refusal = (ErrorCode, String);
 
+fn refusal(e: OpError) -> Refusal {
+    (e.code, e.message)
+}
+
+fn db_failed() -> Refusal {
+    (ErrorCode::Io, "the history database failed".to_string())
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     // A panic while the lock was held cannot leave a document half
     // changed (changes are applied to a copy, then swapped in), so the
@@ -158,17 +176,16 @@ pub struct Docs {
     /// By canonical path: two names for one file (a symbolic link inside
     /// the vault) are one document.
     open: Mutex<HashMap<PathBuf, Arc<Doc>>>,
-    /// One document loaded at a time: loading replays a journal and may
-    /// write (a save left half done, a conflict's second file).
+    /// One document loaded, or one operation on files, at a time: loading
+    /// replays a journal and may write (a save left half done, a
+    /// conflict's second file), and an operation moves documents.
     loading: Mutex<()>,
 }
 
 pub struct Doc {
     shared: Arc<Shared>,
-    file: PathBuf,
-    /// The history's name for the file: its path in the vault, symbolic
-    /// links followed.
-    key: String,
+    /// Where its file is; a rename changes it (holding `io` and `state`).
+    place: Mutex<Place>,
     state: Mutex<State>,
     /// Wakes the saver: a change, or `flush`.
     save: Notify,
@@ -179,6 +196,14 @@ pub struct Doc {
     io: Mutex<()>,
     /// Wakes the renderer.
     render: Notify,
+}
+
+#[derive(Clone)]
+struct Place {
+    file: PathBuf,
+    /// The history's name for the file: its path in the vault, symbolic
+    /// links followed.
+    key: String,
 }
 
 /// A file's size and time, for the cheap check when a page opens it.
@@ -201,6 +226,9 @@ struct State {
     stamp: Stamp,
     /// The file was removed by something else; the next edit writes it.
     gone: bool,
+    /// A page removed the file: the document is closed (no follower, no
+    /// save, no render), its text in the trash and the history.
+    trashed: bool,
 }
 
 struct Follower {
@@ -278,7 +306,7 @@ impl Docs {
                     Some(doc) => doc,
                     None => {
                         let doc = Doc::load(self.shared.clone(), file.clone())?;
-                        lock(&self.open).insert(file, doc.clone());
+                        lock(&self.open).insert(file.clone(), doc.clone());
                         doc
                     }
                 }
@@ -286,6 +314,12 @@ impl Docs {
         };
         {
             let mut s = lock(&doc.state);
+            if s.trashed || doc.file() != file {
+                return Err((
+                    ErrorCode::NotFound,
+                    format!("{path} was renamed or removed just now"),
+                ));
+            }
             let answer = Answer::Open {
                 path: path.to_string(),
                 version: s.doc.version(),
@@ -321,9 +355,7 @@ impl Docs {
     /// `versions`: a file's versions in the history.
     pub fn versions(&self, path: &str) -> Result<Vec<VersionInfo>, Refusal> {
         let key = self.key(path)?;
-        self.shared
-            .db(|h| h.versions(&key))
-            .ok_or((ErrorCode::Io, "the history database failed".to_string()))
+        self.shared.db(|h| h.versions(&key)).ok_or_else(db_failed)
     }
 
     /// `fetch`: one version's text.
@@ -332,7 +364,7 @@ impl Docs {
         let bytes = self
             .shared
             .db(|h| h.fetch(&key, n))
-            .ok_or((ErrorCode::Io, "the history database failed".to_string()))?
+            .ok_or_else(db_failed)?
             .ok_or((ErrorCode::NotFound, format!("{path} has no version {n}")))?;
         String::from_utf8(bytes).map_err(|_| {
             (
@@ -343,31 +375,11 @@ impl Docs {
     }
 
     /// The history's name for a file of the vault given by a client, which
-    /// may have been removed since (rule 7 still: its folder must be the
-    /// vault's, and its name one plain name).
+    /// may have been removed since, its folders too.
     fn key(&self, path: &str) -> Result<String, Refusal> {
-        let refuse = |e: panda_core::PathError| (e.code(), e.to_string());
-        let file = match self.vault().resolve(path) {
-            Ok(file) => file,
-            Err(panda_core::PathError::NotFound) => {
-                let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
-                if name.is_empty() || name == "." || name == ".." || name.contains(['\\', '\0']) {
-                    return Err(refuse(panda_core::PathError::Outside));
-                }
-                let root = self.vault().root();
-                let dir = if dir.is_empty() {
-                    root.to_path_buf()
-                } else {
-                    panda_core::vault::confine(root, dir).map_err(refuse)?
-                };
-                dir.join(name)
-            }
-            Err(e) => return Err(refuse(e)),
-        };
-        self.vault().key(&file).ok_or((
-            ErrorCode::OutsideVault,
-            "not a file of the vault".to_string(),
-        ))
+        self.vault()
+            .key_of(path)
+            .map_err(|e| (e.code(), e.to_string()))
     }
 
     /// The watcher saw these paths change (made, written, removed,
@@ -377,6 +389,7 @@ impl Docs {
         let root = self.vault().root().to_path_buf();
         let mut present: Vec<FileEntry> = Vec::new();
         let mut gone: Vec<String> = Vec::new();
+        let mut folders: Vec<String> = Vec::new();
         let docs: Vec<Arc<Doc>> = lock(&self.open).values().cloned().collect();
         for path in paths {
             let Ok(rel) = path.strip_prefix(&root) else {
@@ -392,30 +405,273 @@ impl Docs {
                 for doc in &docs {
                     let _ = doc.sync(false);
                 }
-                present.extend(self.vault().list().unwrap_or_default());
+                let l = self.vault().list().unwrap_or_default();
+                present.extend(l.files);
+                folders.extend(l.folders);
                 continue;
             }
             // hidden: `.git`, `.panda`, the temporary files of saves
             if parts.iter().any(|p| p.starts_with('.')) {
                 continue;
             }
-            for doc in docs.iter().filter(|d| d.file.starts_with(path)) {
+            // (an open document the core moved is at its new place: its
+            // check, which waits for the move, finds its file there)
+            for doc in docs.iter().filter(|d| d.file().starts_with(path)) {
                 let _ = doc.sync(false);
             }
             let rel = parts.join("/");
             if path.exists() {
-                present.extend(self.vault().list_under(&rel));
+                let l = self.vault().list_under(&rel);
+                present.extend(l.files);
+                folders.extend(l.folders);
             } else {
                 gone.push(rel);
             }
         }
-        if !present.is_empty() || !gone.is_empty() {
-            present.sort_by(|a, b| a.path.cmp(&b.path));
-            present.dedup_by(|a, b| a.path == b.path);
-            gone.sort();
-            gone.dedup();
-            self.shared.tell_all(&Message::Files { present, gone });
+        self.tell_files(present, gone, folders);
+    }
+
+    /// Tells every page what files and folders are there now, and what is
+    /// gone (nothing when there is nothing to tell).
+    fn tell_files(
+        &self,
+        mut present: Vec<FileEntry>,
+        mut gone: Vec<String>,
+        mut folders: Vec<String>,
+    ) {
+        if present.is_empty() && gone.is_empty() && folders.is_empty() {
+            return;
         }
+        present.sort_by(|a, b| a.path.cmp(&b.path));
+        present.dedup_by(|a, b| a.path == b.path);
+        gone.sort();
+        gone.dedup();
+        folders.sort();
+        folders.dedup();
+        self.shared.tell_all(&Message::Files {
+            present,
+            gone,
+            folders,
+        });
+    }
+
+    /// Tells every page what is at `rel` now (a note or a folder made or
+    /// moved there), with the folders above it, and that `gone` is not.
+    fn tell_made(&self, rel: &str, gone: Vec<String>) {
+        let l = self.vault().list_under(rel);
+        let mut folders = l.folders;
+        let mut at = rel;
+        while let Some((dir, _)) = at.rsplit_once('/') {
+            folders.push(dir.to_string());
+            at = dir;
+        }
+        self.tell_files(l.files, gone, folders);
+    }
+
+    /// The open documents whose file is `path` or under it (a folder), in
+    /// the order of their paths (the order their locks are taken in).
+    fn docs_under(&self, path: &Path) -> Vec<Arc<Doc>> {
+        let mut docs: Vec<(PathBuf, Arc<Doc>)> = lock(&self.open)
+            .values()
+            .map(|d| (d.file(), d.clone()))
+            .filter(|(f, _)| f.starts_with(path))
+            .collect();
+        docs.sort_by(|a, b| a.0.cmp(&b.0));
+        docs.into_iter().map(|(_, d)| d).collect()
+    }
+
+    /// Refuses `file` as a place to make or move something to when an open
+    /// document is there (its file removed by another program: its next
+    /// edit writes it again).
+    fn not_open_at(&self, file: &Path, rel: &str) -> Result<(), Refusal> {
+        if lock(&self.open).contains_key(file) {
+            return Err((
+                ErrorCode::Exists,
+                format!(
+                    "{rel} is open in a page (its file was removed by another program, and the \
+                     next edit there writes it again)"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// `create`: a note where nothing is, holding `text`; its path.
+    pub fn create(&self, path: &str, text: &str) -> Result<String, Refusal> {
+        let _one = lock(&self.loading);
+        let rel = files::note_path(path);
+        let t = self.vault().target(&rel, None).map_err(refusal)?;
+        self.not_open_at(&t.path, &rel)?;
+        let rel = self.vault().create_note(&rel, text).map_err(refusal)?;
+        if let Some(key) = self.vault().key(&t.path) {
+            // a journal left by an earlier file of that name is not this
+            // one's
+            self.shared.db(|h| h.forget(&key));
+        }
+        self.tell_made(&rel, vec![]);
+        Ok(rel)
+    }
+
+    /// `create-folder`: a folder where nothing is; its path.
+    pub fn create_folder(&self, path: &str) -> Result<String, Refusal> {
+        let _one = lock(&self.loading);
+        let rel = self.vault().create_folder(path).map_err(refusal)?;
+        self.tell_made(&rel, vec![]);
+        Ok(rel)
+    }
+
+    /// `rename`: moves a note or a folder to `to`; its new path. Every
+    /// open document there is saved first, then follows, open in every
+    /// page under its new path with its text, its versions and its
+    /// followers; its history and its journal follow too.
+    pub fn rename(&self, from: &str, to: &str) -> Result<String, Refusal> {
+        let _one = lock(&self.loading);
+        let vault = self.vault();
+        let item = vault.item(from).map_err(refusal)?;
+        // a note stays a note
+        let note = !item.folder && panda_core::vault::is_markdown(from);
+        let to = if note {
+            files::note_path(to)
+        } else {
+            to.to_string()
+        };
+        let target = vault.target(&to, Some(&item)).map_err(refusal)?;
+        self.not_open_at(&target.path, &target.rel)?;
+        let docs = self.docs_under(&item.path);
+        let _io: Vec<_> = docs.iter().map(|d| lock(&d.io)).collect();
+        let mut states = docs
+            .iter()
+            .map(|d| d.settle())
+            .collect::<Result<Vec<_>, _>>()?;
+        vault.move_item(&item, &target).map_err(refusal)?;
+        let (Some(from_key), Some(to_key)) = (vault.key(&item.path), vault.key(&target.path))
+        else {
+            return Err((ErrorCode::OutsideVault, "not a path of the vault".into()));
+        };
+        for (doc, s) in docs.iter().zip(states.iter_mut()) {
+            let old = doc.file();
+            let rest = old.strip_prefix(&item.path).unwrap_or(Path::new(""));
+            let file = if rest.as_os_str().is_empty() {
+                target.path.clone()
+            } else {
+                target.path.join(rest)
+            };
+            let key = vault.key(&file).unwrap_or_default();
+            *lock(&doc.place) = Place {
+                file: file.clone(),
+                key: key.clone(),
+            };
+            s.stamp = stamp(&file);
+            // rendered again under the new path: the page resolves the
+            // preview's relative images and links from the note's folder
+            s.rendered = None;
+            doc.render.notify_one();
+            for f in s.followers.values_mut() {
+                f.tx.send(&Message::Renamed {
+                    path: std::mem::replace(&mut f.path, key.clone()),
+                    to: key.clone(),
+                });
+            }
+            let mut open = lock(&self.open);
+            open.remove(&old);
+            open.insert(file, doc.clone());
+        }
+        // the history: each Markdown file moved, with what it holds
+        let moved = files::markdown_files(&target.path)
+            .into_iter()
+            .map(|(rest, path)| {
+                let bytes = fs::read(&path).ok();
+                (
+                    files::join(&from_key, &rest),
+                    files::join(&to_key, &rest),
+                    bytes,
+                )
+            });
+        self.shared.db(|h| h.renamed(moved));
+        drop(states);
+        self.tell_made(&to_key, vec![from_key]);
+        Ok(to_key)
+    }
+
+    /// `remove`: moves a note or a folder to the trash; where it went.
+    /// Every open document there is saved first, then closed for every
+    /// page; each Markdown file's bytes are a version of its history
+    /// (`removed`), and its journal is dropped.
+    pub fn remove(&self, path: &str) -> Result<String, Refusal> {
+        let _one = lock(&self.loading);
+        let vault = self.vault();
+        let item = vault.item(path).map_err(refusal)?;
+        let docs = self.docs_under(&item.path);
+        let _io: Vec<_> = docs.iter().map(|d| lock(&d.io)).collect();
+        let mut states = docs
+            .iter()
+            .map(|d| d.settle())
+            .collect::<Result<Vec<_>, _>>()?;
+        let (trash, at) = vault.trash(&item).map_err(refusal)?;
+        let key = vault.key(&item.path).unwrap_or_else(|| item.rel.clone());
+        let removed = files::markdown_files(&at)
+            .into_iter()
+            .filter_map(|(rest, path)| Some((files::join(&key, &rest), fs::read(&path).ok()?)));
+        self.shared.db(|h| h.removed(removed));
+        for (doc, s) in docs.iter().zip(states.iter_mut()) {
+            let old = doc.file();
+            let rest = old.strip_prefix(&item.path).unwrap_or(Path::new(""));
+            let rest = rest
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            let in_trash = files::join(&trash, &rest);
+            s.trashed = true;
+            s.broadcast(|path| Message::Trashed {
+                path: path.to_string(),
+                trash: in_trash.clone(),
+            });
+            s.followers.clear();
+            lock(&self.open).remove(&old);
+            // (their tasks see `trashed` and end)
+            doc.save.notify_one();
+            doc.render.notify_one();
+        }
+        drop(states);
+        self.tell_files(vec![], vec![key], vec![]);
+        Ok(trash)
+    }
+
+    /// `removals`: the notes Panda removed that are not there now.
+    pub fn removals(&self) -> Result<Vec<Removal>, Refusal> {
+        let all = self.shared.db(|h| h.removals()).ok_or_else(db_failed)?;
+        let root = self.vault().root();
+        Ok(all
+            .into_iter()
+            .filter(|r| fs::symlink_metadata(root.join(&r.path)).is_err())
+            .collect())
+    }
+
+    /// `restore` of a note that is not open and not there (removed): the
+    /// file is made again with that version's bytes, recorded as
+    /// `restored`.
+    pub fn revive(&self, path: &str, n: i64) -> Result<(), Refusal> {
+        let _one = lock(&self.loading);
+        let t = self.vault().target(path, None).map_err(|e| match e.code {
+            ErrorCode::Exists => (
+                ErrorCode::NotOpen,
+                format!("{path} is there: open it to restore a version"),
+            ),
+            _ => refusal(e),
+        })?;
+        self.not_open_at(&t.path, path)?;
+        let key = self.key(path)?;
+        let bytes = self
+            .shared
+            .db(|h| h.fetch(&key, n))
+            .ok_or_else(db_failed)?
+            .ok_or((ErrorCode::NotFound, format!("{path} has no version {n}")))?;
+        let rel = self.vault().create_file(path, &bytes).map_err(refusal)?;
+        self.shared.db(|h| {
+            h.forget(&key)?;
+            h.record(&key, &bytes, Origin::Restored)
+        });
+        self.tell_made(&rel, vec![]);
+        Ok(())
     }
 
     /// Saves every document with unsaved changes (at shutdown). Call it off
@@ -428,28 +684,6 @@ impl Docs {
     }
 }
 
-/// `YYYY-MM-DD HH-MM-SS` in UTC, for the name of a conflict's file.
-fn utc(secs: u64) -> String {
-    // Howard Hinnant's days-to-civil
-    let days = i64::try_from(secs / 86_400).unwrap_or(0);
-    let rem = secs % 86_400;
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!(
-        "{y:04}-{m:02}-{d:02} {:02}-{:02}-{:02}",
-        rem / 3600,
-        rem % 3600 / 60,
-        rem % 60
-    )
-}
-
 /// A free name beside `file` for the text a merge could not take:
 /// `name (conflict 2026-11-22 13-05-07).md`.
 fn conflict_path(file: &Path) -> PathBuf {
@@ -458,9 +692,11 @@ fn conflict_path(file: &Path) -> PathBuf {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let (stem, ext) = name.rsplit_once('.').unwrap_or((&name, "md"));
-    let when = utc(SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs()));
+    let when = files::utc(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+    );
     let mut i = 1;
     loop {
         let n = if i == 1 {
@@ -530,7 +766,7 @@ impl Doc {
         let unsaved = doc.unsaved();
         let doc = Arc::new(Doc {
             shared,
-            key,
+            place: Mutex::new(Place { file, key }),
             state: Mutex::new(State {
                 doc,
                 followers: HashMap::new(),
@@ -538,8 +774,8 @@ impl Doc {
                 disk,
                 stamp: None,
                 gone: false,
+                trashed: false,
             }),
-            file,
             save: Notify::new(),
             flush: AtomicBool::new(false),
             io: Mutex::new(()),
@@ -557,6 +793,22 @@ impl Doc {
         Ok(doc)
     }
 
+    fn file(&self) -> PathBuf {
+        lock(&self.place).file.clone()
+    }
+
+    fn key(&self) -> String {
+        lock(&self.place).key.clone()
+    }
+
+    /// The name `conn` follows the document by, if it does.
+    pub fn followed_as(&self, conn: ConnId) -> Option<String> {
+        lock(&self.state)
+            .followers
+            .get(&conn)
+            .map(|f| f.path.clone())
+    }
+
     /// Applies updates made against `version`: in the journal first (on
     /// the disk: rule 3), then to the document; then the answer, if a push
     /// asked, and the event to every follower. `Ok(false)` when `version`
@@ -571,7 +823,8 @@ impl Doc {
         let Some(text) = s.doc.prepare(version, &updates)? else {
             return Ok(false);
         };
-        self.shared.db(|h| h.append(&self.key, version, &updates));
+        let key = self.key();
+        self.shared.db(|h| h.append(&key, version, &updates));
         s.doc.apply(text, updates.clone());
         if let Some((tx, id)) = answer {
             tx.send(&Message::ok(id, Answer::Push { accepted: true }));
@@ -582,7 +835,7 @@ impl Doc {
             updates: updates.clone(),
         });
         if let Some(first) = s.doc.trim(KEEP) {
-            self.shared.db(|h| h.trim(&self.key, first));
+            self.shared.db(|h| h.trim(&key, first));
         }
         self.save.notify_one();
         self.render.notify_one();
@@ -632,10 +885,13 @@ impl Doc {
     /// an update from `restore` that every follower receives, and is
     /// recorded as restored.
     pub fn restore(&self, n: i64) -> Result<(), Refusal> {
+        // (held from here: a rename waits, so the key stays the file's)
+        let _io = lock(&self.io);
+        let key = self.key();
         let bytes = self
             .shared
-            .db(|h| h.fetch(&self.key, n))
-            .ok_or((ErrorCode::Io, "the history database failed".to_string()))?
+            .db(|h| h.fetch(&key, n))
+            .ok_or_else(db_failed)?
             .ok_or((ErrorCode::NotFound, format!("no version {n} of this file")))?;
         let (text, _) = encoding::decode(&bytes).map_err(|_| {
             (
@@ -643,7 +899,6 @@ impl Doc {
                 "that version is not UTF-8 (a change from outside)".to_string(),
             )
         })?;
-        let _io = lock(&self.io);
         // so that the restore can be undone by restoring what was there
         self.sync_locked(true).map_err(|e| {
             (
@@ -661,7 +916,7 @@ impl Doc {
         let on_disk = s.disk.clone();
         self.shared.db(|h| {
             h.checkpoint(
-                &self.key,
+                &key,
                 snapshot.version,
                 &snapshot.bytes,
                 Origin::Restored,
@@ -692,9 +947,10 @@ impl Doc {
             let _ = self.change(&mut s, version, vec![u], None);
             let snapshot = s.doc.snapshot();
             let on_disk = s.disk.clone();
+            let key = self.key();
             self.shared.db(|h| {
                 h.checkpoint(
-                    &self.key,
+                    &key,
                     snapshot.version,
                     &snapshot.bytes,
                     Origin::Merged,
@@ -727,7 +983,7 @@ impl Doc {
     /// it (the fallback where watching does not work).
     fn check_if_touched(&self) {
         let known = lock(&self.state).stamp;
-        if stamp(&self.file) != known {
+        if stamp(&self.file()) != known {
             let _ = self.sync(false);
         }
     }
@@ -741,10 +997,76 @@ impl Doc {
     }
 
     fn sync_locked(&self, save: bool) -> io::Result<()> {
-        let read = fs::read(&self.file);
+        // (the `io` lock is held: the place does not change meanwhile)
+        let file = self.file();
+        let read = fs::read(&file);
         let mut s = lock(&self.state);
+        if s.trashed {
+            return Ok(());
+        }
+        self.follow_disk(&mut s, read);
+        s.stamp = stamp(&file);
+        if !save {
+            return Ok(());
+        }
+        let Some(snapshot) = self.to_write(&mut s) else {
+            return Ok(());
+        };
+        let on_disk = s.disk.clone();
+        drop(s);
+        // recorded before the file is written: after a crash between the
+        // two, the journal knows the file holds this or what it held
+        self.record_save(&snapshot, &on_disk);
+        let written = self.write(&file, &snapshot.bytes);
+        let mut s = lock(&self.state);
+        self.saved(&mut s, &file, snapshot, written)
+    }
+
+    /// Before a page's operation moves the document's file (its `io` lock
+    /// held): the file is read, and if another program changed it since
+    /// the core last saw it, the change is followed or merged (rule 6) and
+    /// the operation refused rather than forced; otherwise the typing not
+    /// yet saved is saved. Returns the state's lock, to hold until the
+    /// move is recorded, so that nothing is typed between the save and
+    /// the move: the file then holds the whole document, and the journal
+    /// nothing more, so a crash at any moment loses nothing acknowledged,
+    /// wherever it leaves the file.
+    fn settle(&self) -> Result<MutexGuard<'_, State>, Refusal> {
+        let file = self.file();
+        let read = fs::read(&file);
+        let mut s = lock(&self.state);
+        let changed = matches!(&read, Ok(bytes) if *bytes != s.disk);
+        self.follow_disk(&mut s, read);
+        s.stamp = stamp(&file);
+        if changed {
+            return Err((
+                ErrorCode::Changed,
+                format!(
+                    "{} changed on disk (another program) since the page saw it; the page has \
+                     its new text now: look at it, then try again",
+                    self.key()
+                ),
+            ));
+        }
+        if let Some(snapshot) = self.to_write(&mut s) {
+            let on_disk = s.disk.clone();
+            self.record_save(&snapshot, &on_disk);
+            let written = self.write(&file, &snapshot.bytes);
+            self.saved(&mut s, &file, snapshot, written).map_err(|e| {
+                (
+                    ErrorCode::Io,
+                    format!("{} could not be saved first: {e}", self.key()),
+                )
+            })?;
+        }
+        Ok(s)
+    }
+
+    /// What the file holds now (`read`), against what the core knows: a
+    /// change from outside is followed or merged, a removal noticed.
+    fn follow_disk(&self, s: &mut State, read: io::Result<Vec<u8>>) {
         match read {
-            Ok(bytes) if bytes != s.disk => self.outside(&mut s, bytes),
+            Ok(bytes) if bytes != s.disk => self.outside(s, bytes),
             Ok(_) => s.gone = false,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 if !s.gone {
@@ -754,53 +1076,60 @@ impl Doc {
                     });
                 }
             }
-            // (a save below reports it)
+            // (a save reports it)
             Err(_) => {}
         }
-        s.stamp = stamp(&self.file);
-        if !save {
-            return Ok(());
-        }
+    }
+
+    /// The document's bytes when the file must be written: when it does
+    /// not hold them, and, for a removed file, only after an edit (it is
+    /// not brought back by itself).
+    fn to_write(&self, s: &mut State) -> Option<panda_core::document::Snapshot> {
         let snapshot = s.doc.snapshot();
-        // Written when the file does not hold the document; a removed
-        // file only after an edit (it is not brought back by itself).
         let write = if s.gone {
             s.doc.unsaved()
         } else {
             snapshot.bytes != s.disk
         };
-        if !write {
-            if s.doc.unsaved() {
-                // typed and undone: the file already holds it
-                s.doc.saved(&snapshot);
-                s.broadcast(|path| Message::Saved {
-                    path: path.to_string(),
-                    version: snapshot.version,
-                    endings: None,
-                });
-            }
-            return Ok(());
+        if !write && s.doc.unsaved() {
+            // typed and undone: the file already holds it
+            s.doc.saved(&snapshot);
+            s.broadcast(|path| Message::Saved {
+                path: path.to_string(),
+                version: snapshot.version,
+                endings: None,
+            });
         }
-        let on_disk = s.disk.clone();
-        drop(s);
-        // recorded before the file is written: after a crash between the
-        // two, the journal knows the file holds this or what it held
+        write.then_some(snapshot)
+    }
+
+    fn record_save(&self, snapshot: &panda_core::document::Snapshot, on_disk: &[u8]) {
+        let key = self.key();
         self.shared.db(|h| {
             h.checkpoint(
-                &self.key,
+                &key,
                 snapshot.version,
                 &snapshot.bytes,
                 Origin::Saved,
-                &on_disk,
+                on_disk,
             )
         });
-        let written = self.write(&snapshot.bytes);
-        let mut s = lock(&self.state);
+    }
+
+    /// After a save's write: the pages hear that it is saved, or that it
+    /// failed.
+    fn saved(
+        &self,
+        s: &mut State,
+        file: &Path,
+        snapshot: panda_core::document::Snapshot,
+        written: io::Result<()>,
+    ) -> io::Result<()> {
         match written {
             Ok(()) => {
                 s.doc.saved(&snapshot);
                 s.gone = false;
-                s.stamp = stamp(&self.file);
+                s.stamp = stamp(file);
                 s.broadcast(|path| Message::Saved {
                     path: path.to_string(),
                     version: snapshot.version,
@@ -810,7 +1139,7 @@ impl Doc {
                 Ok(())
             }
             Err(e) => {
-                eprintln!("panda: saving {} failed: {e}", self.file.display());
+                eprintln!("panda: saving {} failed: {e}", file.display());
                 s.broadcast(|path| {
                     Message::error(None, ErrorCode::Io, format!("{path} was not saved: {e}"))
                 });
@@ -821,13 +1150,13 @@ impl Doc {
 
     /// Writes the file atomically (rule 2), making its folder again if
     /// something removed it.
-    fn write(&self, bytes: &[u8]) -> io::Result<()> {
-        if let Some(dir) = self.file.parent()
+    fn write(&self, file: &Path, bytes: &[u8]) -> io::Result<()> {
+        if let Some(dir) = file.parent()
             && !dir.is_dir()
         {
             self.shared.vault.make_folder(dir)?;
         }
-        save::write_atomic(&self.file, bytes)
+        save::write_atomic(file, bytes)
     }
 
     /// The file holds `bytes`, which the core did not write (rule 6). The
@@ -837,8 +1166,8 @@ impl Doc {
     /// both sides keep the document's, and the file's text is kept whole in
     /// a second file. A file that is not UTF-8 any more is kept so too.
     fn outside(&self, s: &mut State, bytes: Vec<u8>) {
-        self.shared
-            .db(|h| h.record(&self.key, &bytes, Origin::Disk));
+        let key = self.key();
+        self.shared.db(|h| h.record(&key, &bytes, Origin::Disk));
         let Ok((theirs, _)) = encoding::decode(&bytes) else {
             let _ = self.keep_beside(s, &bytes);
             s.disk = bytes;
@@ -863,7 +1192,7 @@ impl Doc {
             s.doc.mark_saved();
             let version = s.doc.version();
             self.shared
-                .db(|h| h.checkpoint(&self.key, version, &bytes, Origin::Disk, &bytes));
+                .db(|h| h.checkpoint(&key, version, &bytes, Origin::Disk, &bytes));
             s.broadcast(|path| Message::Saved {
                 path: path.to_string(),
                 version,
@@ -873,7 +1202,7 @@ impl Doc {
             let snapshot = s.doc.snapshot();
             self.shared.db(|h| {
                 h.checkpoint(
-                    &self.key,
+                    &key,
                     snapshot.version,
                     &snapshot.bytes,
                     Origin::Merged,
@@ -892,7 +1221,7 @@ impl Doc {
     /// followers (rule 6: what cannot be merged is never dropped). Returns
     /// its path in the vault.
     fn keep_beside(&self, s: &State, bytes: &[u8]) -> Option<String> {
-        let copy = conflict_path(&self.file);
+        let copy = conflict_path(&self.file());
         let key = self.shared.vault.key(&copy);
         match (save::write_atomic(&copy, bytes), key) {
             (Ok(()), Some(key)) => {
@@ -905,7 +1234,7 @@ impl Doc {
             (written, _) => {
                 eprintln!(
                     "panda: keeping a conflict of {} in {} failed: {written:?}",
-                    self.key,
+                    self.key(),
                     copy.display()
                 );
                 s.broadcast(|path| {
@@ -927,6 +1256,9 @@ impl Doc {
         let debounce = self.shared.debounce;
         loop {
             self.save.notified().await;
+            if lock(&self.state).trashed {
+                return;
+            }
             // wait for a pause in the changes, unless asked to flush
             while !self.flush.swap(false, Ordering::SeqCst) {
                 if tokio::time::timeout(debounce, self.save.notified())
@@ -955,6 +1287,9 @@ impl Doc {
             self.render.notified().await;
             let (version, text) = {
                 let s = lock(&self.state);
+                if s.trashed {
+                    return;
+                }
                 if s.rendered.as_ref().map(|r| r.0) == Some(s.doc.version()) {
                     continue;
                 }
@@ -970,7 +1305,7 @@ impl Doc {
                 // the runtime is ending
                 Err(e) if e.is_cancelled() => return,
                 Err(_) => {
-                    eprintln!("panda: rendering {} failed", self.file.display());
+                    eprintln!("panda: rendering {} failed", self.file().display());
                     continue;
                 }
             };
@@ -988,13 +1323,6 @@ impl Doc {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn utc_dates() {
-        assert_eq!(utc(0), "1970-01-01 00-00-00");
-        assert_eq!(utc(951_782_400), "2000-02-29 00-00-00");
-        assert_eq!(utc(1_795_352_707), "2026-11-22 13-05-07");
-    }
 
     #[test]
     fn conflict_names_are_free() {

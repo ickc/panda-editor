@@ -1,0 +1,589 @@
+//! Notes and folders made, renamed, moved and removed by a page: every
+//! request and its refusals; every page hears of it; an open document
+//! stays open through a rename, in every page, with its typing, its
+//! versions and its journal; a removal saves first and moves everything to
+//! the trash, byte for byte, never unlinking; a removed note is restored;
+//! the watcher does not take the core's own operations for changes from
+//! outside, and a file changed on disk meanwhile refuses the operation.
+
+mod common;
+
+use std::time::Duration;
+
+use common::*;
+use serde_json::{Value, json};
+
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+fn files_event(m: &Value) -> bool {
+    m["t"] == "files"
+}
+
+/// Whether a `files` event says `path` is there.
+fn present(m: &Value, path: &str) -> bool {
+    files_event(m)
+        && m["present"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["path"] == path)
+}
+
+fn gone(m: &Value, path: &str) -> bool {
+    files_event(m) && m["gone"].as_array().unwrap().iter().any(|g| g == path)
+}
+
+fn origins(v: &Value) -> Vec<(String, String)> {
+    v["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            (
+                v["path"].as_str().unwrap().to_string(),
+                v["origin"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+fn pair(path: &str, origin: &str) -> (String, String) {
+    (path.to_string(), origin.to_string())
+}
+
+async fn refused(c: &mut Client, r: Value, code: &str, says: &str) {
+    let a = c.request(r.clone()).await;
+    assert_eq!(a["t"], "error", "{r}: {a}");
+    assert_eq!(a["code"], code, "{r}: {a}");
+    assert!(a["message"].as_str().unwrap().contains(says), "{r}: {a}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_request_and_its_refusals_and_every_page_hears() {
+    let s = start().await;
+    let mut c = Client::connect(&s).await;
+    let mut other = Client::connect(&s).await;
+    // a note, `.md` added, its folders made, its text
+    let a = c
+        .request(json!({"t": "create", "path": "ideas/2026/plan", "text": "# Plan\n"}))
+        .await;
+    assert_eq!(
+        a,
+        json!({"t": "ok", "id": a["id"], "path": "ideas/2026/plan.md"})
+    );
+    assert_eq!(
+        std::fs::read(s.file("ideas/2026/plan.md")).unwrap(),
+        b"# Plan\n"
+    );
+    let f = other.wait(|m| present(m, "ideas/2026/plan.md")).await;
+    assert_eq!(f["folders"], json!(["ideas", "ideas/2026"]));
+    // with no text: empty
+    c.request(json!({"t": "create", "path": "empty.markdown"}))
+        .await;
+    assert_eq!(std::fs::read(s.file("empty.markdown")).unwrap(), b"");
+    // a folder
+    let a = c
+        .request(json!({"t": "create-folder", "path": "ideas/later"}))
+        .await;
+    assert_eq!(a["path"], "ideas/later");
+    let f = other
+        .wait(|m| {
+            files_event(m)
+                && m["folders"]
+                    .as_array()
+                    .is_some_and(|f| f.iter().any(|f| f == "ideas/later"))
+        })
+        .await;
+    assert_eq!(f["present"], json!([]));
+    // the list has the folders, the empty one too
+    let l = c.request(json!({"t": "list"})).await;
+    assert!(
+        l["folders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f == "ideas/later")
+    );
+    // refusals, each with a reason
+    for (r, code, says) in [
+        (
+            json!({"t": "create", "path": "a"}),
+            "exists",
+            "already there",
+        ),
+        (
+            json!({"t": "create", "path": "A"}),
+            "bad-name",
+            "only by case",
+        ),
+        (
+            json!({"t": "create", "path": "SUB/x"}),
+            "bad-name",
+            "only by case",
+        ),
+        (json!({"t": "create", "path": "con"}), "bad-name", "device"),
+        (
+            json!({"t": "create", "path": "what?"}),
+            "bad-name",
+            "Windows refuses",
+        ),
+        (
+            json!({"t": "create", "path": ".hidden"}),
+            "bad-name",
+            "hides it",
+        ),
+        (
+            json!({"t": "create", "path": "../out"}),
+            "bad-name",
+            "means a folder",
+        ),
+        (json!({"t": "create", "path": ""}), "bad-name", "empty"),
+        (
+            json!({"t": "create-folder", "path": "sub"}),
+            "exists",
+            "already there",
+        ),
+        (
+            json!({"t": "create-folder", "path": "x/trailing."}),
+            "bad-name",
+            "full stop",
+        ),
+        (
+            json!({"t": "rename", "from": "nothing.md", "to": "x.md"}),
+            "not-found",
+            "not there",
+        ),
+        (
+            json!({"t": "rename", "from": "a.md", "to": "sub/b"}),
+            "exists",
+            "already there",
+        ),
+        (
+            json!({"t": "rename", "from": "a.md", "to": "a b|c"}),
+            "bad-name",
+            "Windows refuses",
+        ),
+        (
+            json!({"t": "rename", "from": "sub", "to": "sub/inner"}),
+            "bad-request",
+            "into itself",
+        ),
+        (
+            json!({"t": "rename", "from": "a.md", "to": "a"}),
+            "bad-request",
+            "the old one",
+        ),
+        (
+            json!({"t": "rename", "from": ".panda", "to": "p"}),
+            "bad-name",
+            "hides it",
+        ),
+        (
+            json!({"t": "remove", "path": "nothing.md"}),
+            "not-found",
+            "not there",
+        ),
+        (
+            json!({"t": "remove", "path": ".panda/vault.toml"}),
+            "bad-name",
+            "hides it",
+        ),
+        (json!({"t": "remove", "path": ""}), "bad-name", "empty"),
+    ] {
+        refused(&mut c, r, code, says).await;
+    }
+    // a rename of a note keeps it a note
+    let a = c
+        .request(json!({"t": "rename", "from": "a.md", "to": "notes/first"}))
+        .await;
+    assert_eq!(a["path"], "notes/first.md");
+    let f = other.wait(|m| gone(m, "a.md")).await;
+    assert!(present(&f, "notes/first.md"), "{f}");
+    assert_eq!(
+        std::fs::read(s.file("notes/first.md")).unwrap(),
+        b"# Title\n\nSome text.\n"
+    );
+    // a folder, with what is in it
+    let a = c
+        .request(json!({"t": "rename", "from": "ideas", "to": "archive/ideas"}))
+        .await;
+    assert_eq!(a["path"], "archive/ideas");
+    let f = other.wait(|m| gone(m, "ideas")).await;
+    assert!(present(&f, "archive/ideas/2026/plan.md"), "{f}");
+    // a removal: to the trash
+    let a = c.request(json!({"t": "remove", "path": "archive"})).await;
+    let trash = a["trash"].as_str().unwrap();
+    assert!(
+        trash.starts_with(".panda/trash/") && trash.ends_with("/archive"),
+        "{a}"
+    );
+    assert_eq!(
+        std::fs::read(s.file(&format!("{trash}/ideas/2026/plan.md"))).unwrap(),
+        b"# Plan\n"
+    );
+    other.wait(|m| gone(m, "archive")).await;
+    // the removed notes, newest first, never-opened ones too
+    let r = c.request(json!({"t": "removals"})).await;
+    let paths: Vec<&str> = r["removals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["archive/ideas/2026/plan.md"]);
+    assert_eq!(r["removals"][0]["size"], 7);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_keeps_the_document_open_in_every_page_with_its_typing() {
+    // a pause of a minute: the typing stays unsaved until the rename
+    let s = start_with(Duration::from_secs(60), None).await;
+    let mut a = Client::connect(&s).await;
+    let mut b = Client::connect(&s).await;
+    a.request(json!({"t": "open", "path": "sub/b.md"})).await;
+    b.request(json!({"t": "open", "path": "sub/b.md"})).await;
+    let r = a
+        .request(json!({"t": "push", "path": "sub/b.md", "version": 0,
+            "updates": [{"client": "a", "changes": insert(2, 2, "typed")}]}))
+        .await;
+    assert_eq!(r["accepted"], true);
+    assert_eq!(std::fs::read(s.file("sub/b.md")).unwrap(), b"b\n");
+    // the other page renames its folder
+    let r = b
+        .request(json!({"t": "rename", "from": "sub", "to": "moved/sub2"}))
+        .await;
+    assert_eq!(r["path"], "moved/sub2", "{r}");
+    // saved first, then moved: the typing is in the file at its new place
+    assert_eq!(
+        std::fs::read(s.file("moved/sub2/b.md")).unwrap(),
+        b"b\ntyped"
+    );
+    assert!(!s.file("sub").exists());
+    for c in [&mut a, &mut b] {
+        let m = c.event("renamed").await;
+        assert_eq!(
+            m,
+            json!({"t": "renamed", "path": "sub/b.md", "to": "moved/sub2/b.md"})
+        );
+    }
+    // the preview again, under the new name (its folder is another)
+    let r = a
+        .wait(|m| m["t"] == "rendered" && m["path"] == "moved/sub2/b.md")
+        .await;
+    assert_eq!(r["version"], 1);
+    // still open, at the same version, under the new name
+    let r = a
+        .request(json!({"t": "push", "path": "moved/sub2/b.md", "version": 1,
+            "updates": [{"client": "a", "changes": insert(7, 7, "!")}]}))
+        .await;
+    assert_eq!(r["accepted"], true, "{r}");
+    let u = b.wait(|m| m["t"] == "updates" && m["version"] == 1).await;
+    assert_eq!(u["path"], "moved/sub2/b.md");
+    // the old name is not followed any more
+    let r = a
+        .request(json!({"t": "pull", "path": "sub/b.md", "version": 0}))
+        .await;
+    assert_eq!(r["code"], "not-open");
+    let r = a
+        .request(json!({"t": "pull", "path": "moved/sub2/b.md", "version": 0}))
+        .await;
+    assert_eq!(r["updates"].as_array().unwrap().len(), 2);
+    // its history goes back through the old name
+    let v = b
+        .request(json!({"t": "versions", "path": "moved/sub2/b.md"}))
+        .await;
+    assert_eq!(
+        origins(&v),
+        [
+            pair("moved/sub2/b.md", "renamed"),
+            pair("sub/b.md", "saved"),
+            pair("sub/b.md", "opened")
+        ]
+    );
+    let first = v["versions"][2]["n"].clone();
+    let f = b
+        .request(json!({"t": "fetch", "path": "moved/sub2/b.md", "n": first}))
+        .await;
+    assert_eq!(f["text"], "b\n");
+    // a page that opens it now opens the same document
+    let mut c = Client::connect(&s).await;
+    let o = c
+        .request(json!({"t": "open", "path": "moved/sub2/b.md"}))
+        .await;
+    assert_eq!(
+        (o["version"].clone(), o["text"].clone()),
+        (json!(2), json!("b\ntyped!"))
+    );
+    // leaving saves it at its new place
+    for p in [&mut a, &mut b, &mut c] {
+        p.request(json!({"t": "close", "path": "moved/sub2/b.md"}))
+            .await;
+    }
+    let file = s.file("moved/sub2/b.md");
+    let mut tries = 0;
+    while std::fs::read(&file).unwrap() != b"b\ntyped!" {
+        tries += 1;
+        assert!(tries < 200, "not saved");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!s.file("sub").exists(), "nothing written at the old place");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_that_changes_only_the_case() {
+    let s = start().await;
+    let mut c = Client::connect(&s).await;
+    c.request(json!({"t": "open", "path": "a.md"})).await;
+    let r = c
+        .request(json!({"t": "rename", "from": "a.md", "to": "A.md"}))
+        .await;
+    assert_eq!(r["path"], "A.md", "{r}");
+    c.event("renamed").await;
+    let names: Vec<String> = std::fs::read_dir(s.vault.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.to_lowercase() == "a.md")
+        .collect();
+    assert_eq!(names, ["A.md"]);
+    let r = c
+        .request(json!({"t": "push", "path": "A.md", "version": 0,
+            "updates": [{"client": "c", "changes": insert(20, 20, "!")}]}))
+        .await;
+    assert_eq!(r["accepted"], true);
+    c.wait(|m| m["t"] == "saved" && m["path"] == "A.md").await;
+    assert_eq!(
+        std::fs::read(s.file("A.md")).unwrap(),
+        b"# Title\n\nSome text.\n!"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_saves_first_and_moves_everything_to_the_trash() {
+    let s = start_with(Duration::from_secs(60), None).await;
+    // a folder with a note, files that are not notes, a hidden file, an
+    // empty folder
+    let dir = s.file("project");
+    std::fs::create_dir_all(dir.join("img")).unwrap();
+    std::fs::create_dir_all(dir.join("empty")).unwrap();
+    std::fs::write(dir.join("plan.md"), "plan\n").unwrap();
+    std::fs::write(dir.join("never-opened.md"), "\u{feff}never\r\n").unwrap();
+    std::fs::write(dir.join("img/dot.png"), [0u8, 159, 146, 150, 255, 0]).unwrap();
+    std::fs::write(dir.join(".hidden"), "h").unwrap();
+    let mut a = Client::connect(&s).await;
+    let mut b = Client::connect(&s).await;
+    a.request(json!({"t": "open", "path": "project/plan.md"}))
+        .await;
+    b.request(json!({"t": "open", "path": "project/plan.md"}))
+        .await;
+    a.request(json!({"t": "push", "path": "project/plan.md", "version": 0,
+        "updates": [{"client": "a", "changes": insert(5, 5, "unsaved")}]}))
+        .await;
+    let r = b.request(json!({"t": "remove", "path": "project"})).await;
+    let trash = r["trash"].as_str().unwrap().to_string();
+    // every page that had it open hears where it went
+    for c in [&mut a, &mut b] {
+        let m = c.event("trashed").await;
+        assert_eq!(m["path"], "project/plan.md");
+        assert_eq!(m["trash"], format!("{trash}/plan.md"));
+    }
+    assert!(!dir.exists());
+    // every byte, the typing saved first
+    let t = s.file(&trash);
+    assert_eq!(std::fs::read(t.join("plan.md")).unwrap(), b"plan\nunsaved");
+    assert_eq!(
+        std::fs::read(t.join("never-opened.md")).unwrap(),
+        "\u{feff}never\r\n".as_bytes()
+    );
+    assert_eq!(
+        std::fs::read(t.join("img/dot.png")).unwrap(),
+        [0u8, 159, 146, 150, 255, 0]
+    );
+    assert_eq!(std::fs::read(t.join(".hidden")).unwrap(), b"h");
+    assert!(t.join("empty").is_dir());
+    // the document is closed
+    let r = a
+        .request(json!({"t": "push", "path": "project/plan.md", "version": 1,
+            "updates": [{"client": "a", "changes": insert(12, 12, "x")}]}))
+        .await;
+    assert_eq!(r["code"], "not-open");
+    let r = a
+        .request(json!({"t": "open", "path": "project/plan.md"}))
+        .await;
+    assert_eq!(r["code"], "not-found");
+    // the history has both notes' last bytes, the never-opened one too
+    let v = a
+        .request(json!({"t": "versions", "path": "project/plan.md"}))
+        .await;
+    assert_eq!(
+        origins(&v)[..2],
+        [
+            pair("project/plan.md", "removed"),
+            pair("project/plan.md", "saved")
+        ]
+    );
+    let removals = a.request(json!({"t": "removals"})).await;
+    let removals = removals["removals"].as_array().unwrap().clone();
+    assert_eq!(removals.len(), 2);
+    let never = removals
+        .iter()
+        .find(|r| r["path"] == "project/never-opened.md")
+        .unwrap();
+    let f = a
+        .request(json!({"t": "fetch", "path": "project/never-opened.md", "n": never["n"]}))
+        .await;
+    assert_eq!(f["text"], "\u{feff}never\r\n");
+    // restored: the file is made again with those bytes, folders too
+    let r = a
+        .request(json!({"t": "restore", "path": "project/never-opened.md", "n": never["n"]}))
+        .await;
+    assert_eq!(r["t"], "ok", "{r}");
+    assert_eq!(
+        std::fs::read(s.file("project/never-opened.md")).unwrap(),
+        "\u{feff}never\r\n".as_bytes()
+    );
+    b.wait(|m| present(m, "project/never-opened.md")).await;
+    let v = a
+        .request(json!({"t": "versions", "path": "project/never-opened.md"}))
+        .await;
+    assert_eq!(
+        origins(&v),
+        [
+            pair("project/never-opened.md", "restored"),
+            pair("project/never-opened.md", "removed")
+        ]
+    );
+    let removals = a.request(json!({"t": "removals"})).await;
+    assert_eq!(removals["removals"].as_array().unwrap().len(), 1);
+    // a restore where the file is: refused (open it to restore)
+    let r = a
+        .request(json!({"t": "restore", "path": "project/never-opened.md", "n": never["n"]}))
+        .await;
+    assert_eq!(r["code"], "not-open");
+    // a note made again at a removed note's path is a new note, whose
+    // text is its own (no journal of the old one is replayed)
+    a.request(json!({"t": "create", "path": "project/plan", "text": "new\n"}))
+        .await;
+    let o = a
+        .request(json!({"t": "open", "path": "project/plan.md"}))
+        .await;
+    assert_eq!(o["text"], "new\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_watcher_does_not_take_the_cores_operations_for_changes_from_outside() {
+    let s = start().await;
+    let mut c = Client::connect(&s).await;
+    c.request(json!({"t": "open", "path": "a.md"})).await;
+    c.request(json!({"t": "open", "path": "sub/b.md"})).await;
+    c.request(json!({"t": "rename", "from": "a.md", "to": "x/y/a.md"}))
+        .await;
+    c.request(json!({"t": "rename", "from": "sub", "to": "other"}))
+        .await;
+    c.request(json!({"t": "rename", "from": "other/b.md", "to": "other/B.md"}))
+        .await;
+    c.request(json!({"t": "remove", "path": "crlf.md"})).await;
+    // the watcher's events come and go
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    c.request(json!({"t": "list"})).await;
+    for m in &c.pending {
+        assert!(m["t"] != "removed" && m["t"] != "conflict", "{m}");
+        assert!(
+            !(m["t"] == "updates" && m["updates"][0]["client"] == "disk"),
+            "{m}"
+        );
+    }
+    for path in ["x/y/a.md", "other/B.md"] {
+        let v = c.request(json!({"t": "versions", "path": path})).await;
+        assert!(!v.to_string().contains("\"disk\""), "{v}");
+        // still open and following its file
+        let o = c.request(json!({"t": "open", "path": path})).await;
+        assert_eq!(o["t"], "ok");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_changed_on_disk_meanwhile_refuses_the_operation() {
+    // not watched: the change is found only when the operation reads the
+    // file
+    let s = start_full(Duration::from_millis(50), None, None, false).await;
+    let mut c = Client::connect(&s).await;
+    c.request(json!({"t": "open", "path": "a.md"})).await;
+    std::fs::write(s.file("a.md"), "changed by another program\n").unwrap();
+    refused(
+        &mut c,
+        json!({"t": "rename", "from": "a.md", "to": "b.md"}),
+        "changed",
+        "changed on disk",
+    )
+    .await;
+    // the page has the new text, the file is where it was
+    let u = c
+        .wait(|m| m["t"] == "updates" && m["updates"][0]["client"] == "disk")
+        .await;
+    assert_eq!(u["path"], "a.md");
+    assert!(s.file("a.md").is_file() && !s.file("b.md").exists());
+    std::fs::write(s.file("a.md"), "again\n").unwrap();
+    refused(
+        &mut c,
+        json!({"t": "remove", "path": "a.md"}),
+        "changed",
+        "changed on disk",
+    )
+    .await;
+    assert!(s.file("a.md").is_file());
+    // now that the page has seen it, the operation goes through
+    let r = c.request(json!({"t": "remove", "path": "a.md"})).await;
+    assert_eq!(
+        std::fs::read(s.file(r["trash"].as_str().unwrap())).unwrap(),
+        b"again\n"
+    );
+    // an open document whose file another program removed holds its name
+    c.request(json!({"t": "open", "path": "sub/b.md"})).await;
+    std::fs::remove_file(s.file("sub/b.md")).unwrap();
+    // (no watcher: opening again notices it)
+    c.request(json!({"t": "open", "path": "sub/b.md"})).await;
+    refused(
+        &mut c,
+        json!({"t": "create", "path": "sub/b"}),
+        "exists",
+        "open in a page",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_after_a_rename_replays_the_journal_at_the_new_name() {
+    let vault = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(vault.path().join("a.md"), "ab\n").unwrap();
+    let (mut child, addr) = spawn_server(vault.path(), data.path(), 0);
+    let mut c = Client::connect_to(addr).await;
+    c.request(json!({"t": "open", "path": "a.md"})).await;
+    c.request(json!({"t": "rename", "from": "a.md", "to": "n/a2.md"}))
+        .await;
+    // typed after the rename, acknowledged, not yet saved
+    for v in 0..3u64 {
+        let r = c
+            .request(json!({"t": "push", "path": "n/a2.md", "version": v,
+                "updates": [{"client": "c", "changes": insert(3 + v as usize, 0, "x")}]}))
+            .await;
+        assert_eq!(r["accepted"], true);
+    }
+    child.kill();
+    let (mut child, addr) = spawn_server(vault.path(), data.path(), 0);
+    let mut c = Client::connect_to(addr).await;
+    let o = c.request(json!({"t": "open", "path": "n/a2.md"})).await;
+    assert_eq!(
+        (o["version"].clone(), o["text"].clone()),
+        (json!(3), json!("xxxab\n"))
+    );
+    let len = utf16_len("xxxab\n");
+    let r = c
+        .request(json!({"t": "push", "path": "n/a2.md", "version": 3,
+            "updates": [{"client": "c", "changes": insert(len, len, "!")}]}))
+        .await;
+    assert_eq!(r["accepted"], true);
+    child.kill();
+}

@@ -7,7 +7,10 @@
 //!   version), its time and its origin. A version is added when it differs
 //!   from the file's newest one. Kept so that it exports as Git commits
 //!   exactly (`git_export.rs`): a version is a file's whole bytes; ordered
-//!   by `n`.
+//!   by `n`. A removal by Panda is a version too (`removed`: the bytes the
+//!   file had), and so is a rename (`renamed`: a version at the new path
+//!   whose parent is the old path's newest), so a file's history is the
+//!   chain of parents from its newest version, across its names.
 //! - `documents` and `updates`: the journal. For each document edited, the
 //!   version its replay starts from (`base`, whose text is `hash`), what
 //!   the file held before that (`previous`: a save is recorded before the
@@ -24,7 +27,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
-use crate::protocol::{Update, VersionInfo};
+use crate::protocol::{Removal, Update, VersionInfo};
 
 pub use rusqlite::Error;
 pub type Result<T> = rusqlite::Result<T>;
@@ -42,6 +45,12 @@ pub enum Origin {
     Merged,
     /// A version restored.
     Restored,
+    /// Panda moved the file to the trash: the version holds the bytes it
+    /// had (the file is not there after it).
+    Removed,
+    /// Panda gave the file this path: the version's parent is the old
+    /// path's newest.
+    Renamed,
 }
 
 impl Origin {
@@ -52,8 +61,30 @@ impl Origin {
             Origin::Disk => "disk",
             Origin::Merged => "merged",
             Origin::Restored => "restored",
+            Origin::Removed => "removed",
+            Origin::Renamed => "renamed",
         }
     }
+}
+
+/// The schema's version (`PRAGMA user_version`): 0 before removals and
+/// renames were recorded, 1 since (the `versions` table's origins, the
+/// index by parent).
+const SCHEMA_VERSION: i64 = 1;
+
+/// The `versions` table, under any name (made again by [`migrate`]).
+fn versions_table(name: &str) -> String {
+    format!(
+        "CREATE TABLE IF NOT EXISTS {name} (
+    n INTEGER PRIMARY KEY,
+    path TEXT NOT NULL,
+    parent INTEGER REFERENCES versions (n),
+    hash BLOB NOT NULL REFERENCES texts (hash),
+    time INTEGER NOT NULL,
+    origin TEXT NOT NULL CHECK (origin IN
+        ('opened', 'saved', 'disk', 'merged', 'restored', 'removed', 'renamed'))
+);"
+    )
 }
 
 const SCHEMA: &str = "
@@ -65,16 +96,8 @@ CREATE TABLE IF NOT EXISTS texts (
     hash BLOB PRIMARY KEY,
     bytes BLOB NOT NULL
 ) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS versions (
-    n INTEGER PRIMARY KEY,
-    path TEXT NOT NULL,
-    parent INTEGER REFERENCES versions (n),
-    hash BLOB NOT NULL REFERENCES texts (hash),
-    time INTEGER NOT NULL,
-    origin TEXT NOT NULL
-        CHECK (origin IN ('opened', 'saved', 'disk', 'merged', 'restored'))
-);
 CREATE INDEX IF NOT EXISTS versions_by_path ON versions (path, n);
+CREATE INDEX IF NOT EXISTS versions_by_parent ON versions (parent);
 CREATE TABLE IF NOT EXISTS documents (
     path TEXT PRIMARY KEY,
     base INTEGER NOT NULL,
@@ -104,23 +127,132 @@ fn record(
         "INSERT OR IGNORE INTO texts (hash, bytes) VALUES (?1, ?2)",
         params![h, bytes],
     )?;
-    let head: Option<(i64, [u8; 32])> = tx
-        .query_row(
-            "SELECT n, hash FROM versions WHERE path = ?1 ORDER BY n DESC LIMIT 1",
-            [path],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    if let Some((n, head_hash)) = head
-        && head_hash == h
+    let head = head(tx, path)?;
+    if let Some(head) = &head
+        && head.hash == h
+        && head.present
     {
-        return Ok(n);
+        return Ok(head.n);
     }
+    insert(tx, path, head.and_then(Head::parent), &h, time, origin)
+}
+
+/// A path's newest version.
+struct Head {
+    n: i64,
+    hash: [u8; 32],
+    /// Whether the file is at the path after this version: not removed,
+    /// and not renamed to another path since.
+    present: bool,
+    renamed_away: bool,
+}
+
+impl Head {
+    /// The parent of the path's next version: this one, unless the file
+    /// was renamed away (a file at the path now is another file, whose
+    /// history starts afresh). After a removal the history goes on: a note
+    /// restored, or made again, continues it.
+    fn parent(self) -> Option<i64> {
+        (!self.renamed_away).then_some(self.n)
+    }
+}
+
+fn head(tx: &rusqlite::Transaction, path: &str) -> Result<Option<Head>> {
+    tx.query_row(
+        "SELECT n, hash, origin = 'removed',
+             EXISTS (SELECT 1 FROM versions c WHERE c.parent = v.n AND c.path <> v.path)
+         FROM versions v WHERE path = ?1 ORDER BY n DESC LIMIT 1",
+        [path],
+        |r| {
+            let (removed, renamed_away): (bool, bool) = (r.get(2)?, r.get(3)?);
+            Ok(Head {
+                n: r.get(0)?,
+                hash: r.get(1)?,
+                present: !removed && !renamed_away,
+                renamed_away,
+            })
+        },
+    )
+    .optional()
+}
+
+fn insert(
+    tx: &rusqlite::Transaction,
+    path: &str,
+    parent: Option<i64>,
+    hash: &[u8; 32],
+    time: i64,
+    origin: Origin,
+) -> Result<i64> {
     tx.execute(
         "INSERT INTO versions (path, parent, hash, time, origin) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![path, head.map(|x| x.0), h, time, origin.as_str()],
+        params![path, parent, hash, time, origin.as_str()],
     )?;
     Ok(tx.last_insert_rowid())
+}
+
+/// Brings a database of an older schema to this one, in one transaction.
+/// Schema 0's `versions` refused the origins `removed` and `renamed`, and
+/// SQLite cannot change a table's constraint: the table is made again
+/// under another name, its rows copied (numbers, parents and all), the old
+/// one dropped and the new one renamed, as SQLite's documentation
+/// describes. A database that fails half way is as it was.
+fn migrate(db: &mut Connection) -> Result<()> {
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version >= SCHEMA_VERSION {
+        return Ok(());
+    }
+    let old: bool = db.query_row(
+        "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'versions'",
+        [],
+        |r| r.get(0),
+    )?;
+    // (foreign keys are checked by hand below: SQLite turns them off only
+    // outside a transaction)
+    db.pragma_update(None, "foreign_keys", "OFF")?;
+    let tx = db.transaction()?;
+    if old {
+        tx.execute_batch(&versions_table("versions_new"))?;
+        tx.execute_batch(
+            "INSERT INTO versions_new (n, path, parent, hash, time, origin)
+                 SELECT n, path, parent, hash, time, origin FROM versions;
+             DROP TABLE versions;
+             ALTER TABLE versions_new RENAME TO versions;",
+        )?;
+        let broken: i64 =
+            tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })?;
+        if broken > 0 {
+            return Err(Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+                Some(format!(
+                    "{broken} rows break a reference after the migration"
+                )),
+            ));
+        }
+    } else {
+        tx.execute_batch(&versions_table("versions"))?;
+    }
+    tx.execute_batch(SCHEMA)?;
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    tx.commit()?;
+    db.pragma_update(None, "foreign_keys", "ON")
+}
+
+/// The chain of versions that is `path`'s history, from its newest back
+/// through its parents (across the names it had): a common table
+/// expression whose rows are the versions' numbers.
+const CHAIN: &str = "WITH RECURSIVE chain (n) AS (
+        SELECT max(n) FROM versions WHERE path = ?1
+        UNION ALL
+        SELECT v.parent FROM versions v JOIN chain ON v.n = chain.n WHERE v.parent IS NOT NULL
+    )";
+
+fn forget(tx: &rusqlite::Transaction, path: &str) -> Result<()> {
+    tx.execute("DELETE FROM documents WHERE path = ?1", [path])?;
+    tx.execute("DELETE FROM updates WHERE path = ?1", [path])?;
+    Ok(())
 }
 
 pub fn hash(bytes: &[u8]) -> [u8; 32] {
@@ -170,9 +302,12 @@ pub struct VersionRecord<'a> {
     pub path: &'a str,
     /// The file's previous version; none for its first.
     pub parent: Option<i64>,
+    /// The previous version's path: another than `path` for a rename.
+    pub parent_path: Option<&'a str>,
     /// Milliseconds since 1970 (UTC).
     pub time: i64,
-    /// `opened`, `saved`, `disk`, `merged` or `restored` ([`Origin`]).
+    /// `opened`, `saved`, `disk`, `merged`, `restored`, `removed` or
+    /// `renamed` ([`Origin`]).
     pub origin: &'a str,
     /// The file's bytes exactly.
     pub bytes: &'a [u8],
@@ -286,7 +421,8 @@ impl History {
                 Some(ok),
             ));
         }
-        db.execute_batch(SCHEMA)?;
+        let mut db = db;
+        migrate(&mut db)?;
         let h = History { db };
         if h.meta("instance")?.is_none() {
             let id = crate::settings::random_id().map_err(|e| {
@@ -447,33 +583,138 @@ impl History {
         }))
     }
 
-    /// The versions of `path`, newest first.
+    /// The versions of `path`'s history, newest first: the chain of
+    /// parents from its newest version, under the names it had before a
+    /// rename too.
     pub fn versions(&self, path: &str) -> Result<Vec<VersionInfo>> {
-        let mut stmt = self.db.prepare_cached(
-            "SELECT v.n, v.time, v.origin, length(t.bytes) FROM versions v
-             JOIN texts t ON t.hash = v.hash WHERE v.path = ?1 ORDER BY v.n DESC",
-        )?;
+        let mut stmt = self.db.prepare_cached(&format!(
+            "{CHAIN} SELECT v.n, v.path, v.time, v.origin, length(t.bytes) FROM chain
+             JOIN versions v ON v.n = chain.n JOIN texts t ON t.hash = v.hash ORDER BY v.n DESC"
+        ))?;
         let rows = stmt.query_map([path], |r| {
             Ok(VersionInfo {
                 n: r.get(0)?,
-                time: r.get(1)?,
-                origin: r.get(2)?,
-                size: r.get(3)?,
+                path: r.get(1)?,
+                time: r.get(2)?,
+                origin: r.get(3)?,
+                size: r.get(4)?,
             })
         })?;
         rows.collect()
     }
 
-    /// The bytes of version `n` of `path`.
+    /// The bytes of version `n` of `path`'s history (see
+    /// [`History::versions`]).
     pub fn fetch(&self, path: &str, n: i64) -> Result<Option<Vec<u8>>> {
         self.db
             .query_row(
-                "SELECT t.bytes FROM versions v JOIN texts t ON t.hash = v.hash
-                 WHERE v.path = ?1 AND v.n = ?2",
+                &format!(
+                    "{CHAIN} SELECT t.bytes FROM chain JOIN versions v ON v.n = chain.n
+                     JOIN texts t ON t.hash = v.hash WHERE v.n = ?2"
+                ),
                 params![path, n],
                 |r| r.get(0),
             )
             .optional()
+    }
+
+    /// Records that Panda renamed files: for each `(from, to, bytes)`,
+    /// a version of `to` (`renamed`, its parent `from`'s newest, `bytes`
+    /// what the file holds) when `from` has a history and the bytes could
+    /// be read, and the journal of `from` becomes `to`'s (a stale one of
+    /// `to`, whose file was not there, is dropped). One transaction for
+    /// all.
+    pub fn renamed(
+        &mut self,
+        files: impl IntoIterator<Item = (String, String, Option<Vec<u8>>)>,
+    ) -> Result<()> {
+        self.renamed_at(files, now_ms())
+    }
+
+    /// As [`History::renamed`], at `time`: for the tests.
+    pub(crate) fn renamed_at(
+        &mut self,
+        files: impl IntoIterator<Item = (String, String, Option<Vec<u8>>)>,
+        time: i64,
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for (from, to, bytes) in files {
+            if let Some(head) = head(&tx, &from)?
+                && let Some(bytes) = bytes
+            {
+                let h = hash(&bytes);
+                tx.execute(
+                    "INSERT OR IGNORE INTO texts (hash, bytes) VALUES (?1, ?2)",
+                    params![h, bytes],
+                )?;
+                insert(&tx, &to, Some(head.n), &h, time, Origin::Renamed)?;
+            }
+            for sql in [
+                "DELETE FROM documents WHERE path = ?2",
+                "DELETE FROM updates WHERE path = ?2",
+                "UPDATE documents SET path = ?2 WHERE path = ?1",
+                "UPDATE updates SET path = ?2 WHERE path = ?1",
+            ] {
+                tx.execute(sql, params![from, to])?;
+            }
+        }
+        tx.commit()
+    }
+
+    /// Records that Panda removed files: for each `(path, bytes)`, a
+    /// version `removed` holding the bytes the file had (also for a file
+    /// Panda never opened), and the file's journal is dropped. One
+    /// transaction for all.
+    pub fn removed(&mut self, files: impl IntoIterator<Item = (String, Vec<u8>)>) -> Result<()> {
+        self.removed_at(files, now_ms())
+    }
+
+    /// As [`History::removed`], at `time`: for the tests.
+    pub(crate) fn removed_at(
+        &mut self,
+        files: impl IntoIterator<Item = (String, Vec<u8>)>,
+        time: i64,
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for (path, bytes) in files {
+            let h = hash(&bytes);
+            tx.execute(
+                "INSERT OR IGNORE INTO texts (hash, bytes) VALUES (?1, ?2)",
+                params![h, bytes],
+            )?;
+            let parent = head(&tx, &path)?.and_then(Head::parent);
+            insert(&tx, &path, parent, &h, time, Origin::Removed)?;
+            forget(&tx, &path)?;
+        }
+        tx.commit()
+    }
+
+    /// Drops the journal of `path`, whose file is not there: a note made
+    /// there must not be taken for the old one's typing.
+    pub fn forget(&mut self, path: &str) -> Result<()> {
+        let tx = self.db.transaction()?;
+        forget(&tx, path)?;
+        tx.commit()
+    }
+
+    /// The notes whose newest version is a removal, newest first.
+    pub fn removals(&self) -> Result<Vec<Removal>> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT v.path, v.n, v.time, length(t.bytes) FROM versions v
+             JOIN texts t ON t.hash = v.hash
+             WHERE v.origin = 'removed'
+                 AND v.n = (SELECT max(n) FROM versions w WHERE w.path = v.path)
+             ORDER BY v.n DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Removal {
+                path: r.get(0)?,
+                n: r.get(1)?,
+                time: r.get(2)?,
+                size: r.get(3)?,
+            })
+        })?;
+        rows.collect()
     }
 
     /// Calls `f` with every version of every file, in the order they were
@@ -486,8 +727,9 @@ impl History {
         mut f: impl FnMut(&VersionRecord<'_>) -> std::result::Result<(), E>,
     ) -> std::result::Result<(), E> {
         let mut stmt = self.db.prepare(
-            "SELECT v.n, v.path, v.parent, v.time, v.origin, t.bytes FROM versions v
-             JOIN texts t ON t.hash = v.hash ORDER BY v.n",
+            "SELECT v.n, v.path, v.parent, p.path, v.time, v.origin, t.bytes FROM versions v
+             JOIN texts t ON t.hash = v.hash LEFT JOIN versions p ON p.n = v.parent
+             ORDER BY v.n",
         )?;
         let mut rows = stmt.query([])?;
         while let Some(r) = rows.next()? {
@@ -501,10 +743,14 @@ impl History {
                 n: r.get(0)?,
                 path: text(1)?,
                 parent: r.get(2)?,
-                time: r.get(3)?,
-                origin: text(4)?,
-                bytes: r.get_ref(5)?.as_blob().map_err(|e| {
-                    Error::FromSqlConversionFailure(5, rusqlite::types::Type::Blob, e.into())
+                parent_path: match r.get_ref(3)? {
+                    rusqlite::types::ValueRef::Null => None,
+                    _ => Some(text(3)?),
+                },
+                time: r.get(4)?,
+                origin: text(5)?,
+                bytes: r.get_ref(6)?.as_blob().map_err(|e| {
+                    Error::FromSqlConversionFailure(6, rusqlite::types::Type::Blob, e.into())
                 })?,
             };
             f(&version)?;
@@ -588,5 +834,181 @@ mod tests {
         assert_eq!((j.base, j.first, j.updates.len()), (2, 1, 2));
         assert_eq!(j.bytes, b"xy");
         assert_eq!(j.previous, hash(b""));
+    }
+
+    fn origins(h: &History, path: &str) -> Vec<(String, String)> {
+        h.versions(path)
+            .unwrap()
+            .into_iter()
+            .map(|v| (v.path, v.origin))
+            .collect()
+    }
+
+    fn pair(path: &str, origin: &str) -> (String, String) {
+        (path.to_string(), origin.to_string())
+    }
+
+    #[test]
+    fn a_rename_carries_the_history_and_the_journal() {
+        let mut h = History::in_memory().unwrap();
+        h.checkpoint("a.md", 0, b"one", Origin::Opened, b"one")
+            .unwrap();
+        h.append("a.md", 0, &[update(r#"[3,[0,"!"]]"#)]).unwrap();
+        h.checkpoint("a.md", 1, b"one!", Origin::Saved, b"one")
+            .unwrap();
+        // a stale journal where the file goes: dropped
+        h.checkpoint("b/a.md", 5, b"old", Origin::Opened, b"old")
+            .unwrap();
+        h.renamed([("a.md".into(), "b/a.md".into(), Some(b"one!".to_vec()))])
+            .unwrap();
+        assert_eq!(
+            origins(&h, "b/a.md"),
+            [
+                pair("b/a.md", "renamed"),
+                pair("a.md", "saved"),
+                pair("a.md", "opened")
+            ]
+        );
+        // its versions fetched under the new name, from before the rename
+        let first = h.versions("b/a.md").unwrap().last().unwrap().n;
+        assert_eq!(h.fetch("b/a.md", first).unwrap().unwrap(), b"one");
+        // (the stale file's version at b/a.md is not in the chain)
+        assert_eq!(h.versions("b/a.md").unwrap().len(), 3);
+        let j = h.journal("b/a.md").unwrap().unwrap();
+        assert_eq!(
+            (j.base, j.bytes.as_slice(), j.updates.len()),
+            (1, &b"one!"[..], 1)
+        );
+        assert!(h.journal("a.md").unwrap().is_none());
+        // a new file at the old name starts its own history
+        h.record("a.md", b"one", Origin::Opened).unwrap();
+        assert_eq!(origins(&h, "a.md"), [pair("a.md", "opened")]);
+        // and a file without history is renamed with none
+        h.renamed([("c.md".into(), "d.md".into(), Some(b"c".to_vec()))])
+            .unwrap();
+        assert!(h.versions("d.md").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_removal_keeps_the_bytes_and_a_restore_continues_the_history() {
+        let mut h = History::in_memory().unwrap();
+        h.checkpoint("a.md", 0, b"a", Origin::Opened, b"a").unwrap();
+        h.removed([
+            ("a.md".into(), b"a2".to_vec()),
+            ("never.md".into(), b"n".to_vec()),
+        ])
+        .unwrap();
+        assert!(h.journal("a.md").unwrap().is_none());
+        let removals = h.removals().unwrap();
+        let paths: Vec<&str> = removals.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(paths, ["never.md", "a.md"]);
+        assert_eq!(h.fetch("a.md", removals[1].n).unwrap().unwrap(), b"a2");
+        assert_eq!(removals[1].size, 2);
+        // restored with the removal's bytes: a version all the same
+        h.record("a.md", b"a2", Origin::Restored).unwrap();
+        assert_eq!(
+            origins(&h, "a.md"),
+            [
+                pair("a.md", "restored"),
+                pair("a.md", "removed"),
+                pair("a.md", "opened")
+            ]
+        );
+        let paths: Vec<String> = h.removals().unwrap().into_iter().map(|r| r.path).collect();
+        assert_eq!(paths, ["never.md"]);
+    }
+
+    /// The schema before removals and renames (version 0), exactly.
+    const SCHEMA_0: &str = "
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE texts (hash BLOB PRIMARY KEY, bytes BLOB NOT NULL) WITHOUT ROWID;
+        CREATE TABLE versions (
+            n INTEGER PRIMARY KEY,
+            path TEXT NOT NULL,
+            parent INTEGER REFERENCES versions (n),
+            hash BLOB NOT NULL REFERENCES texts (hash),
+            time INTEGER NOT NULL,
+            origin TEXT NOT NULL
+                CHECK (origin IN ('opened', 'saved', 'disk', 'merged', 'restored'))
+        );
+        CREATE INDEX versions_by_path ON versions (path, n);
+        CREATE TABLE documents (
+            path TEXT PRIMARY KEY,
+            base INTEGER NOT NULL,
+            hash BLOB NOT NULL REFERENCES texts (hash),
+            previous BLOB NOT NULL REFERENCES texts (hash)
+        ) WITHOUT ROWID;
+        CREATE TABLE updates (
+            path TEXT NOT NULL,
+            version INTEGER NOT NULL,
+            client TEXT NOT NULL,
+            changes TEXT NOT NULL,
+            PRIMARY KEY (path, version)
+        ) WITHOUT ROWID;
+        INSERT INTO meta VALUES ('instance', 'old-instance');
+    ";
+
+    #[test]
+    fn a_database_of_the_old_schema_is_migrated_and_keeps_everything() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("h.sqlite");
+        {
+            let db = Connection::open(&file).unwrap();
+            db.execute_batch(SCHEMA_0).unwrap();
+            for (n, parent, bytes, origin) in [
+                (1, None, &b"x"[..], "opened"),
+                (2, Some(1), b"xy", "saved"),
+                (3, Some(2), b"x", "restored"),
+            ] {
+                db.execute(
+                    "INSERT OR IGNORE INTO texts VALUES (?1, ?2)",
+                    params![hash(bytes), bytes],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO versions VALUES (?1, 'a.md', ?2, ?3, ?4, ?5)",
+                    params![n, parent, hash(bytes), 1000 + n, origin],
+                )
+                .unwrap();
+            }
+            db.execute(
+                "INSERT INTO documents VALUES ('a.md', 7, ?1, ?1)",
+                [hash(b"x")],
+            )
+            .unwrap();
+            // the old schema refuses the new origins
+            assert!(
+                db.execute(
+                    "INSERT INTO versions VALUES (4, 'a.md', 3, ?1, 5, 'removed')",
+                    [hash(b"x")],
+                )
+                .is_err()
+            );
+        }
+        let mut h = History::open(&file).unwrap();
+        assert_eq!(h.instance().unwrap(), "old-instance");
+        let v = h.versions("a.md").unwrap();
+        let got: Vec<(i64, &str, i64)> =
+            v.iter().map(|v| (v.n, v.origin.as_str(), v.time)).collect();
+        assert_eq!(
+            got,
+            [
+                (3, "restored", 1003),
+                (2, "saved", 1002),
+                (1, "opened", 1001)
+            ]
+        );
+        assert_eq!(h.fetch("a.md", 2).unwrap().unwrap(), b"xy");
+        assert_eq!(h.journal("a.md").unwrap().unwrap().base, 7);
+        h.removed([("a.md".into(), b"x".to_vec())]).unwrap();
+        assert_eq!(h.versions("a.md").unwrap()[0].origin, "removed");
+        // opened again: nothing to do
+        drop(h);
+        let h = History::open(&file).unwrap();
+        assert_eq!(h.versions("a.md").unwrap().len(), 4);
+        let version: i64 =
+            h.db.query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
     }
 }

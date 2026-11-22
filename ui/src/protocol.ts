@@ -26,7 +26,18 @@ export type Request =
   | { t: "versions"; path: string }
   | { t: "fetch"; path: string; n: number }
   | { t: "restore"; path: string; n: number }
-  | { t: "merge"; path: string; base: string; text: string };
+  | { t: "merge"; path: string; base: string; text: string }
+  /** A note where nothing is (`.md` added when it has no Markdown
+   * extension; its folders made). */
+  | { t: "create"; path: string; text?: string }
+  | { t: "create-folder"; path: string }
+  /** A note or a folder renamed or moved (a note keeps a Markdown
+   * extension). */
+  | { t: "rename"; from: string; to: string }
+  /** A note or a folder moved to the vault's trash. */
+  | { t: "remove"; path: string }
+  /** The notes removed, newest first. */
+  | { t: "removals" };
 
 export interface HelloAnswer {
   protocol: 0;
@@ -39,6 +50,8 @@ export interface HelloAnswer {
 }
 export interface ListAnswer {
   files: FileEntry[];
+  /** Every folder, an empty one too. */
+  folders: string[];
 }
 export interface OpenAnswer {
   path: string;
@@ -56,9 +69,11 @@ export interface PullAnswer {
 /** A version of a file in the history. */
 export interface VersionInfo {
   n: number;
+  /** The file's path at that version (another before a rename). */
+  path: string;
   /** Milliseconds since 1970. */
   time: number;
-  origin: "opened" | "saved" | "disk" | "merged" | "restored";
+  origin: "opened" | "saved" | "disk" | "merged" | "restored" | "removed" | "renamed";
   size: number;
 }
 export interface VersionsAnswer {
@@ -74,6 +89,25 @@ export interface MergeAnswer {
   copy: string | null;
 }
 
+/** The answer to `create`, `create-folder` and `rename`: the path made. */
+export interface MadeAnswer {
+  path: string;
+}
+/** Where a removal put the note or folder (a path of the vault). */
+export interface TrashedAnswer {
+  trash: string;
+}
+export interface Removal {
+  path: string;
+  /** The removal's version: its text is the note's when removed. */
+  n: number;
+  time: number;
+  size: number;
+}
+export interface RemovalsAnswer {
+  removals: Removal[];
+}
+
 /** The answer to each request. */
 export interface Answers {
   hello: HelloAnswer;
@@ -86,6 +120,11 @@ export interface Answers {
   fetch: FetchAnswer;
   restore: Record<string, never>;
   merge: MergeAnswer;
+  create: MadeAnswer;
+  "create-folder": MadeAnswer;
+  rename: MadeAnswer;
+  remove: TrashedAnswer;
+  removals: RemovalsAnswer;
 }
 
 export type LineEnding = "lf" | "crlf" | "cr";
@@ -94,9 +133,14 @@ export type ServerEvent =
   | { t: "updates"; path: string; version: number; updates: UpdateJSON[] }
   | { t: "rendered"; path: string; version: number; html: string }
   | { t: "saved"; path: string; version: number; endings?: LineEnding }
-  /** Files made, changed, removed or renamed by another program (`gone`:
-   * with everything under them). */
-  | { t: "files"; present: FileEntry[]; gone: string[] }
+  /** Files made, changed, removed or renamed (`gone`: with everything
+   * under them; `folders`: folders there now, an empty one too). */
+  | { t: "files"; present: FileEntry[]; gone: string[]; folders?: string[] }
+  /** A page renamed or moved an open document's file: it is now `to`. */
+  | { t: "renamed"; path: string; to: string }
+  /** A page removed an open document's file: it went to `trash`, and the
+   * document is closed. */
+  | { t: "trashed"; path: string; trash: string }
   /** An open document's file was removed by another program. */
   | { t: "removed"; path: string }
   /** A change on disk could not be merged; the file's text is in `copy`. */

@@ -7,6 +7,7 @@ import "./style.css";
 
 import { Connection } from "./connection";
 import { Session } from "./editor";
+import { FileActions, nearest } from "./fileops";
 import { Filter, QuickOpen } from "./finder";
 import { History } from "./history";
 import { Layout } from "./layout";
@@ -30,7 +31,12 @@ const status = new StatusLine(element("status"), element("notice"), element("ale
 const layout = new Layout(document.body, element("panes"), element<HTMLButtonElement>("files-toggle"), () =>
   session?.keepCursorInView(),
 );
-const tree = new FileTree(element("tree"), (p) => go(p));
+const tree = new FileTree(
+  element("tree"),
+  (p) => go(p),
+  (t) => actions?.setTarget(t),
+  (a) => actions?.run(a),
+);
 const filter = new Filter(
   element<HTMLInputElement>("filter"),
   element("matches"),
@@ -44,20 +50,48 @@ const quickOpen = new QuickOpen(
   element("quick-list"),
   element("quick-summary"),
   (p) => go(p),
+  (name) => makeNote(name),
 );
 const preview = new Preview(element<HTMLIFrameElement>("preview"), follow);
 const historyButton = element<HTMLButtonElement>("history-button");
 
 const scheme = location.protocol === "https:" ? "wss:" : "ws:";
 const conn = new Connection(`${scheme}//${location.host}/ws`);
-const history = new History(element<HTMLDialogElement>("history"), conn, (t) => status.tell(t));
+const history = new History(
+  element<HTMLDialogElement>("history"),
+  conn,
+  (t) => status.tell(t),
+  (p) => {
+    if (session?.path !== p) go(p);
+  },
+);
+let actions: FileActions | null = null;
+actions = new FileActions(
+  element("file-actions"),
+  element("file-error"),
+  tree,
+  conn,
+  (p) => openMade(p),
+  (path, trash) =>
+    status.tell(`${path} was moved to the trash (${trash}). Its versions stay in the history: “Removed…” under the files lists removed notes.`),
+  () => void history.showRemoved(),
+);
 
 let session: Session | null = null;
 let instance = "";
 let vault = "";
-/** The vault's Markdown files, as last listed. */
+/** The vault's Markdown files, as last listed, and its folders. */
 let files: string[] = [];
 let fileSet = new Set<string>();
+let folders = new Set<string>();
+/** A note just made, to give the editor the focus when it opens. */
+let focusNext = "";
+/** The open note was removed: the nearest note opens when the list
+ * follows. */
+let afterRemoval: string | null = null;
+/** The notice says what happened to the note that was open: the next
+ * note opened keeps it. */
+let keepNotice = false;
 /** Whether the connection has been open once (else it is connecting, not
  * reconnecting). */
 let connected = false;
@@ -82,26 +116,119 @@ function go(path: string, fragment = ""): void {
 function setFiles(paths: string[]): void {
   files = paths;
   fileSet = new Set(files);
-  tree.setFiles(files);
+  tree.setFiles(files, [...folders]);
   filter.setFiles(files);
   quickOpen.setFiles(files);
 }
 
 async function refreshList(): Promise<void> {
   const list = await conn.request({ t: "list" });
+  folders = new Set(list.folders);
   setFiles(list.files.map((f) => f.path));
+  openNearest();
 }
 
-/** Files made, changed, removed or renamed by another program: the lists
- * follow (only when a path came or went). */
-function filesChanged(present: FileEntry[], gone: string[]): void {
+/** Files made, changed, removed or renamed (by a page or another
+ * program): the lists follow (only when a path came or went). */
+function filesChanged(present: FileEntry[], gone: string[], made: string[]): void {
   const next = new Set(fileSet);
+  const under = (p: string, g: string) => p === g || p.startsWith(`${g}/`);
+  const before = folders.size;
   for (const g of gone) {
-    for (const f of files) if (f === g || f.startsWith(`${g}/`)) next.delete(f);
+    for (const f of files) if (under(f, g)) next.delete(f);
+    for (const d of [...folders]) if (under(d, g)) folders.delete(d);
   }
+  for (const d of made) folders.add(d);
   for (const p of present) next.add(p.path);
-  if (next.size === fileSet.size && [...next].every((f) => fileSet.has(f))) return;
+  const same = next.size === fileSet.size && [...next].every((f) => fileSet.has(f));
+  if (same && folders.size === before && made.length === 0 && gone.length === 0) return;
   setFiles([...next].sort());
+}
+
+/** Makes a note of the name typed in the quick-open, and opens it; an
+ * error to show, or null. */
+async function makeNote(name: string): Promise<string | null> {
+  try {
+    const a = await conn.request({ t: "create", path: name, text: "" });
+    openMade(a.path);
+    return null;
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
+}
+
+/** Opens a note just made, with the editor's focus. */
+function openMade(path: string): void {
+  focusNext = path;
+  go(path);
+}
+
+/** The open note was removed (by this page or another; `trash` is where
+ * it went, or "" when it went while this page was offline): the editor is
+ * emptied, the person told, and the nearest note opens once the list has
+ * followed. Typing that never reached the server is kept in a new note
+ * beside it, which opens instead. */
+function closeRemoved(path: string, trash: string): void {
+  const unsent = session?.unsent() ?? null;
+  session?.close();
+  session = null;
+  historyButton.disabled = true;
+  editorBox.replaceChildren();
+  preview.clear();
+  fileName.textContent = "";
+  document.title = "Panda";
+  if (recall(`last:${vault}`) === path) remember(`last:${vault}`, "");
+  const what =
+    trash === ""
+      ? `${path} is not there any more (removed or renamed while this page was offline).`
+      : `${path} was moved to the trash (${trash}). Its versions stay in the history: “Removed…” under the files lists removed notes.`;
+  status.tell(what);
+  keepNotice = true;
+  if (unsent === null) {
+    afterRemoval = path;
+    // (gone while offline: the list is the server's already)
+    if (trash === "") openNearest();
+    return;
+  }
+  void keepUnsent(path, unsent).then((copy) => {
+    if (copy === null) {
+      status.tell(`${what} What you typed last could not be kept in a new note: it is lost.`);
+      afterRemoval = path;
+      return;
+    }
+    status.tell(`${what} You were typing in it: your text is kept in ${copy}.`);
+    openMade(copy);
+  });
+}
+
+/** Writes `text` to a new note beside `path`; its path, or null. */
+async function keepUnsent(path: string, text: string): Promise<string | null> {
+  const stem = path.replace(/\.md$/i, "");
+  for (let i = 1; i <= 9; i++) {
+    const name = `${stem} (typed after its removal${i > 1 ? ` ${i}` : ""}).md`;
+    try {
+      return (await conn.request({ t: "create", path: name, text })).path;
+    } catch (e) {
+      if (!(e instanceof ProtocolError && e.code === "exists")) return null;
+    }
+  }
+  return null;
+}
+
+/** After the list followed a removal of the open note: the nearest note,
+ * or the files when there is none. */
+function openNearest(): void {
+  const removed = afterRemoval;
+  if (removed === null || session !== null) return;
+  afterRemoval = null;
+  const next = nearest(files, removed);
+  if (next !== null) {
+    location.replace(hrefOf(next));
+  } else {
+    keepNotice = false;
+    window.history.replaceState(null, "", location.pathname + location.search);
+    if (layout.narrow) layout.show("files");
+  }
 }
 
 /** Marks the file's name in the bar when its file was removed on disk. */
@@ -133,7 +260,8 @@ async function openFromHash(): Promise<void> {
   historyButton.disabled = true;
   editorBox.replaceChildren();
   preview.clear();
-  status.tell("");
+  if (!keepNotice) status.tell("");
+  keepNotice = false;
   try {
     const opened = await conn.request({ t: "open", path });
     if (placeOfHash(location.hash).path !== path) {
@@ -142,6 +270,8 @@ async function openFromHash(): Promise<void> {
       return;
     }
     session = new Session(editorBox, conn, path, opened, instance, showStatus, (t) => status.tell(t));
+    if (focusNext === path) session.view.focus();
+    focusNext = "";
     fileName.textContent = path;
     delete fileName.dataset["removed"];
     historyButton.disabled = false;
@@ -197,7 +327,13 @@ conn.onReady((hello) => {
   instance = hello.instance;
   if (hello.notes !== undefined && hello.notes.length > 0) status.tell(hello.notes.join(" "));
   refreshList().catch(() => {});
-  if (session !== null) session.resume(hello).catch(() => {});
+  if (session !== null) {
+    const s = session;
+    s.resume(hello).catch((e) => {
+      // removed (or renamed) while this page was away
+      if (e instanceof ProtocolError && e.code === "not-found" && session === s) closeRemoved(s.path, "");
+    });
+  }
   else void openFromHash();
 });
 
@@ -209,8 +345,9 @@ conn.onEvent((e) => {
     return;
   }
   if (e.t === "files") {
-    filesChanged(e.present, e.gone);
+    filesChanged(e.present, e.gone, e.folders ?? []);
     if (session !== null && e.present.some((f) => f.path === session?.path)) markRemoved(false);
+    openNearest();
     return;
   }
   if (e.t === "notice") {
@@ -219,6 +356,20 @@ conn.onEvent((e) => {
   }
   if (session === null || e.path !== session.path) return;
   switch (e.t) {
+    case "renamed":
+      // the same document, under its new name: nothing is reloaded
+      session.rename(e.to);
+      fileName.textContent = e.to;
+      document.title = `${e.to} · Panda`;
+      tree.setCurrent(e.to);
+      remember(`last:${vault}`, e.to);
+      // (the address follows without opening anything again)
+      window.history.replaceState(null, "", hrefOf(e.to));
+      status.tell(`${e.path} was renamed to ${e.to}.`);
+      break;
+    case "trashed":
+      closeRemoved(e.path, e.trash);
+      break;
     case "removed":
       markRemoved(true);
       status.tell(`${e.path} was removed on disk by another program. It stays open here, and your next edit writes it again.`);

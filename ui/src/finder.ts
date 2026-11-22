@@ -1,6 +1,7 @@
 // Finding a file by typing: the sidebar's filter (the tree gives way to
 // the files whose path holds every word typed) and the quick-open
 // (Ctrl-P or Cmd-P: a dialog that ranks the files by the characters
+// typed; when no file matches, its one entry makes a note of the name
 // typed). Both are WAI-ARIA comboboxes: the focus stays in the text field,
 // the arrows move through the list, Enter opens, Escape leaves.
 
@@ -12,9 +13,17 @@ import { shownName } from "./tree";
  * drawn at once. */
 const SHOWN = 200;
 
+/** An entry of a list that is not a file: what it says, and what choosing
+ * it does. */
+interface Offer {
+  text: string;
+  run: () => void;
+}
+
 /** A text field and the list it drives. */
 class Combobox {
   private paths: string[] = [];
+  private offer: Offer | null = null;
   private active = -1;
   /** The query and the paths drawn, to draw again only what changed. */
   private query = "";
@@ -39,11 +48,44 @@ class Combobox {
     list.addEventListener("mousedown", (e) => e.preventDefault()); // keep the focus in the field
     list.addEventListener("click", (e) => {
       const li = (e.target as Element).closest<HTMLElement>('[role="option"]');
-      if (li !== null) this.choose(li.dataset["path"] ?? "");
+      if (li === null) return;
+      if (li.dataset["offer"] !== undefined) this.offer?.run();
+      else this.choose(li.dataset["path"] ?? "");
     });
   }
 
+  /** Shows `offer` as the list's one entry (no file matches). */
+  showOffer(offer: Offer, query: string): void {
+    // (files made elsewhere redraw the list: the same offer stays as it
+    // is, with what was said about it)
+    if (this.offer !== null && query === this.query) {
+      this.offer = offer;
+      return;
+    }
+    this.paths = [];
+    this.offer = offer;
+    this.query = query;
+    this.drawn = "";
+    this.summary.textContent = "No file matches.";
+    const li = document.createElement("li");
+    li.id = `${this.prefix}offer`;
+    li.setAttribute("role", "option");
+    li.dataset["offer"] = "";
+    li.className = "offer";
+    li.textContent = offer.text;
+    this.list.replaceChildren(li);
+    this.input.setAttribute("aria-expanded", "true");
+    this.active = -1;
+    this.setActive(0);
+  }
+
+  /** Says something about the list (a note that could not be made). */
+  say(text: string): void {
+    this.summary.textContent = text;
+  }
+
   show(paths: string[], total: number, query: string): void {
+    this.offer = null;
     const shown = paths.slice(0, SHOWN);
     const sameQuery = query === this.query;
     const before = this.paths[this.active];
@@ -88,6 +130,7 @@ class Combobox {
 
   clear(): void {
     this.paths = [];
+    this.offer = null;
     this.drawn = "";
     this.query = "";
     this.list.replaceChildren();
@@ -111,6 +154,11 @@ class Combobox {
   }
 
   private key(e: KeyboardEvent): void {
+    if (this.offer !== null && e.key === "Enter") {
+      this.offer.run();
+      e.preventDefault();
+      return;
+    }
     const n = Math.min(this.paths.length, SHOWN);
     switch (e.key) {
       case "ArrowDown":
@@ -183,6 +231,9 @@ export class QuickOpen {
     list: HTMLElement,
     summary: HTMLElement,
     private readonly open: (path: string) => void,
+    /** Makes a note of the name typed; an error to show, or null when it
+     * is made (and opened). */
+    private readonly make: (name: string) => Promise<string | null> = async () => "not offered",
   ) {
     this.box = new Combobox(input, list, summary, (p) => this.choose(p));
     input.addEventListener("input", () => this.update());
@@ -221,7 +272,23 @@ export class QuickOpen {
     const q = this.input.value;
     // with nothing typed, the files in the order the vault lists them
     const ranked = q.trim() === "" ? this.files : rankPaths(this.files, q, this.files.length);
-    this.box.show(ranked, this.files.length, q.trim());
+    const name = q.trim();
+    if (ranked.length === 0 && name !== "") {
+      const note = /\.(md|markdown)$/i.test(name) ? name : `${name}.md`;
+      this.box.showOffer({ text: `Make the note ${note}`, run: () => void this.makeNote(name) }, name);
+      return;
+    }
+    this.box.show(ranked, this.files.length, name);
+  }
+
+  private async makeNote(name: string): Promise<void> {
+    const why = await this.make(name);
+    if (why === null) {
+      this.returnTo = null;
+      this.dialog.close();
+    } else if (this.dialog.open && this.input.value.trim() === name) {
+      this.box.say(`Not made: ${why}`);
+    }
   }
 }
 

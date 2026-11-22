@@ -13,14 +13,30 @@ fn temporary_name(name: &str, pid: u32, n: u64) -> String {
     format!(".{name}.panda-{pid}-{n}.tmp")
 }
 
-/// The process that wrote a temporary file of ours, from its name; `None`
-/// for any other name.
-fn temporary_owner(name: &str) -> Option<u32> {
-    let rest = name.strip_prefix('.')?.strip_suffix(".tmp")?;
-    let (_, tail) = rest.rsplit_once(".panda-")?;
+/// The temporary name of a file or folder on its way to `name` (a rename
+/// that changes only the case of a name: [`rename_via_temporary`]).
+fn renaming_name(name: &str, pid: u32, n: u64) -> String {
+    format!(".{name}.panda-{pid}-{n}.renaming")
+}
+
+/// Which of our temporary names `name` is: the process that made it, the
+/// name it belongs to, and whether it is a rename's (else a save's).
+fn temporary_owner(name: &str) -> Option<(u32, &str, bool)> {
+    let rest = name.strip_prefix('.')?;
+    let (rest, renaming) = match rest.strip_suffix(".tmp") {
+        Some(r) => (r, false),
+        None => (rest.strip_suffix(".renaming")?, true),
+    };
+    let (target, tail) = rest.rsplit_once(".panda-")?;
     let (pid, n) = tail.split_once('-')?;
     n.parse::<u64>().ok()?;
-    pid.parse().ok()
+    Some((pid.parse().ok()?, target, renaming))
+}
+
+/// A number for each temporary name this process makes.
+fn next() -> u64 {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    COUNT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Writes `bytes` to `path` atomically. The file keeps its permissions. A
@@ -36,11 +52,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // Hidden (a vault's list skips names that begin with `.`) and unique
     // within this process; `create_new` refuses to reuse a name left by a
     // crash.
-    static COUNT: AtomicU64 = AtomicU64::new(0);
     let tmp = dir.join(temporary_name(
         &name.to_string_lossy(),
         std::process::id(),
-        COUNT.fetch_add(1, Ordering::Relaxed),
+        next(),
     ));
     let result = (|| {
         let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
@@ -59,10 +74,79 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     sync_dir(dir)
 }
 
+/// Writes a new file at `path`, as [`write_atomic`] writes, refused
+/// (`AlreadyExists`) when anything is there. The check is made just before
+/// the write: a file another program makes in that instant is replaced,
+/// since no rename that every system offers refuses an existing target.
+pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if fs::symlink_metadata(path).is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "already there",
+        ));
+    }
+    write_atomic(path, bytes)
+}
+
+/// Renames `from` to `to`, in the same folder, through a hidden temporary
+/// name: for a new name that differs only by case or Unicode
+/// normalization, which a file system that ignores them (macOS's and
+/// Windows' by default) takes for the same name, so that a direct rename
+/// may change nothing. A crash between the two steps leaves the temporary
+/// name, which [`remove_stale_temporaries`] gives its new name at the next
+/// start.
+pub fn rename_via_temporary(from: &Path, to: &Path) -> io::Result<()> {
+    let dir = to
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no folder"))?;
+    let name = to
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
+    let tmp = dir.join(renaming_name(
+        &name.to_string_lossy(),
+        std::process::id(),
+        next(),
+    ));
+    fs::rename(from, &tmp)?;
+    if let Err(e) = fs::rename(&tmp, to) {
+        // back where it was
+        let _ = fs::rename(&tmp, from);
+        return Err(e);
+    }
+    sync_dir(dir)
+}
+
+/// Renames `from` to `to` only where nothing is. On Linux it is the
+/// system's own no-replace rename (`renameat2`), so that a file another
+/// program makes at `to` at that very moment is never replaced: the rename
+/// fails with `AlreadyExists` instead. Where the system or the file system
+/// has none (other systems for now; some network file systems), the target
+/// is checked and then renamed over, which leaves that moment open.
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        use rustix::io::Errno;
+        match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+            Ok(()) => return Ok(()),
+            // this kernel or this file system has no such rename: below
+            Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if fs::symlink_metadata(to).is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "the target is already there",
+        ));
+    }
+    fs::rename(from, to)
+}
+
 /// Flushes a folder, so that a rename in it survives a crash. (Unix only:
 /// Windows cannot open a folder as a file, and its rename is flushed with
 /// the file system's journal.)
-fn sync_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     if cfg!(unix) {
         File::open(dir)?.sync_all()?;
     }
@@ -91,12 +175,15 @@ fn process_alive(pid: u32) -> bool {
     true
 }
 
-/// Removes the temporary files that saves of processes now gone left
-/// behind (killed between writing and renaming), anywhere under `root`
-/// (symbolic links not followed). Only files named as [`write_atomic`]
-/// names them. Returns what it removed.
-pub fn remove_stale_temporaries(root: &Path) -> Vec<PathBuf> {
-    let mut removed = Vec::new();
+/// What processes now gone left behind, anywhere under `root` (symbolic
+/// links not followed): a save's temporary file (killed between writing
+/// and renaming) is removed; a rename's temporary name
+/// ([`rename_via_temporary`], killed between its two steps) is given the
+/// name it was going to, when that is free. Only names as this module
+/// makes them. Returns each temporary name, and where it went (`None`:
+/// removed).
+pub fn remove_stale_temporaries(root: &Path) -> Vec<(PathBuf, Option<PathBuf>)> {
+    let mut done = Vec::new();
     let mut folders = vec![root.to_path_buf()];
     while let Some(dir) = folders.pop() {
         let Ok(entries) = fs::read_dir(&dir) else {
@@ -106,18 +193,29 @@ pub fn remove_stale_temporaries(root: &Path) -> Vec<PathBuf> {
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            if kind.is_dir() {
-                folders.push(entry.path());
-            } else if kind.is_file()
-                && let Some(pid) = entry.file_name().to_str().and_then(temporary_owner)
-                && !process_alive(pid)
-                && fs::remove_file(entry.path()).is_ok()
-            {
-                removed.push(entry.path());
+            let name = entry.file_name();
+            let ours = name
+                .to_str()
+                .and_then(temporary_owner)
+                .filter(|(pid, _, _)| !process_alive(*pid));
+            match ours {
+                Some((_, target, true)) => {
+                    let to = dir.join(target);
+                    if fs::symlink_metadata(&to).is_err() && fs::rename(entry.path(), &to).is_ok() {
+                        done.push((entry.path(), Some(to)));
+                    }
+                }
+                Some((_, _, false)) if kind.is_file() => {
+                    if fs::remove_file(entry.path()).is_ok() {
+                        done.push((entry.path(), None));
+                    }
+                }
+                _ if kind.is_dir() => folders.push(entry.path()),
+                _ => {}
             }
         }
     }
-    removed
+    done
 }
 
 #[cfg(test)]
@@ -128,18 +226,19 @@ mod tests {
     fn temporary_names() {
         let n = temporary_name("a b.md", 42, 7);
         assert_eq!(n, ".a b.md.panda-42-7.tmp");
-        assert_eq!(temporary_owner(&n), Some(42));
+        assert_eq!(temporary_owner(&n), Some((42, "a b.md", false)));
+        let r = renaming_name("A.md", 42, 8);
+        assert_eq!(r, ".A.md.panda-42-8.renaming");
+        assert_eq!(temporary_owner(&r), Some((42, "A.md", true)));
         assert_eq!(temporary_owner(".x.panda-1-2.tmp.md"), None);
         assert_eq!(temporary_owner("x.panda-1-2.tmp"), None);
         assert_eq!(temporary_owner(".x.panda-a-2.tmp"), None);
         assert_eq!(temporary_owner(".x.panda-1.tmp"), None);
+        assert_eq!(temporary_owner(".x.panda-1-2.renamed"), None);
     }
 
-    #[test]
-    fn stale_temporaries_go_live_ones_stay() {
-        let d = tempfile::tempdir().unwrap();
-        fs::create_dir(d.path().join("sub")).unwrap();
-        // a process that has ended, for its process id
+    /// The process id of a process that has ended.
+    fn gone_pid() -> u32 {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--list")
             .stdout(std::process::Stdio::null())
@@ -147,13 +246,89 @@ mod tests {
             .unwrap();
         let gone = child.id();
         child.wait().unwrap();
+        gone
+    }
+
+    #[test]
+    fn stale_temporaries_go_live_ones_stay() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir(d.path().join("sub")).unwrap();
+        let gone = gone_pid();
         let stale = d.path().join("sub").join(temporary_name("a.md", gone, 0));
         let live = d.path().join(temporary_name("a.md", std::process::id(), 0));
         let other = d.path().join(".a.md.swp");
         for f in [&stale, &live, &other] {
             fs::write(f, "x").unwrap();
         }
-        assert_eq!(remove_stale_temporaries(d.path()), vec![stale.clone()]);
+        assert_eq!(
+            remove_stale_temporaries(d.path()),
+            vec![(stale.clone(), None)]
+        );
         assert!(!stale.exists() && live.exists() && other.exists());
+    }
+
+    #[test]
+    fn a_rename_stopped_half_way_is_finished_at_the_next_start() {
+        let d = tempfile::tempdir().unwrap();
+        let gone = gone_pid();
+        // a note and a folder, each left under its temporary name
+        let note = d.path().join(renaming_name("Note.md", gone, 0));
+        fs::write(&note, "kept\n").unwrap();
+        let folder = d.path().join(renaming_name("Folder", gone, 1));
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("in.md"), "in\n").unwrap();
+        // one whose name was taken meanwhile stays as it is
+        let taken = d.path().join(renaming_name("taken.md", gone, 2));
+        fs::write(&taken, "mine\n").unwrap();
+        fs::write(d.path().join("taken.md"), "another\n").unwrap();
+        let mut done = remove_stale_temporaries(d.path());
+        done.sort();
+        assert_eq!(done.len(), 2, "{done:?}");
+        assert_eq!(fs::read(d.path().join("Note.md")).unwrap(), b"kept\n");
+        assert_eq!(fs::read(d.path().join("Folder/in.md")).unwrap(), b"in\n");
+        assert_eq!(fs::read(&taken).unwrap(), b"mine\n");
+    }
+
+    #[test]
+    fn a_rename_through_a_temporary_name() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("note.md"), "x").unwrap();
+        rename_via_temporary(&d.path().join("note.md"), &d.path().join("NOTE.md")).unwrap();
+        let names: Vec<_> = fs::read_dir(d.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, ["NOTE.md"]);
+        assert!(write_new(&d.path().join("NOTE.md"), b"y").is_err());
+        write_new(&d.path().join("new.md"), b"y").unwrap();
+        assert_eq!(fs::read(d.path().join("NOTE.md")).unwrap(), b"x");
+    }
+
+    #[test]
+    fn rename_new_never_replaces() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b, c) = (
+            d.path().join("a.md"),
+            d.path().join("b.md"),
+            d.path().join("c.md"),
+        );
+        fs::write(&a, b"from").unwrap();
+        fs::write(&b, b"already here").unwrap();
+        let e = rename_new(&a, &b).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&a).unwrap(), b"from");
+        assert_eq!(fs::read(&b).unwrap(), b"already here");
+        rename_new(&a, &c).unwrap();
+        assert!(!a.exists());
+        assert_eq!(fs::read(&c).unwrap(), b"from");
+        // a folder too, and not onto an existing one
+        let (f, g) = (d.path().join("f"), d.path().join("g"));
+        fs::create_dir(&f).unwrap();
+        fs::create_dir(&g).unwrap();
+        assert_eq!(
+            rename_new(&f, &g).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert!(f.is_dir() && g.is_dir());
     }
 }

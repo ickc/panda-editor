@@ -2,7 +2,6 @@
 //! handled one at a time, in order; whatever a client sends, the answer is
 //! a message, never a panic.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -18,8 +17,9 @@ struct Conn {
     state: Arc<AppState>,
     tx: Outbox,
     greeted: bool,
-    /// The documents this connection follows, by the name it opened them by.
-    open: HashMap<String, Arc<Doc>>,
+    /// The documents this connection follows (each knows the name it is
+    /// followed by, which a rename changes).
+    open: Vec<Arc<Doc>>,
 }
 
 pub async fn serve(socket: WebSocket, state: Arc<AppState>) {
@@ -40,7 +40,7 @@ pub async fn serve(socket: WebSocket, state: Arc<AppState>) {
         state,
         tx,
         greeted: false,
-        open: HashMap::new(),
+        open: Vec::new(),
     };
     let overflow = conn.tx.clone();
     loop {
@@ -60,7 +60,7 @@ pub async fn serve(socket: WebSocket, state: Arc<AppState>) {
         }
     }
     conn.state.docs.unregister(conn.id);
-    for doc in conn.open.values() {
+    for doc in &conn.open {
         doc.unfollow(conn.id);
     }
     writer.abort();
@@ -92,12 +92,31 @@ impl Conn {
         }
     }
 
+    /// The document this connection follows by the name `path`.
+    fn find(&self, path: &str) -> Option<usize> {
+        self.open
+            .iter()
+            .position(|d| d.followed_as(self.id).as_deref() == Some(path))
+    }
+
     fn followed(&self, id: u64, path: &str) -> Option<Arc<Doc>> {
-        let doc = self.open.get(path).cloned();
+        let doc = self.find(path).map(|i| self.open[i].clone());
         if doc.is_none() {
             self.refuse(Some(id), ErrorCode::NotOpen, "open the document first");
         }
         doc
+    }
+
+    /// Answers a request that runs `f` off the async threads with `ok`.
+    async fn run<T: Send + 'static>(
+        &self,
+        id: u64,
+        f: impl FnOnce(&AppState) -> Result<T, Refusal> + Send + 'static,
+        ok: impl FnOnce(T) -> Answer,
+    ) {
+        let state = self.state.clone();
+        let result = blocking(move || f(&state)).await;
+        self.answer(id, result, ok);
     }
 
     async fn handle(&mut self, text: &str) {
@@ -137,7 +156,10 @@ impl Conn {
                         .map_err(|e| (ErrorCode::Io, e.to_string()))
                 })
                 .await;
-                self.answer(id, listed, |files| Answer::List { files });
+                self.answer(id, listed, |l| Answer::List {
+                    files: l.files,
+                    folders: l.folders,
+                });
             }
             Request::Open { id, path } => {
                 let (state, tx, conn) = (self.state.clone(), self.tx.clone(), self.id);
@@ -145,7 +167,9 @@ impl Conn {
                 let opened = blocking(move || state.docs.open(conn, id, &p, &tx)).await;
                 match opened {
                     Ok(doc) => {
-                        self.open.insert(path, doc);
+                        if !self.open.iter().any(|d| Arc::ptr_eq(d, &doc)) {
+                            self.open.push(doc);
+                        }
                     }
                     Err((code, message)) => self.refuse(Some(id), code, &message),
                 }
@@ -172,9 +196,12 @@ impl Conn {
                 }
             }
             Request::Close { id, path } => {
-                if let Some(doc) = self.open.remove(&path) {
-                    doc.unfollow(self.id);
+                if let Some(i) = self.find(&path) {
+                    self.open.swap_remove(i).unfollow(self.id);
                 }
+                // (and those a removal closed)
+                let me = self.id;
+                self.open.retain(|d| d.followed_as(me).is_some());
                 self.send(Message::ok(id, Answer::Done {}));
             }
             Request::Versions { id, path } => {
@@ -188,9 +215,14 @@ impl Conn {
                 self.answer(id, text, |text| Answer::Fetch { n, text });
             }
             Request::Restore { id, path, n } => {
-                if let Some(doc) = self.followed(id, &path) {
+                if let Some(i) = self.find(&path) {
+                    let doc = self.open[i].clone();
                     let restored = blocking(move || doc.restore(n)).await;
                     self.answer(id, restored, |()| Answer::Done {});
+                } else {
+                    // a note that is not there (removed): made again
+                    self.run(id, move |s| s.docs.revive(&path, n), |()| Answer::Done {})
+                        .await;
                 }
             }
             Request::Merge {
@@ -203,6 +235,46 @@ impl Conn {
                     let merged = blocking(move || doc.merge(&base, &text)).await;
                     self.answer(id, merged, |(clean, copy)| Answer::Merge { clean, copy });
                 }
+            }
+            Request::Create { id, path, text } => {
+                self.run(
+                    id,
+                    move |s| s.docs.create(&path, &text),
+                    |path| Answer::Made { path },
+                )
+                .await;
+            }
+            Request::CreateFolder { id, path } => {
+                self.run(
+                    id,
+                    move |s| s.docs.create_folder(&path),
+                    |path| Answer::Made { path },
+                )
+                .await;
+            }
+            Request::Rename { id, from, to } => {
+                self.run(
+                    id,
+                    move |s| s.docs.rename(&from, &to),
+                    |path| Answer::Made { path },
+                )
+                .await;
+            }
+            Request::Remove { id, path } => {
+                self.run(
+                    id,
+                    move |s| s.docs.remove(&path),
+                    |trash| Answer::Trashed { trash },
+                )
+                .await;
+            }
+            Request::Removals { id } => {
+                self.run(
+                    id,
+                    |s| s.docs.removals(),
+                    |removals| Answer::Removals { removals },
+                )
+                .await;
             }
         }
     }

@@ -80,6 +80,38 @@ pub enum Request {
         base: String,
         text: String,
     },
+    /// Makes a note at `path` (`.md` added when it has no Markdown
+    /// extension; its folders made when they are not there), holding
+    /// `text`; refused when anything is there.
+    Create {
+        id: u64,
+        path: String,
+        #[serde(default)]
+        text: String,
+    },
+    /// Makes a folder at `path` (and the folders above it).
+    #[serde(rename = "create-folder")]
+    CreateFolder {
+        id: u64,
+        path: String,
+    },
+    /// Renames or moves a note or a folder; refused when anything is at
+    /// `to`. A note keeps a Markdown extension (`.md` is added).
+    Rename {
+        id: u64,
+        from: String,
+        to: String,
+    },
+    /// Moves a note or a folder, with everything in it, to the vault's
+    /// trash (`.panda/trash/`): nothing is unlinked.
+    Remove {
+        id: u64,
+        path: String,
+    },
+    /// The notes removed by Panda that are not there now, newest first.
+    Removals {
+        id: u64,
+    },
 }
 
 impl Request {
@@ -94,7 +126,12 @@ impl Request {
             | Request::Versions { id, .. }
             | Request::Fetch { id, .. }
             | Request::Restore { id, .. }
-            | Request::Merge { id, .. } => *id,
+            | Request::Merge { id, .. }
+            | Request::Create { id, .. }
+            | Request::CreateFolder { id, .. }
+            | Request::Rename { id, .. }
+            | Request::Remove { id, .. }
+            | Request::Removals { id } => *id,
         }
     }
 }
@@ -138,13 +175,26 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         endings: Option<LineEnding>,
     },
-    /// Files of the vault made, changed, removed or renamed by something
-    /// else: `present` are there now (made or changed), `gone` are no
-    /// longer, with everything under them if they were folders.
+    /// Files of the vault made, changed, removed or renamed (by a page or
+    /// by something else): `present` are there now (made or changed),
+    /// `gone` are no longer, with everything under them if they were
+    /// folders; `folders` are folders that are there now (made, or
+    /// holding what was made), so that an empty one is shown too.
     Files {
         present: Vec<FileEntry>,
         gone: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        folders: Vec<String>,
     },
+    /// A page renamed or moved an open document's file (or a folder above
+    /// it): the document is now `to`, with its text, its versions and its
+    /// typing not yet saved; messages about it use `to`.
+    Renamed { path: String, to: String },
+    /// A page removed an open document's file (or a folder above it): its
+    /// text was saved first and the file moved to `trash` (a path of the
+    /// vault); the document is closed for every page. Its versions stay in
+    /// the history.
+    Trashed { path: String, trash: String },
     /// An open document's file was removed by something else. The
     /// document stays open, and the next edit writes the file again.
     Removed { path: String },
@@ -179,6 +229,10 @@ pub enum Answer {
     },
     List {
         files: Vec<FileEntry>,
+        /// Every folder of the vault that the list shows (not hidden), so
+        /// that one with no note is shown too.
+        #[serde(default)]
+        folders: Vec<String>,
     },
     Open {
         path: String,
@@ -207,6 +261,19 @@ pub enum Answer {
         /// When it did not: the second file that keeps `text` whole.
         copy: Option<String>,
     },
+    /// `remove`: where the file or folder went, a path of the vault.
+    Trashed {
+        trash: String,
+    },
+    /// `removals`: the notes removed.
+    Removals {
+        removals: Vec<Removal>,
+    },
+    /// `create`, `create-folder`, `rename`: the path made (the note's with
+    /// its extension).
+    Made {
+        path: String,
+    },
     /// `close`, `restore`: nothing more to say.
     Done {},
 }
@@ -216,10 +283,28 @@ pub enum Answer {
 pub struct VersionInfo {
     /// Its number in the history (increasing in time across the vault).
     pub n: i64,
+    /// The file's path at that version: another than the one asked for
+    /// when the file was renamed since.
+    #[serde(default)]
+    pub path: String,
     /// Milliseconds since 1970.
     pub time: i64,
-    /// `opened`, `saved`, `disk`, `merged` or `restored`.
+    /// `opened`, `saved`, `disk`, `merged`, `restored`, `removed` (the
+    /// file's bytes when Panda moved it to the trash) or `renamed` (the
+    /// file's bytes when Panda gave it this path).
     pub origin: String,
+    /// In bytes.
+    pub size: i64,
+}
+
+/// A note Panda removed, as `removals` lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Removal {
+    pub path: String,
+    /// The removal's version: its bytes are the note's when removed.
+    pub n: i64,
+    /// Milliseconds since 1970.
+    pub time: i64,
     /// In bytes.
     pub size: i64,
 }
@@ -260,6 +345,16 @@ pub enum ErrorCode {
     BadChanges,
     /// The disk refused (a read or a save).
     Io,
+    /// Something is already where a note or a folder would be made, or
+    /// moved to (or a document is open there).
+    Exists,
+    /// A name the rules refuse (DESIGN, "The rules for names"); the
+    /// message says why.
+    BadName,
+    /// The file changed on disk since the page saw it (another program):
+    /// the operation is refused rather than forced; the page has the new
+    /// text.
+    Changed,
 }
 
 /// A file's line ending (integrity rule 4).
@@ -331,6 +426,11 @@ mod tests {
             r#"{"t":"fetch","id":8,"path":"a/b.md","n":12}"#,
             r#"{"t":"restore","id":9,"path":"a/b.md","n":12}"#,
             r#"{"t":"merge","id":10,"path":"a/b.md","base":"a","text":"ab"}"#,
+            r#"{"t":"create","id":11,"path":"a/c","text":"C\n"}"#,
+            r#"{"t":"create-folder","id":12,"path":"a/d"}"#,
+            r#"{"t":"rename","id":13,"from":"a/c.md","to":"e/c.md"}"#,
+            r#"{"t":"remove","id":14,"path":"e"}"#,
+            r#"{"t":"removals","id":15}"#,
         ];
         for (i, c) in cases.iter().enumerate() {
             let r = parse_request(c).unwrap();
@@ -389,6 +489,7 @@ mod tests {
                 Answer::Versions {
                     versions: vec![VersionInfo {
                         n: 1,
+                        path: "a.md".into(),
                         time: 2,
                         origin: "saved".into(),
                         size: 3,
@@ -412,7 +513,39 @@ mod tests {
             Message::Files {
                 present: vec![],
                 gone: vec!["a".into()],
+                folders: vec!["b".into()],
             },
+            Message::Renamed {
+                path: "a.md".into(),
+                to: "b/a.md".into(),
+            },
+            Message::Trashed {
+                path: "a.md".into(),
+                trash: ".panda/trash/x/a.md".into(),
+            },
+            Message::ok(
+                11,
+                Answer::Made {
+                    path: "a.md".into(),
+                },
+            ),
+            Message::ok(
+                12,
+                Answer::Trashed {
+                    trash: ".panda/trash/x/a.md".into(),
+                },
+            ),
+            Message::ok(
+                13,
+                Answer::Removals {
+                    removals: vec![Removal {
+                        path: "a.md".into(),
+                        n: 3,
+                        time: 4,
+                        size: 5,
+                    }],
+                },
+            ),
             Message::Conflict {
                 path: "a.md".into(),
                 copy: "b.md".into(),

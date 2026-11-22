@@ -12,15 +12,17 @@ Markdown files in a browser.
 - `crates/panda-core`: the core, plain synchronous Rust: the vault and
   its settings file, documents, CodeMirror's change sets, the integrity
   rules, the history database (SQLite), the three-way merge, rendering
-  through pandadown, protocol 0's types.
+  through pandadown, protocol 0's types, the rules for names and the
+  operations on notes and folders (a trash, never an unlink).
 - `crates/panda-server`: the command `panda` (`panda serve`, `panda
   export-git`): HTTP and a WebSocket over the core, with axum and tokio;
   the journal before each acknowledgement, the watcher of the vault.
 - `ui/`: the interface: Vite, strict TypeScript, CodeMirror 6, MathJax 4
-  (loaded when a document has a formula), no framework. The folder tree,
-  the filter and the quick-open (Ctrl-P or Cmd-P), the editor, the
-  preview in a sandboxed frame, the status line, one pane at a time on a
-  phone. DESIGN.md's "Architecture" lists its modules.
+  (loaded when a document has a formula), no framework. The folder tree
+  with its actions (new note, new folder, rename, move, remove), the
+  filter and the quick-open (Ctrl-P or Cmd-P), the editor, the preview in
+  a sandboxed frame, the status line, one pane at a time on a phone.
+  DESIGN.md's "Architecture" lists its modules.
 - `e2e/`: the end-to-end tests (Playwright) and their small vault of
   invented text; `global-setup.ts` adds 3000 generated files to the
   tests' copy of it.
@@ -67,13 +69,30 @@ git -C history checkout main
 ```
 
 Each version is one commit on the branch `main`, oldest first, holding
-the file's bytes exactly, at the time it was recorded. `--data DIR` is
+the file's bytes exactly, at the time it was recorded; a note removed or
+renamed in Panda is deleted or renamed in its commit. `--data DIR` is
 the data folder, as for `serve`; `--author "Name <address>"` names the
 commits' author (by default `Panda <panda@panda.invalid>`). It only
 reads, and can run while a server has the vault open. The editor needs
 no `git` for it; the repository is made by whichever Git reads the
 stream. DESIGN.md ("Exporting the history to Git") says exactly what is
 written and what is not.
+
+### Notes and folders
+
+Under the files, buttons act on the tree's item with the focus: New
+note, New folder, Rename (F2), Move (the whole path), Remove (Delete),
+and Removed… (the notes removed, to see or restore one). A name is typed
+in place, in the tree; the quick-open (Ctrl-P) makes the note typed when
+no file matches. A removal moves the note or folder, with everything in
+it, to the vault's trash, `.panda/trash/` (nothing is deleted; emptying
+the trash is not built), and its notes' versions stay in the history. A
+rename keeps an open note open, in every page, with its typing and its
+history. Names that would not work on another system (Windows' reserved
+characters and names, a final space or full stop, a hidden name, two
+names that differ only by case) are refused, and the page says why.
+DESIGN.md ("Notes and folders") has the rules and what each operation
+guarantees.
 
 For work on the interface, `cd ui && npm run dev` serves it with Vite and
 sends `/ws` and `/vault` to a `panda serve` on port 7263.

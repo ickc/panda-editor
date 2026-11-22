@@ -36,3 +36,6 @@ sha2 = "0.11"
 getrandom = "0.4"
 # the interface's files, compressed once
 flate2 = "1"
+# names that differ only by Unicode normalization are one name on macOS and
+# Windows (the rules for names); already in the tree through pandadown
+unicode-normalization = "0.1.26"

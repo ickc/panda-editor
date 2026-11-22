@@ -8,6 +8,16 @@ use std::time::UNIX_EPOCH;
 
 use crate::protocol::{ErrorCode, FileEntry};
 
+/// What [`Vault::list`] finds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Listing {
+    /// The Markdown files.
+    pub files: Vec<FileEntry>,
+    /// The folders, with `/`: every folder the list walks, so that one
+    /// with no note in it is shown too.
+    pub folders: Vec<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Vault {
     /// Canonical: no symbolic link, no `..`.
@@ -132,6 +142,32 @@ impl Vault {
         parts.map(|p| p.join("/")).filter(|k| !k.is_empty())
     }
 
+    /// The history's name for `rel`, a file that may not be there any
+    /// more (removed, its folders too): its nearest existing folder's real
+    /// path, which must be inside the vault (rule 7), then the rest as
+    /// given, each part one plain name.
+    pub fn key_of(&self, rel: &str) -> Result<String, PathError> {
+        let parts: Vec<&str> = rel.split('/').collect();
+        let plain =
+            |p: &&str| !p.is_empty() && *p != "." && *p != ".." && !p.contains(['\\', '\0']);
+        if !parts.iter().all(plain) {
+            return Err(PathError::Outside);
+        }
+        // the longest part of it that is there, then the rest
+        let mut path = self.root.clone();
+        let mut there = 0;
+        while there < parts.len() {
+            match confine(&self.root, &parts[..=there].join("/")) {
+                Ok(p) => path = p,
+                Err(PathError::NotFound) => break,
+                Err(e) => return Err(e),
+            }
+            there += 1;
+        }
+        path.extend(&parts[there..]);
+        self.key(&path).ok_or(PathError::Outside)
+    }
+
     /// Makes the folder `dir` again (a document's, removed with its file by
     /// something else, so that the next edit can write the file), after
     /// checking that the part of it that exists is inside the vault.
@@ -147,31 +183,34 @@ impl Vault {
         Ok(())
     }
 
-    /// The Markdown files, sorted by path. Names that begin with `.` are
-    /// skipped (`.git`, `.obsidian`, the temporary files of a save). A
+    /// The Markdown files and the folders, sorted by path. Names that
+    /// begin with `.` are skipped (`.git`, `.obsidian`, the temporary files of a save). A
     /// symbolic link to a file inside the vault is listed; a link that
     /// leaves the vault is not, and links to folders are not followed (no
     /// cycles).
-    pub fn list(&self) -> io::Result<Vec<FileEntry>> {
-        let mut files = Vec::new();
-        self.walk(&self.root, "", &mut files)?;
-        files.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(files)
+    pub fn list(&self) -> io::Result<Listing> {
+        let mut l = Listing::default();
+        self.walk(&self.root, "", &mut l)?;
+        l.files.sort_by(|a, b| a.path.cmp(&b.path));
+        l.folders.sort();
+        Ok(l)
     }
 
-    /// The Markdown files under `rel` (a file or a folder of the vault),
-    /// as [`Vault::list`] gives them; none if it is not there.
-    pub fn list_under(&self, rel: &str) -> Vec<FileEntry> {
-        let mut files = Vec::new();
+    /// The Markdown files and the folders at or under `rel` (a file or a
+    /// folder of the vault, which is a folder of the listing too), as
+    /// [`Vault::list`] gives them; none if it is not there.
+    pub fn list_under(&self, rel: &str) -> Listing {
+        let mut l = Listing::default();
         let Ok(path) = confine(&self.root, rel) else {
-            return files;
+            return l;
         };
         if path.is_dir() {
-            let _ = self.walk(&path, &format!("{rel}/"), &mut files);
+            l.folders.push(rel.to_string());
+            let _ = self.walk(&path, &format!("{rel}/"), &mut l);
         } else if let Some(entry) = self.entry(rel) {
-            files.push(entry);
+            l.files.push(entry);
         }
-        files
+        l
     }
 
     /// The list's entry for `rel`, if it is a Markdown file of the vault.
@@ -194,7 +233,7 @@ impl Vault {
         })
     }
 
-    fn walk(&self, dir: &Path, prefix: &str, files: &mut Vec<FileEntry>) -> io::Result<()> {
+    fn walk(&self, dir: &Path, prefix: &str, l: &mut Listing) -> io::Result<()> {
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let Ok(name) = entry.file_name().into_string() else {
@@ -206,9 +245,10 @@ impl Vault {
             let rel = format!("{prefix}{name}");
             let kind = entry.file_type()?;
             if kind.is_dir() {
-                self.walk(&entry.path(), &format!("{rel}/"), files)?;
+                self.walk(&entry.path(), &format!("{rel}/"), l)?;
+                l.folders.push(rel);
             } else if let Some(e) = self.entry(&rel) {
-                files.push(e);
+                l.files.push(e);
             }
         }
         Ok(())

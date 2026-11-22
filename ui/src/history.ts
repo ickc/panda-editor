@@ -2,10 +2,12 @@
 // large), shows the text of the one chosen, and restores it after a
 // confirmation. The restore is the core's: it arrives in every page as an
 // ordinary update, and the text it replaced stays in the history, so a
-// restore is undone by restoring the version before it.
+// restore is undone by restoring the version before it. The same dialog
+// lists the notes removed (to the trash); choosing one shows its versions,
+// and restoring one makes the note again.
 
 import type { Connection } from "./connection";
-import { ProtocolError, type VersionInfo } from "./protocol";
+import { ProtocolError, type Removal, type VersionInfo } from "./protocol";
 
 const ORIGINS: Record<VersionInfo["origin"], string> = {
   opened: "as first opened",
@@ -13,6 +15,8 @@ const ORIGINS: Record<VersionInfo["origin"], string> = {
   disk: "changed by another program",
   merged: "merged with a change on disk",
   restored: "restored",
+  removed: "removed (moved to the trash)",
+  renamed: "renamed",
 };
 
 function size(bytes: number): string {
@@ -39,6 +43,9 @@ export class History {
     private readonly conn: Connection,
     /** Called with a sentence for the person. */
     private readonly notice: (text: string) => void,
+    /** Called after a restore of `path`, which may not have been open (a
+     * removed note made again). */
+    private readonly restored: (path: string) => void = () => {},
   ) {
     this.part("button.close").addEventListener("click", () => dialog.close());
     this.part("button.restore").addEventListener("click", () => void this.restore());
@@ -89,8 +96,48 @@ export class History {
       b.type = "button";
       b.dataset["n"] = String(v.n);
       b.setAttribute("aria-pressed", "false");
-      b.textContent = `${when(v.time)}, ${ORIGINS[v.origin] ?? v.origin}, ${size(v.size)}`;
+      const named = v.path !== undefined && v.path !== path ? `, as ${v.path}` : "";
+      b.textContent = `${when(v.time)}, ${ORIGINS[v.origin] ?? v.origin}, ${size(v.size)}${named}`;
       b.addEventListener("click", () => void this.choose(v, b));
+      li.append(b);
+      list.append(li);
+    }
+    list.querySelector("button")?.focus();
+  }
+
+  /** Opens the dialog on the notes removed: choosing one shows its
+   * versions. */
+  async showRemoved(): Promise<void> {
+    this.path = "";
+    this.chosen = null;
+    this.part("h2").textContent = "Removed notes";
+    const list = this.part("ul");
+    const summary = this.part(".summary");
+    list.replaceChildren();
+    summary.textContent = "Loading…";
+    this.part("pre").textContent = "";
+    this.part("button.restore").hidden = true;
+    if (!this.dialog.open) {
+      this.returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      this.dialog.showModal();
+    }
+    let removals: Removal[];
+    try {
+      removals = (await this.conn.request({ t: "removals" })).removals;
+    } catch (e) {
+      summary.textContent = `The removed notes could not be read: ${e instanceof Error ? e.message : String(e)}`;
+      return;
+    }
+    summary.textContent =
+      removals.length === 0
+        ? "No note was removed. (Removed notes and folders are in the vault's .panda/trash.)"
+        : `${removals.length} removed note${removals.length === 1 ? "" : "s"}, newest first. Choose one to see its versions and restore it. (Everything removed is also in the vault's .panda/trash.)`;
+    for (const r of removals) {
+      const li = document.createElement("li");
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = `${r.path}, removed ${when(r.time)}, ${size(r.size)}`;
+      b.addEventListener("click", () => void this.show(r.path));
       li.append(b);
       list.append(li);
     }
@@ -126,6 +173,7 @@ export class History {
       await this.conn.request({ t: "restore", path: this.path, n: v.n });
       this.dialog.close();
       this.notice(`${this.path}: the version of ${when(v.time)} was restored.`);
+      this.restored(this.path);
     } catch (e) {
       const why = e instanceof ProtocolError || e instanceof Error ? e.message : String(e);
       this.part(".summary").textContent = `Not restored: ${why}`;

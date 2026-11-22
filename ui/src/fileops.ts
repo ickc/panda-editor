@@ -1,0 +1,173 @@
+// Making, renaming, moving and removing notes and folders from the page
+// (DESIGN.md, "Notes and folders"). The buttons under the tree, and F2 and
+// Delete in it, act on the tree's item with the focus: a new note or
+// folder goes in its folder (in it, for a folder); a name or a path is
+// typed in place, in the tree. The rules for names are the core's: the
+// page shows what the core says, under the field where the name was typed.
+
+import type { Connection } from "./connection";
+import { baseName, dirOf } from "./paths";
+import { collator, type FileTree, shownName, type Target } from "./tree";
+
+function why(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+function join(dir: string, name: string): string {
+  return dir === "" ? name : `${dir}/${name}`;
+}
+
+/** The note to show after `removed` went: the next in its folder (as the
+ * tree orders them), or the last before it, or the nearest in a folder
+ * above it; none in a vault with no note. */
+export function nearest(files: readonly string[], removed: string): string | null {
+  let dir = dirOf(removed);
+  let name = shownName(removed);
+  for (;;) {
+    const here = files.filter((f) => f !== removed && dirOf(f) === dir).sort((a, b) => collator.compare(shownName(a), shownName(b)));
+    if (here.length > 0) return here.find((f) => collator.compare(shownName(f), name) > 0) ?? here[here.length - 1]!;
+    if (dir === "") return null;
+    name = baseName(dir);
+    dir = dirOf(dir);
+  }
+}
+
+export class FileActions {
+  private target: Target | null = null;
+
+  constructor(
+    /** The buttons, each with its `data-action`. */
+    private readonly bar: HTMLElement,
+    /** Where a refusal that has no text field is said. */
+    private readonly error: HTMLElement,
+    private readonly tree: FileTree,
+    private readonly conn: Connection,
+    /** A note was made: open it, the editor focused. */
+    private readonly made: (path: string) => void,
+    /** Something was moved to the trash (`trash`, a path of the vault). */
+    private readonly trashed: (path: string, trash: string) => void,
+    /** Lists the notes removed. */
+    private readonly showRemoved: () => void,
+  ) {
+    bar.addEventListener("click", (e) => {
+      const b = (e.target as Element).closest<HTMLButtonElement>("button[data-action]");
+      if (b !== null) this.run(b.dataset["action"] ?? "");
+    });
+    this.setTarget(null);
+  }
+
+  /** The folder a new note or folder goes in. */
+  private here(): string {
+    const t = this.target;
+    if (t === null) return "";
+    return t.kind === "folder" ? t.path : dirOf(t.path);
+  }
+
+  /** The tree's item with the focus changed: the buttons say what they
+   * act on (their names begin with what they show). */
+  setTarget(t: Target | null): void {
+    this.target = t;
+    const where = this.here() === "" ? "the vault" : this.here();
+    const labels: Record<string, string> = {
+      note: `New note in ${where}`,
+      folder: `New folder in ${where}`,
+      rename: t === null ? "Rename" : `Rename ${t.path}`,
+      move: t === null ? "Move" : `Move ${t.path}`,
+      remove: t === null ? "Remove" : `Remove ${t.path}`,
+    };
+    for (const b of this.bar.querySelectorAll<HTMLButtonElement>("button[data-action]")) {
+      const label = labels[b.dataset["action"] ?? ""];
+      if (label === undefined) continue;
+      b.setAttribute("aria-label", label);
+      b.title = label;
+      b.disabled = t === null && b.dataset["action"] !== "note" && b.dataset["action"] !== "folder";
+    }
+  }
+
+  /** Says why something was refused, or nothing (""). */
+  private say(text: string): void {
+    this.error.textContent = text;
+    this.error.hidden = text === "";
+  }
+
+  run(action: string): void {
+    this.say("");
+    switch (action) {
+      case "note":
+        return this.create("note");
+      case "folder":
+        return this.create("folder");
+      case "rename":
+        return this.rename(false);
+      case "move":
+        return this.rename(true);
+      case "remove":
+        return void this.remove();
+      case "removed":
+        return this.showRemoved();
+    }
+  }
+
+  private create(kind: "note" | "folder"): void {
+    const dir = this.here();
+    const where = dir === "" ? "the vault" : dir;
+    this.tree.edit({ inside: dir }, "", `Name of the new ${kind} in ${where}`, async (name) => {
+      try {
+        const path = join(dir, name);
+        const a =
+          kind === "note"
+            ? await this.conn.request({ t: "create", path, text: "" })
+            : await this.conn.request({ t: "create-folder", path });
+        this.tree.endEdit(a.path);
+        if (kind === "note") this.made(a.path);
+        return null;
+      } catch (e) {
+        return why(e);
+      }
+    });
+  }
+
+  /** A rename in place (the name), or a move (the whole path). */
+  private rename(whole: boolean): void {
+    const t = this.target;
+    if (t === null) return this.say("Choose a note or a folder in the tree first.");
+    // a note is shown without `.md`, and the core gives it back
+    const shown = t.kind === "file" ? t.path.replace(/\.md$/i, "") : t.path;
+    const value = whole ? shown : baseName(shown);
+    const label = whole ? `New path of ${t.path} in the vault` : `New name of ${t.path}`;
+    this.tree.edit({ replace: t.path }, value, label, async (typed) => {
+      if (typed === value) {
+        this.tree.endEdit(t.path);
+        return null;
+      }
+      try {
+        const to = whole ? typed : join(dirOf(t.path), typed);
+        const a = await this.conn.request({ t: "rename", from: t.path, to });
+        this.tree.endEdit(a.path);
+        return null;
+      } catch (e) {
+        return why(e);
+      }
+    });
+  }
+
+  private async remove(): Promise<void> {
+    const t = this.target;
+    if (t === null) return this.say("Choose a note or a folder in the tree first.");
+    const what = t.kind === "folder" ? `the folder ${t.path} and everything in it` : t.path;
+    const kept = t.kind === "folder" ? "its notes' versions stay" : "its versions stay";
+    const ok = window.confirm(
+      `Remove ${what}? It is moved to the vault's trash (.panda/trash), and ${kept} in the history ("Removed…" lists removed notes).`,
+    );
+    if (!ok) return;
+    try {
+      const a = await this.conn.request({ t: "remove", path: t.path });
+      this.trashed(t.path, a.trash);
+      // the focus to what is left nearby
+      const dir = dirOf(t.path);
+      if (dir !== "") this.tree.focusPath(dir);
+    } catch (e) {
+      this.say(`${t.path} was not removed: ${why(e)}`);
+    }
+  }
+}

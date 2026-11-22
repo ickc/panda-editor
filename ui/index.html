@@ -33,6 +33,17 @@
       <p id="filter-summary" class="summary" aria-live="polite"></p>
       <ul id="matches" class="matches" aria-label="Matching files"></ul>
       <ul id="tree" aria-label="Files of the vault"></ul>
+      <!-- They act on the tree's item with the focus (fileops.ts); their
+           names say which. -->
+      <div id="file-actions" role="group" aria-label="Notes and folders">
+        <button type="button" data-action="note">New note</button>
+        <button type="button" data-action="folder">New folder</button>
+        <button type="button" data-action="rename" aria-keyshortcuts="F2">Rename</button>
+        <button type="button" data-action="move">Move</button>
+        <button type="button" data-action="remove" aria-keyshortcuts="Delete">Remove</button>
+        <button type="button" data-action="removed" aria-haspopup="dialog" title="The notes removed, to see or restore one">Removed…</button>
+      </div>
+      <p id="file-error" role="alert" hidden></p>
     </nav>
     <main id="work">
       <section id="editor" aria-label="Editor"></section>

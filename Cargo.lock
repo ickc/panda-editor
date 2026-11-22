@@ -727,12 +727,14 @@ dependencies = [
  "proptest",
  "ropey",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
  "similar",
  "tempfile",
  "toml",
+ "unicode-normalization",
 ]
 
 [[package]]

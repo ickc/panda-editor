@@ -1,6 +1,6 @@
 //! `panda export-git`: the history, made by a real server (opened, saved,
-//! changed outside, merged, restored, removed, names and bytes of every
-//! awkward kind), exported while that server runs, the same at every run,
+//! changed outside, merged, restored, removed and renamed by a page,
+//! removed by another program, names and bytes of every awkward kind), exported while that server runs, the same at every run,
 //! and, where `git` is on the PATH, imported into a repository whose every
 //! commit holds its version's bytes exactly. The export changes nothing,
 //! is consistent while the server writes, and streams a large history in
@@ -26,6 +26,7 @@ fn utf16_len(s: &str) -> usize {
 struct Version {
     n: i64,
     path: String,
+    parent_path: Option<String>,
     time: i64,
     origin: String,
     bytes: Vec<u8>,
@@ -50,6 +51,7 @@ fn versions(db: &Path) -> Vec<Version> {
         out.push(Version {
             n: v.n,
             path: v.path.to_string(),
+            parent_path: v.parent_path.map(str::to_string),
             time: v.time,
             origin: v.origin.to_string(),
             bytes: v.bytes.to_vec(),
@@ -196,7 +198,31 @@ async fn a_real_history() -> Server {
     c.request(json!({"t": "open", "path": "sub/b.md"})).await;
     std::fs::remove_file(s.file("sub/b.md")).unwrap();
     c.wait(|m| m["t"] == "removed").await;
-    let all: Vec<_> = ["a.md", "m.md", "crlf.md", "sub/b.md"]
+    // renamed and removed by a page: a rename of a note with a history,
+    // of a folder with a note in it, a removal of a note with a history
+    // and of one Panda never opened (its bytes are a version, its
+    // commit deletes a path the branch never had)
+    for (r, want) in [
+        (
+            json!({"t": "rename", "from": "m.md", "to": "moved/m2.md"}),
+            "path",
+        ),
+        (
+            json!({"t": "rename", "from": "caf\u{e9}", "to": "Caf\u{e9}"}),
+            "path",
+        ),
+        (json!({"t": "remove", "path": "plain.md"}), "trash"),
+        (json!({"t": "remove", "path": "img.svg"}), "trash"),
+    ] {
+        let a = c.request(r.clone()).await;
+        assert!(a.get(want).is_some(), "{r}: {a}");
+    }
+    std::fs::write(s.file("untouched.md"), "never opened\n").unwrap();
+    let a = c
+        .request(json!({"t": "remove", "path": "untouched.md"}))
+        .await;
+    assert_eq!(a["t"], "ok", "{a}");
+    let all: Vec<_> = ["a.md", "moved/m2.md", "crlf.md", "sub/b.md", "untouched.md"]
         .into_iter()
         .chain(AWKWARD.map(|(n, _)| n))
         .collect();
@@ -205,7 +231,9 @@ async fn a_real_history() -> Server {
         let v = c.request(json!({"t": "versions", "path": path})).await;
         seen.extend(origins_of(&v));
     }
-    for origin in ["opened", "saved", "disk", "merged", "restored"] {
+    for origin in [
+        "opened", "saved", "disk", "merged", "restored", "removed", "renamed",
+    ] {
         assert!(seen.iter().any(|o| o == origin), "{origin}: {seen:?}");
     }
     s
@@ -339,12 +367,52 @@ async fn imported_by_git_every_commit_is_its_version_exactly() {
         .map(str::to_string)
         .collect();
     assert_eq!(commits, marks.values().cloned().collect::<Vec<_>>());
+    // what each commit leaves, version after version: the last tree
+    let mut tree: BTreeMap<&str, &[u8]> = BTreeMap::new();
     for v in &all {
         let sha = &marks[&v.n];
-        // its bytes, exactly
-        let blob = git(&repo, &["cat-file", "blob", &format!("{sha}:{}", v.path)]);
-        assert_eq!(blob.stdout, v.bytes, "version {} of {:?}", v.n, v.path);
-        // the one file it changes
+        // the files it changes, in Git's order
+        let mut want: Vec<&str> = vec![];
+        match v.origin.as_str() {
+            "removed" => {
+                // a path the branch never had: an empty commit
+                if tree.remove(v.path.as_str()).is_some() {
+                    want.push(&v.path);
+                }
+                let at = Command::new("git")
+                    .current_dir(&repo)
+                    .args(["cat-file", "-e", &format!("{sha}:{}", v.path)])
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .stderr(Stdio::null())
+                    .status()
+                    .unwrap();
+                assert!(
+                    !at.success(),
+                    "{:?} is still there after its removal",
+                    v.path
+                );
+            }
+            origin => {
+                if origin == "renamed"
+                    && let Some(old) = v.parent_path.as_deref()
+                    && old != v.path
+                {
+                    tree.remove(old);
+                    want.push(old);
+                }
+                tree.insert(&v.path, &v.bytes);
+                want.push(&v.path);
+                // its bytes, exactly
+                let blob = git(&repo, &["cat-file", "blob", &format!("{sha}:{}", v.path)]);
+                assert_eq!(blob.stdout, v.bytes, "version {} of {:?}", v.n, v.path);
+            }
+        }
+        want.sort();
+        let want: Vec<u8> = want
+            .iter()
+            .flat_map(|p| format!("{p}\0").into_bytes())
+            .collect();
         let changed = git(
             &repo,
             &[
@@ -358,10 +426,11 @@ async fn imported_by_git_every_commit_is_its_version_exactly() {
             ],
         );
         assert_eq!(
-            changed.stdout,
-            format!("{}\0", v.path).into_bytes(),
-            "version {}",
-            v.n
+            String::from_utf8_lossy(&changed.stdout),
+            String::from_utf8_lossy(&want),
+            "version {} ({})",
+            v.n,
+            v.origin
         );
         // its time, in seconds, as author and committer
         let times = git(&repo, &["show", "-s", "--format=%at %ct%n%B", sha]);
@@ -370,14 +439,24 @@ async fn imported_by_git_every_commit_is_its_version_exactly() {
         assert!(times.starts_with(&format!("{secs} {secs}\n")), "{times}");
         assert!(times.contains(&format!("origin {};", v.origin)), "{times}");
     }
-    // the final tree: every file's newest version (a removed file too:
-    // the history records no removals)
-    let mut newest: BTreeMap<&str, &[u8]> = BTreeMap::new();
-    for v in &all {
-        newest.insert(&v.path, &v.bytes);
+    // the final tree: the vault's Markdown as the history knows it (a
+    // file removed by another program too: the history records only
+    // Panda's removals)
+    let newest = tree;
+    assert!(
+        newest.contains_key("moved/m2.md")
+            && newest.contains_key("Caf\u{e9}/\u{1f600} tab\there.md")
+    );
+    for gone in [
+        "m.md",
+        "plain.md",
+        "untouched.md",
+        "caf\u{e9}/\u{1f600} tab\there.md",
+    ] {
+        assert!(!newest.contains_key(gone), "{gone}");
     }
-    let tree = git(&repo, &["ls-tree", "-r", "-z", "--name-only", "main"]);
-    let mut names: Vec<String> = String::from_utf8(tree.stdout)
+    let listed = git(&repo, &["ls-tree", "-r", "-z", "--name-only", "main"]);
+    let mut names: Vec<String> = String::from_utf8(listed.stdout)
         .unwrap()
         .split('\0')
         .filter(|n| !n.is_empty())

@@ -19,6 +19,11 @@ similar.workspace = true
 toml.workspace = true
 sha2.workspace = true
 getrandom.workspace = true
+unicode-normalization.workspace = true
+
+# a rename that never replaces what is at the target (save::rename_new)
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 proptest.workspace = true

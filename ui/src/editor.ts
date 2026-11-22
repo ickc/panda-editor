@@ -16,7 +16,7 @@ import {
   sendableUpdates,
   type Update,
 } from "@codemirror/collab";
-import { ChangeSet, EditorState, Text } from "@codemirror/state";
+import { ChangeSet, Compartment, EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { minimalSetup } from "codemirror";
 
@@ -42,11 +42,14 @@ export class Session {
    * connection. */
   private unmerged: { base: string; text: string }[] = [];
   private readonly unwatch: () => void;
+  /** The text's label, which names the file (a rename changes it). */
+  private readonly label = new Compartment();
 
   constructor(
     parent: HTMLElement,
     private readonly conn: Connection,
-    readonly path: string,
+    /** The document's path; a rename by any page changes it (`rename`). */
+    public path: string,
     opened: OpenAnswer,
     private instance: string,
     /** Called when the text or its saved state changes. */
@@ -70,7 +73,7 @@ export class Session {
       extensions: [
         minimalSetup,
         EditorView.lineWrapping,
-        EditorView.contentAttributes.of({ "aria-label": `Text of ${this.path}` }),
+        this.label.of(EditorView.contentAttributes.of({ "aria-label": `Text of ${this.path}` })),
         collab({ startVersion: version, clientID: this.conn.client }),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) {
@@ -89,10 +92,27 @@ export class Session {
     this.view.dispatch({ effects: EditorView.scrollIntoView(head, { y: "nearest", yMargin: 24 }) });
   }
 
+  /** The whole text, when some of it never reached the core (typed
+   * while the document was being removed, or while offline); null when
+   * the core has it all. */
+  unsent(): string | null {
+    return sendableUpdates(this.view.state).length > 0 ? this.view.state.doc.toString() : null;
+  }
+
   /** Whether everything typed is on disk. */
   isSaved(): boolean {
     const state = this.view.state;
     return sendableUpdates(state).length === 0 && getSyncedVersion(state) === this.saved;
+  }
+
+  /** The document's file was renamed (by any page): it stays open, with
+   * its text, its versions and what is not yet sent, under `path`. */
+  rename(path: string): void {
+    this.path = path;
+    this.view.dispatch({
+      effects: this.label.reconfigure(EditorView.contentAttributes.of({ "aria-label": `Text of ${path}` })),
+    });
+    this.push();
   }
 
   /** Sends the unconfirmed updates, one push at a time. */
@@ -101,6 +121,9 @@ export class Session {
     const updates = sendableUpdates(this.view.state);
     if (updates.length === 0) return;
     this.pushing = true;
+    // (a push under the old name of a document renamed meanwhile is
+    // refused as not open: it is sent again under the new one)
+    const sentAs = this.path;
     const version = getSyncedVersion(this.view.state);
     const sent = updates.map((u) => ({ client: u.clientID, changes: u.changes.toJSON() }));
     let refused = false;
@@ -119,7 +142,7 @@ export class Session {
         this.pushing = false;
         // Accepted: our updates come back as an event, which pushes what
         // was typed since. Refused: push again, rebased.
-        if (refused) this.push();
+        if (refused || this.path !== sentAs) this.push();
       });
   }
 

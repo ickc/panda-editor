@@ -513,9 +513,11 @@ async fn sigterm_saves_first() {
         .spawn()
         .unwrap();
     let mut line = String::new();
-    std::io::BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
+    let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+    out.read_line(&mut line).unwrap();
+    // (the rest of its output is drained: a closed pipe would make the
+    // server's next line fail, and the server stop)
+    std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
     let addr: SocketAddr = line
         .rsplit("http://")
         .next()

@@ -1,8 +1,10 @@
 // The vault's folders as a tree (WAI-ARIA's tree pattern): folders open
 // and close, the open file is shown and selected, and the keyboard alone
-// works it (arrows, Home, End, Enter, type a letter). A folder's items are
-// made the first time it opens, so a vault of thousands of files costs
-// only what is shown.
+// works it (arrows, Home, End, Enter, type a letter; F2 renames and Delete
+// removes the item with the focus). A folder's items are made the first
+// time it opens, so a vault of thousands of files costs only what is
+// shown. A name is edited in place (`edit`): a text field in the item's
+// row, or in a new row at the top of a folder.
 
 import { baseName, hrefOf } from "./paths";
 
@@ -12,12 +14,11 @@ interface Folder {
   files: string[];
 }
 
-function folderOf(paths: readonly string[]): Folder {
+function folderOf(paths: readonly string[], folders: readonly string[]): Folder {
   const root: Folder = { path: "", folders: new Map(), files: [] };
-  for (const p of paths) {
-    const parts = p.split("/");
+  const at = (parts: string[]): Folder => {
     let f = root;
-    for (const name of parts.slice(0, -1)) {
+    for (const name of parts) {
       let next = f.folders.get(name);
       if (next === undefined) {
         next = { path: f.path ? `${f.path}/${name}` : name, folders: new Map(), files: [] };
@@ -25,12 +26,30 @@ function folderOf(paths: readonly string[]): Folder {
       }
       f = next;
     }
-    f.files.push(p);
-  }
+    return f;
+  };
+  for (const p of paths) at(p.split("/").slice(0, -1)).files.push(p);
+  // (an empty folder is shown too)
+  for (const d of folders) at(d.split("/"));
   return root;
 }
 
-const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+/** The item an action applies to: the tree's item with the focus (its tab
+ * stop), or none in an empty vault. */
+export interface Target {
+  path: string;
+  kind: "folder" | "file";
+}
+
+/** What an edit in the tree does with the text typed: resolves to an
+ * error to show under it (the edit stays open), or to null when done. */
+export type Submit = (value: string) => Promise<string | null>;
+
+/** Where an edit goes: in place of an item's name, or as a new item at the
+ * top of a folder (`""`: the vault's root). */
+export type EditPlace = { replace: string } | { inside: string };
+
+export const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
 /** A file's name as the tree shows it: without `.md`. */
 export function shownName(path: string): string {
@@ -38,34 +57,184 @@ export function shownName(path: string): string {
 }
 
 export class FileTree {
-  private root: Folder = folderOf([]);
+  private root: Folder = folderOf([], []);
   private readonly expanded = new Set<string>();
   private current = "";
   /** Whether a list was shown already. */
   private listed = false;
+  /** The edit under way: its field's row, and how it ends. */
+  private editing: { host: HTMLElement; end: (focus: string | null) => void } | null = null;
+  /** A list that came while an edit was under way: shown after it. */
+  private deferred: { paths: readonly string[]; folders: readonly string[] } | null = null;
 
   constructor(
     private readonly tree: HTMLElement,
     /** Opens a file (the tree changes the address through its links). */
     private readonly open: (path: string) => void,
+    /** The item actions apply to changed. */
+    private readonly targetChanged: (t: Target | null) => void = () => {},
+    /** F2 or Delete on an item. */
+    private readonly action: (a: "rename" | "remove") => void = () => {},
   ) {
     tree.setAttribute("role", "tree");
     tree.addEventListener("click", (e) => this.click(e));
     tree.addEventListener("keydown", (e) => this.key(e));
+    // the item with the focus is the one actions apply to
+    tree.addEventListener("focusin", (e) => {
+      const item = (e.target as Element).closest<HTMLElement>('[role="treeitem"][data-path]');
+      if (item !== null && item.tabIndex !== 0) this.makeTabStop(item);
+    });
   }
 
-  setFiles(paths: readonly string[]): void {
-    this.root = folderOf(paths);
+  setFiles(paths: readonly string[], folders: readonly string[] = []): void {
+    if (this.editing !== null) {
+      // drawing again would take the text field away mid-word
+      this.deferred = { paths, folders };
+      return;
+    }
+    this.root = folderOf(paths, folders);
     const focused = this.tree.contains(document.activeElement)
       ? (document.activeElement as HTMLElement).dataset["path"]
       : undefined;
+    // Later lists (files made or removed elsewhere) keep the item actions
+    // apply to, and the tree where it was on the screen: an item shown
+    // stays at its place.
+    const stop = this.listed ? this.target()?.path : undefined;
+    const anchor = stop ?? this.current;
+    const top = this.itemOf(anchor)?.getBoundingClientRect().top;
     this.tree.replaceChildren(...this.items(this.root, 1));
-    // The first list shows the open file. Later ones (files made or
-    // removed by another program) keep the folders as the person left
-    // them: one they closed stays closed.
+    // The first list shows the open file. Later ones keep the folders as
+    // the person left them: one they closed stays closed.
     this.reveal(this.current, false, !this.listed);
     this.listed = true;
-    if (focused !== undefined) this.itemOf(focused)?.focus();
+    const kept = stop === undefined ? null : this.itemOf(stop);
+    if (kept !== null) this.makeTabStop(kept);
+    const now = this.itemOf(anchor)?.getBoundingClientRect().top;
+    if (top !== undefined && now !== undefined) this.tree.scrollTop += now - top;
+    if (focused !== undefined) this.itemOf(focused)?.focus({ preventScroll: true });
+    this.targetChanged(this.target());
+  }
+
+  /** The item actions apply to. */
+  target(): Target | null {
+    const item = this.tree.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]');
+    if (item === null) return null;
+    return { path: item.dataset["path"] ?? "", kind: item.dataset["kind"] === "folder" ? "folder" : "file" };
+  }
+
+  /** Shows `path`'s item (its folders open) and gives it the focus. */
+  focusPath(path: string): void {
+    const parts = path.split("/");
+    for (let i = 1; i < parts.length; i++) this.setExpanded(parts.slice(0, i).join("/"), true);
+    const item = this.itemOf(path);
+    if (item !== null) {
+      this.focusItem(item);
+      item.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  /** A text field in the tree for a name or a path (Enter submits, Escape
+   * or leaving it cancels); `submit`'s error shows under it. */
+  edit(place: EditPlace, value: string, label: string, submit: Submit): void {
+    this.editing?.end(null);
+    let host: HTMLElement;
+    let row: HTMLElement | null = null;
+    let back: string;
+    if ("replace" in place) {
+      const item = this.itemOf(place.replace);
+      if (item === null) return;
+      host = item;
+      row = item.querySelector<HTMLElement>(":scope > .row");
+      back = place.replace;
+    } else {
+      const folder = place.inside;
+      if (folder !== "") {
+        this.focusPath(folder);
+        this.setExpanded(folder, true);
+      }
+      const parent = folder === "" ? null : this.itemOf(folder);
+      const group = parent === null ? this.tree : parent.querySelector<HTMLElement>(':scope > [role="group"]');
+      if (group === null) return;
+      host = document.createElement("li");
+      host.setAttribute("role", "treeitem");
+      host.setAttribute("aria-level", String(Number(parent?.getAttribute("aria-level") ?? "0") + 1));
+      host.dataset["kind"] = "new";
+      group.prepend(host);
+      back = folder;
+    }
+    const form = document.createElement("form");
+    form.className = "edit";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.value = value;
+    input.setAttribute("aria-label", label);
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    const error = document.createElement("p");
+    error.className = "error";
+    error.id = `edit-error-${Date.now()}`;
+    error.setAttribute("role", "alert");
+    form.append(input, error);
+    if (row !== null) row.hidden = true;
+    host.append(form);
+    let pending = false;
+    const end = (focus: string | null) => {
+      if (this.editing?.host !== host) return;
+      this.editing = null;
+      form.remove();
+      if (row !== null) row.hidden = false;
+      if (!("replace" in place)) host.remove();
+      if (this.deferred !== null) {
+        const d = this.deferred;
+        this.deferred = null;
+        this.setFiles(d.paths, d.folders);
+      }
+      const to = focus ?? back;
+      if (to !== "") this.focusPath(to);
+      else this.tree.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]')?.focus();
+    };
+    this.editing = { host, end };
+    // (the tree's own keys and clicks are not the field's)
+    form.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        end(null);
+      }
+    });
+    form.addEventListener("click", (e) => e.stopPropagation());
+    input.addEventListener("blur", () => {
+      if (!pending) end(null);
+    });
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (pending) return;
+      pending = true;
+      input.readOnly = true;
+      void submit(input.value).then((why) => {
+        pending = false;
+        input.readOnly = false;
+        if (why === null) {
+          // (done: the submitter ended it already, with the focus where
+          // it belongs)
+          end(null);
+          return;
+        }
+        error.textContent = why;
+        input.setAttribute("aria-invalid", "true");
+        input.setAttribute("aria-describedby", error.id);
+        input.focus();
+      });
+    });
+    input.focus();
+    // the name without its extension chosen, as file managers do
+    const dot = value.lastIndexOf(".");
+    input.setSelectionRange(0, "replace" in place && dot > 0 && !value.includes("/") ? dot : value.length);
+  }
+
+  /** Ends the edit under way, the focus going to `path`'s item. */
+  endEdit(path: string | null): void {
+    this.editing?.end(path);
   }
 
   /** Shows `path` as the open file: its folders open, it selected and in
@@ -188,6 +357,7 @@ export class FileTree {
   private makeTabStop(item: HTMLElement): void {
     for (const old of this.tree.querySelectorAll<HTMLElement>('[role="treeitem"][tabindex="0"]')) old.tabIndex = -1;
     item.tabIndex = 0;
+    this.targetChanged(this.target());
   }
 
   private focusItem(item: HTMLElement | undefined): void {
@@ -211,6 +381,12 @@ export class FileTree {
   private key(e: KeyboardEvent): void {
     const item = (e.target as Element).closest<HTMLElement>('[role="treeitem"]');
     if (item === null || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key === "F2" || e.key === "Delete") {
+      this.makeTabStop(item);
+      this.action(e.key === "F2" ? "rename" : "remove");
+      e.preventDefault();
+      return;
+    }
     const folder = item.dataset["kind"] === "folder";
     const expanded = item.getAttribute("aria-expanded") === "true";
     const items = this.visible();

@@ -1,0 +1,471 @@
+//! Making, renaming, moving and removing the vault's notes and folders
+//! (DESIGN.md, "Notes and folders: making, renaming, moving, removing"): the file
+//! system's part, with the rules for names (`names.rs`) and integrity rule
+//! 7. What it does to open documents and to the history is the carrier's
+//! (`panda-server`'s `docs.rs`), which calls these.
+//!
+//! Nothing is ever unlinked: a removal is a rename into the vault's trash,
+//! `.panda/trash/TIME/` and the item's path, whatever it is, with
+//! everything under it. Every move is one `rename` of the file system, so
+//! after a crash at any moment the item is where it was or where it was
+//! going (a rename that changes only the case of a name takes two, through
+//! a hidden name that the next start finishes: `save.rs`).
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::names;
+use crate::protocol::ErrorCode;
+use crate::save;
+use crate::vault::{Vault, confine, is_markdown};
+
+/// The trash, relative to the vault's root. (Hidden: the list skips it.)
+pub const TRASH: &str = ".panda/trash";
+
+/// Why an operation was refused: the protocol's code and a sentence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpError {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+impl OpError {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> OpError {
+        OpError {
+            code,
+            message: message.into(),
+        }
+    }
+
+    fn io(what: &str, e: &io::Error) -> OpError {
+        let message = if e.kind() == io::ErrorKind::CrossesDevices {
+            format!("{what}: it is on another file system, and Panda only moves, never copies")
+        } else {
+            format!("{what}: {e}")
+        };
+        OpError::new(ErrorCode::Io, message)
+    }
+}
+
+impl fmt::Display for OpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for OpError {}
+
+/// An existing note or folder that an operation acts on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    /// Its path in the vault, with `/`.
+    pub rel: String,
+    /// On disk: its folder's real path (symbolic links followed) and its
+    /// own name. A symbolic link is the link, never what it points to.
+    pub path: PathBuf,
+    pub folder: bool,
+}
+
+/// Where a note or a folder is to be made, or moved to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    /// Its path in the vault, with `/`.
+    pub rel: String,
+    /// On disk, as [`Item::path`].
+    pub path: PathBuf,
+    /// The folders to make first, outermost first.
+    make: Vec<PathBuf>,
+}
+
+/// The folder part and the name of a path of the vault.
+pub fn split(rel: &str) -> (&str, &str) {
+    rel.rsplit_once('/').unwrap_or(("", rel))
+}
+
+/// A note's path: `rel` with `.md` added to its name when it has no
+/// Markdown extension.
+pub fn note_path(rel: &str) -> String {
+    match rel.rsplit_once('/') {
+        Some((dir, name)) => format!("{dir}/{}", names::note(name)),
+        None => names::note(rel),
+    }
+}
+
+/// `dir/name`, or `name` when `dir` is empty (the vault's root), or `dir`
+/// when `name` is (the item itself, in [`markdown_files`]).
+pub fn join(dir: &str, name: &str) -> String {
+    if name.is_empty() {
+        return dir.to_string();
+    }
+    if dir.is_empty() {
+        name.to_string()
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// A part that may not appear in any path an operation is given: empty,
+/// `.`, `..`, hidden (the list never shows such a file, and `.panda` and
+/// `.git` are not Panda's to change from a page).
+fn forbidden_part(part: &str) -> Option<OpError> {
+    let hidden = part.is_empty() || part.starts_with('.');
+    hidden.then(|| {
+        let why = names::check(part).err().unwrap_or_default();
+        OpError::new(ErrorCode::BadName, why)
+    })
+}
+
+impl Vault {
+    /// The existing note or folder at `rel` (rule 7: its folder must be
+    /// inside the vault, symbolic links followed).
+    pub fn item(&self, rel: &str) -> Result<Item, OpError> {
+        if rel.contains(['\\', '\0']) {
+            return Err(OpError::new(
+                ErrorCode::OutsideVault,
+                "the path is not inside the vault",
+            ));
+        }
+        if let Some(e) = rel.split('/').find_map(forbidden_part) {
+            return Err(e);
+        }
+        let (dir, name) = split(rel);
+        let folder = if dir.is_empty() {
+            self.root().to_path_buf()
+        } else {
+            confine(self.root(), dir).map_err(|e| OpError::new(e.code(), format!("{rel}: {e}")))?
+        };
+        let path = folder.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if folder.is_dir() => Ok(Item {
+                rel: rel.to_string(),
+                path,
+                folder: meta.is_dir(),
+            }),
+            _ => Err(OpError::new(
+                ErrorCode::NotFound,
+                format!("{rel} is not there"),
+            )),
+        }
+    }
+
+    /// Where `rel` would be made: every new part of it a name the rules
+    /// allow, no sibling with the same name in another case or Unicode
+    /// normalization, nothing there, and its folder inside the vault
+    /// (symbolic links followed). `moving` is the item a rename moves:
+    /// it is not counted as a sibling, so that a rename that changes only
+    /// the case of a name is allowed.
+    pub fn target(&self, rel: &str, moving: Option<&Item>) -> Result<Target, OpError> {
+        let parts: Vec<&str> = rel.split('/').collect();
+        let mut at = self.root().to_path_buf();
+        let mut make = Vec::new();
+        for (i, part) in parts.iter().enumerate() {
+            if let Some(e) = forbidden_part(part) {
+                return Err(e);
+            }
+            let next = at.join(part);
+            let last = i + 1 == parts.len();
+            if !last && make.is_empty() && fs::symlink_metadata(&next).is_ok() {
+                // an existing folder (a link to one inside the vault is one)
+                let real = next.canonicalize().map_err(|e| OpError::io(rel, &e))?;
+                if !real.starts_with(self.root()) {
+                    return Err(OpError::new(
+                        ErrorCode::OutsideVault,
+                        format!("{} leads outside the vault", parts[..=i].join("/")),
+                    ));
+                }
+                if !real.is_dir() {
+                    return Err(OpError::new(
+                        ErrorCode::Exists,
+                        format!("{} is a file, not a folder", parts[..=i].join("/")),
+                    ));
+                }
+                at = real;
+                continue;
+            }
+            names::check(part).map_err(|why| OpError::new(ErrorCode::BadName, why))?;
+            if make.is_empty() {
+                clash(&at, part, moving, &parts[..=i].join("/"))?;
+            }
+            if last {
+                return Ok(Target {
+                    rel: rel.to_string(),
+                    path: next,
+                    make,
+                });
+            }
+            make.push(next.clone());
+            at = next;
+        }
+        Err(OpError::new(ErrorCode::BadName, "a name cannot be empty"))
+    }
+
+    /// Makes a note at `rel` holding `text` (`.md` added to its name when
+    /// it has no Markdown extension; its folders made). Returns its path.
+    pub fn create_note(&self, rel: &str, text: &str) -> Result<String, OpError> {
+        self.create_file(&note_path(rel), text.as_bytes())
+    }
+
+    /// Makes a file at `rel` holding `bytes` (its folders made), where
+    /// nothing is. Returns its path.
+    pub fn create_file(&self, rel: &str, bytes: &[u8]) -> Result<String, OpError> {
+        let t = self.target(rel, None)?;
+        self.make_folders(&t)?;
+        save::write_new(&t.path, bytes).map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists => {
+                OpError::new(ErrorCode::Exists, format!("{} is already there", t.rel))
+            }
+            _ => OpError::io(&t.rel, &e),
+        })?;
+        Ok(t.rel)
+    }
+
+    /// Makes a folder at `rel` (and the folders above it). Returns its
+    /// path.
+    pub fn create_folder(&self, rel: &str) -> Result<String, OpError> {
+        let t = self.target(rel, None)?;
+        self.make_folders(&t)?;
+        fs::create_dir(&t.path).map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists => {
+                OpError::new(ErrorCode::Exists, format!("{} is already there", t.rel))
+            }
+            _ => OpError::io(&t.rel, &e),
+        })?;
+        sync_parent(&t.path);
+        Ok(t.rel)
+    }
+
+    /// Moves `item` to `to` (from [`Vault::target`] with `moving` this
+    /// item): one rename of the file system, its folders made first. A
+    /// new name that differs only by case or normalization goes through a
+    /// hidden name (`save::rename_via_temporary`).
+    pub fn move_item(&self, item: &Item, to: &Target) -> Result<(), OpError> {
+        if to.path == item.path {
+            return Err(OpError::new(
+                ErrorCode::BadRequest,
+                "the new path is the old one",
+            ));
+        }
+        if item.folder && to.path.starts_with(&item.path) {
+            return Err(OpError::new(
+                ErrorCode::BadRequest,
+                format!("{} cannot be moved into itself", item.rel),
+            ));
+        }
+        self.make_folders(to)?;
+        let same_name = item.path.parent() == to.path.parent()
+            && names::key(&name_of(&item.path)) == names::key(&name_of(&to.path));
+        let moved = if same_name {
+            save::rename_via_temporary(&item.path, &to.path)
+        } else {
+            // never over something made since the target was checked
+            save::rename_new(&item.path, &to.path)
+        };
+        moved.map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists => {
+                OpError::new(ErrorCode::Exists, format!("{} is already there", to.rel))
+            }
+            _ => OpError::io(&item.rel, &e),
+        })?;
+        sync_parent(&item.path);
+        sync_parent(&to.path);
+        Ok(())
+    }
+
+    /// Moves `item` to the trash, with everything under it: to
+    /// `.panda/trash/TIME/` and its path in the vault, `TIME` the moment
+    /// (UTC, to the millisecond, made unique), so that nothing in the
+    /// trash is ever replaced. Returns where it went, as a path of the
+    /// vault and on disk.
+    pub fn trash(&self, item: &Item) -> Result<(String, PathBuf), OpError> {
+        // A `.panda` or a trash that is a link out of the vault is refused,
+        // before anything is made through it, and checked again after.
+        let trash = self.root().join(TRASH);
+        let outside = || {
+            OpError::new(
+                ErrorCode::OutsideVault,
+                format!("{TRASH} leads outside the vault"),
+            )
+        };
+        let to_be =
+            crate::settings::canonical_to_be(&trash).map_err(|e| OpError::new(ErrorCode::Io, e))?;
+        if !to_be.starts_with(self.root()) {
+            return Err(outside());
+        }
+        fs::create_dir_all(&trash).map_err(|e| OpError::io(TRASH, &e))?;
+        let real = trash.canonicalize().map_err(|e| OpError::io(TRASH, &e))?;
+        if !real.starts_with(self.root()) {
+            return Err(outside());
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let base = format!("{}.{:03}", utc(now.as_secs()), now.subsec_millis());
+        let mut stamp = base.clone();
+        for i in 2.. {
+            match fs::create_dir(real.join(&stamp)) {
+                Ok(()) => break,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => stamp = format!("{base} {i}"),
+                Err(e) => return Err(OpError::io(TRASH, &e)),
+            }
+        }
+        let mut dest = real.join(&stamp);
+        dest.extend(item.rel.split('/'));
+        if let Some(dir) = dest.parent() {
+            fs::create_dir_all(dir).map_err(|e| OpError::io(TRASH, &e))?;
+        }
+        fs::rename(&item.path, &dest).map_err(|e| OpError::io(&item.rel, &e))?;
+        sync_parent(&item.path);
+        sync_parent(&dest);
+        Ok((format!("{TRASH}/{stamp}/{}", item.rel), dest))
+    }
+
+    /// Makes a target's new folders, outermost first, and checks again
+    /// that its folder is inside the vault.
+    fn make_folders(&self, t: &Target) -> Result<(), OpError> {
+        for dir in &t.make {
+            match fs::create_dir(dir) {
+                Ok(()) => sync_parent(dir),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+                Err(e) => return Err(OpError::io(&t.rel, &e)),
+            }
+        }
+        let inside = t
+            .path
+            .parent()
+            .and_then(|d| d.canonicalize().ok())
+            .is_some_and(|d| d.starts_with(self.root()));
+        if inside {
+            Ok(())
+        } else {
+            Err(OpError::new(
+                ErrorCode::OutsideVault,
+                format!("{} is not inside the vault", t.rel),
+            ))
+        }
+    }
+}
+
+/// Refuses `name` in the folder `dir` when a sibling has it already, or
+/// has the same name in another case or Unicode normalization (one name
+/// on macOS and Windows). `moving` is not a sibling.
+fn clash(dir: &Path, name: &str, moving: Option<&Item>, rel: &str) -> Result<(), OpError> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Ok(());
+    };
+    let key = names::key(name);
+    for entry in entries.flatten() {
+        let other = entry.file_name().to_string_lossy().into_owned();
+        if names::key(&other) != key || moving.is_some_and(|m| m.path == entry.path()) {
+            continue;
+        }
+        return Err(if other == name {
+            OpError::new(ErrorCode::Exists, format!("{rel} is already there"))
+        } else {
+            OpError::new(
+                ErrorCode::BadName,
+                format!(
+                    "{name:?} differs from {other:?}, already in that folder, only by case or \
+                     by the way its letters are encoded: on macOS and Windows they are one name"
+                ),
+            )
+        });
+    }
+    Ok(())
+}
+
+/// Flushes the folder of `path`, so that a rename survives a crash. (A
+/// failure is not the operation's: the rename is done.)
+fn sync_parent(path: &Path) {
+    if let Some(dir) = path.parent() {
+        let _ = save::sync_dir(dir);
+    }
+}
+
+/// The Markdown files at `path` (a file) or under it (a folder), each as
+/// its path relative to `path` (`""` for `path` itself) and on disk.
+/// Regular files only: a symbolic link is moved as a link and not read.
+/// Hidden names are skipped, as the list skips them.
+pub fn markdown_files(path: &Path) -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return out;
+    };
+    if meta.is_symlink() {
+        return out;
+    }
+    if meta.is_file() {
+        if is_markdown(&name_of(path)) {
+            out.push((String::new(), path.to_path_buf()));
+        }
+        return out;
+    }
+    let mut folders = vec![(String::new(), path.to_path_buf())];
+    while let Some((prefix, dir)) = folders.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            let rel = join(&prefix, &name);
+            if kind.is_dir() {
+                folders.push((rel, entry.path()));
+            } else if kind.is_file() && is_markdown(&name) {
+                out.push((rel, entry.path()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// `YYYY-MM-DD HH-MM-SS` in UTC: names of a conflict's copy and of the
+/// trash's folders (no `:`, which Windows refuses).
+pub fn utc(secs: u64) -> String {
+    // Howard Hinnant's days-to-civil
+    let days = i64::try_from(secs / 86_400).unwrap_or(0);
+    let rem = secs % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}-{:02}-{:02}",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utc_dates() {
+        assert_eq!(utc(0), "1970-01-01 00-00-00");
+        assert_eq!(utc(951_782_400), "2000-02-29 00-00-00");
+        assert_eq!(utc(1_795_352_707), "2026-11-22 13-05-07");
+    }
+}

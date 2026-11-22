@@ -1,0 +1,175 @@
+//! The rules for a name Panda gives a new note or folder (DESIGN.md, "The
+//! rules for names"). A vault may be synced to other systems (iCloud
+//! Drive, Dropbox, Syncthing, a Windows machine), so a name must work on
+//! all of them: what one system allows and another refuses, or reads as
+//! the same name as another, is refused here, with a sentence that says
+//! why. Only the names Panda makes are checked: an existing file keeps its
+//! name until the person renames it.
+
+use unicode_normalization::UnicodeNormalization;
+
+/// The longest name, in bytes of UTF-8: what Linux, macOS and most file
+/// systems allow (Windows counts 255 UTF-16 units, which is never fewer).
+pub const MAX_BYTES: usize = 255;
+
+/// Characters Windows refuses in a name (with `/`, `\` and the control
+/// characters, refused for every system).
+const WINDOWS_FORBIDS: &[char] = &['<', '>', ':', '"', '|', '?', '*'];
+
+/// Names Windows reserves for devices, with or without an extension
+/// (`nul.md` is the device too), in any case.
+const WINDOWS_RESERVED: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM0", "COM1", "COM2", "COM3", "COM4",
+    "COM5", "COM6", "COM7", "COM8", "COM9", "COM¹", "COM²", "COM³", "LPT0", "LPT1", "LPT2", "LPT3",
+    "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³",
+];
+
+/// Whether `name` may be given to a new note or folder; if not, why (a
+/// sentence for the person).
+pub fn check(name: &str) -> Result<(), String> {
+    let why = if name.is_empty() {
+        "a name cannot be empty".to_string()
+    } else if name == "." || name == ".." {
+        format!("{name:?} is not a name: it means a folder itself")
+    } else if name.starts_with('.') {
+        format!("{name:?} begins with a full stop, which hides it: Panda would not list it")
+    } else if let Some(c) = name.chars().find(|c| c.is_control()) {
+        format!("{name:?} holds a control character ({:?})", c)
+    } else if name.contains('/') || name.contains('\\') {
+        format!("{name:?} holds a slash: a name cannot hold / or \\")
+    } else if let Some(c) = name.chars().find(|c| WINDOWS_FORBIDS.contains(c)) {
+        format!("{name:?} holds {c}, which Windows refuses in a name (< > : \" | ? *)")
+    } else if name.ends_with(' ') || name.ends_with('.') {
+        format!("{name:?} ends with a space or a full stop, which Windows drops from a name")
+    } else if reserved(name) {
+        format!("{name:?} is a name Windows keeps for a device (CON, NUL, COM1...)")
+    } else if name.len() > MAX_BYTES {
+        format!(
+            "the name is {} bytes long: a name may have at most {MAX_BYTES} bytes",
+            name.len()
+        )
+    } else {
+        return Ok(());
+    };
+    Err(why)
+}
+
+/// Whether `name` is one Windows reserves: the part before the first full
+/// stop, without the spaces after it, is a device's name.
+fn reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ');
+    WINDOWS_RESERVED
+        .iter()
+        .any(|r| r.to_lowercase() == stem.to_lowercase())
+}
+
+/// What a name is on a file system that ignores case or Unicode
+/// normalization (macOS's and Windows' by default): two names with the
+/// same key are one name there, so a folder may hold only one of them.
+pub fn key(name: &str) -> String {
+    name.nfd()
+        .collect::<String>()
+        .to_lowercase()
+        .nfc()
+        .collect()
+}
+
+/// A note's name: `name` with `.md` added when it has no Markdown
+/// extension.
+pub fn note(name: &str) -> String {
+    // (an empty name stays empty, and is refused as one)
+    if name.is_empty() || crate::vault::is_markdown(name) {
+        name.to_string()
+    } else {
+        format!("{name}.md")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn good_names() {
+        for name in [
+            "a.md",
+            "Notes",
+            "Lemon tart.md",
+            "café.md",
+            "日本語のノート.md",
+            "😀",
+            "a.b.c",
+            "x-y_z (2)",
+            "CONTENTS.md",
+            "nullable.md",
+            "COM10",
+            "con-tact.md",
+            "a#b%c&d.md",
+            "x .md",
+            &"a".repeat(MAX_BYTES),
+            &"é".repeat(MAX_BYTES / 2),
+        ] {
+            assert_eq!(check(name), Ok(()), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn bad_names() {
+        for (name, why) in [
+            ("", "empty"),
+            (".", "means a folder"),
+            ("..", "means a folder"),
+            (".hidden.md", "hides it"),
+            (".panda", "hides it"),
+            ("a\nb.md", "control character"),
+            ("a\tb.md", "control character"),
+            ("a\u{7f}.md", "control character"),
+            ("a\u{85}.md", "control character"),
+            ("a/b", "slash"),
+            ("a\\b", "slash"),
+            ("a<b", "Windows refuses"),
+            ("a>b", "Windows refuses"),
+            ("a:b.md", "Windows refuses"),
+            ("say \"hi\".md", "Windows refuses"),
+            ("a|b", "Windows refuses"),
+            ("what?.md", "Windows refuses"),
+            ("a*.md", "Windows refuses"),
+            ("ends with a space ", "ends with a space"),
+            ("ends with a stop.", "ends with a space or a full stop"),
+            ("CON", "device"),
+            ("con.md", "device"),
+            ("Nul.txt.md", "device"),
+            ("aux .md", "device"),
+            ("COM1.md", "device"),
+            ("lpt9", "device"),
+            ("COM¹.md", "device"),
+            ("conin$.md", "device"),
+            (&"a".repeat(MAX_BYTES + 1), "at most 255 bytes"),
+            // 128 two-byte letters: 256 bytes
+            (&"é".repeat(128), "at most 255 bytes"),
+        ] {
+            let e = check(name).expect_err(name);
+            assert!(e.contains(why), "{name:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn keys_ignore_case_and_normalization() {
+        assert_eq!(key("Notes.md"), key("notes.MD"));
+        // é composed (NFC) and decomposed (NFD, as macOS's HFS+ wrote it)
+        assert_eq!(key("caf\u{e9}.md"), key("cafe\u{301}.md"));
+        assert_eq!(key("CAF\u{c9}.md"), key("cafe\u{301}.md"));
+        assert_ne!(key("a.md"), key("b.md"));
+        assert_ne!(key("a.md"), key("a.markdown"));
+    }
+
+    #[test]
+    fn notes_get_md() {
+        assert_eq!(note("idea"), "idea.md");
+        assert_eq!(note("idea.md"), "idea.md");
+        assert_eq!(note("Idea.MD"), "Idea.MD");
+        assert_eq!(note("idea.markdown"), "idea.markdown");
+        assert_eq!(note("v1.2"), "v1.2.md");
+        assert_eq!(note(""), "");
+    }
+}

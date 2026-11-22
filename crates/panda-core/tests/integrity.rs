@@ -297,7 +297,13 @@ fn rule_7_paths_are_confined() {
             Err(PathError::NotMarkdown)
         ));
     }
-    let listed: Vec<String> = vault.list().unwrap().into_iter().map(|f| f.path).collect();
+    let listed: Vec<String> = vault
+        .list()
+        .unwrap()
+        .files
+        .into_iter()
+        .map(|f| f.path)
+        .collect();
     #[cfg(unix)]
     assert_eq!(listed, ["a.md", "in.md", "sub/b.md", "sub/rel.md"]);
     #[cfg(not(unix))]

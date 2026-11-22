@@ -22,6 +22,10 @@
 //! done
 //! ```
 //!
+//! A removal's commit has `D PATH` instead of the `M` and its bytes; a
+//! rename's has `D OLD` before them, so that the branch's last tree is the
+//! vault's Markdown as the history knows it.
+//!
 //! `feature done` makes `git fast-import` refuse a stream that ends without
 //! `done`, so an export that stopped half way is never taken for a whole
 //! one.
@@ -150,6 +154,18 @@ fn write_commit(out: &mut impl Write, v: &VersionRecord<'_>, identity: &str) -> 
         v.n,
         message.len(),
     )?;
+    if v.origin == "removed" {
+        // (a path the branch never had, a file removed before Panda ever
+        // opened it, is deleted without complaint: an empty commit)
+        return write!(out, "D {}\n\n", quote_path(v.path));
+    }
+    if v.origin == "renamed"
+        && let Some(old) = v.parent_path
+        && old != v.path
+        && !git_refuses(old)
+    {
+        writeln!(out, "D {}", quote_path(old))?;
+    }
     write!(
         out,
         "M 100644 inline {}\ndata {}\n",
@@ -172,12 +188,22 @@ fn message(v: &VersionRecord<'_>) -> String {
     } else {
         Cow::Borrowed(v.path)
     };
+    let old = v.parent_path.unwrap_or_default();
+    let old = if old.chars().any(char::is_control) {
+        quote_path(old)
+    } else {
+        Cow::Borrowed(old)
+    };
     let subject = match v.origin {
         "opened" => format!("Opened {path}"),
         "saved" => format!("Saved {path}"),
         "disk" => format!("Changed outside Panda: {path}"),
         "merged" => format!("Merged a change from outside into {path}"),
         "restored" => format!("Restored an earlier version of {path}"),
+        "removed" => format!("Removed {path} (moved to the trash)"),
+        "renamed" if v.parent_path.is_some_and(|p| p != v.path) => {
+            format!("Renamed {old} to {path}")
+        }
         other => format!("{other}: {path}"),
     };
     let parent = match v.parent {
@@ -248,7 +274,9 @@ mod tests {
     /// A small history with every awkward case: line endings, a byte
     /// order mark, no final line break, bytes that are not UTF-8, names
     /// with a space, a quote, a line break, a backslash and non-ASCII
-    /// letters, every origin, and two versions in the same second.
+    /// letters, every origin, two versions in the same second, a rename,
+    /// a removal (of a file the history had, and of one it never had), and
+    /// a restore after a removal.
     fn small() -> History {
         let mut h = History::in_memory().unwrap();
         let t = 1_790_000_000_000;
@@ -281,6 +309,28 @@ mod tests {
         for (path, bytes, origin, time) in versions {
             h.record_at(path, bytes, origin, time).unwrap();
         }
+        let renamed =
+            |from: &str, to: &str, bytes: &[u8]| (from.into(), to.into(), Some(bytes.to_vec()));
+        h.renamed_at(
+            [renamed(
+                "notes/b c.md",
+                "notes/renamed.md",
+                "\u{feff}x\r\ny\r\n".as_bytes(),
+            )],
+            t + 6_000,
+        )
+        .unwrap();
+        h.removed_at(
+            [
+                ("a.md".into(), b"# A\n".to_vec()),
+                ("never.md".into(), b"n".to_vec()),
+            ],
+            t + 7_000,
+        )
+        .unwrap();
+        // the same bytes as the removal's: a version all the same
+        h.record_at("a.md", b"# A\n", Origin::Restored, t + 8_000)
+            .unwrap();
         h
     }
 
@@ -296,19 +346,26 @@ mod tests {
         let got = stream(&small(), DEFAULT_IDENTITY);
         let mut want: Vec<u8> = Vec::new();
         let id = "Panda <panda@panda.invalid>";
-        let mut commit = |n: u32, secs: u64, msg: &str, path: &str, bytes: &[u8]| {
+        let mut commit_with = |n: u32, secs: u64, msg: &str, changes: &[u8]| {
             want.extend(
                 format!(
                     "commit refs/heads/main\nmark :{n}\nauthor {id} {secs} +0000\n\
-                     committer {id} {secs} +0000\ndata {}\n{msg}\nM 100644 inline {path}\n\
-                     data {}\n",
+                     committer {id} {secs} +0000\ndata {}\n{msg}\n",
                     msg.len(),
-                    bytes.len()
                 )
                 .as_bytes(),
             );
-            want.extend(bytes);
-            want.extend(b"\n\n");
+            want.extend(changes);
+            want.extend(b"\n");
+        };
+        let m = |path: &str, bytes: &[u8]| {
+            let mut out = format!("M 100644 inline {path}\ndata {}\n", bytes.len()).into_bytes();
+            out.extend(bytes);
+            out.push(b'\n');
+            out
+        };
+        let mut commit = |n: u32, secs: u64, msg: &str, path: &str, bytes: &[u8]| {
+            commit_with(n, secs, msg, &m(path, bytes));
         };
         commit(
             1,
@@ -382,6 +439,36 @@ mod tests {
             "\"notes/b c.md\"",
             b"\xef\xbb\xbfx\r\ny\r\n",
         );
+        let mut rename = b"D \"notes/b c.md\"\n".to_vec();
+        rename.extend(m("notes/renamed.md", b"\xef\xbb\xbfx\r\ny\r\n"));
+        commit_with(
+            10,
+            1_790_000_006,
+            "Renamed notes/b c.md to notes/renamed.md\n\nPanda's history: version 10, its parent \
+             is version 9; origin renamed; time 1790000006000 ms.\n",
+            &rename,
+        );
+        commit_with(
+            11,
+            1_790_000_007,
+            "Removed a.md (moved to the trash)\n\nPanda's history: version 11, its parent is \
+             version 8; origin removed; time 1790000007000 ms.\n",
+            b"D a.md\n",
+        );
+        commit_with(
+            12,
+            1_790_000_007,
+            "Removed never.md (moved to the trash)\n\nPanda's history: version 12, the file's \
+             first; origin removed; time 1790000007000 ms.\n",
+            b"D never.md\n",
+        );
+        commit_with(
+            13,
+            1_790_000_008,
+            "Restored an earlier version of a.md\n\nPanda's history: version 13, its parent is \
+             version 11; origin restored; time 1790000008000 ms.\n",
+            &m("a.md", b"# A\n"),
+        );
         let mut whole = b"feature done\n".to_vec();
         whole.extend(want);
         whole.extend(b"done\n");
@@ -399,7 +486,7 @@ mod tests {
         // and another identity changes only the identity's lines
         let other = stream(&h, "Someone <someone@example.org>");
         let text = String::from_utf8_lossy(&other);
-        assert_eq!(text.matches("Someone <someone@example.org> ").count(), 18);
+        assert_eq!(text.matches("Someone <someone@example.org> ").count(), 26);
         assert!(!text.contains("panda.invalid"));
     }
 

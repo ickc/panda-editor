@@ -19,7 +19,7 @@ test("versions listed, shown and restored", async ({ page }, info) => {
   await expectOnDisk(name, "First\nsecond third");
   await expectState(page, "saved");
 
-  await page.getByRole("button", { name: "History" }).click();
+  await page.getByRole("button", { name: "History", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: `History of ${name}` });
   await expect(dialog).toBeVisible();
   const versions = dialog.getByRole("list", { name: "Versions" }).getByRole("button");
@@ -46,7 +46,7 @@ test("versions listed, shown and restored", async ({ page }, info) => {
   await expect(page.locator("#notice")).toContainText("was restored");
 
   // the restore is a version too, and the text it replaced is kept
-  await page.getByRole("button", { name: "History" }).click();
+  await page.getByRole("button", { name: "History", exact: true }).click();
   await expect(versions).toHaveCount(4);
   await expect(versions.nth(0)).toContainText("restored, 6 bytes");
   await versions.nth(1).click();
@@ -56,7 +56,7 @@ test("versions listed, shown and restored", async ({ page }, info) => {
   await expectOnDisk(name, "First\nsecond third");
   await expect.poll(() => editorText(page)).toBe("First\nsecond third");
   // Escape closes it
-  await page.getByRole("button", { name: "History" }).click();
+  await page.getByRole("button", { name: "History", exact: true }).click();
   await expect(dialog).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();

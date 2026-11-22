@@ -8,9 +8,11 @@
 pub mod changes;
 pub mod document;
 pub mod encoding;
+pub mod files;
 pub mod git_export;
 pub mod history;
 pub mod merge;
+pub mod names;
 pub mod protocol;
 pub mod render;
 pub mod save;
@@ -20,6 +22,7 @@ pub mod vault;
 pub use changes::{ChangeError, ChangeSet};
 pub use document::{Document, ResumeError};
 pub use protocol::{
-    Answer, ErrorCode, FileEntry, LineEnding, Message, PROTOCOL, Request, Update, VersionInfo,
+    Answer, ErrorCode, FileEntry, LineEnding, Message, PROTOCOL, Removal, Request, Update,
+    VersionInfo,
 };
 pub use vault::{PathError, Vault};

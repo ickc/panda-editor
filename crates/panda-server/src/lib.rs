@@ -130,11 +130,18 @@ impl AppState {
                     (h, Some(dir), lock)
                 }
             };
-        for path in save::remove_stale_temporaries(vault.root()) {
-            eprintln!(
-                "panda: removed {}, left by a save that was stopped",
-                path.display()
-            );
+        for (path, to) in save::remove_stale_temporaries(vault.root()) {
+            match to {
+                None => eprintln!(
+                    "panda: removed {}, left by a save that was stopped",
+                    path.display()
+                ),
+                Some(to) => eprintln!(
+                    "panda: renamed {} to {}, finishing a rename that was stopped",
+                    path.display(),
+                    to.display()
+                ),
+            }
         }
         let watched = if config.watch {
             watch::Watcher::new(vault.root()).map_err(|e| e.to_string())
