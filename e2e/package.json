@@ -1,0 +1,15 @@
+{
+  "name": "panda-e2e",
+  "private": true,
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "description": "End-to-end tests of the interface and the server, in Chromium, Firefox and WebKit (run with scripts/e2e)",
+  "scripts": {
+    "check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "22.20.5",
+    "typescript": "7.0.2"
+  }
+}

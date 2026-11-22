@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Everything that checks this repository, run here (DESIGN, "Testing and
+# the loop":). Run from anywhere; stops at the first failure.
+#
+#     scripts/ci-local               # all: lint test licences ui e2e
+#     scripts/ci-local lint test     # some
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+npm_ready() {
+    # installs from the lock file when the folder has none yet
+    (cd "$1" && { [ -d node_modules ] || npm ci --no-audit --no-fund; })
+}
+
+lint_() {
+    cargo fmt --check
+    cargo clippy --workspace --all-targets -- -D warnings
+}
+test_() {
+    cargo test --workspace
+}
+licences_() {
+    # Rust: deny.toml; JavaScript that ships in the page: its lock file
+    pixi run deny
+    node scripts/check-js-licences.mjs
+}
+ui_() {
+    npm_ready ui
+    (cd ui && npm run --silent check && npm run --silent build)
+    npm_ready e2e
+    (cd e2e && npm run --silent check)
+}
+e2e_() {
+    scripts/e2e
+}
+
+jobs=("$@")
+[ ${#jobs[@]} -eq 0 ] && jobs=(lint test licences ui e2e)
+for j in "${jobs[@]}"; do
+    echo "== $j"
+    "${j}_"
+done
+echo "== all passed: ${jobs[*]}"

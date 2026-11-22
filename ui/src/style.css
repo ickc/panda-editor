@@ -1,0 +1,108 @@
+/* The page: a bar, the file list, the editor and the preview side by side;
+   stacked on a narrow screen. */
+:root {
+  color-scheme: light dark;
+  --text: #1f2328;
+  --muted: #59636e;
+  --line: #d1d9e0;
+  --bar: #f6f8fa;
+  --accent: #0969da;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: #e6edf3;
+    --muted: #9198a1;
+    --line: #3d444d;
+    --bar: #151b23;
+    --accent: #4493f8;
+  }
+}
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+body {
+  display: grid;
+  grid-template: "bar bar" auto "files work" 1fr / 14rem 1fr;
+  font: 14px/1.4 system-ui, sans-serif;
+  color: var(--text);
+  background: Canvas;
+}
+#bar {
+  grid-area: bar;
+  display: flex;
+  gap: 1rem;
+  align-items: baseline;
+  padding: 0.4rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--bar);
+}
+#status {
+  margin-left: auto;
+  color: var(--muted);
+}
+#files {
+  grid-area: files;
+  overflow: auto;
+  border-right: 1px solid var(--line);
+}
+#files ul {
+  list-style: none;
+  margin: 0;
+  padding: 0.5rem 0;
+}
+#files a {
+  display: block;
+  padding: 0.2rem 0.75rem;
+  color: inherit;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+#files a[aria-current] {
+  color: var(--accent);
+  font-weight: 600;
+}
+#work {
+  grid-area: work;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  min-height: 0;
+}
+#editor {
+  min-width: 0;
+  overflow: hidden;
+  border-right: 1px solid var(--line);
+}
+#editor .cm-editor {
+  height: 100%;
+}
+#editor .cm-scroller {
+  font-family: ui-monospace, monospace;
+  line-height: 1.5;
+}
+#preview {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  min-width: 0;
+}
+
+@media (max-width: 800px) {
+  body {
+    grid-template: "bar" auto "files" auto "work" 1fr / 1fr;
+  }
+  #files {
+    max-height: 8rem;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  #work {
+    grid-template-columns: 1fr;
+    grid-template-rows: 1fr 1fr;
+  }
+  #editor {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+}

@@ -2,8 +2,79 @@
 
 Panda: a Markdown editor on pandoc's own reading of Markdown
 ([pandadown](https://github.com/ickc/pandadown)), meant for every platform.
-Private, and at its very beginning.
+At its beginning: today a server that edits a folder of
+Markdown files in a browser.
 
 - [DESIGN.md](DESIGN.md): the decisions and the architecture.
 
-Licence: GPL-3.0-or-later (`LICENSE`).
+## Layout
+
+- `crates/panda-core`: the core, plain synchronous Rust: the vault,
+  documents, CodeMirror's change sets, the integrity rules, rendering
+  through pandadown, protocol 0's types.
+- `crates/panda-server`: the command `panda` (`panda serve`): HTTP and a
+  WebSocket over the core, with axum and tokio.
+- `ui/`: the interface: Vite, strict TypeScript, CodeMirror 6, no
+  framework.
+- `e2e/`: the end-to-end tests (Playwright) and their small vault of
+  invented text.
+- `scripts/`: `ci-local` (everything), `e2e`, `check-js-licences.mjs`,
+  `deploy-dev` (the working server on this machine, published to a
+  tailnet with `tailscale serve`).
+
+## Build and run
+
+Needs Rust 1.97, Node 22 or later and npm; for the tests also `podman`
+(with the image `mcr.microsoft.com/playwright:v1.65.1-noble`) and `pixi`
+(for cargo-deny, from conda-forge).
+
+```sh
+(cd ui && npm ci && npm run build)       # the interface, into ui/dist
+cargo build --release -p panda-server    # target/release/panda
+target/release/panda serve path/to/folder
+```
+
+Then open <http://127.0.0.1:7263/>. Options: `--port N` (0 takes a free
+one; the address is printed), `--ui DIR` (default `ui/dist`),
+`--allow-login NAME` (behind `tailscale serve`: every request must carry
+`Tailscale-User-Login: NAME`). The server listens on 127.0.0.1 only.
+
+For work on the interface, `cd ui && npm run dev` serves it with Vite and
+sends `/ws` and `/vault` to a `panda serve` on port 7263.
+
+## Test
+
+```sh
+scripts/ci-local                  # format, clippy, Rust tests, licences, the interface's build, end to end
+scripts/ci-local lint test        # some of them
+cargo test --workspace            # the Rust tests alone
+scripts/e2e                       # the browsers alone; arguments go to Playwright:
+scripts/e2e --project webkit tests/hostile.spec.ts
+```
+
+`scripts/e2e` builds the server and the interface, starts the server on
+the host on a free port against a temporary copy of `e2e/vault`, and runs
+Playwright in the container, in Chromium, Firefox and WebKit. It prints
+each engine's count and the time from a key to the preview's update.
+
+Licences: every dependency, Rust or JavaScript, must be permissive (DESIGN,
+decision 9). `pixi run deny` checks the Rust ones (`deny.toml`);
+`node scripts/check-js-licences.mjs` checks the JavaScript that ships in
+the page.
+
+## Licence
+
+Copyright (C) 2026 Kolen Cheung
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU Affero General Public License as published by
+the Free Software Foundation, either version 3 of the License, or (at your
+option) any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+for more details.
+
+The licence is in [LICENSE.md](LICENSE.md): the Free Software Foundation's
+own Markdown text, from <https://www.gnu.org/licenses/agpl-3.0.md>.

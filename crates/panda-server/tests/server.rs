@@ -1,0 +1,684 @@
+//! The server over a real socket: every message of protocol 0, two clients
+//! converging, a stale push refused and recovered by `pull`, saves, bad
+//! input, and the security rules (`Origin`, `Host`, `--allow-login`).
+
+use std::collections::VecDeque;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use panda_core::{ChangeSet, Document, Message, Update};
+use panda_server::{AppState, Config};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+struct Server {
+    addr: SocketAddr,
+    vault: tempfile::TempDir,
+    _ui: tempfile::TempDir,
+}
+
+impl Server {
+    fn file(&self, rel: &str) -> PathBuf {
+        self.vault.path().join(rel)
+    }
+}
+
+async fn start_with(debounce: Duration, allow_login: Option<&str>) -> Server {
+    let vault = tempfile::tempdir().unwrap();
+    std::fs::write(vault.path().join("a.md"), "# Title\n\nSome text.\n").unwrap();
+    std::fs::write(vault.path().join("crlf.md"), "one\r\ntwo\r\n").unwrap();
+    std::fs::write(vault.path().join("latin1.md"), b"caf\xe9\n").unwrap();
+    std::fs::create_dir(vault.path().join("sub")).unwrap();
+    std::fs::write(vault.path().join("sub/b.md"), "b\n").unwrap();
+    std::fs::write(
+        vault.path().join("img.svg"),
+        "<svg xmlns='http://www.w3.org/2000/svg'/>",
+    )
+    .unwrap();
+    let ui = tempfile::tempdir().unwrap();
+    std::fs::write(
+        ui.path().join("index.html"),
+        "<!doctype html><title>t</title>",
+    )
+    .unwrap();
+    std::fs::write(
+        ui.path().join("preview.html"),
+        "<!doctype html><title>p</title>",
+    )
+    .unwrap();
+    let state = AppState::new(Config {
+        vault: vault.path().to_path_buf(),
+        ui: ui.path().to_path_buf(),
+        allow_login: allow_login.map(str::to_string),
+        debounce,
+    })
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(panda_server::serve(listener, state));
+    Server {
+        addr,
+        vault,
+        _ui: ui,
+    }
+}
+
+async fn start() -> Server {
+    start_with(Duration::from_millis(50), None).await
+}
+
+type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+struct Client {
+    ws: Ws,
+    next: u64,
+    /// Messages read while waiting for another.
+    pending: VecDeque<Value>,
+}
+
+async fn try_connect(addr: SocketAddr, origin: Option<&str>) -> Result<Ws, tungstenite::Error> {
+    let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+    if let Some(o) = origin {
+        req.headers_mut().insert("Origin", o.parse().unwrap());
+    }
+    tokio_tungstenite::connect_async(req)
+        .await
+        .map(|(ws, _)| ws)
+}
+
+impl Client {
+    async fn connect(s: &Server) -> Client {
+        let ws = try_connect(s.addr, Some(&format!("http://{}", s.addr)))
+            .await
+            .unwrap();
+        let mut c = Client {
+            ws,
+            next: 1,
+            pending: VecDeque::new(),
+        };
+        let hello = c
+            .request(json!({"t": "hello", "protocol": 0, "client": "test"}))
+            .await;
+        assert_eq!(hello["t"], "ok");
+        c
+    }
+
+    async fn send_text(&mut self, text: &str) {
+        self.ws
+            .send(tungstenite::Message::Text(text.into()))
+            .await
+            .unwrap();
+    }
+
+    async fn read(&mut self) -> Value {
+        loop {
+            let m = tokio::time::timeout(Duration::from_secs(10), self.ws.next())
+                .await
+                .expect("no message within 10 s")
+                .expect("the connection closed")
+                .unwrap();
+            if let tungstenite::Message::Text(t) = m {
+                // every message the server sends is one of protocol 0
+                serde_json::from_str::<Message>(t.as_str()).unwrap();
+                return serde_json::from_str(t.as_str()).unwrap();
+            }
+        }
+    }
+
+    /// The next message for which `want` holds; others are kept.
+    async fn wait(&mut self, want: impl Fn(&Value) -> bool) -> Value {
+        if let Some(i) = self.pending.iter().position(&want) {
+            return self.pending.remove(i).unwrap();
+        }
+        loop {
+            let m = self.read().await;
+            if want(&m) {
+                return m;
+            }
+            self.pending.push_back(m);
+        }
+    }
+
+    /// Sends a request with a new id, returns its answer.
+    async fn request(&mut self, mut r: Value) -> Value {
+        let id = self.next;
+        self.next += 1;
+        r["id"] = json!(id);
+        self.send_text(&r.to_string()).await;
+        self.wait(|m| m["id"] == json!(id)).await
+    }
+
+    async fn event(&mut self, t: &str) -> Value {
+        self.wait(|m| m["t"] == t && m.get("id").is_none()).await
+    }
+}
+
+fn insert(len: usize, at: usize, text: &str) -> Value {
+    json!([at, [0, text], len - at])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_message_of_protocol_0() {
+    let s = start().await;
+    let mut c = Client::connect(&s).await;
+    // hello (again, to see the answer)
+    let hello = c
+        .request(json!({"t": "hello", "protocol": 0, "client": "c1"}))
+        .await;
+    assert_eq!(hello["protocol"], 0);
+    assert_eq!(
+        hello["vault"],
+        s.vault.path().file_name().unwrap().to_str().unwrap()
+    );
+    assert!(hello["instance"].as_str().is_some_and(|i| !i.is_empty()));
+    // list
+    let list = c.request(json!({"t": "list"})).await;
+    let paths: Vec<&str> = list["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["a.md", "crlf.md", "latin1.md", "sub/b.md"]);
+    assert_eq!(list["files"][0]["size"], 20);
+    assert!(list["files"][0]["modified"].as_u64().unwrap() > 1_600_000_000);
+    // open, then its preview
+    let open = c.request(json!({"t": "open", "path": "a.md"})).await;
+    assert_eq!(open["version"], 0);
+    assert_eq!(open["text"], "# Title\n\nSome text.\n");
+    let r = c.event("rendered").await;
+    assert_eq!(r["version"], 0);
+    assert!(
+        r["html"]
+            .as_str()
+            .unwrap()
+            .contains(r#"<h1 id="title">Title</h1>"#)
+    );
+    // push: answered, sent back as an event, rendered, saved
+    let changes = insert(20, 9, "More. ");
+    let push = c
+        .request(json!({"t": "push", "path": "a.md", "version": 0,
+            "updates": [{"client": "c1", "changes": changes}]}))
+        .await;
+    assert_eq!(push["accepted"], true);
+    let u = c.event("updates").await;
+    assert_eq!(u["path"], "a.md");
+    assert_eq!(u["version"], 0);
+    assert_eq!(u["updates"][0]["client"], "c1");
+    assert_eq!(u["updates"][0]["changes"], changes);
+    let r = c.wait(|m| m["t"] == "rendered" && m["version"] == 1).await;
+    assert!(r["html"].as_str().unwrap().contains("More. Some text."));
+    let saved = c.event("saved").await;
+    assert_eq!(saved["version"], 1);
+    assert!(saved.get("endings").is_none());
+    assert_eq!(
+        std::fs::read_to_string(s.file("a.md")).unwrap(),
+        "# Title\n\nMore. Some text.\n"
+    );
+    // pull
+    let pull = c
+        .request(json!({"t": "pull", "path": "a.md", "version": 0}))
+        .await;
+    assert_eq!(pull["version"], 0);
+    assert_eq!(pull["updates"].as_array().unwrap().len(), 1);
+    let pull = c
+        .request(json!({"t": "pull", "path": "a.md", "version": 1}))
+        .await;
+    assert_eq!(pull["updates"], json!([]));
+    // a stale push
+    let push = c
+        .request(json!({"t": "push", "path": "a.md", "version": 0,
+            "updates": [{"client": "c1", "changes": [26]}]}))
+        .await;
+    assert_eq!(push["accepted"], false);
+    // close
+    let close = c.request(json!({"t": "close", "path": "a.md"})).await;
+    assert_eq!(close, json!({"t": "ok", "id": close["id"]}));
+    let pull = c
+        .request(json!({"t": "pull", "path": "a.md", "version": 1}))
+        .await;
+    assert_eq!(pull["code"], "not-open");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn crlf_file_keeps_its_endings_on_disk() {
+    let s = start().await;
+    let mut c = Client::connect(&s).await;
+    let open = c.request(json!({"t": "open", "path": "crlf.md"})).await;
+    assert_eq!(open["text"], "one\ntwo\n");
+    c.request(json!({"t": "push", "path": "crlf.md", "version": 0,
+        "updates": [{"client": "c", "changes": [8, [0, "thrée 😀", ""]]}]}))
+        .await;
+    c.wait(|m| m["t"] == "saved").await;
+    assert_eq!(
+        std::fs::read(s.file("crlf.md")).unwrap(),
+        "one\r\ntwo\r\nthrée 😀\r\n".as_bytes()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_push_refused_then_pull_recovers() {
+    let s = start().await;
+    let mut a = Client::connect(&s).await;
+    let mut b = Client::connect(&s).await;
+    a.request(json!({"t": "open", "path": "sub/b.md"})).await;
+    b.request(json!({"t": "open", "path": "sub/b.md"})).await;
+    // both edit version 0 of "b\n"; a is first
+    let pa = a
+        .request(json!({"t": "push", "path": "sub/b.md", "version": 0,
+            "updates": [{"client": "a", "changes": insert(2, 0, "A")}]}))
+        .await;
+    assert_eq!(pa["accepted"], true);
+    let pb = b
+        .request(json!({"t": "push", "path": "sub/b.md", "version": 0,
+            "updates": [{"client": "b", "changes": insert(2, 2, "B")}]}))
+        .await;
+    assert_eq!(pb["accepted"], false);
+    // b catches up, then pushes its change rebased on a's
+    let pull = b
+        .request(json!({"t": "pull", "path": "sub/b.md", "version": 0}))
+        .await;
+    assert_eq!(pull["updates"][0]["client"], "a");
+    let pb = b
+        .request(json!({"t": "push", "path": "sub/b.md", "version": 1,
+            "updates": [{"client": "b", "changes": insert(3, 3, "B")}]}))
+        .await;
+    assert_eq!(pb["accepted"], true);
+    // both see both updates, in the same order
+    for c in [&mut a, &mut b] {
+        let u = c.wait(|m| m["t"] == "updates" && m["version"] == 1).await;
+        assert_eq!(u["updates"][0]["client"], "b");
+    }
+    a.wait(|m| m["t"] == "saved" && m["version"] == 2).await;
+    assert_eq!(
+        std::fs::read_to_string(s.file("sub/b.md")).unwrap(),
+        "Ab\nB"
+    );
+}
+
+/// A client's copy of a document, kept by the `updates` events.
+struct Copy {
+    doc: Document,
+    /// The server's version when this copy was at its version 0.
+    base: u64,
+}
+
+impl Copy {
+    fn version(&self) -> u64 {
+        self.base + self.doc.version()
+    }
+
+    fn apply(&mut self, event: &Value) {
+        let from = event["version"].as_u64().unwrap();
+        let updates: Vec<Update> = serde_json::from_value(event["updates"].clone()).unwrap();
+        // events come in order and without gaps
+        assert_eq!(from, self.version());
+        let v = self.doc.version();
+        assert_eq!(self.doc.push(v, updates), Ok(true));
+    }
+}
+
+/// One client: `n` insertions, each pushed against the version it knows;
+/// when refused, it waits for the events that bring it up to date, and
+/// tries again there.
+async fn typist(c: &mut Client, me: &str, n: usize) -> Copy {
+    let open = c.request(json!({"t": "open", "path": "a.md"})).await;
+    let mut copy = Copy {
+        doc: Document::load(open["text"].as_str().unwrap().as_bytes()).unwrap(),
+        base: open["version"].as_u64().unwrap(),
+    };
+    let mut seed = me.len() as u64 * 7919;
+    for i in 0..n {
+        loop {
+            // events that came meanwhile
+            while let Some(i) = c.pending.iter().position(|m| m["t"] == "updates") {
+                let e = c.pending.remove(i).unwrap();
+                copy.apply(&e);
+            }
+            let text = copy.doc.text();
+            let len = text.encode_utf16().count();
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            // a position at a character boundary
+            let chars: Vec<usize> = std::iter::once(0)
+                .chain(text.chars().scan(0, |at, ch| {
+                    *at += ch.len_utf16();
+                    Some(*at)
+                }))
+                .collect();
+            let at = chars[(seed >> 33) as usize % chars.len()];
+            let word = format!("{me}{i}é😀");
+            let answer = c
+                .request(
+                    json!({"t": "push", "path": "a.md", "version": copy.version(),
+                    "updates": [{"client": me, "changes": insert(len, at, &word)}]}),
+                )
+                .await;
+            if answer["accepted"] == true {
+                // our own update comes back as an event; take it like any
+                let v = copy.version();
+                let e = c.wait(|m| m["t"] == "updates" && m["version"] == v).await;
+                copy.apply(&e);
+                break;
+            }
+            // refused: someone was first; their events are on the way
+            let v = copy.version();
+            let e = c.wait(|m| m["t"] == "updates" && m["version"] == v).await;
+            copy.apply(&e);
+        }
+    }
+    copy
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_clients_pushing_at_once_converge() {
+    let s = start().await;
+    let mut a = Client::connect(&s).await;
+    let mut b = Client::connect(&s).await;
+    let n = 40;
+    let (mut ca, mut cb) = tokio::join!(typist(&mut a, "a", n), typist(&mut b, "b", n));
+    // each catches up with the other's last updates
+    let total = 2 * n as u64;
+    for (c, copy) in [(&mut a, &mut ca), (&mut b, &mut cb)] {
+        while copy.version() < total {
+            let v = copy.version();
+            let e = c.wait(|m| m["t"] == "updates" && m["version"] == v).await;
+            copy.apply(&e);
+        }
+    }
+    assert_eq!(ca.doc.text(), cb.doc.text());
+    let saved = a.wait(|m| m["t"] == "saved" && m["version"] == total).await;
+    assert_eq!(saved["path"], "a.md");
+    assert_eq!(
+        std::fs::read_to_string(s.file("a.md")).unwrap(),
+        ca.doc.text()
+    );
+    // every insertion is in (later ones may land inside earlier ones, so
+    // count what they are made of)
+    assert_eq!(ca.doc.text().matches('😀').count(), 2 * n);
+    assert_eq!(ca.doc.text().matches('é').count(), 2 * n);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn saved_when_the_last_follower_leaves() {
+    // a pause of a minute: only leaving can save in time
+    let s = start_with(Duration::from_secs(60), None).await;
+    let mut c = Client::connect(&s).await;
+    c.request(json!({"t": "open", "path": "sub/b.md"})).await;
+    c.request(json!({"t": "push", "path": "sub/b.md", "version": 0,
+        "updates": [{"client": "c", "changes": insert(2, 0, "x")}]}))
+        .await;
+    // the connection drops without a word
+    drop(c);
+    for _ in 0..100 {
+        if std::fs::read_to_string(s.file("sub/b.md")).unwrap() == "xb\n" {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("not saved after the connection dropped");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_requests_are_answered_and_the_connection_lives() {
+    let s = start().await;
+    let ws = try_connect(s.addr, Some(&format!("http://{}", s.addr)))
+        .await
+        .unwrap();
+    let mut c = Client {
+        ws,
+        next: 100,
+        pending: VecDeque::new(),
+    };
+    // nothing before hello
+    let e = c.request(json!({"t": "list"})).await;
+    assert_eq!(e["code"], "protocol");
+    let e = c
+        .request(json!({"t": "hello", "protocol": 1, "client": "x"}))
+        .await;
+    assert_eq!(e["code"], "protocol");
+    c.request(json!({"t": "hello", "protocol": 0, "client": "x"}))
+        .await;
+    for bad in [
+        "",
+        "not json",
+        "[]",
+        "null",
+        "{}",
+        r#"{"t":"nope","id":1}"#,
+        r#"{"t":"open"}"#,
+        r#"{"t":"open","id":-1,"path":"a.md"}"#,
+        r#"{"t":"open","id":1.5,"path":"a.md"}"#,
+        r#"{"t":"open","id":1,"path":7}"#,
+        r#"{"t":"push","id":1,"path":"a.md","version":0,"updates":[{"client":"c","changes":[[0,"\ud800"]]}]}"#,
+        r#"{"t":"push","id":1,"path":"a.md","version":0,"updates":[{"client":"c","changes":[-5]}]}"#,
+        r#"{"t":"push","id":1,"path":"a.md","version":0,"updates":[{"client":"c","changes":"x"}]}"#,
+        r#"{"t":"pull","id":1,"path":"a.md","version":18446744073709551616}"#,
+        "{\"t\":\"list\",\"id\":1",
+    ] {
+        c.send_text(bad).await;
+        let m = c.read().await;
+        assert_eq!(m["t"], "error", "{bad}");
+        assert_eq!(m["code"], "bad-request", "{bad}");
+    }
+    c.ws.send(tungstenite::Message::Binary(vec![1, 2, 3].into()))
+        .await
+        .unwrap();
+    assert_eq!(c.read().await["code"], "bad-request");
+    // paths
+    for (path, code) in [
+        ("../a.md", "outside-vault"),
+        ("/etc/passwd", "outside-vault"),
+        ("sub/../a.md", "outside-vault"),
+        ("missing.md", "not-found"),
+        ("img.svg", "not-markdown"),
+        ("latin1.md", "not-utf8"),
+    ] {
+        let e = c.request(json!({"t": "open", "path": path})).await;
+        assert_eq!(e["code"], code, "{path}");
+    }
+    // requests about a document not opened
+    let e = c
+        .request(json!({"t": "push", "path": "a.md", "version": 0, "updates": []}))
+        .await;
+    assert_eq!(e["code"], "not-open");
+    // changes that do not fit
+    c.request(json!({"t": "open", "path": "a.md"})).await;
+    for changes in [json!([5]), json!([500]), json!([1, [0, "x"]])] {
+        let e = c
+            .request(json!({"t": "push", "path": "a.md", "version": 0,
+                "updates": [{"client": "c", "changes": changes}]}))
+            .await;
+        assert_eq!(e["code"], "bad-changes", "{changes}");
+    }
+    let e = c
+        .request(json!({"t": "pull", "path": "a.md", "version": 9}))
+        .await;
+    assert_eq!(e["code"], "bad-version");
+    // after all that, the document is untouched and the connection works
+    let open = c.request(json!({"t": "open", "path": "a.md"})).await;
+    assert_eq!(open["version"], 0);
+    assert_eq!(open["text"], "# Title\n\nSome text.\n");
+}
+
+/// A plain HTTP/1.1 request; the status and the whole answer.
+async fn http_get(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> (u16, String) {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let mut req = format!("GET {path} HTTP/1.1\r\nConnection: close\r\n");
+    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
+        req.push_str(&format!("Host: {addr}\r\n"));
+    }
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    stream.read_to_end(&mut out).await.unwrap();
+    let text = String::from_utf8_lossy(&out).into_owned();
+    let status = text.split(' ').nth(1).unwrap().parse().unwrap();
+    (status, text)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_routes_and_headers() {
+    let s = start().await;
+    let (status, body) = http_get(s.addr, "/healthz", &[]).await;
+    assert_eq!(status, 200);
+    assert!(body.ends_with("ok\n"));
+    let (status, page) = http_get(s.addr, "/", &[]).await;
+    assert_eq!(status, 200);
+    assert!(page.contains("content-security-policy: default-src 'self'; script-src 'self'"));
+    assert!(page.contains("x-content-type-options: nosniff"));
+    let (_, preview) = http_get(s.addr, "/preview.html", &[]).await;
+    assert!(preview.contains("content-security-policy: default-src 'none'"));
+    let (status, file) = http_get(s.addr, "/vault/sub/b.md", &[]).await;
+    assert_eq!(status, 200);
+    assert!(file.contains("content-security-policy: sandbox"));
+    assert!(file.contains("content-type: text/plain"));
+    assert!(file.ends_with("\r\n\r\nb\n"));
+    let (status, _) = http_get(s.addr, "/vault/img.svg", &[]).await;
+    assert_eq!(status, 200);
+    for outside in [
+        "/vault/../a.md",
+        "/vault/%2e%2e/a.md",
+        "/vault/sub%2f..%2fa.md",
+        "/vault/%2fetc%2fpasswd",
+    ] {
+        let (status, _) = http_get(s.addr, outside, &[]).await;
+        assert!(status == 403 || status == 404, "{outside}: {status}");
+    }
+    let (status, _) = http_get(s.addr, "/vault/missing.md", &[]).await;
+    assert_eq!(status, 404);
+    let (status, _) = http_get(s.addr, "/../Cargo.toml", &[]).await;
+    assert!(status == 403 || status == 404);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn websocket_only_from_this_servers_page() {
+    let s = start().await;
+    assert!(try_connect(s.addr, None).await.is_err());
+    assert!(
+        try_connect(s.addr, Some("http://evil.example"))
+            .await
+            .is_err()
+    );
+    assert!(
+        try_connect(s.addr, Some("http://127.0.0.1:1"))
+            .await
+            .is_err()
+    );
+    assert!(
+        try_connect(s.addr, Some(&format!("http://{}", s.addr)))
+            .await
+            .is_ok()
+    );
+    // another name for 127.0.0.1 (DNS rebinding): refused, page and socket
+    let host = format!("evil.example:{}", s.addr.port());
+    let (status, _) = http_get(s.addr, "/", &[("Host", &host)]).await;
+    assert_eq!(status, 403);
+    let (status, _) = http_get(
+        s.addr,
+        "/",
+        &[("Host", &format!("localhost:{}", s.addr.port()))],
+    )
+    .await;
+    assert_eq!(status, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn allow_login_requires_tailscales_header() {
+    let s = start_with(Duration::from_millis(50), Some("someone@example.com")).await;
+    let (status, _) = http_get(s.addr, "/healthz", &[]).await;
+    assert_eq!(status, 403);
+    let (status, _) = http_get(
+        s.addr,
+        "/healthz",
+        &[("Tailscale-User-Login", "other@example.com")],
+    )
+    .await;
+    assert_eq!(status, 403);
+    // with the header, the host is Tailscale's name
+    let (status, _) = http_get(
+        s.addr,
+        "/healthz",
+        &[
+            ("Tailscale-User-Login", "someone@example.com"),
+            ("Host", "box.tailnet.ts.net"),
+        ],
+    )
+    .await;
+    assert_eq!(status, 200);
+}
+
+/// A change set made by `insert` is one panda-core reads.
+#[test]
+fn insert_is_a_change_set() {
+    let set: ChangeSet = serde_json::from_value(insert(3, 1, "x")).unwrap();
+    assert_eq!(set.len(), 3);
+}
+
+/// The command itself: stopped (SIGTERM, as a service manager stops it)
+/// within the pause before a save, it saves before it ends.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn sigterm_saves_first() {
+    use std::io::BufRead;
+    use std::process::{Command, Stdio};
+    let vault = tempfile::tempdir().unwrap();
+    std::fs::write(vault.path().join("a.md"), "a\n").unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_panda"))
+        .args([
+            "serve",
+            vault.path().to_str().unwrap(),
+            "--port",
+            "0",
+            "--ui",
+            "/nonexistent",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let addr: SocketAddr = line
+        .rsplit("http://")
+        .next()
+        .unwrap()
+        .trim()
+        .trim_end_matches('/')
+        .parse()
+        .unwrap();
+    let ws = try_connect(addr, Some(&format!("http://{addr}")))
+        .await
+        .unwrap();
+    let mut c = Client {
+        ws,
+        next: 1,
+        pending: VecDeque::new(),
+    };
+    c.request(json!({"t": "hello", "protocol": 0, "client": "c"}))
+        .await;
+    c.request(json!({"t": "open", "path": "a.md"})).await;
+    c.request(json!({"t": "push", "path": "a.md", "version": 0,
+        "updates": [{"client": "c", "changes": insert(2, 2, "b")}]}))
+        .await;
+    let killed = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    assert!(child.wait().unwrap().success());
+    assert_eq!(
+        std::fs::read_to_string(vault.path().join("a.md")).unwrap(),
+        "a\nb"
+    );
+}

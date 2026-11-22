@@ -1,0 +1,56 @@
+/* The preview of pandoc's HTML: plain and readable, no more yet. */
+:root {
+  color-scheme: light dark;
+  --text: #1f2328;
+  --muted: #59636e;
+  --line: #d1d9e0;
+  --code: #f6f8fa;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: #e6edf3;
+    --muted: #9198a1;
+    --line: #3d444d;
+    --code: #151b23;
+  }
+}
+body {
+  margin: 0 auto;
+  max-width: 46rem;
+  padding: 1rem 1.25rem 4rem;
+  font: 16px/1.6 system-ui, sans-serif;
+  color: var(--text);
+  background: Canvas;
+  overflow-wrap: break-word;
+}
+img {
+  max-width: 100%;
+}
+pre,
+code {
+  font-family: ui-monospace, monospace;
+  font-size: 0.9em;
+  background: var(--code);
+}
+pre {
+  padding: 0.75rem;
+  overflow-x: auto;
+}
+table {
+  border-collapse: collapse;
+}
+th,
+td {
+  border: 1px solid var(--line);
+  padding: 0.25rem 0.5rem;
+}
+blockquote {
+  margin-left: 0;
+  padding-left: 1rem;
+  border-left: 3px solid var(--line);
+  color: var(--muted);
+}
+.footnotes {
+  font-size: 0.9em;
+  color: var(--muted);
+}

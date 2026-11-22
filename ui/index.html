@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Panda</title>
+  </head>
+  <body>
+    <header id="bar">
+      <strong id="vault">Panda</strong>
+      <span id="file"></span>
+      <span id="status" role="status" aria-live="polite"></span>
+    </header>
+    <nav id="files" aria-label="Files"></nav>
+    <main id="work">
+      <section id="editor" aria-label="Editor"></section>
+      <!-- The preview: scripts are off (no allow-scripts); same origin so
+           that this page can fill it in place; its own policy (preview.html
+           and the server's header) allows no script and no other host. -->
+      <iframe id="preview" title="Preview" sandbox="allow-same-origin" src="/preview.html"></iframe>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

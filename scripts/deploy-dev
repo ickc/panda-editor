@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# The working server on this machine, for the person's tailnet (DESIGN.md,
+# "Deployment"). Builds, installs outside the repository, (re)starts the
+# systemd user service `panda-dev`, and publishes it with `tailscale serve`
+# (the tailnet only; never a public address).
+#
+#     scripts/deploy-dev [VAULT]
+#
+# VAULT is copied once to $PANDA_DEV_HOME/vault, without its Git history: a
+# throwaway copy, so the server never touches the original. With no VAULT
+# and no copy yet, the tests' small vault is used. To start again from a
+# fresh copy, move $PANDA_DEV_HOME/vault away first.
+#
+# Settings, all optional:
+#   PANDA_DEV_HOME   where it is installed (~/.local/share/panda-dev)
+#   PANDA_DEV_PORT   the loopback port (7263)
+#   PANDA_DEV_HTTPS  the port on the tailnet: 443, 8443 or 10000 (8443)
+#
+# Each build goes to its own folder under $PANDA_DEV_HOME/builds and
+# `current` points at the newest; old builds are left for a person to prune.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+home="${PANDA_DEV_HOME:-$HOME/.local/share/panda-dev}"
+port="${PANDA_DEV_PORT:-7263}"
+https="${PANDA_DEV_HTTPS:-8443}"
+
+cargo build --release -p panda-server
+(cd ui && npm ci --no-audit --no-fund && npm run build)
+
+build="$home/builds/$(date +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)"
+mkdir -p "$build/ui"
+cp target/release/panda "$build/panda"
+cp -R ui/dist/. "$build/ui/"
+
+if [ ! -d "$home/vault" ]; then
+    mkdir "$home/vault"
+    if [ $# -gt 0 ]; then
+        tar -C "$1" --exclude=.git -cf - . | tar -C "$home/vault" -xf -
+    else
+        cp -R e2e/vault/. "$home/vault/"
+    fi
+fi
+
+# Who may use it: this machine's own Tailscale user. The name goes into the
+# unit below, outside the repository, and nowhere else.
+login="$(tailscale status --json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+print(d["User"][str(d["Self"]["UserID"])]["LoginName"])')"
+
+unit="$HOME/.config/systemd/user/panda-dev.service"
+mkdir -p "$(dirname "$unit")"
+cat >| "$unit" <<EOF
+[Unit]
+Description=Panda, the working server (panda-editor's scripts/deploy-dev)
+
+[Service]
+ExecStart=$home/current/panda serve $home/vault --port $port --ui $home/current/ui --allow-login $login
+Restart=on-failure
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
+EOF
+
+ln -sfn "$build" "$home/current"
+systemctl --user daemon-reload
+systemctl --user enable --quiet panda-dev
+systemctl --user restart panda-dev
+
+# The server answers only requests that carry the login, as Tailscale's do.
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if curl -fsS -H "Tailscale-User-Login: $login" "http://127.0.0.1:$port/healthz" >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.3
+done
+curl -fsS -H "Tailscale-User-Login: $login" "http://127.0.0.1:$port/healthz" >/dev/null
+
+tailscale serve --bg --https="$https" "http://127.0.0.1:$port" >/dev/null
+echo "== running: $(git rev-parse --short HEAD), vault $home/vault"
+tailscale serve status

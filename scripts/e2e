@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# The end-to-end tests, in Chromium, Firefox and WebKit (DESIGN, "Testing
+# and the loop"). The server runs here, on the host, on a free loopback
+# port, against a temporary copy of e2e/vault; the browsers run in the
+# Playwright container (no display), on the host's network, with the
+# repository and that vault mounted. Arguments go to `playwright test`:
+#
+#     scripts/e2e                         # all, in the three engines
+#     scripts/e2e --project webkit        # one engine
+#     scripts/e2e tests/hostile.spec.ts   # one file
+set -euo pipefail
+cd "$(dirname "$0")/.."
+repo=$(pwd)
+# the version @playwright/test is pinned to in e2e/package.json
+image=mcr.microsoft.com/playwright:v1.65.1-noble
+
+cargo build --release --quiet -p panda-server
+(cd ui && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && npm run --silent build >/dev/null)
+(cd e2e && { [ -d node_modules ] || npm ci --no-audit --no-fund; })
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/panda-e2e.XXXXXX")
+server=""
+cleanup() {
+    if [ -n "$server" ]; then
+        kill "$server" 2>/dev/null || true
+        wait "$server" 2>/dev/null || true
+    fi
+    case "$work" in
+        */panda-e2e.*) rm -rf -- "$work" ;;
+    esac
+}
+trap cleanup EXIT
+
+cp -R e2e/vault "$work/vault"
+target/release/panda serve "$work/vault" --port 0 --ui ui/dist >"$work/server.log" 2>&1 &
+server=$!
+url=""
+for _ in $(seq 100); do
+    url=$(grep -o 'http://127\.0\.0\.1:[0-9]*' "$work/server.log" | head -n 1 || true)
+    [ -n "$url" ] && break
+    sleep 0.1
+done
+if [ -z "$url" ] || ! curl -fsS "$url/healthz" >/dev/null; then
+    echo "the server did not start:" >&2
+    cat "$work/server.log" >&2
+    exit 1
+fi
+echo "== server at $url, vault $work/vault"
+
+status=0
+podman run --rm --network=host --security-opt label=disable --shm-size=1g \
+    -v "$repo:/work" -v "$work/vault:$work/vault" -w /work/e2e \
+    -e PANDA_URL="$url" -e PANDA_VAULT="$work/vault" -e CI=1 \
+    "$image" npx playwright test "$@" || status=$?
+
+if [ -f e2e/test-results/results.json ]; then
+    node e2e/summary.mjs e2e/test-results/results.json
+fi
+if [ "$status" -ne 0 ]; then
+    echo "== the server's log:" >&2
+    cat "$work/server.log" >&2
+fi
+exit "$status"

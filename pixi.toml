@@ -1,0 +1,11 @@
+[workspace]
+name = "panda-editor"
+channels = ["conda-forge"]
+platforms = ["linux-64", "linux-aarch64", "osx-64", "osx-arm64", "win-64"]
+
+[dependencies]
+# the licence check of the Rust dependencies (deny.toml; DESIGN, decision 9)
+cargo-deny = "0.22.*"
+
+[tasks]
+deny = "cargo deny check licenses bans sources"
