@@ -77,6 +77,12 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 curl -fsS -H "Tailscale-User-Login: $login" "http://127.0.0.1:$port/healthz" >/dev/null
 
-tailscale serve --bg --https="$https" "http://127.0.0.1:$port" >/dev/null
 echo "== running: $(git rev-parse --short HEAD), vault $home/vault"
+# `tailscale serve` waits for ever, printing a link, when Serve or HTTPS is
+# not yet enabled for the tailnet (its owner's to do, once): do not hang.
+if ! out="$(timeout 20 tailscale serve --bg --https="$https" "http://127.0.0.1:$port" 2>&1)"; then
+    echo "$out"
+    echo "== the server runs on 127.0.0.1:$port, but Tailscale did not publish it (above)" >&2
+    exit 1
+fi
 tailscale serve status
