@@ -5,11 +5,14 @@
 #![forbid(unsafe_code)]
 
 pub mod docs;
+mod ui;
+mod watch;
 mod ws;
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{Path as UrlPath, Request, State, WebSocketUpgrade};
@@ -17,7 +20,9 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use panda_core::{PathError, Vault, vault};
+use panda_core::history::History;
+use panda_core::settings::{self, DataDirError, SETTINGS_FILE};
+use panda_core::{PathError, Vault, render, save, vault};
 
 use crate::docs::Docs;
 
@@ -26,36 +31,150 @@ pub const DEBOUNCE: Duration = Duration::from_millis(300);
 
 pub struct Config {
     pub vault: PathBuf,
+    /// The data folder: the vault's history goes in a folder of it named
+    /// by the vault's identifier. Never inside the vault.
+    pub data: PathBuf,
     /// The built interface (`ui/dist`).
     pub ui: PathBuf,
     /// With Tailscale in front: every request must carry
     /// `Tailscale-User-Login` with this name.
     pub allow_login: Option<String>,
     pub debounce: Duration,
+    /// Whether to watch the vault (rule 6). Without it, a file's size and
+    /// time are still checked when a page opens it: the tests turn it off
+    /// to test that fallback.
+    pub watch: bool,
 }
 
 pub struct AppState {
-    pub docs: Docs,
+    pub docs: Arc<Docs>,
     ui: PathBuf,
     allow_login: Option<String>,
-    /// This run of the server (protocol 0's `hello`): versions mean
-    /// something only within one.
+    /// The history database's identifier (protocol 0's `hello`): versions
+    /// mean something only within one.
     instance: String,
+    /// What the person should know about the settings and the history,
+    /// sent with `hello`.
+    notes: Vec<String>,
+    /// This vault's folder in the data folder, if it could be used.
+    pub data_dir: Option<PathBuf>,
+    ui_files: ui::Cache,
+    /// Held for the server's life: one server per vault and data folder.
+    _lock: Option<File>,
+    _watcher: Option<watch::Watcher>,
+}
+
+/// Locks the vault's folder in the data folder, so that a second server on
+/// the same vault and data folder does not share its journal. (The lock
+/// goes with the process, however it ends.)
+fn lock_folder(dir: &Path) -> std::io::Result<Option<File>> {
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Err(std::io::Error::other(format!(
+            "another panda serves this vault with the data folder {}",
+            dir.display()
+        ))),
+        // a file system without locks: go on, unprotected
+        Err(std::fs::TryLockError::Error(e)) => {
+            eprintln!("panda: {} cannot be locked ({e})", dir.display());
+            Ok(None)
+        }
+    }
 }
 
 impl AppState {
+    /// Opens the vault, its settings and its history, cleans what stopped
+    /// saves left, and starts watching. Refuses a data folder inside the
+    /// vault, a vault inside the data folder, and a vault another server
+    /// holds; anything else that goes wrong with the history is reported
+    /// (`notes`) and the server runs on, the files being the truth.
     pub fn new(config: Config) -> std::io::Result<Arc<AppState>> {
         let vault = Vault::open(&config.vault)?;
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
+        let settings = settings::load(vault.root());
+        let mut notes = settings.notes.clone();
+        let extensions = match render::extensions(&settings.format) {
+            Ok(e) => e,
+            Err(why) => {
+                notes.push(format!(
+                    "{SETTINGS_FILE}: the format {:?} is refused ({why}); the vault is read as {}",
+                    settings.format,
+                    render::DEFAULT_FORMAT
+                ));
+                render::default_extensions()
+            }
+        };
+        let (history, data_dir, lock) =
+            match settings::vault_data_dir(&config.data, vault.root(), &settings.id) {
+                Err(DataDirError::Refused(m)) => return Err(std::io::Error::other(m)),
+                Err(DataDirError::Io(m)) => {
+                    notes.push(format!(
+                        "the data folder cannot be used ({m}): this run keeps history and journal \
+                         in memory only, so an edit not yet saved to its file is lost if the \
+                         server stops"
+                    ));
+                    (
+                        History::in_memory().map_err(std::io::Error::other)?,
+                        None,
+                        None,
+                    )
+                }
+                Ok(dir) => {
+                    let lock = lock_folder(&dir)?;
+                    let (h, more) = History::open_or_recover(&dir.join("history.sqlite"));
+                    notes.extend(more);
+                    (h, Some(dir), lock)
+                }
+            };
+        for path in save::remove_stale_temporaries(vault.root()) {
+            eprintln!(
+                "panda: removed {}, left by a save that was stopped",
+                path.display()
+            );
+        }
+        let watched = if config.watch {
+            watch::Watcher::new(vault.root()).map_err(|e| e.to_string())
+        } else {
+            Err("not asked to".to_string())
+        };
+        let (watcher, events) = match watched {
+            Ok((w, rx)) => (Some(w), Some(rx)),
+            Err(e) if !config.watch => {
+                eprintln!("panda: the vault is not watched ({e})");
+                (None, None)
+            }
+            Err(e) => {
+                notes.push(format!(
+                    "the vault cannot be watched ({e}): a change made by another program is \
+                     noticed when a page opens the file, not before"
+                ));
+                (None, None)
+            }
+        };
+        for n in &notes {
+            eprintln!("panda: {n}");
+        }
+        let docs = Arc::new(Docs::new(vault, extensions, history, config.debounce));
+        let instance = docs.shared().instance();
+        if let Some(events) = events {
+            tokio::spawn(watch::run(events, docs.clone()));
+        }
         Ok(Arc::new(AppState {
-            docs: Docs::new(vault, config.debounce),
+            docs,
             // (missing is allowed: the WebSocket works without the
             // interface, and its files answer 404)
             ui: config.ui.canonicalize().unwrap_or(config.ui),
             allow_login: config.allow_login,
-            instance: format!("{:x}-{:x}", nanos, std::process::id()),
+            instance,
+            notes,
+            data_dir,
+            ui_files: ui::Cache::default(),
+            _lock: lock,
+            _watcher: watcher,
         }))
     }
 }
@@ -125,7 +244,9 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
     );
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    // (the interface's built files say they may be kept: `ui.rs`)
+    h.entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-cache"));
     res
 }
 
@@ -226,7 +347,12 @@ async fn vault_file(
 }
 
 /// `GET /` and the interface's files.
-async fn ui_file(State(state): State<Arc<AppState>>, method: Method, uri: Uri) -> Response {
+async fn ui_file(
+    State(state): State<Arc<AppState>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
     if method != Method::GET && method != Method::HEAD {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
@@ -240,7 +366,10 @@ async fn ui_file(State(state): State<Arc<AppState>>, method: Method, uri: Uri) -
         _ => None,
     };
     match vault::confine(&state.ui, rel) {
-        Ok(file) => file_response(&file, csp).await,
+        Ok(file) => {
+            let file_type = content_type(&file);
+            ui::respond(&state.ui_files, file, rel, file_type, csp, &headers).await
+        }
         Err(e) => refusal(&e),
     }
 }

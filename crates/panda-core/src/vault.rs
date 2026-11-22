@@ -124,6 +124,29 @@ impl Vault {
         }
     }
 
+    /// The path of `file` (canonical, inside the vault) relative to the
+    /// root, with `/`: the history's name for it.
+    pub fn key(&self, file: &Path) -> Option<String> {
+        let rel = file.strip_prefix(&self.root).ok()?;
+        let parts: Option<Vec<&str>> = rel.components().map(|c| c.as_os_str().to_str()).collect();
+        parts.map(|p| p.join("/")).filter(|k| !k.is_empty())
+    }
+
+    /// Makes the folder `dir` again (a document's, removed with its file by
+    /// something else, so that the next edit can write the file), after
+    /// checking that the part of it that exists is inside the vault.
+    pub fn make_folder(&self, dir: &Path) -> io::Result<()> {
+        let to_be = crate::settings::canonical_to_be(dir).map_err(io::Error::other)?;
+        if !to_be.starts_with(&self.root) {
+            return Err(io::Error::other("the folder is not inside the vault"));
+        }
+        fs::create_dir_all(dir)?;
+        if !dir.canonicalize()?.starts_with(&self.root) {
+            return Err(io::Error::other("the folder is not inside the vault"));
+        }
+        Ok(())
+    }
+
     /// The Markdown files, sorted by path. Names that begin with `.` are
     /// skipped (`.git`, `.obsidian`, the temporary files of a save). A
     /// symbolic link to a file inside the vault is listed; a link that
@@ -134,6 +157,41 @@ impl Vault {
         self.walk(&self.root, "", &mut files)?;
         files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(files)
+    }
+
+    /// The Markdown files under `rel` (a file or a folder of the vault),
+    /// as [`Vault::list`] gives them; none if it is not there.
+    pub fn list_under(&self, rel: &str) -> Vec<FileEntry> {
+        let mut files = Vec::new();
+        let Ok(path) = confine(&self.root, rel) else {
+            return files;
+        };
+        if path.is_dir() {
+            let _ = self.walk(&path, &format!("{rel}/"), &mut files);
+        } else if let Some(entry) = self.entry(rel) {
+            files.push(entry);
+        }
+        files
+    }
+
+    /// The list's entry for `rel`, if it is a Markdown file of the vault.
+    fn entry(&self, rel: &str) -> Option<FileEntry> {
+        let name = rel.rsplit('/').next()?;
+        if !is_markdown(name) {
+            return None;
+        }
+        let path = self.resolve_markdown(rel).ok()?;
+        let meta = fs::metadata(&path).ok()?;
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        Some(FileEntry {
+            path: rel.to_string(),
+            size: meta.len(),
+            modified,
+        })
     }
 
     fn walk(&self, dir: &Path, prefix: &str, files: &mut Vec<FileEntry>) -> io::Result<()> {
@@ -149,20 +207,8 @@ impl Vault {
             let kind = entry.file_type()?;
             if kind.is_dir() {
                 self.walk(&entry.path(), &format!("{rel}/"), files)?;
-            } else if is_markdown(&name)
-                && let Ok(path) = self.resolve_markdown(&rel)
-                && let Ok(meta) = fs::metadata(&path)
-            {
-                let modified = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_secs());
-                files.push(FileEntry {
-                    path: rel,
-                    size: meta.len(),
-                    modified,
-                });
+            } else if let Some(e) = self.entry(&rel) {
+                files.push(e);
             }
         }
         Ok(())

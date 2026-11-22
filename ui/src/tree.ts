@@ -41,6 +41,8 @@ export class FileTree {
   private root: Folder = folderOf([]);
   private readonly expanded = new Set<string>();
   private current = "";
+  /** Whether a list was shown already. */
+  private listed = false;
 
   constructor(
     private readonly tree: HTMLElement,
@@ -58,7 +60,11 @@ export class FileTree {
       ? (document.activeElement as HTMLElement).dataset["path"]
       : undefined;
     this.tree.replaceChildren(...this.items(this.root, 1));
-    this.reveal(this.current, false);
+    // The first list shows the open file. Later ones (files made or
+    // removed by another program) keep the folders as the person left
+    // them: one they closed stays closed.
+    this.reveal(this.current, false, !this.listed);
+    this.listed = true;
     if (focused !== undefined) this.itemOf(focused)?.focus();
   }
 
@@ -69,12 +75,12 @@ export class FileTree {
     this.reveal(path, true);
   }
 
-  private reveal(path: string, scroll: boolean): void {
+  private reveal(path: string, scroll: boolean, expand = true): void {
     for (const old of this.tree.querySelectorAll('[aria-selected="true"]')) {
       old.setAttribute("aria-selected", "false");
     }
     const parts = path.split("/");
-    for (let i = 1; i < parts.length; i++) this.setExpanded(parts.slice(0, i).join("/"), true);
+    if (expand) for (let i = 1; i < parts.length; i++) this.setExpanded(parts.slice(0, i).join("/"), true);
     const item = this.itemOf(path);
     if (item !== null) {
       item.setAttribute("aria-selected", "true");

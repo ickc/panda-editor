@@ -1,0 +1,296 @@
+//! What the server's tests share: a server in this process or as a child
+//! process, a WebSocket client of protocol 0, plain HTTP.
+
+#![allow(dead_code)]
+
+use std::collections::VecDeque;
+use std::io::BufRead;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use panda_core::Message;
+use panda_server::{AppState, Config};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+pub struct Server {
+    pub addr: SocketAddr,
+    pub vault: tempfile::TempDir,
+    pub data: tempfile::TempDir,
+    _ui: tempfile::TempDir,
+}
+
+impl Server {
+    pub fn file(&self, rel: &str) -> PathBuf {
+        self.vault.path().join(rel)
+    }
+}
+
+pub async fn start_with(debounce: Duration, allow_login: Option<&str>) -> Server {
+    start_full(debounce, allow_login, None, true).await
+}
+
+/// A server whose vault has `settings` as its `.panda/vault.toml`, and
+/// that watches the vault or not.
+pub async fn start_full(
+    debounce: Duration,
+    allow_login: Option<&str>,
+    settings: Option<&str>,
+    watch: bool,
+) -> Server {
+    let vault = tempfile::tempdir().unwrap();
+    if let Some(text) = settings {
+        std::fs::create_dir(vault.path().join(".panda")).unwrap();
+        std::fs::write(vault.path().join(".panda/vault.toml"), text).unwrap();
+    }
+    std::fs::write(vault.path().join("a.md"), "# Title\n\nSome text.\n").unwrap();
+    std::fs::write(vault.path().join("crlf.md"), "one\r\ntwo\r\n").unwrap();
+    std::fs::write(vault.path().join("latin1.md"), b"caf\xe9\n").unwrap();
+    std::fs::create_dir(vault.path().join("sub")).unwrap();
+    std::fs::write(vault.path().join("sub/b.md"), "b\n").unwrap();
+    std::fs::write(
+        vault.path().join("img.svg"),
+        "<svg xmlns='http://www.w3.org/2000/svg'/>",
+    )
+    .unwrap();
+    let ui = tempfile::tempdir().unwrap();
+    std::fs::write(
+        ui.path().join("index.html"),
+        "<!doctype html><title>t</title>",
+    )
+    .unwrap();
+    std::fs::write(
+        ui.path().join("preview.html"),
+        "<!doctype html><title>p</title>",
+    )
+    .unwrap();
+    // a built file, named by its content as Vite names them
+    std::fs::create_dir(ui.path().join("assets")).unwrap();
+    std::fs::write(
+        ui.path().join("assets/app-0123abcd.js"),
+        "console.log('a line of the page');\n".repeat(100),
+    )
+    .unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let state = AppState::new(Config {
+        vault: vault.path().to_path_buf(),
+        data: data.path().to_path_buf(),
+        ui: ui.path().to_path_buf(),
+        allow_login: allow_login.map(str::to_string),
+        debounce,
+        watch,
+    })
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(panda_server::serve(listener, state));
+    Server {
+        addr,
+        vault,
+        data,
+        _ui: ui,
+    }
+}
+
+pub async fn start() -> Server {
+    start_with(Duration::from_millis(50), None).await
+}
+
+pub type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+pub struct Client {
+    pub ws: Ws,
+    pub next: u64,
+    /// Messages read while waiting for another.
+    pub pending: VecDeque<Value>,
+}
+
+pub async fn try_connect(addr: SocketAddr, origin: Option<&str>) -> Result<Ws, tungstenite::Error> {
+    let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+    if let Some(o) = origin {
+        req.headers_mut().insert("Origin", o.parse().unwrap());
+    }
+    tokio_tungstenite::connect_async(req)
+        .await
+        .map(|(ws, _)| ws)
+}
+
+impl Client {
+    pub async fn connect(s: &Server) -> Client {
+        Client::connect_to(s.addr).await
+    }
+
+    /// A client of the server at `addr`, greeted.
+    pub async fn connect_to(addr: SocketAddr) -> Client {
+        let ws = try_connect(addr, Some(&format!("http://{addr}")))
+            .await
+            .unwrap();
+        let mut c = Client {
+            ws,
+            next: 1,
+            pending: VecDeque::new(),
+        };
+        let hello = c
+            .request(json!({"t": "hello", "protocol": 0, "client": "test"}))
+            .await;
+        assert_eq!(hello["t"], "ok");
+        c
+    }
+
+    pub async fn send_text(&mut self, text: &str) {
+        self.ws
+            .send(tungstenite::Message::Text(text.into()))
+            .await
+            .unwrap();
+    }
+
+    pub async fn read(&mut self) -> Value {
+        loop {
+            let m = tokio::time::timeout(Duration::from_secs(10), self.ws.next())
+                .await
+                .expect("no message within 10 s")
+                .expect("the connection closed")
+                .unwrap();
+            if let tungstenite::Message::Text(t) = m {
+                // every message the server sends is one of protocol 0
+                serde_json::from_str::<Message>(t.as_str()).unwrap();
+                return serde_json::from_str(t.as_str()).unwrap();
+            }
+        }
+    }
+
+    /// The next message for which `want` holds; others are kept.
+    pub async fn wait(&mut self, want: impl Fn(&Value) -> bool) -> Value {
+        if let Some(i) = self.pending.iter().position(&want) {
+            return self.pending.remove(i).unwrap();
+        }
+        loop {
+            let m = self.read().await;
+            if want(&m) {
+                return m;
+            }
+            self.pending.push_back(m);
+        }
+    }
+
+    /// Sends a request with a new id, returns its answer.
+    pub async fn request(&mut self, mut r: Value) -> Value {
+        let id = self.next;
+        self.next += 1;
+        r["id"] = json!(id);
+        self.send_text(&r.to_string()).await;
+        self.wait(|m| m["id"] == json!(id)).await
+    }
+
+    pub async fn event(&mut self, t: &str) -> Value {
+        self.wait(|m| m["t"] == t && m.get("id").is_none()).await
+    }
+}
+
+pub fn insert(len: usize, at: usize, text: &str) -> Value {
+    json!([at, [0, text], len - at])
+}
+
+/// A plain HTTP/1.1 request; the status and the whole answer.
+pub async fn http_get(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> (u16, String) {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let mut req = format!("GET {path} HTTP/1.1\r\nConnection: close\r\n");
+    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
+        req.push_str(&format!("Host: {addr}\r\n"));
+    }
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    stream.read_to_end(&mut out).await.unwrap();
+    let text = String::from_utf8_lossy(&out).into_owned();
+    let status = text.split(' ').nth(1).unwrap().parse().unwrap();
+    (status, text)
+}
+
+/// A child server, killed when dropped (so that a failing test leaves no
+/// server running).
+pub struct Running(pub Child);
+
+impl Running {
+    /// SIGKILL, and wait.
+    pub fn kill(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// A `panda serve` of its own (the command), on `port` (0: a free one).
+/// Returns it and its address, once it listens.
+pub fn spawn_server(vault: &Path, data: &Path, port: u16) -> (Running, SocketAddr) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_panda"))
+        .args([
+            "serve",
+            vault.to_str().unwrap(),
+            "--data",
+            data.to_str().unwrap(),
+        ])
+        .args(["--port", &port.to_string(), "--ui", "/nonexistent"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    let addr: SocketAddr = line
+        .rsplit("http://")
+        .next()
+        .unwrap()
+        .trim()
+        .trim_end_matches('/')
+        .parse()
+        .unwrap_or_else(|_| panic!("not an address: {line:?}"));
+    // (the rest of its output is not read; a thread drains it so that the
+    // server never blocks on a full pipe)
+    std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
+    let mut err = child.stderr.take().unwrap();
+    std::thread::spawn(move || std::io::copy(&mut err, &mut std::io::sink()));
+    (Running(child), addr)
+}
+
+/// A port free now, for a server that must come back on the same one.
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// The files under `dir`, recursively, relative, sorted.
+pub fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_dir() {
+                todo.push(e.path());
+            } else {
+                out.push(e.path().strip_prefix(dir).unwrap().to_path_buf());
+            }
+        }
+    }
+    out.sort();
+    out
+}

@@ -16,6 +16,9 @@ const SHOWN = 200;
 class Combobox {
   private paths: string[] = [];
   private active = -1;
+  /** The query and the paths drawn, to draw again only what changed. */
+  private query = "";
+  private drawn = "";
   private static count = 0;
   private readonly prefix = `option-${++Combobox.count}-`;
 
@@ -41,8 +44,18 @@ class Combobox {
   }
 
   show(paths: string[], total: number, query: string): void {
-    this.paths = paths;
     const shown = paths.slice(0, SHOWN);
+    const sameQuery = query === this.query;
+    const before = this.paths[this.active];
+    this.paths = paths;
+    this.query = query;
+    this.summarize(paths.length, total, query);
+    // Files made or removed by another program change the list while it
+    // is shown: what did not change is not drawn again (a click in it
+    // would be lost), and the active one stays.
+    const key = shown.join("\n");
+    if (key === this.drawn) return;
+    this.drawn = key;
     this.list.replaceChildren(
       ...shown.map((p, i) => {
         const li = document.createElement("li");
@@ -62,14 +75,21 @@ class Combobox {
       }),
     );
     this.input.setAttribute("aria-expanded", String(shown.length > 0));
-    const more = paths.length > SHOWN ? ` (the first ${SHOWN} shown)` : "";
+    this.active = -1;
+    const kept = sameQuery && before !== undefined ? shown.indexOf(before) : -1;
+    this.setActive(kept >= 0 ? kept : shown.length > 0 ? 0 : -1);
+  }
+
+  private summarize(count: number, total: number, query: string): void {
+    const more = count > SHOWN ? ` (the first ${SHOWN} shown)` : "";
     this.summary.textContent =
-      query === "" ? "" : paths.length === 0 ? "No file matches." : `${paths.length} of ${total} files${more}.`;
-    this.setActive(shown.length > 0 ? 0 : -1);
+      query === "" ? "" : count === 0 ? "No file matches." : `${count} of ${total} files${more}.`;
   }
 
   clear(): void {
     this.paths = [];
+    this.drawn = "";
+    this.query = "";
     this.list.replaceChildren();
     this.summary.textContent = "";
     this.input.setAttribute("aria-expanded", "false");
@@ -185,6 +205,7 @@ export class QuickOpen {
     if (this.dialog.open) return;
     this.returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     this.input.value = "";
+    this.box.clear();
     this.dialog.showModal();
     this.input.focus();
     this.update();

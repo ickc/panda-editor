@@ -18,6 +18,9 @@ allow = [
     "Zlib",
     "Unicode-3.0",
     "MPL-2.0",
+    # notify, which watches the vault (integrity rule 6): a public-domain
+    # dedication, added to decision 9 on 2026-11-22
+    "CC0-1.0",
 ]
 confidence-threshold = 0.93
 # (the list is decision 9's, whether or not a dependency uses each today)

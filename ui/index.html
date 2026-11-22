@@ -18,6 +18,9 @@
       <button id="find" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+P Meta+P" title="Open a file by name (Ctrl-P or Cmd-P)">
         Open…
       </button>
+      <button id="history-button" type="button" aria-haspopup="dialog" title="The versions of this file, to see or restore one" disabled>
+        History
+      </button>
       <span id="status" role="status" data-state="connecting">Connecting…</span>
     </header>
     <div id="alert" role="alert" hidden></div>
@@ -50,6 +53,16 @@
       <input id="quick-input" type="text" placeholder="Type part of a file’s name or path" aria-label="File name or path" />
       <p id="quick-summary" class="summary" aria-live="polite"></p>
       <ul id="quick-list" class="matches" aria-label="Files"></ul>
+    </dialog>
+    <dialog id="history" aria-labelledby="history-title">
+      <div class="head">
+        <h2 id="history-title">History</h2>
+        <button type="button" class="close">Close</button>
+      </div>
+      <p class="summary" aria-live="polite"></p>
+      <ul aria-label="Versions"></ul>
+      <pre aria-label="The chosen version's text"></pre>
+      <button type="button" class="restore" hidden>Restore</button>
     </dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>

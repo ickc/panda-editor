@@ -3,7 +3,11 @@
 // local updates; they are pushed against the version this page knows; the
 // core's `updates` events (ours among them) confirm them or rebase them.
 // Unconfirmed updates stay in the editor's state, so typing done while the
-// connection is down is pushed when it comes back.
+// connection is down is pushed when it comes back. A restart of the server
+// is a dropped connection: its versions survive it (the journal). When they
+// do not (a new history database, or a page so far behind that the core no
+// longer has the updates after its version), the page starts over from the
+// core's text and sends its own to be merged, never dropping it.
 
 import {
   collab,
@@ -17,7 +21,7 @@ import { EditorView } from "@codemirror/view";
 import { minimalSetup } from "codemirror";
 
 import type { Connection } from "./connection";
-import type { HelloAnswer, OpenAnswer, UpdateJSON } from "./protocol";
+import { type HelloAnswer, type OpenAnswer, ProtocolError, type UpdateJSON } from "./protocol";
 
 export class Session {
   readonly view: EditorView;
@@ -29,6 +33,14 @@ export class Session {
   private following = true;
   private pushing = false;
   private saved: number;
+  /** The text this page last knew to be on disk (at version `saved`),
+   * and the confirmed changes after it, each with the version it starts
+   * from: the base of a merge when the core's history is another. */
+  private savedText: Text;
+  private afterSaved: { version: number; changes: ChangeSet }[] = [];
+  /** Texts to merge that could not be sent yet: sent at the next
+   * connection. */
+  private unmerged: { base: string; text: string }[] = [];
   private readonly unwatch: () => void;
 
   constructor(
@@ -44,6 +56,7 @@ export class Session {
     private readonly notice: (text: string) => void,
   ) {
     this.confirmed = Text.of(opened.text.split("\n"));
+    this.savedText = this.confirmed;
     this.saved = opened.version;
     this.view = new EditorView({ parent, state: this.makeState(opened.text, opened.version) });
     this.unwatch = conn.onStatus((s) => {
@@ -131,13 +144,19 @@ export class Session {
       clientID: u.client,
     }));
     if (fresh.length === 0) return;
-    for (const u of fresh) this.confirmed = u.changes.apply(this.confirmed);
+    fresh.forEach((u, i) => {
+      this.confirmed = u.changes.apply(this.confirmed);
+      this.afterSaved.push({ version: synced + i, changes: u.changes });
+    });
     this.view.dispatch(receiveUpdates(this.view.state, fresh));
     this.push();
   }
 
   savedVersion(version: number): void {
     this.saved = Math.max(this.saved, version);
+    while (this.afterSaved.length > 0 && this.afterSaved[0]!.version < version) {
+      this.savedText = this.afterSaved.shift()!.changes.apply(this.savedText);
+    }
     this.changed();
   }
 
@@ -146,30 +165,70 @@ export class Session {
     const opened = await this.conn.request({ t: "open", path: this.path });
     this.following = true;
     if (hello.instance === this.instance) {
-      await this.pull();
+      try {
+        await this.pull();
+      } catch (e) {
+        if (!(e instanceof ProtocolError && e.code === "bad-version")) throw e;
+        // The core no longer has the updates after this page's version
+        // (it keeps a bounded number): its text grew from the one this
+        // page last had confirmed.
+        this.startOver(opened, this.confirmed.toString());
+        return;
+      }
       this.push();
+      this.sendUnmerged();
       return;
     }
-    // Another run of the server: its versions start again, so ours mean
-    // nothing to it. If its text is the one this page last had confirmed,
-    // the unsent typing is carried over; otherwise the file changed while
-    // the server was away, and merging (integrity rule 6) is not built
-    // yet: the server's text is shown and the person is told.
+    // Another history database (the old one was lost or replaced): its
+    // versions are not this page's. The base of a merge is then the text
+    // this page last knew to be on disk.
     this.instance = hello.instance;
+    this.startOver(opened, this.savedText.toString());
+  }
+
+  /** Takes the core's text. This page's unsent typing is carried over if
+   * the core's text is the one it last had confirmed, and otherwise sent
+   * to the core to be merged from `base` (rule 6's merge: what cannot be
+   * merged is kept in a second file, and the person told). */
+  private startOver(opened: OpenAnswer, base: string): void {
     const pending = sendableUpdates(this.view.state);
+    const local = this.view.state.doc.toString();
     let state = this.makeState(opened.text, opened.version);
-    if (opened.text === this.confirmed.toString()) {
+    const carried = opened.text === this.confirmed.toString();
+    if (carried) {
       for (const u of pending) state = state.update({ changes: u.changes }).state;
     } else if (pending.length > 0) {
-      this.notice(
-        `${this.path} changed while the server was away; ${pending.length} unsent edits were not applied.`,
-      );
+      this.unmerged.push({ base, text: local });
     }
     this.confirmed = Text.of(opened.text.split("\n"));
+    this.savedText = this.confirmed;
+    this.afterSaved = [];
     this.saved = opened.version;
     this.view.setState(state);
     this.push();
+    this.sendUnmerged();
     this.changed();
+  }
+
+  private sendUnmerged(): void {
+    const m = this.unmerged[0];
+    if (m === undefined) return;
+    this.conn
+      .request({ t: "merge", path: this.path, ...m })
+      .then((a) => {
+        this.unmerged.shift();
+        if (a.copy !== null) {
+          this.notice(
+            `${this.path} changed while this page could not reach the server, and some of your typing changed the same lines: your text is kept whole in ${a.copy}.`,
+          );
+        } else if (!a.clean) {
+          this.notice(`${this.path}: some of your typing could not be merged or kept beside it; the server's log says why.`);
+        }
+        this.sendUnmerged();
+      })
+      .catch(() => {
+        // offline again: sent at the next connection
+      });
   }
 
   /** Stops following the document. */

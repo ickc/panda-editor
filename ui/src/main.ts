@@ -8,11 +8,12 @@ import "./style.css";
 import { Connection } from "./connection";
 import { Session } from "./editor";
 import { Filter, QuickOpen } from "./finder";
+import { History } from "./history";
 import { Layout } from "./layout";
 import { recall, remember } from "./memory";
 import { hrefOf, type LinkTarget, placeOfHash, resolveLink, resolveWikilink } from "./paths";
 import { type LinkClick, Preview } from "./preview";
-import { ProtocolError } from "./protocol";
+import { type FileEntry, ProtocolError } from "./protocol";
 import { StatusLine } from "./status";
 import { FileTree } from "./tree";
 
@@ -45,9 +46,11 @@ const quickOpen = new QuickOpen(
   (p) => go(p),
 );
 const preview = new Preview(element<HTMLIFrameElement>("preview"), follow);
+const historyButton = element<HTMLButtonElement>("history-button");
 
 const scheme = location.protocol === "https:" ? "wss:" : "ws:";
 const conn = new Connection(`${scheme}//${location.host}/ws`);
+const history = new History(element<HTMLDialogElement>("history"), conn, (t) => status.tell(t));
 
 let session: Session | null = null;
 let instance = "";
@@ -76,13 +79,37 @@ function go(path: string, fragment = ""): void {
   else location.hash = href;
 }
 
-async function refreshList(): Promise<void> {
-  const list = await conn.request({ t: "list" });
-  files = list.files.map((f) => f.path);
+function setFiles(paths: string[]): void {
+  files = paths;
   fileSet = new Set(files);
   tree.setFiles(files);
   filter.setFiles(files);
   quickOpen.setFiles(files);
+}
+
+async function refreshList(): Promise<void> {
+  const list = await conn.request({ t: "list" });
+  setFiles(list.files.map((f) => f.path));
+}
+
+/** Files made, changed, removed or renamed by another program: the lists
+ * follow (only when a path came or went). */
+function filesChanged(present: FileEntry[], gone: string[]): void {
+  const next = new Set(fileSet);
+  for (const g of gone) {
+    for (const f of files) if (f === g || f.startsWith(`${g}/`)) next.delete(f);
+  }
+  for (const p of present) next.add(p.path);
+  if (next.size === fileSet.size && [...next].every((f) => fileSet.has(f))) return;
+  setFiles([...next].sort());
+}
+
+/** Marks the file's name in the bar when its file was removed on disk. */
+function markRemoved(removed: boolean): void {
+  if (session === null) return;
+  if (removed) fileName.dataset["removed"] = "";
+  else delete fileName.dataset["removed"];
+  fileName.textContent = removed ? `${session.path} (removed on disk)` : session.path;
 }
 
 /** Opens the file the address names, if it is not open; with no file
@@ -103,6 +130,7 @@ async function openFromHash(): Promise<void> {
   }
   session?.close();
   session = null;
+  historyButton.disabled = true;
   editorBox.replaceChildren();
   preview.clear();
   status.tell("");
@@ -115,6 +143,8 @@ async function openFromHash(): Promise<void> {
     }
     session = new Session(editorBox, conn, path, opened, instance, showStatus, (t) => status.tell(t));
     fileName.textContent = path;
+    delete fileName.dataset["removed"];
+    historyButton.disabled = false;
     document.title = `${path} · Panda`;
     tree.setCurrent(path);
     remember(`last:${vault}`, path);
@@ -165,6 +195,7 @@ conn.onReady((hello) => {
   vault = hello.vault;
   vaultName.textContent = hello.vault;
   instance = hello.instance;
+  if (hello.notes !== undefined && hello.notes.length > 0) status.tell(hello.notes.join(" "));
   refreshList().catch(() => {});
   if (session !== null) session.resume(hello).catch(() => {});
   else void openFromHash();
@@ -177,8 +208,26 @@ conn.onEvent((e) => {
     showStatus();
     return;
   }
+  if (e.t === "files") {
+    filesChanged(e.present, e.gone);
+    if (session !== null && e.present.some((f) => f.path === session?.path)) markRemoved(false);
+    return;
+  }
+  if (e.t === "notice") {
+    status.tell(e.message);
+    return;
+  }
   if (session === null || e.path !== session.path) return;
   switch (e.t) {
+    case "removed":
+      markRemoved(true);
+      status.tell(`${e.path} was removed on disk by another program. It stays open here, and your next edit writes it again.`);
+      break;
+    case "conflict":
+      status.tell(
+        `${e.path} changed on disk while you were editing it, and some lines changed on both sides: your text is kept here, and the file's text is kept whole in ${e.copy}.`,
+      );
+      break;
     case "updates":
       session.receive(e.version, e.updates);
       break;
@@ -187,6 +236,7 @@ conn.onEvent((e) => {
       break;
     case "saved":
       status.fail("");
+      markRemoved(false);
       if (e.endings) {
         status.tell(
           `${e.path} had mixed line endings: it was saved with ${e.endings.toUpperCase()} throughout.`,
@@ -214,3 +264,6 @@ window.addEventListener(
   true,
 );
 element("find").addEventListener("click", () => quickOpen.show());
+historyButton.addEventListener("click", () => {
+  if (session !== null) void history.show(session.path);
+});

@@ -3,7 +3,8 @@
 # and the loop"). The server runs here, on the host, on a free loopback
 # port, against a temporary copy of e2e/vault; the browsers run in the
 # Playwright container (no display), on the host's network, with the
-# repository and that vault mounted. Arguments go to `playwright test`:
+# repository and that vault mounted. Each server's data folder is in the
+# same temporary folder (never the real one). Arguments go to `playwright test`:
 #
 #     scripts/e2e                         # all, in the three engines
 #     scripts/e2e --project webkit        # one engine
@@ -20,7 +21,16 @@ cargo build --release --quiet -p panda-server
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/panda-e2e.XXXXXX")
 server=""
+supervisor=""
 cleanup() {
+    if [ -n "$supervisor" ]; then
+        touch "$work/control/stop"
+        kill "$supervisor" 2>/dev/null || true
+        wait "$supervisor" 2>/dev/null || true
+        if [ -f "$work/control/pid" ]; then
+            kill -KILL "$(cat "$work/control/pid")" 2>/dev/null || true
+        fi
+    fi
     if [ -n "$server" ]; then
         kill "$server" 2>/dev/null || true
         wait "$server" 2>/dev/null || true
@@ -31,26 +41,73 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# The address a server printed in its log, once it answers.
+address_in() {
+    local url=""
+    for _ in $(seq 100); do
+        url=$(grep -o 'http://127\.0\.0\.1:[0-9]*' "$1" | head -n 1 || true)
+        [ -n "$url" ] && curl -fsS "$url/healthz" >/dev/null 2>&1 && break
+        url=""
+        sleep 0.1
+    done
+    echo "$url"
+}
+
 cp -R e2e/vault "$work/vault"
-target/release/panda serve "$work/vault" --port 0 --ui ui/dist >"$work/server.log" 2>&1 &
+mkdir "$work/data"
+target/release/panda serve "$work/vault" --data "$work/data" --port 0 --ui ui/dist >"$work/server.log" 2>&1 &
 server=$!
-url=""
-for _ in $(seq 100); do
-    url=$(grep -o 'http://127\.0\.0\.1:[0-9]*' "$work/server.log" | head -n 1 || true)
-    [ -n "$url" ] && break
-    sleep 0.1
-done
-if [ -z "$url" ] || ! curl -fsS "$url/healthz" >/dev/null; then
+url=$(address_in "$work/server.log")
+if [ -z "$url" ]; then
     echo "the server did not start:" >&2
     cat "$work/server.log" >&2
     exit 1
 fi
 echo "== server at $url, vault $work/vault"
 
+# A second server, for the test that kills the server while a page types
+# (e2e/tests/restart.spec.ts): this loop starts it again, on the same port,
+# whenever it ends, and kills it (SIGKILL) when the file control/kill
+# appears.
+mkdir "$work/rvault" "$work/rdata" "$work/control"
+restarting() {
+    local port=0
+    : >"$work/restart.log"
+    while [ ! -e "$work/control/stop" ]; do
+        target/release/panda serve "$work/rvault" --data "$work/rdata" --port "$port" --ui ui/dist >>"$work/restart.log" 2>&1 &
+        local pid=$!
+        echo "$pid" >|"$work/control/pid"
+        if [ "$port" = 0 ]; then
+            port=$(address_in "$work/restart.log" | sed 's/.*://')
+        fi
+        while kill -0 "$pid" 2>/dev/null; do
+            if [ -e "$work/control/kill" ]; then
+                rm -f "$work/control/kill"
+                kill -KILL "$pid" 2>/dev/null || true
+            fi
+            sleep 0.02
+        done
+        wait "$pid" 2>/dev/null || true
+        # down for a moment, as a crashed server is
+        sleep 0.3
+    done
+}
+restarting &
+supervisor=$!
+rurl=$(address_in "$work/restart.log")
+if [ -z "$rurl" ]; then
+    echo "the restarting server did not start:" >&2
+    cat "$work/restart.log" >&2
+    exit 1
+fi
+echo "== restarting server at $rurl, vault $work/rvault"
+
 status=0
 podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -v "$repo:/work" -v "$work/vault:$work/vault" -w /work/e2e \
+    -v "$work/rvault:$work/rvault" -v "$work/control:$work/control" \
     -e PANDA_URL="$url" -e PANDA_VAULT="$work/vault" -e CI=1 \
+    -e PANDA_RESTART_URL="$rurl" -e PANDA_RESTART_VAULT="$work/rvault" -e PANDA_CONTROL="$work/control" \
     "$image" npx playwright test "$@" || status=$?
 
 if [ -f e2e/test-results/results.json ]; then
@@ -59,5 +116,7 @@ fi
 if [ "$status" -ne 0 ]; then
     echo "== the server's log:" >&2
     cat "$work/server.log" >&2
+    echo "== the restarting server's log:" >&2
+    cat "$work/restart.log" >&2
 fi
 exit "$status"

@@ -9,15 +9,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use panda_core::protocol::{self, Answer, ErrorCode, Message, PROTOCOL, Request};
-use tokio::sync::mpsc;
 
 use crate::AppState;
-use crate::docs::{ConnId, Doc, Sender};
+use crate::docs::{ConnId, Doc, Outbox, Refusal};
 
 struct Conn {
     id: ConnId,
     state: Arc<AppState>,
-    tx: Sender,
+    tx: Outbox,
     greeted: bool,
     /// The documents this connection follows, by the name it opened them by.
     open: HashMap<String, Arc<Doc>>,
@@ -26,9 +25,11 @@ struct Conn {
 pub async fn serve(socket: WebSocket, state: Arc<AppState>) {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let (mut sink, mut stream) = socket.split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let (tx, mut rx) = Outbox::new();
+    let sent = tx.clone();
     let writer = tokio::spawn(async move {
         while let Some(m) = rx.recv().await {
+            sent.sent(&m);
             if sink.send(WsMessage::Text(m.into())).await.is_err() {
                 break;
             }
@@ -41,7 +42,15 @@ pub async fn serve(socket: WebSocket, state: Arc<AppState>) {
         greeted: false,
         open: HashMap::new(),
     };
-    while let Some(Ok(m)) = stream.next().await {
+    let overflow = conn.tx.clone();
+    loop {
+        let m = tokio::select! {
+            m = stream.next() => m,
+            // too much waiting to be sent: the page is closed, and
+            // catches up when it reconnects
+            () = overflow.overflowed() => break,
+        };
+        let Some(Ok(m)) = m else { break };
         match m {
             WsMessage::Text(text) => conn.handle(text.as_str()).await,
             WsMessage::Binary(_) => conn.refuse(None, ErrorCode::BadRequest, "messages are text"),
@@ -50,19 +59,37 @@ pub async fn serve(socket: WebSocket, state: Arc<AppState>) {
             _ => {}
         }
     }
+    conn.state.docs.unregister(conn.id);
     for doc in conn.open.values() {
         doc.unfollow(conn.id);
     }
     writer.abort();
 }
 
+/// Runs `f` on the runtime's blocking threads (it reads, writes or waits
+/// for the disk); a panic there becomes an `io` error.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, Refusal> + Send + 'static,
+) -> Result<T, Refusal> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .unwrap_or_else(|_| Err((ErrorCode::Io, "the request stopped".to_string())))
+}
+
 impl Conn {
     fn send(&self, m: Message) {
-        let _ = self.tx.send(m.to_json());
+        self.tx.send(&m);
     }
 
     fn refuse(&self, id: Option<u64>, code: ErrorCode, message: &str) {
         self.send(Message::error(id, code, message));
+    }
+
+    fn answer<T>(&self, id: u64, result: Result<T, Refusal>, ok: impl FnOnce(T) -> Answer) {
+        match result {
+            Ok(t) => self.send(Message::ok(id, ok(t))),
+            Err((code, message)) => self.refuse(Some(id), code, &message),
+        }
     }
 
     fn followed(&self, id: u64, path: &str) -> Option<Arc<Doc>> {
@@ -91,29 +118,31 @@ impl Conn {
                     );
                 }
                 self.greeted = true;
+                self.state.docs.register(self.id, &self.tx);
                 let answer = Answer::Hello {
                     protocol: PROTOCOL,
                     vault: self.state.docs.vault().name(),
                     instance: self.state.instance.clone(),
+                    notes: self.state.notes.clone(),
                 };
                 self.send(Message::ok(id, answer));
             }
             Request::List { id } => {
                 let state = self.state.clone();
-                let listed = tokio::task::spawn_blocking(move || state.docs.vault().list()).await;
-                match listed {
-                    Ok(Ok(files)) => self.send(Message::ok(id, Answer::List { files })),
-                    Ok(Err(e)) => self.refuse(Some(id), ErrorCode::Io, &e.to_string()),
-                    Err(_) => self.refuse(Some(id), ErrorCode::Io, "listing stopped"),
-                }
+                let listed = blocking(move || {
+                    state
+                        .docs
+                        .vault()
+                        .list()
+                        .map_err(|e| (ErrorCode::Io, e.to_string()))
+                })
+                .await;
+                self.answer(id, listed, |files| Answer::List { files });
             }
             Request::Open { id, path } => {
                 let (state, tx, conn) = (self.state.clone(), self.tx.clone(), self.id);
                 let p = path.clone();
-                let opened =
-                    tokio::task::spawn_blocking(move || state.docs.open(conn, id, &p, &tx))
-                        .await
-                        .unwrap_or_else(|_| Err((ErrorCode::Io, "opening stopped".to_string())));
+                let opened = blocking(move || state.docs.open(conn, id, &p, &tx)).await;
                 match opened {
                     Ok(doc) => {
                         self.open.insert(path, doc);
@@ -128,7 +157,13 @@ impl Conn {
                 updates,
             } => {
                 if let Some(doc) = self.followed(id, &path) {
-                    doc.push(id, version, updates, &self.tx);
+                    // (it waits for the journal's commit: rule 3)
+                    let tx = self.tx.clone();
+                    let _ = blocking(move || {
+                        doc.push(id, version, updates, &tx);
+                        Ok(())
+                    })
+                    .await;
                 }
             }
             Request::Pull { id, path, version } => {
@@ -141,6 +176,33 @@ impl Conn {
                     doc.unfollow(self.id);
                 }
                 self.send(Message::ok(id, Answer::Done {}));
+            }
+            Request::Versions { id, path } => {
+                let state = self.state.clone();
+                let versions = blocking(move || state.docs.versions(&path)).await;
+                self.answer(id, versions, |versions| Answer::Versions { versions });
+            }
+            Request::Fetch { id, path, n } => {
+                let state = self.state.clone();
+                let text = blocking(move || state.docs.fetch(&path, n)).await;
+                self.answer(id, text, |text| Answer::Fetch { n, text });
+            }
+            Request::Restore { id, path, n } => {
+                if let Some(doc) = self.followed(id, &path) {
+                    let restored = blocking(move || doc.restore(n)).await;
+                    self.answer(id, restored, |()| Answer::Done {});
+                }
+            }
+            Request::Merge {
+                id,
+                path,
+                base,
+                text,
+            } => {
+                if let Some(doc) = self.followed(id, &path) {
+                    let merged = blocking(move || doc.merge(&base, &text)).await;
+                    self.answer(id, merged, |(clean, copy)| Answer::Merge { clean, copy });
+                }
             }
         }
     }

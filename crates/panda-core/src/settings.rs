@@ -1,0 +1,376 @@
+//! A vault's settings file and the data folder its history lives in
+//! (DESIGN.md, decision 3, and "The data folder").
+//!
+//! The settings file, `.panda/vault.toml` in the vault, holds the vault's
+//! identifier (made once, at random) and its reading format. It travels
+//! with the vault (a sync service copies it to every device), so each
+//! device finds the vault's history in its own data folder by the same
+//! identifier. The database itself never goes in the vault: a synced
+//! folder would corrupt a live database.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+use crate::render::DEFAULT_FORMAT;
+use crate::save;
+
+/// Relative to the vault's root. (The list skips names that begin with
+/// `.`, so it is never offered for editing.)
+pub const SETTINGS_FILE: &str = ".panda/vault.toml";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// Names the vault's folder in the data folder: letters, digits, `-`
+    /// and `_` only.
+    pub id: String,
+    /// pandadown's name of the reading format (checked by the renderer).
+    pub format: String,
+    /// What the person should be told: the file could not be read or
+    /// written, and what was done instead.
+    pub notes: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct SettingsFile {
+    id: Option<String>,
+    format: Option<String>,
+}
+
+/// An identifier from the settings file: it becomes a folder's name, so
+/// nothing that could leave the data folder or surprise a file system.
+fn valid_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+/// 128 random bits, as hexadecimal.
+pub fn random_id() -> io::Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(hex(&bytes))
+}
+
+/// The identifier of a vault whose settings file cannot be written: from
+/// its path, so that it is the same at every start on this device.
+pub fn path_id(root: &Path) -> String {
+    let digest = Sha256::digest(root.as_os_str().as_encoded_bytes());
+    format!("path-{}", &hex(&digest)[..32])
+}
+
+const NEW_FILE: &str = "\
+# Panda's settings for this vault.
+#
+# id ties the vault to its history, which each device keeps in its own
+# data folder, never in the vault. Keep it when the vault is copied or
+# synced; a new id starts a new history.
+#
+# format is how Markdown is read: pandadown's pfm, with extensions added
+# (+name) or removed (-name), for example pfm+wikilinks_title_after_pipe.
+";
+
+/// Reads the vault's settings, making the file if there is none. Never
+/// fails: what goes wrong is said in `notes`, and the identifier then comes
+/// from the vault's path.
+pub fn load(root: &Path) -> Settings {
+    let file = root.join(SETTINGS_FILE);
+    let mut notes = Vec::new();
+    let fallback = |notes: &mut Vec<String>, why: String| {
+        notes.push(format!(
+            "{why}; the vault's history is tied to its path on this device"
+        ));
+        path_id(root)
+    };
+    let (id, format) = match fs::read_to_string(&file) {
+        Ok(text) => match toml::from_str::<SettingsFile>(&text) {
+            Ok(s) => {
+                let id = match s.id {
+                    Some(id) if valid_id(&id) => id,
+                    Some(_) => fallback(
+                        &mut notes,
+                        format!("{SETTINGS_FILE}: id must be 1 to 64 letters, digits, - or _"),
+                    ),
+                    None => fallback(&mut notes, format!("{SETTINGS_FILE} has no id")),
+                };
+                (id, s.format)
+            }
+            Err(e) => (
+                fallback(
+                    &mut notes,
+                    format!("{SETTINGS_FILE} could not be read: {}", e.message()),
+                ),
+                None,
+            ),
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => match create(root) {
+            Ok(id) => (id, None),
+            Err(e) => (
+                fallback(
+                    &mut notes,
+                    format!("the vault cannot be written ({e}), so {SETTINGS_FILE} was not made"),
+                ),
+                None,
+            ),
+        },
+        Err(e) => (
+            fallback(
+                &mut notes,
+                format!("{SETTINGS_FILE} could not be read: {e}"),
+            ),
+            None,
+        ),
+    };
+    Settings {
+        id,
+        format: format.unwrap_or_else(|| DEFAULT_FORMAT.to_string()),
+        notes,
+    }
+}
+
+/// Makes the settings file with a new identifier.
+fn create(root: &Path) -> io::Result<String> {
+    let id = random_id()?;
+    let dir = root.join(".panda");
+    fs::create_dir_all(&dir)?;
+    // (the folder must still be the vault's: not a symbolic link out)
+    if !dir.canonicalize()?.starts_with(root) {
+        return Err(io::Error::other(".panda leads out of the vault"));
+    }
+    let text = format!("{NEW_FILE}\nid = \"{id}\"\nformat = \"{DEFAULT_FORMAT}\"\n");
+    save::write_atomic(&root.join(SETTINGS_FILE), text.as_bytes())?;
+    Ok(id)
+}
+
+/// The platform's place for an application's data, with `panda` in it:
+/// `$XDG_DATA_HOME/panda` or `~/.local/share/panda` on Linux and other
+/// Unix systems, `~/Library/Application Support/panda` on macOS,
+/// `%LOCALAPPDATA%\panda` on Windows (the local one: a database is not
+/// roamed).
+pub fn default_data_dir() -> Option<PathBuf> {
+    let var = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let base = if cfg!(windows) {
+        var("LOCALAPPDATA")?
+    } else if cfg!(target_os = "macos") {
+        var("HOME")?.join("Library/Application Support")
+    } else {
+        var("XDG_DATA_HOME").or_else(|| var("HOME").map(|h| h.join(".local/share")))?
+    };
+    Some(base.join("panda"))
+}
+
+/// The canonical form of `path`, which may not exist yet: its nearest
+/// existing ancestor made canonical (symbolic links followed), and the
+/// rest, which may not hold `..`.
+pub(crate) fn canonical_to_be(path: &Path) -> Result<PathBuf, String> {
+    let path = std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut rest = Vec::new();
+    let mut at = path.as_path();
+    loop {
+        match at.canonicalize() {
+            Ok(c) => {
+                let mut out = c;
+                for part in rest.iter().rev() {
+                    out.push(part);
+                }
+                return Ok(out);
+            }
+            Err(_) => {
+                let name = match at.components().next_back() {
+                    Some(Component::Normal(n)) => n,
+                    _ => {
+                        return Err(format!(
+                            "{}: give the data folder without `..` in its new part",
+                            path.display()
+                        ));
+                    }
+                };
+                rest.push(name.to_os_string());
+                at = at
+                    .parent()
+                    .ok_or_else(|| format!("{}: no folder of it exists", path.display()))?;
+            }
+        }
+    }
+}
+
+/// Why a data folder and a vault cannot go together: one is inside the
+/// other (or they are one folder), after symbolic links are followed.
+fn refuse_nesting(data: &Path, vault: &Path) -> Result<(), String> {
+    if data == vault {
+        return Err(format!(
+            "the data folder {} is the vault itself: the history database must not be in the \
+             vault (a synced vault would copy a live database and corrupt it). Give another \
+             folder with --data.",
+            data.display()
+        ));
+    }
+    if data.starts_with(vault) {
+        return Err(format!(
+            "the data folder {} is inside the vault {}: the history database must not be in \
+             the vault (a synced vault would copy a live database and corrupt it). Give a \
+             folder outside it with --data.",
+            data.display(),
+            vault.display()
+        ));
+    }
+    if vault.starts_with(data) {
+        return Err(format!(
+            "the vault {} is inside the data folder {}: the data folder is the application's \
+             own, and a vault inside it would mix documents with databases. Give a data folder \
+             outside the vault with --data.",
+            vault.display(),
+            data.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Why there is no folder for the vault's history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DataDirError {
+    /// The data folder and the vault are nested, or one folder: the
+    /// server must not start (decision 3).
+    Refused(String),
+    /// The folder could not be made or read: the server runs with its
+    /// history in memory.
+    Io(String),
+}
+
+impl std::fmt::Display for DataDirError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DataDirError::Refused(m) | DataDirError::Io(m) => f.write_str(m),
+        }
+    }
+}
+
+/// The folder of this vault's history in the data folder `data` (made if
+/// missing): `data/ID`. `vault` must be canonical. Refused when the data
+/// folder is inside the vault, the vault inside the data folder, or both
+/// are one folder (decision 3: the database never lives in the vault).
+pub fn vault_data_dir(data: &Path, vault: &Path, id: &str) -> Result<PathBuf, DataDirError> {
+    use DataDirError::{Io, Refused};
+    if !valid_id(id) {
+        return Err(Io(format!("{id:?} is not a vault identifier")));
+    }
+    // checked before anything is made, so that a refused folder is not
+    // created inside the vault...
+    let to_be = canonical_to_be(data).map_err(Refused)?;
+    refuse_nesting(&to_be, vault).map_err(Refused)?;
+    fs::create_dir_all(&to_be).map_err(|e| Io(format!("{}: {e}", to_be.display())))?;
+    // ...and again once it exists (a symbolic link made meanwhile)
+    let data = to_be
+        .canonicalize()
+        .map_err(|e| Io(format!("{}: {e}", to_be.display())))?;
+    refuse_nesting(&data, vault).map_err(Refused)?;
+    let dir = data.join(id);
+    fs::create_dir_all(&dir).map_err(|e| Io(format!("{}: {e}", dir.display())))?;
+    Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn made_once_then_read() {
+        let v = tempfile::tempdir().unwrap();
+        let root = v.path().canonicalize().unwrap();
+        let s = load(&root);
+        assert!(s.notes.is_empty(), "{:?}", s.notes);
+        assert_eq!(s.id.len(), 32);
+        assert_eq!(s.format, "pfm");
+        assert_eq!(load(&root), s);
+        fs::write(
+            root.join(SETTINGS_FILE),
+            "id = \"abc\"\nformat = \"pfm+wikilinks_title_after_pipe\"\n",
+        )
+        .unwrap();
+        let s = load(&root);
+        assert_eq!(
+            (s.id.as_str(), s.format.as_str()),
+            ("abc", "pfm+wikilinks_title_after_pipe")
+        );
+    }
+
+    #[test]
+    fn a_bad_file_is_reported_not_fatal() {
+        let v = tempfile::tempdir().unwrap();
+        let root = v.path().canonicalize().unwrap();
+        fs::create_dir(root.join(".panda")).unwrap();
+        for bad in ["id = ", "id = \"../../etc\"", "format = \"pfm\"", "id = 7"] {
+            fs::write(root.join(SETTINGS_FILE), bad).unwrap();
+            let s = load(&root);
+            assert_eq!(s.id, path_id(&root), "{bad}");
+            assert_eq!(s.notes.len(), 1, "{bad}");
+        }
+        // and the file is left as the person wrote it
+        assert_eq!(
+            fs::read_to_string(root.join(SETTINGS_FILE)).unwrap(),
+            "id = 7"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_vault_gets_an_identifier_from_its_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let v = tempfile::tempdir().unwrap();
+        let root = v.path().canonicalize().unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o555)).unwrap();
+        let s = load(&root);
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        // (as root, permissions do not stop the write: nothing to test)
+        if root.join(SETTINGS_FILE).exists() {
+            return;
+        }
+        assert_eq!(s.id, path_id(&root));
+        assert!(s.notes[0].contains("cannot be written"), "{:?}", s.notes);
+    }
+
+    #[test]
+    fn data_folder_never_in_the_vault() {
+        let t = tempfile::tempdir().unwrap();
+        let top = t.path().canonicalize().unwrap();
+        let vault = top.join("vault");
+        fs::create_dir(&vault).unwrap();
+        let ok = vault_data_dir(&top.join("data/new"), &vault, "x1").unwrap();
+        assert_eq!(ok, top.join("data/new/x1"));
+        for (data, why) in [
+            (vault.clone(), "is the vault itself"),
+            (vault.join("sub/data"), "inside the vault"),
+            (vault.join("."), "is the vault itself"),
+            (top.clone(), "is inside the data folder"),
+        ] {
+            let e = vault_data_dir(&data, &vault, "x1").unwrap_err();
+            assert!(matches!(e, DataDirError::Refused(_)), "{e}");
+            assert!(e.to_string().contains(why), "{}: {e}", data.display());
+        }
+        assert!(!vault.join("sub").exists(), "a refused folder was made");
+        #[cfg(unix)]
+        {
+            // through a symbolic link to the vault
+            std::os::unix::fs::symlink(&vault, top.join("link")).unwrap();
+            let e = vault_data_dir(&top.join("link/data"), &vault, "x1").unwrap_err();
+            assert!(e.to_string().contains("inside the vault"), "{e}");
+        }
+        assert!(vault_data_dir(&top.join("data"), &vault, "../x").is_err());
+    }
+}

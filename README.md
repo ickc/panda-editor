@@ -9,11 +9,13 @@ Markdown files in a browser.
 
 ## Layout
 
-- `crates/panda-core`: the core, plain synchronous Rust: the vault,
-  documents, CodeMirror's change sets, the integrity rules, rendering
+- `crates/panda-core`: the core, plain synchronous Rust: the vault and
+  its settings file, documents, CodeMirror's change sets, the integrity
+  rules, the history database (SQLite), the three-way merge, rendering
   through pandadown, protocol 0's types.
 - `crates/panda-server`: the command `panda` (`panda serve`): HTTP and a
-  WebSocket over the core, with axum and tokio.
+  WebSocket over the core, with axum and tokio; the journal before each
+  acknowledgement, the watcher of the vault.
 - `ui/`: the interface: Vite, strict TypeScript, CodeMirror 6, MathJax 4
   (loaded when a document has a formula), no framework. The folder tree,
   the filter and the quick-open (Ctrl-P or Cmd-P), the editor, the
@@ -38,10 +40,19 @@ cargo build --release -p panda-server    # target/release/panda
 target/release/panda serve path/to/folder
 ```
 
-Then open <http://127.0.0.1:7263/>. Options: `--port N` (0 takes a free
-one; the address is printed), `--ui DIR` (default `ui/dist`),
-`--allow-login NAME` (behind `tailscale serve`: every request must carry
-`Tailscale-User-Login: NAME`). The server listens on 127.0.0.1 only.
+Then open <http://127.0.0.1:7263/>. Options: `--data DIR` (where the
+vault's history is kept, in a folder named by the vault's identifier;
+default `~/.local/share/panda` on Linux, `~/Library/Application
+Support/panda` on macOS, `%LOCALAPPDATA%\panda` on Windows; never inside
+the vault, which is refused), `--port N` (0 takes a free one; the address
+is printed), `--ui DIR` (default `ui/dist`), `--allow-login NAME` (behind
+`tailscale serve`: every request must carry `Tailscale-User-Login:
+NAME`). The server listens on 127.0.0.1 only.
+
+The vault gets a small settings file, `.panda/vault.toml`: its identifier
+(keep it when the vault is copied or synced: it finds the history) and
+its reading format (`pfm`; for example `pfm+wikilinks_title_after_pipe`
+for `[[wikilinks]]`). DESIGN.md says what each does.
 
 For work on the interface, `cd ui && npm run dev` serves it with Vite and
 sends `/ws` and `/vault` to a `panda serve` on port 7263.
@@ -56,8 +67,13 @@ scripts/e2e                       # the browsers alone; arguments go to Playwrig
 scripts/e2e --project webkit tests/hostile.spec.ts
 ```
 
+`cargo run --release -p panda-core --example durability [FOLDER]` measures
+what a synchronous commit costs on a disk (DESIGN.md, rule 3).
+
 `scripts/e2e` builds the server and the interface, starts the server on
-the host on a free port against a temporary copy of `e2e/vault`, and runs
+the host on a free port against a temporary copy of `e2e/vault` (with a
+temporary data folder), and a second one that a loop restarts whenever a
+test asks for it to be killed (`tests/restart.spec.ts`), and runs
 Playwright in the container, in WebKit, Chromium and Firefox, and the
 small screens' tests also as Playwright's iPhone and iPad (WebKit,
 `--project iphone`, `--project ipad`). It prints each project's count and

@@ -8,12 +8,17 @@
 pub mod changes;
 pub mod document;
 pub mod encoding;
+pub mod history;
+pub mod merge;
 pub mod protocol;
 pub mod render;
 pub mod save;
+pub mod settings;
 pub mod vault;
 
 pub use changes::{ChangeError, ChangeSet};
-pub use document::Document;
-pub use protocol::{Answer, ErrorCode, FileEntry, LineEnding, Message, PROTOCOL, Request, Update};
+pub use document::{Document, ResumeError};
+pub use protocol::{
+    Answer, ErrorCode, FileEntry, LineEnding, Message, PROTOCOL, Request, Update, VersionInfo,
+};
 pub use vault::{PathError, Vault};

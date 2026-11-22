@@ -2,165 +2,17 @@
 //! converging, a stale push refused and recovered by `pull`, saves, bad
 //! input, and the security rules (`Origin`, `Host`, `--allow-login`).
 
+mod common;
+
 use std::collections::VecDeque;
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::time::Duration;
 
+use common::*;
 use futures_util::{SinkExt, StreamExt};
-use panda_core::{ChangeSet, Document, Message, Update};
-use panda_server::{AppState, Config};
+use panda_core::{ChangeSet, Document, Update};
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
-
-struct Server {
-    addr: SocketAddr,
-    vault: tempfile::TempDir,
-    _ui: tempfile::TempDir,
-}
-
-impl Server {
-    fn file(&self, rel: &str) -> PathBuf {
-        self.vault.path().join(rel)
-    }
-}
-
-async fn start_with(debounce: Duration, allow_login: Option<&str>) -> Server {
-    let vault = tempfile::tempdir().unwrap();
-    std::fs::write(vault.path().join("a.md"), "# Title\n\nSome text.\n").unwrap();
-    std::fs::write(vault.path().join("crlf.md"), "one\r\ntwo\r\n").unwrap();
-    std::fs::write(vault.path().join("latin1.md"), b"caf\xe9\n").unwrap();
-    std::fs::create_dir(vault.path().join("sub")).unwrap();
-    std::fs::write(vault.path().join("sub/b.md"), "b\n").unwrap();
-    std::fs::write(
-        vault.path().join("img.svg"),
-        "<svg xmlns='http://www.w3.org/2000/svg'/>",
-    )
-    .unwrap();
-    let ui = tempfile::tempdir().unwrap();
-    std::fs::write(
-        ui.path().join("index.html"),
-        "<!doctype html><title>t</title>",
-    )
-    .unwrap();
-    std::fs::write(
-        ui.path().join("preview.html"),
-        "<!doctype html><title>p</title>",
-    )
-    .unwrap();
-    let state = AppState::new(Config {
-        vault: vault.path().to_path_buf(),
-        ui: ui.path().to_path_buf(),
-        allow_login: allow_login.map(str::to_string),
-        debounce,
-    })
-    .unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(panda_server::serve(listener, state));
-    Server {
-        addr,
-        vault,
-        _ui: ui,
-    }
-}
-
-async fn start() -> Server {
-    start_with(Duration::from_millis(50), None).await
-}
-
-type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
-
-struct Client {
-    ws: Ws,
-    next: u64,
-    /// Messages read while waiting for another.
-    pending: VecDeque<Value>,
-}
-
-async fn try_connect(addr: SocketAddr, origin: Option<&str>) -> Result<Ws, tungstenite::Error> {
-    let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
-    if let Some(o) = origin {
-        req.headers_mut().insert("Origin", o.parse().unwrap());
-    }
-    tokio_tungstenite::connect_async(req)
-        .await
-        .map(|(ws, _)| ws)
-}
-
-impl Client {
-    async fn connect(s: &Server) -> Client {
-        let ws = try_connect(s.addr, Some(&format!("http://{}", s.addr)))
-            .await
-            .unwrap();
-        let mut c = Client {
-            ws,
-            next: 1,
-            pending: VecDeque::new(),
-        };
-        let hello = c
-            .request(json!({"t": "hello", "protocol": 0, "client": "test"}))
-            .await;
-        assert_eq!(hello["t"], "ok");
-        c
-    }
-
-    async fn send_text(&mut self, text: &str) {
-        self.ws
-            .send(tungstenite::Message::Text(text.into()))
-            .await
-            .unwrap();
-    }
-
-    async fn read(&mut self) -> Value {
-        loop {
-            let m = tokio::time::timeout(Duration::from_secs(10), self.ws.next())
-                .await
-                .expect("no message within 10 s")
-                .expect("the connection closed")
-                .unwrap();
-            if let tungstenite::Message::Text(t) = m {
-                // every message the server sends is one of protocol 0
-                serde_json::from_str::<Message>(t.as_str()).unwrap();
-                return serde_json::from_str(t.as_str()).unwrap();
-            }
-        }
-    }
-
-    /// The next message for which `want` holds; others are kept.
-    async fn wait(&mut self, want: impl Fn(&Value) -> bool) -> Value {
-        if let Some(i) = self.pending.iter().position(&want) {
-            return self.pending.remove(i).unwrap();
-        }
-        loop {
-            let m = self.read().await;
-            if want(&m) {
-                return m;
-            }
-            self.pending.push_back(m);
-        }
-    }
-
-    /// Sends a request with a new id, returns its answer.
-    async fn request(&mut self, mut r: Value) -> Value {
-        let id = self.next;
-        self.next += 1;
-        r["id"] = json!(id);
-        self.send_text(&r.to_string()).await;
-        self.wait(|m| m["id"] == json!(id)).await
-    }
-
-    async fn event(&mut self, t: &str) -> Value {
-        self.wait(|m| m["t"] == t && m.get("id").is_none()).await
-    }
-}
-
-fn insert(len: usize, at: usize, text: &str) -> Value {
-    json!([at, [0, text], len - at])
-}
+use tokio_tungstenite::tungstenite;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn each_message_of_protocol_0() {
@@ -507,25 +359,6 @@ async fn bad_requests_are_answered_and_the_connection_lives() {
     assert_eq!(open["text"], "# Title\n\nSome text.\n");
 }
 
-/// A plain HTTP/1.1 request; the status and the whole answer.
-async fn http_get(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> (u16, String) {
-    let mut stream = TcpStream::connect(addr).await.unwrap();
-    let mut req = format!("GET {path} HTTP/1.1\r\nConnection: close\r\n");
-    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
-        req.push_str(&format!("Host: {addr}\r\n"));
-    }
-    for (k, v) in headers {
-        req.push_str(&format!("{k}: {v}\r\n"));
-    }
-    req.push_str("\r\n");
-    stream.write_all(req.as_bytes()).await.unwrap();
-    let mut out = Vec::new();
-    stream.read_to_end(&mut out).await.unwrap();
-    let text = String::from_utf8_lossy(&out).into_owned();
-    let status = text.split(' ').nth(1).unwrap().parse().unwrap();
-    (status, text)
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn http_routes_and_headers() {
     let s = start().await;
@@ -538,6 +371,37 @@ async fn http_routes_and_headers() {
     assert!(page.contains("x-content-type-options: nosniff"));
     let (_, preview) = http_get(s.addr, "/preview.html", &[]).await;
     assert!(preview.contains("content-security-policy: default-src 'none'"));
+    // the page is checked each time, cheaply; the built files are kept
+    assert!(page.contains("cache-control: no-cache"));
+    let etag = page
+        .lines()
+        .find_map(|l| l.strip_prefix("etag: "))
+        .unwrap()
+        .to_string();
+    let (status, again) = http_get(s.addr, "/", &[("If-None-Match", &etag)]).await;
+    assert_eq!(status, 304);
+    assert!(again.contains("content-security-policy: default-src 'self'"));
+    let (status, js) = http_get(
+        s.addr,
+        "/assets/app-0123abcd.js",
+        &[("Accept-Encoding", "gzip, br")],
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(js.contains("cache-control: public, max-age=31536000, immutable"));
+    assert!(js.contains("content-encoding: gzip"));
+    assert!(js.contains("vary: Accept-Encoding") || js.contains("vary: accept-encoding"));
+    let length: usize = js
+        .lines()
+        .find_map(|l| l.strip_prefix("content-length: "))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(length < 400, "{length} bytes compressed");
+    let (_, plain) = http_get(s.addr, "/assets/app-0123abcd.js", &[]).await;
+    assert!(!plain.contains("content-encoding"));
+    assert!(plain.ends_with("console.log('a line of the page');\n"));
     let (status, file) = http_get(s.addr, "/vault/sub/b.md", &[]).await;
     assert_eq!(status, 200);
     assert!(file.contains("content-security-policy: sandbox"));
@@ -632,11 +496,14 @@ async fn sigterm_saves_first() {
     use std::io::BufRead;
     use std::process::{Command, Stdio};
     let vault = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
     std::fs::write(vault.path().join("a.md"), "a\n").unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_panda"))
         .args([
             "serve",
             vault.path().to_str().unwrap(),
+            "--data",
+            data.path().to_str().unwrap(),
             "--port",
             "0",
             "--ui",
@@ -681,4 +548,48 @@ async fn sigterm_saves_first() {
         std::fs::read_to_string(vault.path().join("a.md")).unwrap(),
         "a\nb"
     );
+}
+
+/// A page that does not read while its document changes is disconnected
+/// once its outbox holds more than the bound, rather than holding the
+/// server's memory (it reconnects and pulls).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_that_does_not_read_is_disconnected() {
+    let s = start().await;
+    let big = "A paragraph of some length, to make the preview large. ".repeat(8) + "\n\n";
+    let text = big.repeat(800);
+    std::fs::write(s.file("big.md"), &text).unwrap();
+    let len = text.encode_utf16().count();
+    let mut slow = Client::connect(&s).await;
+    slow.send_text(r#"{"t":"open","id":99,"path":"big.md"}"#)
+        .await;
+    let mut fast = Client::connect(&s).await;
+    fast.request(json!({"t": "open", "path": "big.md"})).await;
+    // each version rendered, so that each preview goes to the slow page
+    for v in 0..150u64 {
+        fast.request(json!({"t": "push", "path": "big.md", "version": v,
+            "updates": [{"client": "f", "changes": insert(len + v as usize, 0, "x")}]}))
+            .await;
+        fast.wait(|m| m["t"] == "rendered" && m["version"] == v + 1)
+            .await;
+        fast.pending.clear();
+    }
+    // the server ended the slow page's connection: reading what it sent
+    // before finds the end, well before 150 previews
+    let mut previews = 0;
+    let reading = async {
+        while let Some(Ok(m)) = slow.ws.next().await {
+            if m.is_close() {
+                break;
+            }
+            if m.to_text().is_ok_and(|t| t.contains("\"rendered\"")) {
+                previews += 1;
+            }
+        }
+    };
+    let closed = tokio::time::timeout(Duration::from_secs(20), reading)
+        .await
+        .is_ok();
+    assert!(previews < 150, "{previews} previews");
+    assert!(closed, "the slow page was never disconnected");
 }

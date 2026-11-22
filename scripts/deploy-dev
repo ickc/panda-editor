@@ -9,7 +9,8 @@
 # VAULT is copied once to $PANDA_DEV_HOME/vault, without its Git history: a
 # throwaway copy, so the server never touches the original. With no VAULT
 # and no copy yet, the tests' small vault is used. To start again from a
-# fresh copy, move $PANDA_DEV_HOME/vault away first.
+# fresh copy, move $PANDA_DEV_HOME/vault away first. Its history database
+# goes in $PANDA_DEV_HOME/data (beside the vault, never in it).
 #
 # Settings, all optional:
 #   PANDA_DEV_HOME   where it is installed (~/.local/share/panda-dev)
@@ -55,7 +56,7 @@ cat >| "$unit" <<EOF
 Description=Panda, the working server (panda-editor's scripts/deploy-dev)
 
 [Service]
-ExecStart=$home/current/panda serve $home/vault --port $port --ui $home/current/ui --allow-login $login
+ExecStart=$home/current/panda serve $home/vault --data $home/data --port $port --ui $home/current/ui --allow-login $login
 Restart=on-failure
 NoNewPrivileges=yes
 

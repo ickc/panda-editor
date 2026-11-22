@@ -14,6 +14,11 @@ pandadown = { path = "../../../pandadown" }
 ropey.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+rusqlite.workspace = true
+similar.workspace = true
+toml.workspace = true
+sha2.workspace = true
+getrandom.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

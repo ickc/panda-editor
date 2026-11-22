@@ -25,11 +25,14 @@ export function readDoc(name: string): Buffer {
   return fs.readFileSync(path.join(vault, name));
 }
 
-/** Waits until the file holds exactly `expected`. */
+/** Waits until the file holds exactly `expected` (it may not exist yet:
+ * a poll whose function throws is not tried again). */
 export async function expectOnDisk(name: string, expected: string | Uint8Array): Promise<void> {
   const want = Buffer.from(expected);
   await expect
-    .poll(() => readDoc(name).toString("hex"), { message: `${name} on disk` })
+    .poll(() => (fs.existsSync(path.join(vault, name)) ? readDoc(name).toString("hex") : "missing"), {
+      message: `${name} on disk`,
+    })
     .toBe(want.toString("hex"));
 }
 

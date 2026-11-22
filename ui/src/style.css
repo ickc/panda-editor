@@ -337,6 +337,77 @@ input {
   margin: 0.35rem 0.25rem;
 }
 
+#history {
+  width: min(48rem, calc(100vw - 2rem));
+  max-height: calc(var(--app-height, 100dvh) - 4rem);
+  margin: 2rem auto auto;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--text);
+  background: Canvas;
+  box-shadow: 0 10px 40px rgb(0 0 0 / 0.25);
+}
+#history[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+#history::backdrop {
+  background: rgb(0 0 0 / 0.25);
+}
+#history .head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+#history h2 {
+  margin: 0;
+  font-size: 1.1em;
+  overflow-wrap: anywhere;
+}
+#history .summary {
+  margin: 0;
+}
+#history ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 12rem;
+  overflow: auto;
+  flex-shrink: 0;
+}
+#history ul button {
+  width: 100%;
+  text-align: left;
+  border-width: 0 0 1px;
+  border-radius: 0;
+}
+#history ul button[aria-pressed="true"] {
+  background: var(--hover);
+  font-weight: 600;
+}
+#history pre {
+  margin: 0;
+  min-height: 3rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.5rem;
+}
+#history pre:empty {
+  display: none;
+}
+#history .restore {
+  align-self: flex-start;
+}
+#file[data-removed] {
+  color: var(--warn);
+}
+
 @media (max-width: 719.98px) {
   body,
   body[data-sidebar="hidden"] {

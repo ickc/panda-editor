@@ -52,6 +52,34 @@ pub enum Request {
         id: u64,
         path: String,
     },
+    /// A file's versions in the history, newest first.
+    Versions {
+        id: u64,
+        path: String,
+    },
+    /// One version's text.
+    Fetch {
+        id: u64,
+        path: String,
+        n: i64,
+    },
+    /// Makes an open document that version's text, as an update from the
+    /// client `restore`.
+    Restore {
+        id: u64,
+        path: String,
+        n: i64,
+    },
+    /// A page whose typing cannot be pushed (its versions are not the
+    /// core's any more) sends its text instead: `text` was made from
+    /// `base`; the core merges it with the document as rule 6 merges a
+    /// change from the disk.
+    Merge {
+        id: u64,
+        path: String,
+        base: String,
+        text: String,
+    },
 }
 
 impl Request {
@@ -62,7 +90,11 @@ impl Request {
             | Request::Open { id, .. }
             | Request::Push { id, .. }
             | Request::Pull { id, .. }
-            | Request::Close { id, .. } => *id,
+            | Request::Close { id, .. }
+            | Request::Versions { id, .. }
+            | Request::Fetch { id, .. }
+            | Request::Restore { id, .. }
+            | Request::Merge { id, .. } => *id,
         }
     }
 }
@@ -106,6 +138,24 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         endings: Option<LineEnding>,
     },
+    /// Files of the vault made, changed, removed or renamed by something
+    /// else: `present` are there now (made or changed), `gone` are no
+    /// longer, with everything under them if they were folders.
+    Files {
+        present: Vec<FileEntry>,
+        gone: Vec<String>,
+    },
+    /// An open document's file was removed by something else. The
+    /// document stays open, and the next edit writes the file again.
+    Removed { path: String },
+    /// An open document's file changed on disk while it had edits not yet
+    /// saved, and some lines changed on both sides: the document kept its
+    /// own, and the file's text as it was on disk is kept whole in `copy`
+    /// (rule 6).
+    Conflict { path: String, copy: String },
+    /// Something the person should know that answers no request (the
+    /// history database failed and this run keeps it in memory).
+    Notice { message: String },
 }
 
 /// The fields of an `ok`, by request. Untagged: the request's `id` says
@@ -121,6 +171,11 @@ pub enum Answer {
         /// instance: a client that reconnects to another one must not
         /// `pull` with its old version.
         instance: String,
+        /// What the person should know about the vault's settings or its
+        /// history (a format pandadown refuses, a settings file that could
+        /// not be read or written, a database that could not be opened).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<String>,
     },
     List {
         files: Vec<FileEntry>,
@@ -137,8 +192,36 @@ pub enum Answer {
         version: u64,
         updates: Vec<Update>,
     },
-    /// `close`: nothing more to say.
+    Versions {
+        versions: Vec<VersionInfo>,
+    },
+    Fetch {
+        n: i64,
+        /// The version's bytes exactly (it is UTF-8: a version that is not
+        /// is answered `not-utf8`).
+        text: String,
+    },
+    Merge {
+        /// Whether `text` merged with no conflict.
+        clean: bool,
+        /// When it did not: the second file that keeps `text` whole.
+        copy: Option<String>,
+    },
+    /// `close`, `restore`: nothing more to say.
     Done {},
+}
+
+/// A version of a file in the history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionInfo {
+    /// Its number in the history (increasing in time across the vault).
+    pub n: i64,
+    /// Milliseconds since 1970.
+    pub time: i64,
+    /// `opened`, `saved`, `disk`, `merged` or `restored`.
+    pub origin: String,
+    /// In bytes.
+    pub size: i64,
 }
 
 /// A Markdown file of the vault, as `list` gives it.
@@ -244,6 +327,10 @@ mod tests {
             r#"{"t":"push","id":4,"path":"a/b.md","version":7,"updates":[{"client":"c1","changes":[5,[0,"ab"],5]}]}"#,
             r#"{"t":"pull","id":5,"path":"a/b.md","version":7}"#,
             r#"{"t":"close","id":6,"path":"a/b.md"}"#,
+            r#"{"t":"versions","id":7,"path":"a/b.md"}"#,
+            r#"{"t":"fetch","id":8,"path":"a/b.md","n":12}"#,
+            r#"{"t":"restore","id":9,"path":"a/b.md","n":12}"#,
+            r#"{"t":"merge","id":10,"path":"a/b.md","base":"a","text":"ab"}"#,
         ];
         for (i, c) in cases.iter().enumerate() {
             let r = parse_request(c).unwrap();
@@ -259,6 +346,7 @@ mod tests {
                 protocol: 0,
                 vault: "v".into(),
                 instance: "x".into(),
+                notes: vec![],
             },
         );
         assert_eq!(
@@ -296,6 +384,39 @@ mod tests {
                 },
             ),
             Message::ok(6, Answer::Done {}),
+            Message::ok(
+                7,
+                Answer::Versions {
+                    versions: vec![VersionInfo {
+                        n: 1,
+                        time: 2,
+                        origin: "saved".into(),
+                        size: 3,
+                    }],
+                },
+            ),
+            Message::ok(
+                8,
+                Answer::Fetch {
+                    n: 1,
+                    text: "x".into(),
+                },
+            ),
+            Message::ok(
+                10,
+                Answer::Merge {
+                    clean: false,
+                    copy: Some("c.md".into()),
+                },
+            ),
+            Message::Files {
+                present: vec![],
+                gone: vec!["a".into()],
+            },
+            Message::Conflict {
+                path: "a.md".into(),
+                copy: "b.md".into(),
+            },
         ] {
             let back: Message = serde_json::from_str(&m.to_json()).unwrap();
             assert_eq!(back, m);
