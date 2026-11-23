@@ -12,7 +12,8 @@ Markdown files in a browser.
 - `crates/panda-core`: the core, plain synchronous Rust: the vault and
   its settings file, documents, CodeMirror's change sets, the integrity
   rules, the history database (SQLite), the three-way merge, rendering
-  through pandadown, protocol 0's types, the rules for names and the
+  through pandadown and the text's styling from its source spans,
+  protocol 0's types, the rules for names and the
   operations on notes and folders (a trash, never an unlink).
 - `crates/panda-server`: the command `panda` (`panda serve`, `panda
   export-git`): HTTP and a WebSocket over the core, with axum and tokio;
@@ -20,7 +21,8 @@ Markdown files in a browser.
 - `ui/`: the interface: Vite, strict TypeScript, CodeMirror 6, MathJax 4
   (loaded when a document has a formula), no framework. The folder tree
   with its actions (new note, new folder, rename, move, remove), the
-  filter and the quick-open (Ctrl-P or Cmd-P), the editor, the preview in
+  filter and the quick-open (Ctrl-P or Cmd-P), the editor (its text
+  styled by the reader that makes the preview), the preview in
   a sandboxed frame, the status line, one pane at a time on a phone.
   DESIGN.md's "Architecture" lists its modules.
 - `e2e/`: the end-to-end tests (Playwright) and their small vault of

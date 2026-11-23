@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::changes::ChangeSet;
+use crate::style::Style;
 
 /// The protocol's version, sent in `hello`.
 pub const PROTOCOL: u32 = 0;
@@ -56,6 +57,13 @@ pub enum Request {
     /// event to this connection): for a page that got a patch of a
     /// rendering it does not have.
     Render {
+        id: u64,
+        path: String,
+    },
+    /// All the tokens of a followed document's styling again (a `styled`
+    /// event to this connection): for a page that got a patch of tokens it
+    /// does not have.
+    Style {
         id: u64,
         path: String,
     },
@@ -131,6 +139,7 @@ impl Request {
             | Request::Pull { id, .. }
             | Request::Close { id, .. }
             | Request::Render { id, .. }
+            | Request::Style { id, .. }
             | Request::Versions { id, .. }
             | Request::Fetch { id, .. }
             | Request::Restore { id, .. }
@@ -167,6 +176,24 @@ pub enum Message {
         path: String,
         version: u64,
         updates: Vec<Update>,
+    },
+    /// Where a version's syntax is, for the editor to style its text
+    /// (`style`): tokens in the text's order, two numbers each: how far
+    /// the token is past the one before, in UTF-16 code units, and what it
+    /// is (0 ends the span opened last; `n + 1` opens a span of style `n`
+    /// of `hello`'s `styles`).
+    Styled {
+        path: String,
+        version: u64,
+        tokens: Vec<u32>,
+        /// With `keep`, this is a patch (`style::Patch`) of the `styled`
+        /// of version `base`, which every follower was sent: `keep[0]` of
+        /// its tokens, then `tokens`, then its last `keep[1]` tokens.
+        /// Without `keep`, all the tokens.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep: Option<[u32; 2]>,
     },
     /// The preview of a version, as pandoc's HTML, and where its
     /// top-level blocks came from (`render::Rendered::blocks`: for each
@@ -251,6 +278,9 @@ pub enum Answer {
         /// not be read or written, a database that could not be opened).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         notes: Vec<String>,
+        /// The styles that `styled` events' tokens number (`style::STYLES`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        styles: Vec<Style>,
     },
     List {
         files: Vec<FileEntry>,
@@ -472,6 +502,7 @@ mod tests {
                 vault: "v".into(),
                 instance: "x".into(),
                 notes: vec![],
+                styles: vec![],
             },
         );
         assert_eq!(
@@ -496,6 +527,17 @@ mod tests {
         assert_eq!(
             m.to_json(),
             r#"{"t":"rendered","path":"a.md","version":9,"html":"<p>x</p>\n","blocks":[8,1,0,1,0,0]}"#
+        );
+        let m = Message::Styled {
+            path: "a.md".into(),
+            version: 9,
+            tokens: vec![0, 16, 3, 0],
+            base: None,
+            keep: None,
+        };
+        assert_eq!(
+            m.to_json(),
+            r#"{"t":"styled","path":"a.md","version":9,"tokens":[0,16,3,0]}"#
         );
         let m = Message::Saved {
             path: "a.md".into(),
@@ -606,6 +648,23 @@ mod tests {
                 keep: Some([1, 1]),
                 gap: Some(0),
             },
+            Message::Styled {
+                path: "a.md".into(),
+                version: 4,
+                tokens: vec![4, 0],
+                base: Some(3),
+                keep: Some([1, 0]),
+            },
+            Message::ok(
+                1,
+                Answer::Hello {
+                    protocol: 0,
+                    vault: "v".into(),
+                    instance: "x".into(),
+                    notes: vec![],
+                    styles: crate::style::STYLES[..2].to_vec(),
+                },
+            ),
         ] {
             let back: Message = serde_json::from_str(&m.to_json()).unwrap();
             assert_eq!(back, m);

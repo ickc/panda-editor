@@ -17,6 +17,8 @@
   --warn: #7d4e00;
   --danger-bg: #cf222e;
   --danger-text: #ffffff;
+  --math: #8250df;
+  --raw: #116329;
   --side: 16rem;
   --target: 2.25rem;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -33,6 +35,8 @@
     --warn-bg: #3a2d05;
     --warn: #e3b341;
     --danger-bg: #da3633;
+    --math: #d2a8ff;
+    --raw: #7ee787;
   }
 }
 /* a finger needs larger targets than a pointer */
@@ -346,6 +350,90 @@ input {
 }
 #editor .cm-focused {
   outline: none;
+}
+/* The text styled (styling.ts): a class for each of the core's styles
+   (style.rs), `ps-` and its name. The text stays what was typed, in one
+   font; syntax that is not content (every marker) is dimmer. */
+#editor .ps-marker,
+#editor .ps-metadata,
+#editor .ps-thematic-break,
+#editor .ps-info-string,
+#editor .ps-link-destination,
+#editor .ps-link-title,
+#editor .ps-link-label,
+#editor .ps-html-comment {
+  color: var(--muted);
+}
+#editor .ps-heading-1,
+#editor .ps-heading-2,
+#editor .ps-heading-3,
+#editor .ps-heading-4,
+#editor .ps-heading-5,
+#editor .ps-heading-6,
+#editor .ps-strong,
+#editor .ps-definition-term {
+  font-weight: 650;
+}
+#editor .ps-heading-1 {
+  font-size: 1.5em;
+  line-height: 1.3;
+}
+#editor .ps-heading-2 {
+  font-size: 1.3em;
+  line-height: 1.35;
+}
+#editor .ps-heading-3 {
+  font-size: 1.15em;
+  line-height: 1.45;
+}
+#editor .ps-emphasis,
+#editor .ps-html-comment {
+  font-style: italic;
+}
+#editor .ps-strikeout {
+  text-decoration: line-through;
+}
+#editor .ps-highlight {
+  background: var(--warn-bg);
+}
+#editor .ps-code,
+#editor .ps-raw-inline,
+#editor .ps-code-block,
+#editor .ps-raw-block {
+  background: var(--bar);
+}
+#editor .ps-code,
+#editor .ps-raw-inline {
+  border-radius: 3px;
+}
+#editor .ps-link-text,
+#editor .ps-autolink,
+#editor .ps-wikilink,
+#editor .ps-footnote-reference,
+#editor .ps-citation-key,
+#editor .ps-list-marker,
+#editor .ps-task-marker {
+  color: var(--accent);
+}
+#editor .ps-inline-math,
+#editor .ps-display-math {
+  color: var(--math);
+}
+#editor .ps-raw-html,
+#editor .ps-html-block,
+#editor .ps-html-tag,
+#editor .ps-raw-tex,
+#editor .ps-raw-inline,
+#editor .ps-raw-block {
+  color: var(--raw);
+}
+/* a quote's lines: a bar at their left, which moves no character */
+#editor .ps-block-quote {
+  box-shadow: inset 3px 0 0 var(--line);
+}
+/* a hard break's two spaces can be seen */
+#editor .ps-hard-break {
+  background: var(--selected);
 }
 #preview-pane {
   min-width: 0;

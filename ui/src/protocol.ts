@@ -26,6 +26,9 @@ export type Request =
   /** The whole rendering again, as a `rendered` event: for a page that got
    * a patch of a rendering it does not have. */
   | { t: "render"; path: string }
+  /** All the tokens of the text's styling again, as a `styled` event: for a
+   * page that got a patch of tokens it does not have. */
+  | { t: "style"; path: string }
   | { t: "versions"; path: string }
   | { t: "fetch"; path: string; n: number }
   | { t: "restore"; path: string; n: number }
@@ -42,6 +45,15 @@ export type Request =
   /** The notes removed, newest first. */
   | { t: "removals" };
 
+/** A style of the text: its name (the class `ps-` and the name, in the
+ * style sheet), and what it is shown on: each line its span has a part of,
+ * the span's characters, or its characters as syntax that is not content
+ * (a marker). */
+export interface Style {
+  name: string;
+  shape: "line" | "text" | "marker";
+}
+
 export interface HelloAnswer {
   protocol: 0;
   vault: string;
@@ -50,6 +62,8 @@ export interface HelloAnswer {
   instance: string;
   /** What the person should know about the vault's settings or history. */
   notes?: string[];
+  /** The styles that `styled` events' tokens number. */
+  styles?: Style[];
 }
 export interface ListAnswer {
   files: FileEntry[];
@@ -120,6 +134,7 @@ export interface Answers {
   pull: PullAnswer;
   close: Record<string, never>;
   render: Record<string, never>;
+  style: Record<string, never>;
   versions: VersionsAnswer;
   fetch: FetchAnswer;
   restore: Record<string, never>;
@@ -152,6 +167,12 @@ export type ServerEvent =
       keep?: [number, number];
       gap?: number;
     }
+  /** Where the text's syntax is, at `version`, as tokens (spans.ts): two
+   * numbers each, how far past the token before (UTF-16 code units) and
+   * what (0 ends the span opened last; `n + 1` opens one of `hello`'s
+   * style `n`). With `keep`, a patch of the `styled` of version `base`:
+   * `keep[0]` of its tokens, then `tokens`, then its last `keep[1]`. */
+  | { t: "styled"; path: string; version: number; tokens: number[]; base?: number; keep?: [number, number] }
   | { t: "saved"; path: string; version: number; endings?: LineEnding }
   /** Files made, changed, removed or renamed (`gone`: with everything
    * under them; `folders`: folders there now, an empty one too). */

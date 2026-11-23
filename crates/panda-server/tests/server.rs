@@ -619,6 +619,93 @@ async fn a_rendering_is_patched() {
     }
 }
 
+/// The text's styling: `hello` lists the styles; a document's tokens come
+/// when it is opened, a change sends the tokens that changed, as a patch
+/// of those before; `style` asks for all of them again; a page that opens
+/// later gets all of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_styling_is_patched() {
+    let s = start().await;
+    let text = "# One\n\n*two* and `three`\n\n> four\n";
+    std::fs::write(s.file("p.md"), text).unwrap();
+    let mut c = Client::connect(&s).await;
+    let hello = c
+        .request(json!({"t": "hello", "protocol": 0, "client": "c"}))
+        .await;
+    let styles = hello["styles"].as_array().unwrap();
+    assert_eq!(styles[0], json!({"name": "heading-1", "shape": "line"}));
+    let number = |name: &str| styles.iter().position(|s| s["name"] == name).unwrap() + 1;
+    assert_eq!(styles[number("emphasis-marker") - 1]["shape"], "marker");
+    c.request(json!({"t": "open", "path": "p.md"})).await;
+    let first = c.wait(|m| m["t"] == "styled").await;
+    assert!(
+        first.get("keep").is_none() && first["version"] == 0,
+        "{first}"
+    );
+    let tokens = first["tokens"].as_array().unwrap();
+    // the heading's line from the start, its marker, the marker's end, the
+    // heading's end; then the emphasis, two characters on
+    assert_eq!(
+        tokens[..10],
+        json!([
+            0,
+            number("heading-1"),
+            0,
+            number("heading-marker"),
+            1,
+            0,
+            4,
+            0,
+            2,
+            number("emphasis")
+        ])
+        .as_array()
+        .unwrap()[..]
+    );
+    // a word typed after the emphasis: the code span is further from the
+    // token before it, and nothing else changed
+    let at = text.find(" and").unwrap();
+    c.request(json!({"t": "push", "path": "p.md", "version": 0,
+        "updates": [{"client": "c", "changes": insert(text.len(), at, " more")}]}))
+        .await;
+    let patch = c.wait(|m| m["t"] == "styled" && m["version"] == 1).await;
+    assert_eq!(patch["base"], 0, "{patch}");
+    assert_eq!(patch["tokens"], json!([10, number("code")]), "{patch}");
+    let kept = patch["keep"][0].as_u64().unwrap() + patch["keep"][1].as_u64().unwrap();
+    assert_eq!(kept as usize, tokens.len() / 2 - 1, "{patch}");
+    // all of them again, for a page that could not use the patch
+    c.request(json!({"t": "style", "path": "p.md"})).await;
+    let whole = c
+        .wait(|m| m["t"] == "styled" && m.get("keep").is_none())
+        .await;
+    assert_eq!(whole["version"], 1);
+    assert_eq!(whole["tokens"].as_array().unwrap().len(), tokens.len());
+    // a page that opens now gets all of them, before the preview
+    let mut d = Client::connect(&s).await;
+    d.request(json!({"t": "open", "path": "p.md"})).await;
+    let opened = d.wait(|m| m["t"] == "styled" || m["t"] == "rendered").await;
+    assert!(
+        opened["t"] == "styled" && opened.get("keep").is_none(),
+        "{opened}"
+    );
+    assert_eq!(opened["tokens"], whole["tokens"]);
+    // typing where nothing is styled after it: a patch that keeps every
+    // token, so that the page knows its tokens are this version's
+    // (a blank line and a paragraph before the last line ending; inserted
+    // text is given by its lines)
+    let pushed = c
+        .request(json!({"t": "push", "path": "p.md", "version": 1,
+        "updates": [{"client": "c", "changes": [text.len() + 4, [0, "", "", "end"], 1]}]}))
+        .await;
+    assert_eq!(pushed["accepted"], true, "{pushed}");
+    for page in [&mut c, &mut d] {
+        let next = page.wait(|m| m["t"] == "styled" && m["version"] == 2).await;
+        assert_eq!(next["base"], 1, "{next}");
+        assert_eq!(next["tokens"], json!([]), "{next}");
+        assert_eq!(next["keep"], json!([tokens.len() / 2, 0]), "{next}");
+    }
+}
+
 /// A page that does not read while its document changes is disconnected
 /// once its outbox holds more than the bound, rather than holding the
 /// server's memory (it reconnects and pulls).

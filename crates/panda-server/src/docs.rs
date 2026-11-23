@@ -37,6 +37,7 @@ use panda_core::files::{self, OpError};
 use panda_core::history::{self, History, Origin};
 use panda_core::protocol::{Answer, ErrorCode, FileEntry, Message, Removal, Update, VersionInfo};
 use panda_core::render::{self, Extensions};
+use panda_core::style;
 use panda_core::{Document, Vault, encoding, merge, save};
 use tokio::sync::{Notify, mpsc};
 
@@ -220,6 +221,8 @@ struct State {
     followers: HashMap<ConnId, Follower>,
     /// The newest preview made, and its version.
     rendered: Option<(u64, render::Rendered)>,
+    /// The newest styling made (`style::tokens`), and its version.
+    styled: Option<(u64, Vec<u32>)>,
     /// What the file holds, as far as the core knows: read when loaded,
     /// written by each save, read again after a change from outside.
     disk: Vec<u8>,
@@ -326,6 +329,9 @@ impl Docs {
                 text: s.doc.text(),
             };
             tx.send(&Message::ok(id, answer));
+            if let Some((version, tokens)) = &s.styled {
+                tx.send(&all_tokens(path, *version, tokens));
+            }
             if let Some((version, r)) = &s.rendered {
                 tx.send(&whole(path, *version, r));
             }
@@ -767,6 +773,7 @@ impl Doc {
                 doc,
                 followers: HashMap::new(),
                 rendered: None,
+                styled: None,
                 disk,
                 stamp: None,
                 gone: false,
@@ -860,6 +867,18 @@ impl Doc {
         tx.send(&Message::ok(id, Answer::Done {}));
         match &s.rendered {
             Some((version, r)) => tx.send(&whole(path, *version, r)),
+            None => self.render.notify_one(),
+        }
+    }
+
+    /// `style`: all the styling's tokens again, to this connection (a
+    /// page that could not use a patch). With none made yet, those on
+    /// their way are sent whole to everyone.
+    pub fn style_whole(&self, id: u64, path: &str, tx: &Outbox) {
+        let s = lock(&self.state);
+        tx.send(&Message::ok(id, Answer::Done {}));
+        match &s.styled {
+            Some((version, tokens)) => tx.send(&all_tokens(path, *version, tokens)),
             None => self.render.notify_one(),
         }
     }
@@ -1301,11 +1320,45 @@ impl Doc {
                 if s.rendered.as_ref().map(|r| r.0) == Some(s.doc.version()) {
                     continue;
                 }
-                (s.doc.version(), s.doc.text())
+                (s.doc.version(), Arc::new(s.doc.text()))
             };
             // Changes that come meanwhile leave a wake-up behind, so the
             // loop renders again, from the newest text: versions between
             // are never rendered.
+            //
+            // The styling first: it is what the person typing looks at,
+            // and takes less time than the preview.
+            let read = text.clone();
+            let tokens =
+                match tokio::task::spawn_blocking(move || style::tokens(&read, extensions)).await {
+                    Ok(tokens) => tokens,
+                    // the runtime is ending
+                    Err(e) if e.is_cancelled() => return,
+                    Err(_) => {
+                        eprintln!("panda: styling {} failed", self.file().display());
+                        continue;
+                    }
+                };
+            {
+                let mut s = lock(&self.state);
+                // As the preview below: every follower was sent the last
+                // tokens, so what changed since is enough.
+                let patch = s
+                    .styled
+                    .as_ref()
+                    .and_then(|(base, old)| style::patch(old, &tokens).map(|p| (*base, p)));
+                s.broadcast(|path| match &patch {
+                    Some((base, p)) => Message::Styled {
+                        path: path.to_string(),
+                        version,
+                        tokens: p.tokens.clone(),
+                        base: Some(*base),
+                        keep: Some(p.keep),
+                    },
+                    None => all_tokens(path, version, &tokens),
+                });
+                s.styled = Some((version, tokens));
+            }
             let r = match tokio::task::spawn_blocking(move || render::render(&text, extensions))
                 .await
             {
@@ -1339,6 +1392,17 @@ impl Doc {
             });
             s.rendered = Some((version, r));
         }
+    }
+}
+
+/// All of a styling's tokens as their event.
+fn all_tokens(path: &str, version: u64, tokens: &[u32]) -> Message {
+    Message::Styled {
+        path: path.to_string(),
+        version,
+        tokens: tokens.to_vec(),
+        base: None,
+        keep: None,
     }
 }
 

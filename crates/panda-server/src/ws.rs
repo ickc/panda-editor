@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use panda_core::protocol::{self, Answer, ErrorCode, Message, PROTOCOL, Request};
+use panda_core::style;
 
 use crate::AppState;
 use crate::docs::{ConnId, Doc, Outbox, Refusal};
@@ -143,6 +144,7 @@ impl Conn {
                     vault: self.state.docs.vault().name(),
                     instance: self.state.instance.clone(),
                     notes: self.state.notes.clone(),
+                    styles: style::STYLES.to_vec(),
                 };
                 self.send(Message::ok(id, answer));
             }
@@ -198,6 +200,11 @@ impl Conn {
             Request::Render { id, path } => {
                 if let Some(doc) = self.followed(id, &path) {
                     doc.render_whole(id, &path, &self.tx);
+                }
+            }
+            Request::Style { id, path } => {
+                if let Some(doc) = self.followed(id, &path) {
+                    doc.style_whole(id, &path, &self.tx);
                 }
             }
             Request::Close { id, path } => {

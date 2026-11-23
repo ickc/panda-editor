@@ -16,12 +16,14 @@ import {
   sendableUpdates,
   type Update,
 } from "@codemirror/collab";
-import { ChangeSet, Compartment, EditorState, Text } from "@codemirror/state";
+import { type ChangeDesc, ChangeSet, Compartment, EditorState, Text } from "@codemirror/state";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
 import { minimalSetup } from "codemirror";
 
 import type { Connection } from "./connection";
-import { type HelloAnswer, type OpenAnswer, ProtocolError, type UpdateJSON } from "./protocol";
+import { type HelloAnswer, type OpenAnswer, ProtocolError, type Style, type UpdateJSON } from "./protocol";
+import type { SpanTable } from "./spans";
+import { showSpans, styling } from "./styling";
 
 export class Session {
   readonly view: EditorView;
@@ -44,6 +46,16 @@ export class Session {
   private readonly unwatch: () => void;
   /** The text's label, which names the file (a rename changes it). */
   private readonly label = new Compartment();
+  /** The newest spans of the text (`style`), until they are shown: when
+   * this page reaches their version, or at CodeMirror's next measure. */
+  private unshown: { version: number; table: SpanTable } | null = null;
+  /** A change that is not this page's own came from the core, and
+   * CodeMirror has not measured since (`showLater`). */
+  private unsettled = false;
+  /** Whether showing the spans is asked of the next measure. */
+  private showing = false;
+  /** The text's styling, which another server may number otherwise. */
+  private readonly look = new Compartment();
   /** Called after every update of the editor (the preview follows it). */
   onUpdate: (u: ViewUpdate) => void = () => {};
 
@@ -59,6 +71,8 @@ export class Session {
     /** Called with a sentence for the person, when something they should
      * know happens. */
     private readonly notice: (text: string) => void,
+    /** The styles of the text (`hello`'s). */
+    private styles: readonly Style[],
   ) {
     this.confirmed = Text.of(opened.text.split("\n"));
     this.savedText = this.confirmed;
@@ -77,6 +91,7 @@ export class Session {
         EditorView.lineWrapping,
         this.label.of(EditorView.contentAttributes.of({ "aria-label": `Text of ${this.path}` })),
         collab({ startVersion: version, clientID: this.conn.client }),
+        this.look.of(styling(this.styles)),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) {
             this.push();
@@ -174,8 +189,73 @@ export class Session {
       this.confirmed = u.changes.apply(this.confirmed);
       this.afterSaved.push({ version: synced + i, changes: u.changes });
     });
-    this.view.dispatch(receiveUpdates(this.view.state, fresh));
+    const tr = receiveUpdates(this.view.state, fresh);
+    this.view.dispatch(tr);
+    // (spans that waited for this version; after a change that is not
+    // this page's own, at the next measure: `showLater`)
+    if (tr.docChanged) {
+      this.unsettled = true;
+      this.showLater();
+    } else this.show();
     this.push();
+  }
+
+  /** The spans of the text at `version` (a `styled` event): shown, moved
+   * through what changed since. Those of a version this page has not
+   * reached wait for it; those of one it cannot move from are left, since
+   * newer ones follow. */
+  style(version: number, table: SpanTable): void {
+    this.unshown = { version, table };
+    if (this.unsettled) this.showLater();
+    else this.show();
+  }
+
+  private show(): void {
+    const spans = this.unshown;
+    if (spans === null) return;
+    const since = this.since(spans.version);
+    // (of a version not reached yet: they wait for its updates)
+    if (spans.version <= getSyncedVersion(this.view.state)) this.unshown = null;
+    if (since !== null) showSpans(this.view, spans.table, since);
+  }
+
+  /** Shows the newest spans after CodeMirror's next measure, not now.
+   * CodeMirror keeps the text's place on screen through a change above it
+   * (another page's, another program's) by an anchor it takes at each
+   * update and uses at the measure after; an update of ours between the
+   * two (the spans come a moment after the change) would lose the place.
+   * So after a change from the core, the spans wait for the measure. */
+  private showLater(): void {
+    if (this.showing) return;
+    this.showing = true;
+    this.view.requestMeasure({
+      read: () => null,
+      // (no update is allowed during a measure: right after it)
+      write: () =>
+        void Promise.resolve().then(() => {
+          this.showing = false;
+          this.unsettled = false;
+          this.show();
+        }),
+    });
+  }
+
+  /** What turned the text of `version` into the editor's: the confirmed
+   * changes after it and what is not confirmed yet; null when this page
+   * has not reached that version, or no longer has the changes after it
+   * (it keeps those after the last save). */
+  private since(version: number): ChangeDesc | null {
+    const state = this.view.state;
+    const synced = getSyncedVersion(state);
+    if (version > synced) return null;
+    const first = this.afterSaved.findIndex((c) => c.version === version);
+    if (version < synced && first < 0) return null;
+    const changes = [
+      ...(version < synced ? this.afterSaved.slice(first) : []).map((c) => c.changes.desc),
+      ...sendableUpdates(state).map((u) => u.changes.desc),
+    ];
+    const none: ChangeDesc = ChangeSet.empty(state.doc.length).desc;
+    return changes.length === 0 ? none : changes.reduce((a, b) => a.composeDesc(b));
   }
 
   savedVersion(version: number): void {
@@ -188,6 +268,12 @@ export class Session {
 
   /** After a reconnection: follow the document again and catch up. */
   async resume(hello: HelloAnswer): Promise<void> {
+    // (a server started again may be a newer one, with other styles)
+    const styles = hello.styles ?? [];
+    if (JSON.stringify(styles) !== JSON.stringify(this.styles)) {
+      this.styles = styles;
+      this.view.dispatch({ effects: this.look.reconfigure(styling(styles)) });
+    }
     const opened = await this.conn.request({ t: "open", path: this.path });
     this.following = true;
     if (hello.instance === this.instance) {
@@ -230,6 +316,7 @@ export class Session {
     this.savedText = this.confirmed;
     this.afterSaved = [];
     this.saved = opened.version;
+    this.unshown = null;
     this.view.setState(state);
     this.push();
     this.sendUnmerged();

@@ -15,8 +15,9 @@ import { Layout } from "./layout";
 import { recall, remember } from "./memory";
 import { hrefOf, type LinkTarget, placeOfHash, resolveLink, resolveWikilink } from "./paths";
 import { type LinkClick, Preview } from "./preview";
-import { type FileEntry, ProtocolError } from "./protocol";
+import { type FileEntry, ProtocolError, type Style } from "./protocol";
 import { Renderings } from "./rendering";
+import { Stylings, tableOf } from "./spans";
 import { StatusLine } from "./status";
 import { FileTree } from "./tree";
 
@@ -60,6 +61,8 @@ const quickOpen = new QuickOpen(
 );
 /** The rendering the page has, to put the core's patches into. */
 const renderings = new Renderings();
+/** The tokens of the text's styling the page has, likewise. */
+const stylings = new Stylings();
 const preview = new Preview(
   element<HTMLIFrameElement>("preview"),
   follow,
@@ -94,6 +97,8 @@ actions = new FileActions(
 let session: Session | null = null;
 let instance = "";
 let vault = "";
+/** The styles of the text, as the core numbers them. */
+let styles: Style[] = [];
 /** The vault's Markdown files, as last listed, and its folders. */
 let files: string[] = [];
 let fileSet = new Set<string>();
@@ -190,6 +195,7 @@ function closeRemoved(path: string, trash: string): void {
   editorBox.replaceChildren();
   preview.clear();
   renderings.clear();
+  stylings.clear();
   fileName.textContent = "";
   document.title = "Panda";
   if (recall(`last:${vault}`) === path) remember(`last:${vault}`, "");
@@ -276,6 +282,7 @@ async function openFromHash(): Promise<void> {
   editorBox.replaceChildren();
   preview.clear();
   renderings.clear();
+  stylings.clear();
   if (!keepNotice) status.tell("");
   keepNotice = false;
   try {
@@ -285,7 +292,7 @@ async function openFromHash(): Promise<void> {
       conn.request({ t: "close", path }).catch(() => {});
       return;
     }
-    session = new Session(editorBox, conn, path, opened, instance, showStatus, (t) => status.tell(t));
+    session = new Session(editorBox, conn, path, opened, instance, showStatus, (t) => status.tell(t), styles);
     following.attach(session.view);
     session.onUpdate = (u) => following.editorUpdated(u);
     if (focusNext === path) session.view.focus();
@@ -343,6 +350,7 @@ conn.onReady((hello) => {
   vault = hello.vault;
   vaultName.textContent = hello.vault;
   instance = hello.instance;
+  styles = hello.styles ?? [];
   if (hello.notes !== undefined && hello.notes.length > 0) status.tell(hello.notes.join(" "));
   refreshList().catch(() => {});
   if (session !== null) {
@@ -405,6 +413,13 @@ conn.onEvent((e) => {
       if (r !== null) preview.show(e.path, r.html, r.blocks);
       // a patch of a rendering this page does not have: the whole, then
       else void conn.request({ t: "render", path: e.path }).catch(() => {});
+      break;
+    }
+    case "styled": {
+      const tokens = stylings.take(e);
+      if (tokens !== null) session.style(e.version, tableOf(tokens));
+      // a patch of tokens this page does not have: all of them, then
+      else void conn.request({ t: "style", path: e.path }).catch(() => {});
       break;
     }
     case "saved":
