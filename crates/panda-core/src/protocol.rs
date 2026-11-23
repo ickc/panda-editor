@@ -52,6 +52,13 @@ pub enum Request {
         id: u64,
         path: String,
     },
+    /// The whole rendering of a followed document again (a `rendered`
+    /// event to this connection): for a page that got a patch of a
+    /// rendering it does not have.
+    Render {
+        id: u64,
+        path: String,
+    },
     /// A file's versions in the history, newest first.
     Versions {
         id: u64,
@@ -123,6 +130,7 @@ impl Request {
             | Request::Push { id, .. }
             | Request::Pull { id, .. }
             | Request::Close { id, .. }
+            | Request::Render { id, .. }
             | Request::Versions { id, .. }
             | Request::Fetch { id, .. }
             | Request::Restore { id, .. }
@@ -171,6 +179,17 @@ pub enum Message {
         html: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         blocks: Vec<u32>,
+        /// With `keep`, this is a patch (`render::Patch`) of the `rendered`
+        /// of version `base`, which every follower was sent: `keep[0]`
+        /// of its pieces, then `html` and `blocks` (the pieces between),
+        /// then its last `keep[1]` pieces, the first of those at the
+        /// distance `gap`. Without `keep`, the whole rendering.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep: Option<[u32; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gap: Option<u32>,
     },
     /// That version is on disk. `endings` is there when this save wrote a
     /// file of mixed line endings with one ending (integrity rule 4: "the
@@ -470,6 +489,9 @@ mod tests {
             version: 9,
             html: "<p>x</p>\n".into(),
             blocks: vec![8, 1, 0, 1, 0, 0],
+            base: None,
+            keep: None,
+            gap: None,
         };
         assert_eq!(
             m.to_json(),
@@ -571,6 +593,18 @@ mod tests {
                 version: 3,
                 html: "<p>x</p>\n".into(),
                 blocks: vec![8, 1, 0, 1, 0, 0],
+                base: None,
+                keep: None,
+                gap: None,
+            },
+            Message::Rendered {
+                path: "a.md".into(),
+                version: 4,
+                html: "\n<p>y</p>".into(),
+                blocks: vec![9, 2, 0],
+                base: Some(3),
+                keep: Some([1, 1]),
+                gap: Some(0),
             },
         ] {
             let back: Message = serde_json::from_str(&m.to_json()).unwrap();

@@ -195,6 +195,11 @@ impl Conn {
                     doc.pull(id, version, &self.tx);
                 }
             }
+            Request::Render { id, path } => {
+                if let Some(doc) = self.followed(id, &path) {
+                    doc.render_whole(id, &path, &self.tx);
+                }
+            }
             Request::Close { id, path } => {
                 if let Some(i) = self.find(&path) {
                     self.open.swap_remove(i).unfollow(self.id);

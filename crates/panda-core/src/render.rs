@@ -35,6 +35,86 @@ pub struct Rendered {
     /// the first), and how many lines it has after its first; `0, 0` for a
     /// piece that has no lines (the end: the footnotes).
     pub blocks: Vec<u32>,
+    /// Where each piece ends in `html`, in bytes (for [`patch`]).
+    cuts: Vec<usize>,
+}
+
+/// What turns one rendering into the next (DESIGN.md, protocol 0:
+/// `rendered` with `keep`): typing changes a block or two, and the pieces
+/// before and after are the same HTML, so only the pieces between are
+/// sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Patch {
+    /// How many pieces of the old rendering are kept at its start, and at
+    /// its end.
+    pub keep: [u32; 2],
+    /// The first kept end piece's new distance from the piece before it
+    /// (the lines between moved; the pieces after it keep theirs); 0 when
+    /// no end piece is kept.
+    pub gap: u32,
+    /// The pieces between, as `Rendered`'s `html` and `blocks`.
+    pub html: String,
+    pub blocks: Vec<u32>,
+}
+
+impl Rendered {
+    fn pieces(&self) -> usize {
+        self.cuts.len()
+    }
+
+    /// Piece `i`: its HTML, its distance from the piece before, its lines
+    /// after the first.
+    fn piece(&self, i: usize) -> (&str, u32, u32) {
+        let start = if i == 0 { 0 } else { self.cuts[i - 1] };
+        (
+            &self.html[start..self.cuts[i]],
+            self.blocks[3 * i + 1],
+            self.blocks[3 * i + 2],
+        )
+    }
+}
+
+/// The patch from `old` to `new`, or `None` when no piece is kept (the
+/// whole rendering is sent then). A page that has `old` makes `new` of it:
+/// `keep[0]` pieces of `old`, the patch's pieces, the last `keep[1]` pieces
+/// of `old`, the first of those with `gap` for its distance.
+pub fn patch(old: &Rendered, new: &Rendered) -> Option<Patch> {
+    let (a, b) = (old.pieces(), new.pieces());
+    let most = a.min(b);
+    let mut head = 0;
+    while head < most && old.piece(head) == new.piece(head) {
+        head += 1;
+    }
+    let mut tail = 0;
+    while head + tail < most {
+        let (o, n) = (old.piece(a - 1 - tail), new.piece(b - 1 - tail));
+        // the same HTML over as many lines
+        if o.0 != n.0 || o.2 != n.2 {
+            break;
+        }
+        tail += 1;
+        // Its distance changed (lines were added or taken away before
+        // it): it is the first kept end piece, whose distance is sent; a
+        // piece before it cannot be kept at the end as well.
+        if o.1 != n.1 {
+            break;
+        }
+    }
+    if head + tail == 0 {
+        return None;
+    }
+    let from = if head == 0 { 0 } else { new.cuts[head - 1] };
+    let to = if tail == b { 0 } else { new.cuts[b - tail - 1] };
+    Some(Patch {
+        keep: [head as u32, tail as u32],
+        gap: if tail > 0 {
+            new.blocks[3 * (b - tail) + 1]
+        } else {
+            0
+        },
+        html: new.html[from..to.max(from)].to_string(),
+        blocks: new.blocks[3 * head..3 * (b - tail)].to_vec(),
+    })
 }
 
 pub fn render(text: &str, extensions: Extensions) -> Rendered {
@@ -42,6 +122,7 @@ pub fn render(text: &str, extensions: Extensions) -> Rendered {
     let mut out = Rendered {
         html: String::with_capacity(pieces.iter().map(|p| p.html.len()).sum()),
         blocks: Vec::with_capacity(3 * pieces.len()),
+        cuts: Vec::with_capacity(pieces.len()),
     };
     // (a document of more than 4 G lines or characters cannot be opened:
     // the protocol's numbers are those of a JavaScript string)
@@ -61,6 +142,7 @@ pub fn render(text: &str, extensions: Extensions) -> Rendered {
         };
         out.blocks
             .extend([n(p.html.encode_utf16().count()), n(gap), n(span)]);
+        out.cuts.push(out.html.len());
     }
     out
 }
@@ -154,5 +236,115 @@ mod tests {
         let lines: Vec<_> = pieces(&r.blocks).into_iter().map(|p| p.1).collect();
         assert_eq!(lines, [Some((1, 1)), Some((3, 4)), Some((7, 7)), None]);
         assert_eq!(r.blocks[1..9], [1, 0, 11, 2, 1, 9, 3, 0]);
+    }
+
+    /// A patch applied as a page applies it: in UTF-16 units, from the old
+    /// rendering's `html` and `blocks` alone.
+    fn apply(old: &Rendered, p: &Patch) -> (String, Vec<u32>) {
+        let units: Vec<u16> = old.html.encode_utf16().collect();
+        let n = old.blocks.len() / 3;
+        let (head, tail) = (p.keep[0] as usize, p.keep[1] as usize);
+        let len = |from: usize, to: usize| -> usize {
+            (from..to).map(|i| old.blocks[3 * i] as usize).sum()
+        };
+        let head_units = len(0, head);
+        let tail_start = len(0, n - tail);
+        let mut html = String::from_utf16(&units[..head_units]).unwrap();
+        html.push_str(&p.html);
+        html.push_str(&String::from_utf16(&units[tail_start..]).unwrap());
+        let mut blocks = old.blocks[..3 * head].to_vec();
+        blocks.extend(&p.blocks);
+        let at = blocks.len();
+        blocks.extend(&old.blocks[3 * (n - tail)..]);
+        if tail > 0 {
+            blocks[at + 1] = p.gap;
+        }
+        (html, blocks)
+    }
+
+    fn patched(old: &str, new: &str) -> Option<Patch> {
+        let (a, b) = (
+            render(old, default_extensions()),
+            render(new, default_extensions()),
+        );
+        let p = patch(&a, &b);
+        if let Some(p) = &p {
+            assert_eq!(
+                apply(&a, p),
+                (b.html.clone(), b.blocks.clone()),
+                "{old:?} to {new:?}"
+            );
+            assert!(p.html.len() < b.html.len() || b.html.is_empty());
+        }
+        p
+    }
+
+    #[test]
+    fn a_patch_is_the_pieces_between() {
+        let old = "# One\n\nTwo\n\nThree\n\nFour\n";
+        // a word in the third block: one piece between two and two (the
+        // fourth block and the end)
+        let p = patched(old, "# One\n\nTwo\n\nThree more\n\nFour\n").unwrap();
+        assert_eq!(p.keep, [2, 2]);
+        // (a piece begins with the line ending that sets it apart)
+        assert_eq!(p.html, "\n<p>Three more</p>");
+        // a line added to it: the blocks after it keep their HTML, and the
+        // first of them is told its new distance
+        let p = patched(old, "# One\n\nTwo\n\nThree\nmore\n\n\nFour\n").unwrap();
+        assert_eq!((p.keep, p.gap), ([2, 2], 3));
+        // a block taken away, and one added
+        assert_eq!(
+            patched(old, "# One\n\nThree\n\nFour\n").unwrap().keep,
+            [1, 3]
+        );
+        assert_eq!(
+            patched(old, "# One\n\nTwo\n\nNew\n\nThree\n\nFour\n")
+                .unwrap()
+                .keep,
+            [2, 3]
+        );
+        // only blank lines between blocks changed: nothing between
+        let p = patched(old, "# One\n\n\nTwo\n\nThree\n\nFour\n").unwrap();
+        assert_eq!((p.keep, p.html.as_str(), p.blocks.len()), ([1, 4], "", 0));
+        // the same text: everything kept
+        let p = patched(old, old).unwrap();
+        assert_eq!((p.keep, p.html.as_str()), ([5, 0], ""));
+        // a note added renumbers nothing here but changes the end
+        let p = patched(old, "# One\n\nTwo[^n]\n\nThree\n\nFour\n\n[^n]: note\n").unwrap();
+        assert_eq!(p.keep[0], 1);
+        // nothing in common: no patch
+        assert_eq!(patched("a\n", "# b\n\n[^x]: n\n\nc[^x]\n"), None);
+        // (the end's piece is the same in an empty text and in one of a
+        // single block: kept)
+        assert_eq!(patched("", "a\n").map(|p| p.keep), Some([0, 1]));
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(1500))]
+        /// Whatever the two texts, the patch (when there is one) makes
+        /// the new rendering of the old.
+        #[test]
+        fn a_patch_makes_the_new_rendering(
+            blocks in proptest::collection::vec(0usize..12, 0..12),
+            edits in proptest::collection::vec((0usize..14, 0usize..12, 0usize..3), 0..4),
+        ) {
+            const PARTS: [&str; 12] = [
+                "# Heading\n", "A paragraph.\n", "two\nlines\n", "- item\n- other\n", "> quote\n",
+                "```\ncode\n```\n", "a note[^n]\n", "[^n]: the note\n", "$$x^2$$\n", "| a | b |\n|---|---|\n| 1 | 2 |\n",
+                "---\n", "𝑥 é 中\n",
+            ];
+            let text = |parts: &[usize]| parts.iter().map(|&i| PARTS[i]).collect::<Vec<_>>().join("\n");
+            let mut next = blocks.clone();
+            for (at, part, kind) in edits {
+                let at = at.min(next.len());
+                match kind {
+                    0 => next.insert(at, part),
+                    1 if at < next.len() => { next.remove(at); }
+                    _ if at < next.len() => next[at] = part,
+                    _ => {}
+                }
+            }
+            patched(&text(&blocks), &text(&next));
+        }
     }
 }

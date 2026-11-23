@@ -23,6 +23,9 @@ export type Request =
   | { t: "push"; path: string; version: number; updates: UpdateJSON[] }
   | { t: "pull"; path: string; version: number }
   | { t: "close"; path: string }
+  /** The whole rendering again, as a `rendered` event: for a page that got
+   * a patch of a rendering it does not have. */
+  | { t: "render"; path: string }
   | { t: "versions"; path: string }
   | { t: "fetch"; path: string; n: number }
   | { t: "restore"; path: string; n: number }
@@ -116,6 +119,7 @@ export interface Answers {
   push: PushAnswer;
   pull: PullAnswer;
   close: Record<string, never>;
+  render: Record<string, never>;
   versions: VersionsAnswer;
   fetch: FetchAnswer;
   restore: Record<string, never>;
@@ -134,7 +138,20 @@ export type ServerEvent =
   /** `blocks`: for each piece of `html`, its length (UTF-16 code units),
    * how far its first line is past the piece before's last, and its lines
    * after the first; `0, 0` for none (DESIGN, protocol 0; blocks.ts). */
-  | { t: "rendered"; path: string; version: number; html: string; blocks?: number[] }
+  | {
+      t: "rendered";
+      path: string;
+      version: number;
+      html: string;
+      blocks?: number[];
+      /** With `keep`, a patch of the `rendered` of version `base`: `keep[0]`
+       * of its pieces, then `html` and `blocks` (the pieces between), then
+       * its last `keep[1]` pieces, the first of those at the distance `gap`
+       * (rendering.ts). Without `keep`, the whole rendering. */
+      base?: number;
+      keep?: [number, number];
+      gap?: number;
+    }
   | { t: "saved"; path: string; version: number; endings?: LineEnding }
   /** Files made, changed, removed or renamed (`gone`: with everything
    * under them; `folders`: folders there now, an empty one too). */

@@ -16,6 +16,7 @@ import { recall, remember } from "./memory";
 import { hrefOf, type LinkTarget, placeOfHash, resolveLink, resolveWikilink } from "./paths";
 import { type LinkClick, Preview } from "./preview";
 import { type FileEntry, ProtocolError } from "./protocol";
+import { Renderings } from "./rendering";
 import { StatusLine } from "./status";
 import { FileTree } from "./tree";
 
@@ -57,6 +58,8 @@ const quickOpen = new QuickOpen(
   (p) => go(p),
   (name) => makeNote(name),
 );
+/** The rendering the page has, to put the core's patches into. */
+const renderings = new Renderings();
 const preview = new Preview(
   element<HTMLIFrameElement>("preview"),
   follow,
@@ -186,6 +189,7 @@ function closeRemoved(path: string, trash: string): void {
   historyButton.disabled = true;
   editorBox.replaceChildren();
   preview.clear();
+  renderings.clear();
   fileName.textContent = "";
   document.title = "Panda";
   if (recall(`last:${vault}`) === path) remember(`last:${vault}`, "");
@@ -271,6 +275,7 @@ async function openFromHash(): Promise<void> {
   historyButton.disabled = true;
   editorBox.replaceChildren();
   preview.clear();
+  renderings.clear();
   if (!keepNotice) status.tell("");
   keepNotice = false;
   try {
@@ -395,9 +400,13 @@ conn.onEvent((e) => {
     case "updates":
       session.receive(e.version, e.updates);
       break;
-    case "rendered":
-      preview.show(e.path, e.html, e.blocks);
+    case "rendered": {
+      const r = renderings.take(e);
+      if (r !== null) preview.show(e.path, r.html, r.blocks);
+      // a patch of a rendering this page does not have: the whole, then
+      else void conn.request({ t: "render", path: e.path }).catch(() => {});
       break;
+    }
     case "saved":
       status.fail("");
       markRemoved(false);

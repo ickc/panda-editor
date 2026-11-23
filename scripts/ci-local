@@ -29,8 +29,10 @@ licences_() {
 ui_() {
     npm_ready ui
     (cd ui && npm run --silent check && npm run --silent build)
-    # siunitx.ts's own tests: Node reads the TypeScript file as it is
+    # siunitx.ts's and rendering.ts's own tests: Node reads the TypeScript
+    # files as they are
     node --experimental-strip-types --test ui/tests/siunitx.test.mjs >/dev/null
+    node --experimental-strip-types --test ui/tests/rendering.test.mjs >/dev/null
     npm_ready e2e
     (cd e2e && npm run --silent check)
 }

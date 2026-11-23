@@ -562,14 +562,72 @@ async fn sigterm_saves_first() {
     );
 }
 
+/// After a document's first rendering, a change sends the pieces that
+/// changed, as a patch of the rendering before; `render` asks for the
+/// whole again; a page that opens later gets the whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rendering_is_patched() {
+    let s = start().await;
+    let text = "# One\n\nTwo\n\nThree\n\nFour\n";
+    std::fs::write(s.file("p.md"), text).unwrap();
+    let mut c = Client::connect(&s).await;
+    c.request(json!({"t": "open", "path": "p.md"})).await;
+    let first = c.wait(|m| m["t"] == "rendered").await;
+    assert!(first.get("keep").is_none(), "{first}");
+    assert!(first["html"].as_str().unwrap().contains("<p>Three</p>"));
+    // a word in the third block: one piece between two and two
+    let at = text.find("Three").unwrap() + 5;
+    c.request(json!({"t": "push", "path": "p.md", "version": 0,
+        "updates": [{"client": "c", "changes": insert(text.len(), at, " more")}]}))
+        .await;
+    let patch = c.wait(|m| m["t"] == "rendered" && m["version"] == 1).await;
+    assert_eq!(patch["base"], first["version"], "{patch}");
+    assert_eq!(patch["keep"], json!([2, 2]), "{patch}");
+    assert_eq!(patch["html"], "\n<p>Three more</p>", "{patch}");
+    assert_eq!(patch["blocks"].as_array().unwrap().len(), 3, "{patch}");
+    // the whole again, for a page that could not use the patch
+    c.request(json!({"t": "render", "path": "p.md"})).await;
+    let whole = c
+        .wait(|m| m["t"] == "rendered" && m.get("keep").is_none())
+        .await;
+    assert_eq!(whole["version"], 1);
+    assert!(
+        whole["html"]
+            .as_str()
+            .unwrap()
+            .contains("<p>Three more</p>")
+    );
+    // a page that opens now gets the whole, and the next change's patch
+    // is of that rendering, for both
+    let mut d = Client::connect(&s).await;
+    d.request(json!({"t": "open", "path": "p.md"})).await;
+    let opened = d.wait(|m| m["t"] == "rendered").await;
+    assert!(
+        opened.get("keep").is_none() && opened["version"] == 1,
+        "{opened}"
+    );
+    assert_eq!(opened["html"], whole["html"]);
+    c.request(json!({"t": "push", "path": "p.md", "version": 1,
+        "updates": [{"client": "c", "changes": insert(text.len() + 5, 0, "x")}]}))
+        .await;
+    for page in [&mut c, &mut d] {
+        let next = page
+            .wait(|m| m["t"] == "rendered" && m["version"] == 2)
+            .await;
+        assert_eq!(next["base"], 1, "{next}");
+        assert_eq!(next["keep"], json!([0, 4]), "{next}");
+    }
+}
+
 /// A page that does not read while its document changes is disconnected
 /// once its outbox holds more than the bound, rather than holding the
 /// server's memory (it reconnects and pulls).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_page_that_does_not_read_is_disconnected() {
     let s = start().await;
-    let big = "A paragraph of some length, to make the preview large. ".repeat(8) + "\n\n";
-    let text = big.repeat(800);
+    // one long paragraph: a change in it sends the whole of it again (a
+    // patch holds the pieces that changed, and it is one piece)
+    let text = "A paragraph of some length, to make the preview large. ".repeat(6400) + "\n";
     std::fs::write(s.file("big.md"), &text).unwrap();
     let len = text.encode_utf16().count();
     let mut slow = Client::connect(&s).await;

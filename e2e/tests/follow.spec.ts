@@ -11,7 +11,7 @@
 
 import { expect, type Page, test } from "@playwright/test";
 
-import { docName, hrefOf, preview, summary, writeDoc } from "./helpers";
+import { docName, hrefOf, preview, summary, toEnd, writeDoc } from "./helpers";
 
 /** A long document: sections with prose, tables, display formulas, code
  * and images of known height. Returns its text and each heading's line. */
@@ -513,8 +513,24 @@ test("the size of rendered for a 110 KB document", async ({ page }, info) => {
   await page.goto(hrefOf(name));
   await expect(preview(page).locator("h2")).toHaveCount(310);
   const [bytes, blocks] = (await page.evaluate(() => (window as unknown as { sizes: number[][] }).sizes))[0]!;
+  // A key in the middle of it: the event after it is a patch, the pieces
+  // that changed and not the document again (DESIGN, protocol 0, `rendered`
+  // with `keep`), and the preview is still the whole document's.
+  await toEnd(page);
+  await page.keyboard.type("\n\nA last line");
+  await expect(preview(page).getByText("A last line")).toBeVisible();
+  await expect(preview(page).locator("h2")).toHaveCount(310);
+  const sizes = await page.evaluate(() => (window as unknown as { sizes: number[][] }).sizes);
+  const patch = sizes[sizes.length - 1]![0]!;
+  expect(patch).toBeLessThan(bytes! / 20);
   info.annotations.push({
     type: "rendered-110kb",
-    description: JSON.stringify({ document: Buffer.byteLength(text), event: bytes, blocks, without: bytes! - blocks! }),
+    description: JSON.stringify({
+      document: Buffer.byteLength(text),
+      event: bytes,
+      blocks,
+      without: bytes! - blocks!,
+      "a key's event": patch,
+    }),
   });
 });

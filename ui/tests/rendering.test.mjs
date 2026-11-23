@@ -1,0 +1,58 @@
+// A patch of a rendering, put into the rendering the page has
+// (rendering.ts). Run by Node, which reads the TypeScript file as it is:
+//
+//     node --experimental-strip-types --test ui/tests/rendering.test.mjs
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { Renderings } from "../src/rendering.ts";
+
+// three pieces and the end: lengths in UTF-16 units (the second holds a
+// character of two units)
+const whole = {
+  path: "a.md",
+  version: 3,
+  html: "<h1>One</h1>" + "\n<p>𝑥</p>" + "\n<p>Three</p>" + "\n",
+  blocks: [12, 1, 0, 10, 2, 0, 13, 2, 0, 1, 0, 0],
+};
+
+test("a whole rendering is taken as it is", () => {
+  const r = new Renderings();
+  assert.deepEqual(r.take(whole), { html: whole.html, blocks: whole.blocks });
+});
+
+test("a patch replaces the pieces between", () => {
+  const r = new Renderings();
+  r.take(whole);
+  // the second piece changed, and gained a line: the third begins further
+  const next = r.take({ path: "a.md", version: 4, base: 3, keep: [1, 2], gap: 3, html: "\n<p>𝑥 and 𝑦</p>", blocks: [18, 2, 1] });
+  assert.deepEqual(next, {
+    html: "<h1>One</h1>" + "\n<p>𝑥 and 𝑦</p>" + "\n<p>Three</p>" + "\n",
+    blocks: [12, 1, 0, 18, 2, 1, 13, 3, 0, 1, 0, 0],
+  });
+  // and the next patch is of that one: a piece added at the start
+  const third = r.take({ path: "a.md", version: 5, base: 4, keep: [0, 4], gap: 2, html: "<p>new</p>\n", blocks: [11, 1, 0] });
+  assert.equal(third.html, "<p>new</p>\n" + next.html);
+  assert.deepEqual(third.blocks, [11, 1, 0, 12, 2, 0, 18, 2, 1, 13, 3, 0, 1, 0, 0]);
+});
+
+test("nothing between, and nothing kept at the end", () => {
+  const r = new Renderings();
+  r.take(whole);
+  assert.deepEqual(r.take({ path: "a.md", version: 4, base: 3, keep: [4, 0], gap: 0, html: "" }), { html: whole.html, blocks: whole.blocks });
+  const cut = r.take({ path: "a.md", version: 5, base: 4, keep: [1, 0], gap: 0, html: "\n", blocks: [1, 0, 0] });
+  assert.deepEqual(cut, { html: "<h1>One</h1>\n", blocks: [12, 1, 0, 1, 0, 0] });
+});
+
+test("a patch of another rendering is refused, and changes nothing", () => {
+  const r = new Renderings();
+  const patch = { path: "a.md", version: 4, base: 3, keep: [1, 2], gap: 2, html: "\n<p>y</p>", blocks: [9, 2, 0] };
+  assert.equal(r.take(patch), null); // no rendering yet
+  r.take(whole);
+  assert.equal(r.take({ ...patch, base: 2 }), null); // of an older one
+  assert.equal(r.take({ ...patch, path: "b.md" }), null); // of another document
+  assert.equal(r.take({ ...patch, keep: [3, 2] }), null); // more pieces than there are
+  assert.notEqual(r.take(patch), null); // the right one still fits
+  r.clear();
+  assert.equal(r.take({ ...patch, version: 5, base: 4 }), null);
+});

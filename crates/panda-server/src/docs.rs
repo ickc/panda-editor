@@ -327,12 +327,7 @@ impl Docs {
             };
             tx.send(&Message::ok(id, answer));
             if let Some((version, r)) = &s.rendered {
-                tx.send(&Message::Rendered {
-                    path: path.to_string(),
-                    version: *version,
-                    html: r.html.clone(),
-                    blocks: r.blocks.clone(),
-                });
+                tx.send(&whole(path, *version, r));
             }
             if s.gone {
                 tx.send(&Message::Removed {
@@ -857,6 +852,18 @@ impl Doc {
         }
     }
 
+    /// `render`: the whole rendering again, to this connection (a page
+    /// that could not use a patch). With none made yet, the one on its way
+    /// is sent whole to everyone.
+    pub fn render_whole(&self, id: u64, path: &str, tx: &Outbox) {
+        let s = lock(&self.state);
+        tx.send(&Message::ok(id, Answer::Done {}));
+        match &s.rendered {
+            Some((version, r)) => tx.send(&whole(path, *version, r)),
+            None => self.render.notify_one(),
+        }
+    }
+
     /// `pull`: the updates after `version`.
     pub fn pull(&self, id: u64, version: u64, tx: &Outbox) {
         let s = lock(&self.state);
@@ -1311,14 +1318,40 @@ impl Doc {
                 }
             };
             let mut s = lock(&self.state);
-            s.broadcast(|path| Message::Rendered {
-                path: path.to_string(),
-                version,
-                html: r.html.clone(),
-                blocks: r.blocks.clone(),
+            // Every follower was sent the last rendering (on opening the
+            // document, or when it was made), so what changed since is
+            // enough: typing changes a block or two of a long document.
+            let patch = s
+                .rendered
+                .as_ref()
+                .and_then(|(base, old)| render::patch(old, &r).map(|p| (*base, p)));
+            s.broadcast(|path| match &patch {
+                Some((base, p)) => Message::Rendered {
+                    path: path.to_string(),
+                    version,
+                    html: p.html.clone(),
+                    blocks: p.blocks.clone(),
+                    base: Some(*base),
+                    keep: Some(p.keep),
+                    gap: Some(p.gap),
+                },
+                None => whole(path, version, &r),
             });
             s.rendered = Some((version, r));
         }
+    }
+}
+
+/// A whole rendering as its event.
+fn whole(path: &str, version: u64, r: &render::Rendered) -> Message {
+    Message::Rendered {
+        path: path.to_string(),
+        version,
+        html: r.html.clone(),
+        blocks: r.blocks.clone(),
+        base: None,
+        keep: None,
+        gap: None,
     }
 }
 
