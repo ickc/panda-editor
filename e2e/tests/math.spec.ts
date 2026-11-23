@@ -91,6 +91,38 @@ test("definitions, numbering and references across the document", async ({ page 
   await expect(f.locator("body > span.math.math-defs")).toBeHidden();
 });
 
+const quantities = `# Quantities
+
+A band at [$\\SI{150}{\\giga\\hertz}$]{#ghz}, a noise of
+[$\\SI{1.2 \\pm 0.1}{\\micro\\kelvin\\sqrt{\\second}}$]{#noise}, a beam of
+[$\\SI{3.5}{\\arcminute}$]{#beam}, [$\\SI{20}{\\percent}$]{#percent} of the sky,
+[$\\num{12345.6789e3}$]{#num}, [$\\unit{\\metre\\per\\second\\squared}$]{#unit},
+[$\\ang{10;30;}$]{#ang}, an abbreviation [$\\SI[detect-all]{90}{\\GHz}$]{#abbr}, a unit
+written out [$\\SI{5}{m/s}$]{#written}, and a macro siunitx does not know
+[$\\SI{1}{\\furlong}$]{#unknown}.
+`;
+
+test("siunitx's commands are typeset", async ({ page }, info) => {
+  const name = docName(info, "quantities");
+  writeDoc(name, quantities);
+  await openDoc(page, name, quantities);
+  await typeset(page);
+  expect(await shown(page)).toEqual({
+    ghz: "150GHz",
+    noise: "(1.2±0.1)μK√s",
+    beam: "3.5′",
+    percent: "20%",
+    num: "12345.6789×103",
+    unit: "ms−2",
+    ang: "10∘30′",
+    abbr: "90GHz",
+    written: "5ms−1",
+    // a unit macro of the document's own that it never defined: MathJax's
+    // error, the source shown
+    unknown: "error: \\(\\SI{1}{\\furlong}\\)",
+  });
+});
+
 test("a block whose HTML did not change is not typeset again", async ({ page }, info) => {
   const name = docName(info, "kept");
   const doc = `\\newcommand{\\R}{\\mathbb{R}}

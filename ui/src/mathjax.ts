@@ -61,7 +61,53 @@ import "@mathjax/src/js/input/tex/units/UnitsConfiguration.js";
 import "@mathjax/src/js/input/tex/upgreek/UpgreekConfiguration.js";
 import "@mathjax/src/js/input/tex/verb/VerbConfiguration.js";
 
+import { Configuration } from "@mathjax/src/js/input/tex/Configuration.js";
+import { ConfigurationType, HandlerType } from "@mathjax/src/js/input/tex/HandlerTypes.js";
+import type TexParser from "@mathjax/src/js/input/tex/TexParser.js";
+import { CommandMap } from "@mathjax/src/js/input/tex/TokenMap.js";
+
 import type { EquationLabel, MathRenderer, Numbering, Typeset } from "./math";
+import { formatAngle, formatNumber, formatQuantity, formatUnit } from "./siunitx";
+
+// siunitx's everyday commands (siunitx.ts), which MathJax does not have: a
+// package of ours. Each reads its arguments as text and hands TeX back to
+// the parser in the command's place, so what a document wrote in them is
+// still parsed, limited and filtered as any TeX is.
+const SIUNITX = "panda-siunitx";
+function expand(parser: TexParser, tex: string): void {
+  parser.string = `{${tex}}` + parser.string.slice(parser.i);
+  parser.i = 0;
+}
+function quantity(parser: TexParser, c: unknown): void {
+  const name = String(c);
+  parser.GetBrackets(name); // options: read and ignored
+  const number = parser.GetArgument(name);
+  expand(parser, formatQuantity(number, parser.GetArgument(name)));
+}
+function unit(parser: TexParser, c: unknown): void {
+  const name = String(c);
+  parser.GetBrackets(name);
+  expand(parser, formatUnit(parser.GetArgument(name)).tex);
+}
+new CommandMap(SIUNITX, {
+  SI: quantity,
+  qty: quantity,
+  si: unit,
+  unit,
+  num: (parser: TexParser, c: unknown) => {
+    const name = String(c);
+    parser.GetBrackets(name);
+    expand(parser, formatNumber(parser.GetArgument(name)).tex);
+  },
+  ang: (parser: TexParser, c: unknown) => {
+    const name = String(c);
+    parser.GetBrackets(name);
+    expand(parser, formatAngle(parser.GetArgument(name)));
+  },
+});
+Configuration.create(SIUNITX, {
+  [ConfigurationType.HANDLER]: { [HandlerType.MACRO]: [SIUNITX] },
+});
 
 const PACKAGES = [
   "base",
@@ -92,6 +138,7 @@ const PACKAGES = [
   "units",
   "upgreek",
   "verb",
+  SIUNITX,
 ];
 
 /** The largest formula accepted, in ex (about 8 px each): larger is an
