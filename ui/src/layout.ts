@@ -22,6 +22,12 @@ export class Layout {
     /** Called when the visible area changes size (the keyboard came or
      * went), to keep the cursor in view. */
     private readonly resized: () => void,
+    /** Called on a narrow screen before one pane is hidden for another,
+     * and after the other is shown (the panes land on the same place). */
+    private readonly switching: { leaving(from: Pane): void; shown(to: Pane): void } = {
+      leaving: () => {},
+      shown: () => {},
+    },
   ) {
     panes.addEventListener("click", (e) => {
       const b = (e.target as Element).closest<HTMLElement>("button[data-pane]");
@@ -42,7 +48,11 @@ export class Layout {
   /** On a narrow screen, shows one pane; on a wide one, the files pane is
    * the sidebar. */
   show(pane: Pane): void {
+    const from = this.pane;
+    const switched = this.narrow && from !== pane;
+    if (switched) this.switching.leaving(from);
     this.body.dataset["pane"] = pane;
+    if (switched) this.switching.shown(pane);
     for (const b of this.panes.querySelectorAll<HTMLElement>("button[data-pane]")) {
       b.setAttribute("aria-pressed", String(b.dataset["pane"] === pane));
     }

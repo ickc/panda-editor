@@ -219,7 +219,7 @@ struct State {
     doc: Document,
     followers: HashMap<ConnId, Follower>,
     /// The newest preview made, and its version.
-    rendered: Option<(u64, String)>,
+    rendered: Option<(u64, render::Rendered)>,
     /// What the file holds, as far as the core knows: read when loaded,
     /// written by each save, read again after a change from outside.
     disk: Vec<u8>,
@@ -326,11 +326,12 @@ impl Docs {
                 text: s.doc.text(),
             };
             tx.send(&Message::ok(id, answer));
-            if let Some((version, html)) = &s.rendered {
+            if let Some((version, r)) = &s.rendered {
                 tx.send(&Message::Rendered {
                     path: path.to_string(),
                     version: *version,
-                    html: html.clone(),
+                    html: r.html.clone(),
+                    blocks: r.blocks.clone(),
                 });
             }
             if s.gone {
@@ -1298,10 +1299,10 @@ impl Doc {
             // Changes that come meanwhile leave a wake-up behind, so the
             // loop renders again, from the newest text: versions between
             // are never rendered.
-            let html = match tokio::task::spawn_blocking(move || render::render(&text, extensions))
+            let r = match tokio::task::spawn_blocking(move || render::render(&text, extensions))
                 .await
             {
-                Ok(html) => html,
+                Ok(r) => r,
                 // the runtime is ending
                 Err(e) if e.is_cancelled() => return,
                 Err(_) => {
@@ -1313,9 +1314,10 @@ impl Doc {
             s.broadcast(|path| Message::Rendered {
                 path: path.to_string(),
                 version,
-                html: html.clone(),
+                html: r.html.clone(),
+                blocks: r.blocks.clone(),
             });
-            s.rendered = Some((version, html));
+            s.rendered = Some((version, r));
         }
     }
 }

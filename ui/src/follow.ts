@@ -1,0 +1,347 @@
+// The editor and the preview kept together (DESIGN, "The panes kept
+// together"), through where each of the preview's blocks came from
+// (blocks.ts).
+//
+// - One pane leads, the one the person last used: the editor after a key,
+//   a click, a wheel or a touch in it; the preview when the pointer enters
+//   its frame or the focus does. Only the leader's scrolling moves the
+//   other, so neither ever answers its own echo, and typing (which makes
+//   the editor lead) never moves the editor.
+// - The editor's top line is the preview's top, interpolated within a
+//   block by the line's place in it. When the cursor has moved (a key, a
+//   click) and its line, on screen in the editor, is out of the preview's
+//   view, the preview puts it at the height it has in the editor.
+// - After the preview's content changed (a render, a formula typeset), it
+//   is placed again from the editor, whose place a change does not move:
+//   so its place survives an edit above it, in every engine.
+// - WebKit runs none of this page's listeners on the frame (it runs no
+//   script), so nothing is heard from inside it: while the preview leads,
+//   or has the focus, this page looks at it once a frame (its scroll
+//   position, its selection) and does nothing otherwise.
+// - A click in the preview that is not on a link leaves a collapsed
+//   selection where it landed, in the three engines: once the button is up
+//   (the frame's `:active` is gone), the editor's cursor goes to the first
+//   line of that block, and the editor takes the focus. A selection that is
+//   not collapsed is the person selecting text: left alone.
+// - A pane that is hidden (one pane at a time on a narrow screen) is never
+//   moved; switching panes lands on the place that matches the other's.
+// - Following can be switched off (remembered per browser); the cursor's
+//   block is marked in the preview and clicks place the cursor either way.
+
+import { Transaction } from "@codemirror/state";
+import { EditorView, type ViewUpdate } from "@codemirror/view";
+
+import { recall, remember } from "./memory";
+import type { Pane } from "./layout";
+import type { Preview } from "./preview";
+
+/** The fractional line at the top of the editor's visible area (12.5: half
+ * of line 12 is above it). The first line's share begins at the very top,
+ * above the content's padding, so that the top of both panes is line 1. */
+function editorTop(view: EditorView): number {
+  const s = view.scrollDOM;
+  const pad = view.documentTop - s.getBoundingClientRect().top + s.scrollTop;
+  const first = view.lineBlockAt(0);
+  if (s.scrollTop < pad + first.bottom) return 1 + s.scrollTop / Math.max(1, pad + first.bottom);
+  const block = view.lineBlockAtHeight(s.scrollTop - pad);
+  const line = view.state.doc.lineAt(block.from).number;
+  return line + Math.min(1, Math.max(0, (s.scrollTop - pad - block.top) / Math.max(1, block.height)));
+}
+
+/** Scrolls the editor so that `line` (fractional) is at its top, and again
+ * two frames later if `still()`: CodeMirror knows the height of lines it
+ * has not drawn only roughly, and draws (measures) them once scrolled
+ * there. */
+function scrollEditorTo(view: EditorView, line: number, still: () => boolean): void {
+  place(view, line);
+  requestAnimationFrame(() => requestAnimationFrame(() => still() && place(view, line)));
+}
+
+function place(view: EditorView, line: number): void {
+  const s = view.scrollDOM;
+  const doc = view.state.doc;
+  const pad = view.documentTop - s.getBoundingClientRect().top + s.scrollTop;
+  const n = Math.min(doc.lines, Math.max(1, Math.floor(line)));
+  const block = view.lineBlockAt(doc.line(n).from);
+  const frac = Math.min(1, Math.max(0, line - n));
+  s.scrollTop = n === 1 ? frac * (pad + block.bottom) : pad + block.top + frac * block.height;
+}
+
+/** The cursor's line and its top, from the top of the editor's visible
+ * area; null when it is out of view. */
+function cursorPlace(view: EditorView): { line: number; y: number } | null {
+  const head = view.state.selection.main.head;
+  const s = view.scrollDOM;
+  const block = view.lineBlockAt(head);
+  const y = view.documentTop + block.top - s.getBoundingClientRect().top;
+  if (y < 0 || y + block.height > s.clientHeight) return null;
+  return { line: view.state.doc.lineAt(head).number, y };
+}
+
+/** Whether a scrolled element (or a document's root) is scrolled to its
+ * end, and could scroll at all. */
+function atEnd(e: Element): boolean {
+  return e.scrollHeight > e.clientHeight && e.scrollTop + e.clientHeight >= e.scrollHeight - 1;
+}
+
+function visible(e: Element): boolean {
+  return e.getClientRects().length > 0;
+}
+
+export class Follow {
+  private view: EditorView | null = null;
+  private detach: () => void = () => {};
+  private on: boolean;
+  private leader: "editor" | "preview" = "editor";
+  /** The cursor has moved since the editor was last scrolled by itself:
+   * its line is kept in the preview's view. */
+  private cursorMoved = false;
+  /** The preview's scroll position as last set or seen here. */
+  private previewTop = 0;
+  /** The preview's content changed: place it again at the next frame. */
+  private dirty = false;
+  private ticking = false;
+  private pointerIn = false;
+  /** The selection last seen in the frame (a click moves it). */
+  private lastNode: Node | null = null;
+  private lastOffset = -1;
+  /** The preview's count of links followed, when last looked at. */
+  private lastLinks = 0;
+  /** On a narrow screen: the line the pane being left showed. */
+  private leftAt: number | null = null;
+
+  constructor(
+    private readonly preview: Preview,
+    private readonly frame: HTMLIFrameElement,
+    private readonly toggle: HTMLButtonElement,
+  ) {
+    this.on = recall("follow") !== "off";
+    this.showToggle();
+    toggle.addEventListener("click", () => {
+      this.on = !this.on;
+      remember("follow", this.on ? "on" : "off");
+      this.showToggle();
+      if (this.on) this.toPreview(false);
+    });
+    frame.addEventListener("pointerenter", () => {
+      this.pointerIn = true;
+      this.lead("preview");
+    });
+    frame.addEventListener("pointerleave", () => (this.pointerIn = false));
+    // the focus went into the frame (a click, Tab): this page's window
+    // loses it (Firefox says where it went only afterwards)
+    window.addEventListener("blur", () =>
+      requestAnimationFrame(() => {
+        if (document.activeElement === this.frame) this.lead("preview");
+      }),
+    );
+  }
+
+  private showToggle(): void {
+    this.toggle.setAttribute("aria-pressed", String(this.on));
+  }
+
+  /** Follows this editor (a document was opened). */
+  attach(view: EditorView): void {
+    this.detach();
+    this.view = view;
+    this.leader = "editor";
+    this.cursorMoved = false;
+    const editorLeads = () => this.lead("editor");
+    // a wheel or the scroll bar scrolls the editor by itself; a key or a
+    // click moves the cursor too (the update says so)
+    const scrolledByHand = () => {
+      this.lead("editor");
+      this.cursorMoved = false;
+    };
+    const down = (e: PointerEvent) => (e.target === view.scrollDOM ? scrolledByHand() : editorLeads());
+    const scrolled = () => {
+      if (this.leader === "editor") this.toPreview(this.cursorMoved);
+    };
+    view.dom.addEventListener("keydown", editorLeads);
+    view.dom.addEventListener("focusin", editorLeads);
+    view.dom.addEventListener("pointerdown", down);
+    view.dom.addEventListener("wheel", scrolledByHand, { passive: true });
+    view.dom.addEventListener("touchstart", scrolledByHand, { passive: true });
+    view.scrollDOM.addEventListener("scroll", scrolled);
+    this.detach = () => {
+      view.dom.removeEventListener("keydown", editorLeads);
+      view.dom.removeEventListener("focusin", editorLeads);
+      view.dom.removeEventListener("pointerdown", down);
+      view.dom.removeEventListener("wheel", scrolledByHand);
+      view.dom.removeEventListener("touchstart", scrolledByHand);
+      view.scrollDOM.removeEventListener("scroll", scrolled);
+      this.view = null;
+    };
+  }
+
+  /** The editor's update: the cursor moved, or the text changed. */
+  editorUpdated(u: ViewUpdate): void {
+    if (!u.selectionSet && !u.docChanged) return;
+    this.preview.mark(this.cursorLine());
+    // (a change of the text waits for its preview: placing the old one
+    // by the new lines would move it twice)
+    // (the person's: a remote change, or the cursor placed here, has no
+    // user event)
+    const byHand = u.transactions.some((t) => t.annotation(Transaction.userEvent) !== undefined);
+    if (u.selectionSet && this.leader === "editor" && byHand) {
+      this.cursorMoved = true;
+      if (!u.docChanged) this.toPreview(true);
+    }
+  }
+
+  /** The preview's content changed. */
+  previewChanged(): void {
+    this.dirty = true;
+    this.kick();
+  }
+
+  /** The preview moved by itself (a link to a place in it): the editor
+   * follows. */
+  previewMoved(): void {
+    this.lead("preview");
+    // (its place is the one to keep, not the editor's)
+    this.dirty = false;
+    this.previewTop = -1;
+    this.kick();
+  }
+
+  /** On a narrow screen, before `from` is hidden and `to` shown. */
+  leaving(from: Pane): void {
+    this.leftAt = null;
+    if (!this.on || this.view === null) return;
+    if (from === "editor" && visible(this.view.scrollDOM)) this.leftAt = editorTop(this.view);
+    const doc = this.preview.shown();
+    const map = this.preview.map();
+    if (from === "preview" && doc !== null && map !== null) {
+      this.leftAt = map.lineAt(doc.defaultView?.scrollY ?? 0, this.view.state.doc.lines);
+    }
+  }
+
+  /** On a narrow screen, `to` was just shown: it lands where the other
+   * pane was. */
+  shown(to: Pane): void {
+    const line = this.leftAt;
+    this.leftAt = null;
+    if (line === null || this.view === null) return;
+    const view = this.view;
+    if (to === "preview") {
+      this.leader = "preview";
+      this.placePreview(line);
+    } else if (to === "editor") {
+      this.leader = "editor";
+      // (CodeMirror measures itself once shown)
+      requestAnimationFrame(() => scrollEditorTo(view, line, () => this.leader === "editor" && this.view === view));
+    }
+  }
+
+  private lead(pane: "editor" | "preview"): void {
+    this.leader = pane;
+    if (pane === "preview") this.kick();
+  }
+
+  private cursorLine(): number | null {
+    const view = this.view;
+    return view === null ? null : view.state.doc.lineAt(view.state.selection.main.head).number;
+  }
+
+  /** Places the preview from the editor; with `cursor`, the cursor's line
+   * kept in its view. */
+  private toPreview(cursor: boolean): void {
+    const view = this.view;
+    const doc = this.preview.shown();
+    const map = this.preview.map();
+    if (!this.on || view === null || doc === null || map === null || !visible(view.scrollDOM)) return;
+    const lines = view.state.doc.lines;
+    // the end of one is the end of the other
+    let top = atEnd(view.scrollDOM) ? doc.documentElement.scrollHeight : map.place(editorTop(view), lines);
+    const c = cursor ? cursorPlace(view) : null;
+    if (c !== null) {
+      const from = map.place(c.line, lines);
+      const to = map.place(c.line + 1, lines);
+      const height = doc.documentElement.clientHeight;
+      if (from < top || to > top + height) top = from - c.y;
+    }
+    this.placePreviewAt(doc, top);
+  }
+
+  private placePreview(line: number): void {
+    const doc = this.preview.shown();
+    const map = this.preview.map();
+    if (doc === null || map === null || this.view === null) return;
+    this.placePreviewAt(doc, map.place(line, this.view.state.doc.lines));
+  }
+
+  private placePreviewAt(doc: Document, top: number): void {
+    const w = doc.defaultView;
+    if (w === null) return;
+    w.scrollTo(0, Math.max(0, top));
+    this.previewTop = w.scrollY;
+  }
+
+  /** Places the editor from the preview. */
+  private toEditor(doc: Document): void {
+    const view = this.view;
+    const map = this.preview.map();
+    if (!this.on || view === null || map === null || !visible(view.scrollDOM)) return;
+    if (atEnd(doc.documentElement)) {
+      view.scrollDOM.scrollTop = view.scrollDOM.scrollHeight;
+      return;
+    }
+    const line = map.lineAt(doc.defaultView?.scrollY ?? 0, view.state.doc.lines);
+    scrollEditorTo(view, line, () => this.leader === "preview" && this.view === view);
+  }
+
+  /** A look at the preview at the next frame, and at each frame after
+   * while it leads (the pointer in it) or has the focus. */
+  private kick(): void {
+    if (this.ticking) return;
+    this.ticking = true;
+    requestAnimationFrame(() => this.tick());
+  }
+
+  private tick(): void {
+    this.ticking = false;
+    const doc = this.preview.shown();
+    if (this.dirty) {
+      this.dirty = false;
+      this.preview.mark(this.cursorLine());
+      this.toPreview(this.leader === "editor" && this.cursorMoved);
+    } else if (doc !== null && this.on && this.leader === "preview") {
+      const y = doc.defaultView?.scrollY ?? 0;
+      if (y !== this.previewTop) {
+        this.previewTop = y;
+        this.toEditor(doc);
+      }
+    }
+    const focused = document.activeElement === this.frame;
+    if (doc !== null && focused) this.clicked(doc);
+    if (focused || (this.on && this.leader === "preview" && this.pointerIn)) this.kick();
+  }
+
+  /** A click in the preview, seen by the selection it left. */
+  private clicked(doc: Document): void {
+    const sel = doc.getSelection();
+    const node = sel?.anchorNode ?? null;
+    if (sel === null || node === null) return;
+    if (!sel.isCollapsed || doc.body.matches(":active")) return;
+    if (node === this.lastNode && sel.anchorOffset === this.lastOffset) return;
+    this.lastNode = node;
+    this.lastOffset = sel.anchorOffset;
+    // a click on a link is followed (preview.ts), not a place: the
+    // selection may land beside it, so the link's being followed says so
+    const links = this.preview.linksFollowed;
+    const link = links !== this.lastLinks;
+    this.lastLinks = links;
+    const el = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
+    if (link || el === null || el.closest("details.panda-link") !== null) return;
+    const lines = this.preview.map()?.linesOf(node) ?? null;
+    const view = this.view;
+    if (lines === null || view === null) return;
+    const at = view.state.doc.line(Math.min(lines[0], view.state.doc.lines)).from;
+    this.leader = "editor";
+    this.cursorMoved = false;
+    view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "nearest" }) });
+    view.focus();
+  }
+}

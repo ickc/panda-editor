@@ -16,7 +16,11 @@
 // its content goes into a `<details>`, whose opening by a click or a key
 // is a change of the DOM that a `MutationObserver` of this page sees in
 // every engine. The frame is never navigated: it has nothing to follow.
+//
+// Where each block came from (blocks.ts): the HTML is filled with a comment
+// before each piece the core named, and `map()` finds them.
 
+import { BlockMap, type Lines, markPieces } from "./blocks";
 import { blockOf, type Block, type Formula, Typesetter } from "./typesetter";
 
 export interface LinkClick {
@@ -41,17 +45,34 @@ export class Preview {
   /** A place to show once the document is shown. */
   private pending = "";
   private readonly typesetter: Typesetter;
+  /** Each piece's lines (null: no map for this HTML), and the map of the
+   * frame's content, found when first asked for. */
+  private lines: Lines[] | null = null;
+  private blockMap: BlockMap | null = null;
+  /** How many links were followed (a click on one is not a place). */
+  linksFollowed = 0;
+  /** The elements marked as the cursor's block. */
+  private marked: Element[] = [];
 
   constructor(
     private readonly frame: HTMLIFrameElement,
     private readonly onLink: (link: LinkClick) => void,
+    /** Called when the content changed (a document shown, a formula
+     * typeset): what was where may have moved. */
+    private readonly changed: () => void = () => {},
+    /** Called when the preview went to a place by itself (a fragment). */
+    private readonly jumped: () => void = () => {},
   ) {
     this.typesetter = new Typesetter(
       (css) => {
         this.mathStyles = css;
         if (this.doc !== null) this.addStyles(this.doc);
       },
-      (f, ok) => this.formulaShown(f, ok),
+      (f, ok) => {
+        this.formulaShown(f, ok);
+        this.blockMap?.stale();
+        this.changed();
+      },
     );
     // Whatever takes the frame elsewhere (nothing should), come back.
     frame.addEventListener("load", () => {
@@ -67,14 +88,17 @@ export class Preview {
     return new URL(doc.URL).pathname === "/preview.html" ? doc : null;
   }
 
-  /** Shows pandoc's HTML for the file at `path` (relative to the vault). */
-  show(path: string, html: string): void {
+  /** Shows pandoc's HTML for the file at `path` (relative to the vault),
+   * with where its pieces came from (`rendered`'s `blocks`). */
+  show(path: string, html: string, blocks?: readonly number[]): void {
     if (path !== this.path) {
       this.path = path;
       this.dir = path.split("/").slice(0, -1).map(encodeURIComponent).join("/");
       this.clear();
     }
-    this.html = html;
+    const marked = markPieces(html, blocks);
+    this.html = marked?.html ?? html;
+    this.lines = marked?.lines ?? null;
     this.fill();
     if (this.pending && this.scrollTo(this.pending)) this.pending = "";
   }
@@ -84,7 +108,34 @@ export class Preview {
     this.typesetter.cancel();
     this.blocks = [];
     this.html = "";
+    this.lines = null;
+    this.blockMap = null;
+    this.marked = [];
     this.doc?.body.replaceChildren();
+  }
+
+  /** The frame's document, when it is the preview's, has loaded, and is
+   * shown (on a narrow screen the pane can be hidden). */
+  shown(): Document | null {
+    return this.frame.getClientRects().length > 0 ? this.document() : null;
+  }
+
+  /** Marks the block that has `line` (the editor's cursor), and unmarks
+   * the one before; null: none. */
+  mark(line: number | null): void {
+    const now = line === null ? [] : (this.map()?.elementsAt(line) ?? []);
+    for (const e of this.marked) if (!now.includes(e)) e.classList.remove("panda-here");
+    for (const e of now) e.classList.add("panda-here");
+    this.marked = now;
+  }
+
+  /** Where the content's pieces came from; null when there is no map
+   * (no document, or HTML whose pieces could not be found). */
+  map(): BlockMap | null {
+    const doc = this.document();
+    if (doc === null || this.lines === null || doc !== this.doc) return null;
+    this.blockMap ??= BlockMap.of(doc, this.lines);
+    return this.blockMap;
   }
 
   /** Shows the element `id` names (or a named anchor); false if none. */
@@ -94,6 +145,7 @@ export class Preview {
     const target = doc.getElementById(id) ?? doc.getElementsByName(id)[0] ?? null;
     if (target === null) return false;
     target.scrollIntoView({ block: "start" });
+    this.jumped();
     return true;
   }
 
@@ -135,7 +187,9 @@ export class Preview {
     for (const b of old.slice(start, endOld)) b.node.remove();
     for (const b of added) doc.body.insertBefore(b.node, after);
     this.blocks = [...old.slice(0, start), ...added, ...old.slice(endOld)];
+    this.blockMap = null;
     void this.typesetter.run(this.blocks, doc);
+    this.changed();
   }
 
   private addStyles(doc: Document): void {
@@ -216,6 +270,7 @@ export class Preview {
         const link = this.links.get(details);
         if (link === undefined || !details.hasAttribute("open")) continue;
         details.removeAttribute("open");
+        this.linksFollowed++;
         this.onLink(link);
       }
     }).observe(doc.body, { subtree: true, attributes: true, attributeFilter: ["open"] });

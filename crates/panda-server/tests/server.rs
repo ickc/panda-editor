@@ -103,9 +103,19 @@ async fn crlf_file_keeps_its_endings_on_disk() {
     let mut c = Client::connect(&s).await;
     let open = c.request(json!({"t": "open", "path": "crlf.md"})).await;
     assert_eq!(open["text"], "one\ntwo\n");
+    // the preview's blocks are in the text's lines (the editor's), not
+    // the file's bytes
+    let r = c.event("rendered").await;
+    assert_eq!(r["blocks"], json!([14, 1, 1, 1, 0, 0]));
     c.request(json!({"t": "push", "path": "crlf.md", "version": 0,
         "updates": [{"client": "c", "changes": [8, [0, "thrée 😀", ""]]}]}))
         .await;
+    let r = c.wait(|m| m["t"] == "rendered" && m["version"] == 1).await;
+    let blocks: Vec<u64> = serde_json::from_value(r["blocks"].clone()).unwrap();
+    assert_eq!(blocks[1..3], [1, 2]);
+    // the lengths are UTF-16 code units: the emoji is two
+    let units = r["html"].as_str().unwrap().encode_utf16().count() as u64;
+    assert_eq!(blocks.iter().step_by(3).sum::<u64>(), units);
     c.wait(|m| m["t"] == "saved").await;
     assert_eq!(
         std::fs::read(s.file("crlf.md")).unwrap(),

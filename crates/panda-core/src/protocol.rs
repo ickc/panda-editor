@@ -160,11 +160,17 @@ pub enum Message {
         version: u64,
         updates: Vec<Update>,
     },
-    /// The preview of a version, as pandoc's HTML.
+    /// The preview of a version, as pandoc's HTML, and where its
+    /// top-level blocks came from (`render::Rendered::blocks`: for each
+    /// piece of `html`, its length in UTF-16 code units, how far its first
+    /// line is past the piece before's last, and its lines after the
+    /// first; `0, 0` for none).
     Rendered {
         path: String,
         version: u64,
         html: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        blocks: Vec<u32>,
     },
     /// That version is on disk. `endings` is there when this save wrote a
     /// file of mixed line endings with one ending (integrity rule 4: "the
@@ -459,6 +465,16 @@ mod tests {
             Message::ok(6, Answer::Done {}).to_json(),
             r#"{"t":"ok","id":6}"#
         );
+        let m = Message::Rendered {
+            path: "a.md".into(),
+            version: 9,
+            html: "<p>x</p>\n".into(),
+            blocks: vec![8, 1, 0, 1, 0, 0],
+        };
+        assert_eq!(
+            m.to_json(),
+            r#"{"t":"rendered","path":"a.md","version":9,"html":"<p>x</p>\n","blocks":[8,1,0,1,0,0]}"#
+        );
         let m = Message::Saved {
             path: "a.md".into(),
             version: 9,
@@ -549,6 +565,12 @@ mod tests {
             Message::Conflict {
                 path: "a.md".into(),
                 copy: "b.md".into(),
+            },
+            Message::Rendered {
+                path: "a.md".into(),
+                version: 3,
+                html: "<p>x</p>\n".into(),
+                blocks: vec![8, 1, 0, 1, 0, 0],
             },
         ] {
             let back: Message = serde_json::from_str(&m.to_json()).unwrap();

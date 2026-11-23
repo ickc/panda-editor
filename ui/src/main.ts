@@ -9,6 +9,7 @@ import { Connection } from "./connection";
 import { Session } from "./editor";
 import { FileActions, nearest } from "./fileops";
 import { Filter, QuickOpen } from "./finder";
+import { Follow } from "./follow";
 import { History } from "./history";
 import { Layout } from "./layout";
 import { recall, remember } from "./memory";
@@ -28,8 +29,12 @@ const editorBox = element("editor");
 const vaultName = element("vault");
 const fileName = element("file");
 const status = new StatusLine(element("status"), element("notice"), element("alert"));
-const layout = new Layout(document.body, element("panes"), element<HTMLButtonElement>("files-toggle"), () =>
-  session?.keepCursorInView(),
+const layout = new Layout(
+  document.body,
+  element("panes"),
+  element<HTMLButtonElement>("files-toggle"),
+  () => session?.keepCursorInView(),
+  { leaving: (p) => following.leaving(p), shown: (p) => following.shown(p) },
 );
 const tree = new FileTree(
   element("tree"),
@@ -52,7 +57,13 @@ const quickOpen = new QuickOpen(
   (p) => go(p),
   (name) => makeNote(name),
 );
-const preview = new Preview(element<HTMLIFrameElement>("preview"), follow);
+const preview = new Preview(
+  element<HTMLIFrameElement>("preview"),
+  follow,
+  () => following.previewChanged(),
+  () => following.previewMoved(),
+);
+const following = new Follow(preview, element<HTMLIFrameElement>("preview"), element<HTMLButtonElement>("follow-toggle"));
 const historyButton = element<HTMLButtonElement>("history-button");
 
 const scheme = location.protocol === "https:" ? "wss:" : "ws:";
@@ -270,6 +281,8 @@ async function openFromHash(): Promise<void> {
       return;
     }
     session = new Session(editorBox, conn, path, opened, instance, showStatus, (t) => status.tell(t));
+    following.attach(session.view);
+    session.onUpdate = (u) => following.editorUpdated(u);
     if (focusNext === path) session.view.focus();
     focusNext = "";
     fileName.textContent = path;
@@ -383,7 +396,7 @@ conn.onEvent((e) => {
       session.receive(e.version, e.updates);
       break;
     case "rendered":
-      preview.show(e.path, e.html);
+      preview.show(e.path, e.html, e.blocks);
       break;
     case "saved":
       status.fail("");

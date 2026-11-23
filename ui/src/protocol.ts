@@ -131,7 +131,10 @@ export type LineEnding = "lf" | "crlf" | "cr";
 
 export type ServerEvent =
   | { t: "updates"; path: string; version: number; updates: UpdateJSON[] }
-  | { t: "rendered"; path: string; version: number; html: string }
+  /** `blocks`: for each piece of `html`, its length (UTF-16 code units),
+   * how far its first line is past the piece before's last, and its lines
+   * after the first; `0, 0` for none (DESIGN, protocol 0; blocks.ts). */
+  | { t: "rendered"; path: string; version: number; html: string; blocks?: number[] }
   | { t: "saved"; path: string; version: number; endings?: LineEnding }
   /** Files made, changed, removed or renamed (`gone`: with everything
    * under them; `folders`: folders there now, an empty one too). */

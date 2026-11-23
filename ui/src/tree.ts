@@ -62,6 +62,8 @@ export class FileTree {
   private current = "";
   /** Whether a list was shown already. */
   private listed = false;
+  /** The list that is shown, as text, to tell an unchanged one. */
+  private shown = "";
   /** The edit under way: its field's row, and how it ends. */
   private editing: { host: HTMLElement; end: (focus: string | null) => void } | null = null;
   /** A list that came while an edit was under way: shown after it. */
@@ -92,6 +94,13 @@ export class FileTree {
       this.deferred = { paths, folders };
       return;
     }
+    // The same files and folders as are shown (a save changes a file's
+    // size and time, not the list): nothing to draw. Drawing again would
+    // replace every item, and a click whose press and release fall on
+    // either side of that is lost.
+    const key = JSON.stringify([[...paths].sort(), [...folders].sort()]);
+    if (this.listed && key === this.shown) return;
+    this.shown = key;
     this.root = folderOf(paths, folders);
     const focused = this.tree.contains(document.activeElement)
       ? (document.activeElement as HTMLElement).dataset["path"]

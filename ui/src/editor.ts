@@ -17,7 +17,7 @@ import {
   type Update,
 } from "@codemirror/collab";
 import { ChangeSet, Compartment, EditorState, Text } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import { EditorView, type ViewUpdate } from "@codemirror/view";
 import { minimalSetup } from "codemirror";
 
 import type { Connection } from "./connection";
@@ -44,6 +44,8 @@ export class Session {
   private readonly unwatch: () => void;
   /** The text's label, which names the file (a rename changes it). */
   private readonly label = new Compartment();
+  /** Called after every update of the editor (the preview follows it). */
+  onUpdate: (u: ViewUpdate) => void = () => {};
 
   constructor(
     parent: HTMLElement,
@@ -80,6 +82,7 @@ export class Session {
             this.push();
             this.changed();
           }
+          this.onUpdate(u);
         }),
       ],
     });

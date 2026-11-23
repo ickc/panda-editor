@@ -11,6 +11,7 @@
   --link: #0969da;
   --error: #cf222e;
   --mark: #fff8c5;
+  --here: #b6d3f5;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -21,6 +22,7 @@
     --link: #4493f8;
     --error: #ff7b72;
     --mark: #3a2d05;
+    --here: #2a4a72;
   }
 }
 html {
@@ -297,4 +299,13 @@ span.math-error {
   text-decoration-skip-ink: none;
   white-space: pre-wrap;
   cursor: help;
+}
+
+/* the block the editor's cursor is in (follow.ts): a thin bar in the
+   margin beside it, which takes no room (the first shadow, the page's
+   colour, makes the gap) */
+.panda-here {
+  box-shadow:
+    -0.4rem 0 0 0 Canvas,
+    -0.6rem 0 0 0 var(--here);
 }
