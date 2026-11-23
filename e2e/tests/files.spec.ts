@@ -40,6 +40,39 @@ test("the tree: folders open and close, the open file is shown", async ({ page }
   await expect(page.locator("#file")).toHaveText(`${dir}/top.md`);
 });
 
+test("a list that comes during a press does not lose the click", async ({ page }, info) => {
+  const dir = `t/${info.project.name}-press`;
+  writeDoc(`${dir}/one.md`, "# One\n");
+  writeDoc(`${dir}/two.md`, "# Two\n");
+  // what the server tells this page
+  let told = false;
+  page.on("websocket", (ws) =>
+    ws.on("framereceived", (f) => {
+      if (String(f.payload).includes("made-meanwhile")) told = true;
+    }),
+  );
+  await page.goto(hrefOf(`${dir}/one.md`));
+  await expect.poll(() => editorText(page)).toBe("# One\n");
+  // a click that holds the button down for a while (the other tests make
+  // files too, so the item is found and pressed in one step)
+  const pressed = page.evaluate(
+    () => new Promise<void>((r) => document.getElementById("tree")!.addEventListener("pointerdown", () => r(), { once: true, capture: true })),
+  );
+  const click = item(page, `${dir}/two.md`).locator("> .row").click({ delay: 3000 });
+  await pressed;
+  // another program makes a file while the button is down: the tree would
+  // be drawn again, and the item under the pointer replaced
+  writeDoc(`${dir}/made-meanwhile.md`, "x\n");
+  await expect.poll(() => told).toBe(true);
+  // (time for the page to have read it: it is not drawn while pressed)
+  await page.waitForTimeout(300);
+  await expect(item(page, `${dir}/made-meanwhile.md`)).toHaveCount(0);
+  await click;
+  // the click opens the file pressed, and the new file is shown after it
+  await expect.poll(() => editorText(page)).toBe("# Two\n");
+  await expect(item(page, `${dir}/made-meanwhile.md`)).toHaveCount(1);
+});
+
 test("the tree with the keyboard alone", async ({ page }, info) => {
   const dir = `t/${info.project.name}-keys`;
   writeDoc(`${dir}/x/one.md`, "# One\n");

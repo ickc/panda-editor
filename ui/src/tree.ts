@@ -66,8 +66,11 @@ export class FileTree {
   private shown = "";
   /** The edit under way: its field's row, and how it ends. */
   private editing: { host: HTMLElement; end: (focus: string | null) => void } | null = null;
-  /** A list that came while an edit was under way: shown after it. */
+  /** A list that came while an edit was under way, or a press on the
+   * tree was not yet released: shown after it. */
   private deferred: { paths: readonly string[]; folders: readonly string[] } | null = null;
+  /** A press on the tree, not yet released. */
+  private pressed = false;
 
   constructor(
     private readonly tree: HTMLElement,
@@ -81,6 +84,18 @@ export class FileTree {
     tree.setAttribute("role", "tree");
     tree.addEventListener("click", (e) => this.click(e));
     tree.addEventListener("keydown", (e) => this.key(e));
+    // A list that comes between a press and its release (a file made by
+    // another program, at that moment) waits for the click: drawing again
+    // would replace the item pressed, and the click would be lost.
+    tree.addEventListener("pointerdown", () => (this.pressed = true));
+    const released = () => {
+      if (!this.pressed) return;
+      this.pressed = false;
+      // (after the click, which follows the release)
+      setTimeout(() => this.showDeferred(), 0);
+    };
+    window.addEventListener("pointerup", released);
+    window.addEventListener("pointercancel", released);
     // the item with the focus is the one actions apply to
     tree.addEventListener("focusin", (e) => {
       const item = (e.target as Element).closest<HTMLElement>('[role="treeitem"][data-path]');
@@ -88,9 +103,17 @@ export class FileTree {
     });
   }
 
+  private showDeferred(): void {
+    const d = this.deferred;
+    if (d === null || this.editing !== null || this.pressed) return;
+    this.deferred = null;
+    this.setFiles(d.paths, d.folders);
+  }
+
   setFiles(paths: readonly string[], folders: readonly string[] = []): void {
-    if (this.editing !== null) {
-      // drawing again would take the text field away mid-word
+    if (this.editing !== null || this.pressed) {
+      // drawing again would take the text field away mid-word, or the
+      // item away under the pointer
       this.deferred = { paths, folders };
       return;
     }
@@ -193,11 +216,7 @@ export class FileTree {
       form.remove();
       if (row !== null) row.hidden = false;
       if (!("replace" in place)) host.remove();
-      if (this.deferred !== null) {
-        const d = this.deferred;
-        this.deferred = null;
-        this.setFiles(d.paths, d.folders);
-      }
+      this.showDeferred();
       const to = focus ?? back;
       if (to !== "") this.focusPath(to);
       else this.tree.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]')?.focus();

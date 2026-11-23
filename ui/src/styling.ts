@@ -9,12 +9,18 @@
 // those changes when it is shown: what was typed in emphasis is in it at
 // once, and the core's answer, a moment later, says what the typing made.
 // Only the spans of the lines on screen are made into decorations.
+//
+// Markup hidden in place (DESIGN's section of that name; a switch): away
+// from the cursor, the markers that only delimit are not drawn (`**`, a
+// code span's backticks, a link's brackets and destination, a heading's
+// `#`s: `hiddenIn` in spans.ts has the rules). The text is never changed,
+// and what the cursor is at is shown as typed.
 
-import { type ChangeDesc, type Extension, type Range, StateEffect, StateField } from "@codemirror/state";
+import { type ChangeDesc, type Extension, Facet, type Range, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, type EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 
 import type { Style } from "./protocol";
-import { type SpanTable, spansIn } from "./spans";
+import { hiddenIn, type SpanTable, spansIn } from "./spans";
 
 interface Styled {
   table: SpanTable;
@@ -40,9 +46,22 @@ export function showSpans(view: EditorView, table: SpanTable, since: ChangeDesc)
   view.dispatch({ effects: setStyled.of({ table, since }) });
 }
 
+/** Whether markup is hidden away from the cursor (a facet, so that the
+ * switch reconfigures it). */
+export const hideMarkup = Facet.define<boolean, boolean>({ combine: (values) => values.some((v) => v) });
+
+const hidden = Decoration.replace({});
+
+/** What `styling` makes of the core's styles. */
+interface Looks {
+  names: readonly string[];
+  marks: readonly (Decoration | null)[];
+  lines: readonly (Decoration | null)[];
+}
+
 /** The decorations of the lines on screen (and those CodeMirror draws
  * around them). */
-function decorate(view: EditorView, marks: readonly (Decoration | null)[], lines: readonly (Decoration | null)[]): DecorationSet {
+function decorate(view: EditorView, { names, marks, lines }: Looks): DecorationSet {
   const s = view.state.field(styled);
   if (s === null) return Decoration.none;
   const doc = view.state.doc;
@@ -50,11 +69,28 @@ function decorate(view: EditorView, marks: readonly (Decoration | null)[], lines
   // the lines on screen, in the text the spans are of
   const back = s.since.invertedDesc;
   const before = (pos: number) => Math.min(pos, s.since.length);
+  // what is typed at a span's edge is outside it
+  const startOf = (pos: number) => s.since.mapPos(before(pos), 1);
+  const endOf = (pos: number) => s.since.mapPos(before(pos), -1);
   const out: Range<Decoration>[] = [];
-  for (const i of spansIn(s.table, back.mapPos(from, -1), back.mapPos(to, 1))) {
-    // what is typed at a span's edge is outside it
-    const start = s.since.mapPos(before(s.table.start[i]!), 1);
-    const end = s.since.mapPos(before(s.table.end[i]!), -1);
+  const shown = spansIn(s.table, back.mapPos(from, -1), back.mapPos(to, 1));
+  if (view.state.facet(hideMarkup)) {
+    // The cursor shows what it is at, while the editor has the focus (a
+    // text just opened shows no markup: its cursor is nowhere yet).
+    const cursors = view.hasFocus ? view.state.selection.ranges.map((r) => [back.mapPos(r.from, -1), back.mapPos(r.to, 1)] as const) : [];
+    const near = (a: number, b: number) => cursors.some(([f, t]) => f <= b && t >= a);
+    for (const h of hiddenIn(s.table, names, shown, near)) {
+      const start = startOf(h.from);
+      let end = endOf(h.to);
+      const line = doc.lineAt(start);
+      if (h.spaces) while (end < line.to && /[ \t]/.test(line.text[end - line.from]!)) end++;
+      // (within its line: what hides a line break is not a plugin's to give)
+      if (end > start && end <= line.to) out.push(hidden.range(start, end));
+    }
+  }
+  for (const i of shown) {
+    const start = startOf(s.table.start[i]!);
+    const end = endOf(s.table.end[i]!);
     const style = s.table.style[i]!;
     const mark = marks[style];
     if (mark != null && end > start) out.push(mark.range(start, end));
@@ -82,15 +118,24 @@ export function styling(styles: readonly Style[]): Extension {
     s.shape === "line" ? null : Decoration.mark({ class: s.shape === "marker" ? `ps-marker ps-${s.name}` : `ps-${s.name}` }),
   );
   const lines = styles.map((s) => (s.shape === "line" ? Decoration.line({ class: `ps-${s.name}` }) : null));
+  const looks: Looks = { names: styles.map((s) => s.name), marks, lines };
   const plugin = ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
       constructor(view: EditorView) {
-        this.decorations = decorate(view, marks, lines);
+        this.decorations = decorate(view, looks);
       }
       update(u: ViewUpdate): void {
-        if (u.docChanged || u.viewportChanged || u.startState.field(styled) !== u.state.field(styled)) {
-          this.decorations = decorate(u.view, marks, lines);
+        const hiding = u.state.facet(hideMarkup);
+        if (
+          u.docChanged ||
+          u.viewportChanged ||
+          u.startState.field(styled) !== u.state.field(styled) ||
+          u.startState.facet(hideMarkup) !== hiding ||
+          // what is hidden depends on where the cursor is
+          (hiding && (u.selectionSet || u.focusChanged))
+        ) {
+          this.decorations = decorate(u.view, looks);
         }
       }
     },

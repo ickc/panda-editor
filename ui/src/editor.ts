@@ -23,7 +23,7 @@ import { minimalSetup } from "codemirror";
 import type { Connection } from "./connection";
 import { type HelloAnswer, type OpenAnswer, ProtocolError, type Style, type UpdateJSON } from "./protocol";
 import type { SpanTable } from "./spans";
-import { showSpans, styling } from "./styling";
+import { hideMarkup, showSpans, styling } from "./styling";
 
 export class Session {
   readonly view: EditorView;
@@ -56,6 +56,8 @@ export class Session {
   private showing = false;
   /** The text's styling, which another server may number otherwise. */
   private readonly look = new Compartment();
+  /** Whether markup is hidden away from the cursor (a switch). */
+  private readonly hiding = new Compartment();
   /** Called after every update of the editor (the preview follows it). */
   onUpdate: (u: ViewUpdate) => void = () => {};
 
@@ -73,6 +75,8 @@ export class Session {
     private readonly notice: (text: string) => void,
     /** The styles of the text (`hello`'s). */
     private styles: readonly Style[],
+    /** Whether markup is hidden away from the cursor. */
+    private hidesMarkup: boolean,
   ) {
     this.confirmed = Text.of(opened.text.split("\n"));
     this.savedText = this.confirmed;
@@ -92,6 +96,7 @@ export class Session {
         this.label.of(EditorView.contentAttributes.of({ "aria-label": `Text of ${this.path}` })),
         collab({ startVersion: version, clientID: this.conn.client }),
         this.look.of(styling(this.styles)),
+        this.hiding.of(hideMarkup.of(this.hidesMarkup)),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) {
             this.push();
@@ -101,6 +106,12 @@ export class Session {
         }),
       ],
     });
+  }
+
+  /** Hides markup away from the cursor, or shows all of it (the switch). */
+  hideMarkup(on: boolean): void {
+    this.hidesMarkup = on;
+    this.view.dispatch({ effects: this.hiding.reconfigure(hideMarkup.of(on)) });
   }
 
   /** Scrolls the cursor into view (the visible area changed: the

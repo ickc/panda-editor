@@ -105,3 +105,78 @@ export function spansIn(t: SpanTable, from: number, to: number): number[] {
   for (let i = lo; i < t.start.length && t.start[i]! <= to; i++) out.push(i);
   return out;
 }
+
+/** A stretch of the text that is not shown; with `spaces`, nor are the
+ * spaces after it (a heading's `# `). */
+export interface Hidden {
+  from: number;
+  to: number;
+  spaces: boolean;
+}
+
+/** The elements whose delimiters are hidden with them. */
+const DELIMITED: Record<string, readonly string[]> = {
+  "emphasis-marker": ["emphasis", "strong", "strikeout", "superscript", "subscript", "highlight"],
+  "code-marker": ["code"],
+  "link-marker": ["autolink", "wikilink"],
+};
+
+/** Markup hidden in place (DESIGN, "Markup hidden in place"): of the spans
+ * `shown` (those of the lines on screen), what is not shown, away from
+ * the cursor. `names` are the styles' names (the core's list); `near`
+ * says whether the cursor or a selection touches a stretch of the text.
+ *
+ * - the delimiters of emphasis, strong, strikeout, superscript, subscript
+ *   and highlight, a code span's backticks, an autolink's `<` `>` and a
+ *   wikilink's brackets, unless the cursor is at the element;
+ * - of a link, everything but its text (brackets, destination, title,
+ *   label), unless the cursor is at the link;
+ * - a heading's opening `#`s and the spaces after them, unless the cursor
+ *   is at the heading;
+ * - an escape's backslash, unless the cursor is at it or at the character
+ *   it escapes.
+ *
+ * An image, math, a code block's fences, a list item's bullet, a quote's
+ * `>`, attributes and a note's markers stay as typed. */
+export function hiddenIn(
+  t: SpanTable,
+  names: readonly string[],
+  shown: readonly number[],
+  near: (from: number, to: number) => boolean,
+): Hidden[] {
+  const name = (i: number) => names[t.style[i]!] ?? "";
+  const at = (i: number) => near(t.start[i]!, t.end[i]!);
+  const out: Hidden[] = [];
+  for (const i of shown) {
+    const kind = name(i);
+    const parent = t.parent[i]!;
+    const within = parent >= 0 ? name(parent) : "";
+    if (DELIMITED[kind]?.includes(within)) {
+      if (!at(parent)) out.push({ from: t.start[i]!, to: t.end[i]!, spaces: false });
+    } else if (kind === "heading-marker") {
+      // the opening one (a closing one, or a setext heading's line, stays)
+      if (within.startsWith("heading-") && t.start[i] === t.start[parent] && !at(parent)) {
+        out.push({ from: t.start[i]!, to: t.end[i]!, spaces: true });
+      }
+    } else if (kind === "link") {
+      if (at(i)) continue;
+      for (let j = i + 1; j < t.start.length && t.start[j]! < t.end[i]!; j++) {
+        if (t.parent[j] !== i || name(j) !== "link-text") continue;
+        out.push({ from: t.start[i]!, to: t.start[j]!, spaces: false });
+        out.push({ from: t.end[j]!, to: t.end[i]!, spaces: false });
+        break;
+      }
+    } else if (kind === "escape") {
+      if (!near(t.start[i]!, t.end[i]! + 1)) out.push({ from: t.start[i]!, to: t.end[i]!, spaces: false });
+    }
+  }
+  // in the text's order, and none inside another (an escape in a link's
+  // hidden destination is hidden with it)
+  out.sort((a, b) => a.from - b.from || b.to - a.to);
+  let end = -1;
+  return out.filter((h) => {
+    if (h.from < end) return false;
+    end = h.to;
+    return true;
+  });
+}

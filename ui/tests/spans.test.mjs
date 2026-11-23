@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { spansIn, Stylings, tableOf } from "../src/spans.ts";
+import { hiddenIn, spansIn, Stylings, tableOf } from "../src/spans.ts";
 
 // `# Hi *you*`: a heading (style 0) with its marker (2), emphasis (1) with
 // its two markers (3)
@@ -113,4 +113,153 @@ test("the spans in a stretch are those a plain search finds", () => {
       assert.deepEqual(spansIn(t, from, to), plain, JSON.stringify({ tokens, from, to }));
     }
   }
+});
+
+// ---- markup hidden in place
+
+const NAMES = [
+  "heading-1", "emphasis", "strong", "code", "link", "link-text", "link-destination", "image", "autolink",
+  "heading-marker", "emphasis-marker", "code-marker", "link-marker", "escape", "block-quote", "quote-marker",
+];
+const N = (name) => NAMES.indexOf(name) + 1;
+
+/** Tokens of spans given as [start, end, name], in the text's order (an
+ * outer one first). */
+function tokensOf(spans) {
+  const out = [];
+  const open = [];
+  let last = 0;
+  const put = (at, what) => {
+    out.push(at - last, what);
+    last = at;
+  };
+  for (const [start, end, name] of spans) {
+    while (open.length > 0 && open[open.length - 1] <= start) put(open.pop(), 0);
+    put(start, N(name));
+    open.push(end);
+  }
+  while (open.length > 0) put(open.pop(), 0);
+  return out;
+}
+
+/** What is hidden of `spans`, with the cursor at `cursor` (null: none). */
+function hiddenOf(spans, cursor) {
+  const t = tableOf(tokensOf(spans));
+  const all = t.start.map((_, i) => i);
+  const near = (from, to) => cursor !== null && cursor >= from && cursor <= to;
+  return hiddenIn(t, NAMES, all, near).map((h) => [h.from, h.to, h.spaces]);
+}
+
+// `# A **b** and *c*`
+const HEADING = [
+  [0, 17, "heading-1"],
+  [0, 1, "heading-marker"],
+  [4, 9, "strong"],
+  [4, 6, "emphasis-marker"],
+  [7, 9, "emphasis-marker"],
+  [14, 17, "emphasis"],
+  [14, 15, "emphasis-marker"],
+  [16, 17, "emphasis-marker"],
+];
+
+test("delimiters are hidden away from the cursor", () => {
+  // no cursor: the heading's marker with its spaces, and every delimiter
+  assert.deepEqual(hiddenOf(HEADING, null), [
+    [0, 1, true],
+    [4, 6, false],
+    [7, 9, false],
+    [14, 15, false],
+    [16, 17, false],
+  ]);
+  // in the heading, outside both: its marker is shown
+  assert.deepEqual(hiddenOf(HEADING, 11), [
+    [4, 6, false],
+    [7, 9, false],
+    [14, 15, false],
+    [16, 17, false],
+  ]);
+  // at the strong's edge (touching counts), and inside it
+  for (const cursor of [4, 6, 9]) {
+    assert.deepEqual(hiddenOf(HEADING, cursor), [
+      [14, 15, false],
+      [16, 17, false],
+    ]);
+  }
+  // a closing marker of a heading, and a setext heading's line, stay
+  const closed = [
+    [0, 5, "heading-1"],
+    [0, 1, "heading-marker"],
+    [4, 5, "heading-marker"],
+  ];
+  assert.deepEqual(hiddenOf(closed, null), [[0, 1, true]]);
+  assert.deepEqual(hiddenOf([[0, 9, "heading-1"], [6, 9, "heading-marker"]], null), []);
+});
+
+test("of a link, everything but its text is hidden", () => {
+  // `[a b](u "t") <x>` and an image
+  const spans = [
+    [0, 12, "link"],
+    [0, 1, "link-marker"],
+    [1, 4, "link-text"],
+    [4, 5, "link-marker"],
+    [5, 6, "link-marker"],
+    [6, 7, "link-destination"],
+    [11, 12, "link-marker"],
+    [13, 16, "autolink"],
+    [13, 14, "link-marker"],
+    [15, 16, "link-marker"],
+    [17, 28, "image"],
+    [17, 19, "link-marker"],
+    [19, 22, "link-text"],
+    [22, 23, "link-marker"],
+  ];
+  assert.deepEqual(hiddenOf(spans, null), [
+    [0, 1, false],
+    [4, 12, false],
+    [13, 14, false],
+    [15, 16, false],
+  ]);
+  // at the link: shown as typed; an image always is
+  assert.deepEqual(hiddenOf(spans, 2), [
+    [13, 14, false],
+    [15, 16, false],
+  ]);
+  assert.deepEqual(hiddenOf(spans, 20).length, 4);
+  // what is hidden in a link's hidden part is hidden with it: one stretch
+  // (`[a](\*)`, the destination an escape)
+  const escaped = [
+    [0, 7, "link"],
+    [0, 1, "link-marker"],
+    [1, 2, "link-text"],
+    [2, 3, "link-marker"],
+    [4, 6, "link-destination"],
+    [4, 5, "escape"],
+  ];
+  assert.deepEqual(hiddenOf(escaped, null), [
+    [0, 1, false],
+    [2, 7, false],
+  ]);
+  // a link with no text of its own keeps its brackets
+  assert.deepEqual(hiddenOf([[0, 5, "link"], [0, 1, "link-marker"], [4, 5, "link-marker"]], null), []);
+});
+
+test("code, escapes, and what stays as typed", () => {
+  // `\*`, a code span, a quote with its marker
+  const spans = [
+    [0, 1, "escape"],
+    [3, 6, "code"],
+    [3, 4, "code-marker"],
+    [5, 6, "code-marker"],
+    [8, 20, "block-quote"],
+    [8, 9, "quote-marker"],
+  ];
+  assert.deepEqual(hiddenOf(spans, null), [
+    [0, 1, false],
+    [3, 4, false],
+    [5, 6, false],
+  ]);
+  // the cursor after the escaped character shows the backslash
+  assert.deepEqual(hiddenOf(spans, 2).length, 2);
+  // a code block's fences are not a code span's backticks
+  assert.deepEqual(hiddenOf([[0, 9, "heading-1"], [2, 3, "code-marker"]], null), []);
 });

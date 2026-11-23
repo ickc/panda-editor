@@ -427,6 +427,21 @@ input {
 #editor .ps-raw-block {
   color: var(--raw);
 }
+#editor .ps-link-text {
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+/* (with their markers hidden, nothing else says what they are) */
+#editor .ps-superscript,
+#editor .ps-subscript {
+  font-size: 0.8em;
+}
+#editor .ps-superscript {
+  vertical-align: super;
+}
+#editor .ps-subscript {
+  vertical-align: sub;
+}
 /* a quote's lines: a bar at their left, which moves no character */
 #editor .ps-block-quote {
   box-shadow: inset 3px 0 0 var(--line);

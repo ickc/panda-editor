@@ -71,6 +71,17 @@ const preview = new Preview(
 );
 const following = new Follow(preview, element<HTMLIFrameElement>("preview"), element<HTMLButtonElement>("follow-toggle"));
 const historyButton = element<HTMLButtonElement>("history-button");
+/** Whether markup is hidden away from the cursor: a switch, off until
+ * the person turns it on (remembered per browser, a convenience). */
+let hidesMarkup = recall("markup") === "hidden";
+const markupToggle = element<HTMLButtonElement>("markup-toggle");
+markupToggle.setAttribute("aria-pressed", String(hidesMarkup));
+markupToggle.addEventListener("click", () => {
+  hidesMarkup = !hidesMarkup;
+  remember("markup", hidesMarkup ? "hidden" : "shown");
+  markupToggle.setAttribute("aria-pressed", String(hidesMarkup));
+  session?.hideMarkup(hidesMarkup);
+});
 
 const scheme = location.protocol === "https:" ? "wss:" : "ws:";
 const conn = new Connection(`${scheme}//${location.host}/ws`);
@@ -292,7 +303,7 @@ async function openFromHash(): Promise<void> {
       conn.request({ t: "close", path }).catch(() => {});
       return;
     }
-    session = new Session(editorBox, conn, path, opened, instance, showStatus, (t) => status.tell(t), styles);
+    session = new Session(editorBox, conn, path, opened, instance, showStatus, (t) => status.tell(t), styles, hidesMarkup);
     following.attach(session.view);
     session.onUpdate = (u) => following.editorUpdated(u);
     if (focusNext === path) session.view.focus();
