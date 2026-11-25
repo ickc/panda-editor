@@ -29,12 +29,13 @@ licences_() {
 ui_() {
     npm_ready ui
     (cd ui && npm run --silent check && npm run --silent build)
-    # siunitx.ts's, rendering.ts's, spans.ts's, keys.ts's and lists.ts's
-    # own tests: Node reads the TypeScript files as they are
+    # siunitx.ts's, rendering.ts's, spans.ts's, keys.ts's, lists.ts's and
+    # paths.ts's own tests: Node reads the TypeScript files as they are
     node --experimental-strip-types --test ui/tests/siunitx.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/rendering.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/spans.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/keys.test.mjs >/dev/null
+    node --experimental-strip-types --test ui/tests/links.test.mjs >/dev/null
     # the two grounds' contrast, read from ui/public/grounds.css
     node --test ui/tests/grounds.test.mjs >/dev/null
     npm_ready e2e

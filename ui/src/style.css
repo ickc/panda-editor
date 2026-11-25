@@ -644,6 +644,87 @@ body[data-sidebar="hidden"] #work {
   color: var(--ground);
   background: var(--text);
 }
+/* The notes `[[` offers (editorlinks.ts): the quick open's list, in a
+   tooltip (drawn.css gives it its ground and edge), not CodeMirror's
+   colours: each note's name over its folder, the one chosen on the other
+   ground; a finger's height on a touch screen. */
+#editor .pd-complete {
+  padding: 0.25rem;
+  font-family: var(--ui-font);
+  font-size: 15px;
+}
+#editor .pd-complete > ul {
+  font-family: inherit;
+  min-width: min(14rem, calc(100vw - 2rem));
+  max-width: min(32rem, calc(100vw - 2rem));
+  max-height: min(18rem, 45vh);
+}
+#editor .pd-complete > ul > li {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: var(--target);
+  padding: 0.15rem 0.75rem;
+  border-radius: 6px;
+  line-height: 1.25;
+  color: var(--text);
+}
+#editor .pd-complete > ul > li:hover {
+  background: var(--line);
+}
+#editor .pd-complete > ul > li[aria-selected] {
+  color: var(--ground);
+  background: var(--text);
+}
+#editor .pd-complete .cm-completionLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#editor .pd-complete .cm-completionDetail {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.85em;
+  font-style: normal;
+  color: var(--muted);
+}
+#editor .pd-complete .cm-completionDetail:empty {
+  display: none;
+}
+#editor .pd-complete li[aria-selected] .cm-completionDetail {
+  color: inherit;
+}
+/* After a touch, the link the cursor is in has a button above it that
+   follows it (editorlinks.ts), and says where it goes. */
+#editor .pd-follow {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  max-width: min(26rem, calc(100vw - 2rem));
+  padding: 0.25rem 0.75rem 0.25rem 0.25rem;
+  font-family: var(--ui-font);
+  font-size: 14px;
+}
+#editor .pd-follow button {
+  flex: none;
+  border: 0;
+  border-radius: 6px;
+  font-weight: 650;
+  color: var(--ground);
+  background: var(--text);
+}
+#editor .pd-follow-where {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+#editor .pd-follow-where:empty {
+  display: none;
+}
 /* The text styled (styling.ts): a class for each of the core's styles
    (style.rs), `ps-` and its name. The text stays what was typed, in one
    font; every marker and what is not prose is muted; the rest is told

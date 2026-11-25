@@ -8,6 +8,7 @@ import "./drawn.css";
 
 import { Connection } from "./connection";
 import { Session } from "./editor";
+import { type EditorLink, followLinks, linkAtPos, noteCompletion } from "./editorlinks";
 import { FileActions, nearest } from "./fileops";
 import { Filter, QuickOpen } from "./finder";
 import { Follow } from "./follow";
@@ -145,6 +146,14 @@ const app: AppCommands = {
   // Typing is saved as it is typed: the key is taken so that the browser
   // does not offer to save the page.
   "note.save": () => true,
+  // the link the cursor is in, followed as a click in the preview would
+  "link.follow": () => {
+    const view = session?.view;
+    const at = view === undefined ? null : linkAtPos(view.state, view.state.selection.main.head);
+    if (at === null) return false;
+    follow(at.link);
+    return true;
+  },
 };
 /** Whether `secondary` is Command (an Apple keyboard) or Ctrl. */
 const apple = isApple();
@@ -410,6 +419,7 @@ async function openFromHash(): Promise<void> {
       styles,
       hidesMarkup,
       editorKeys(keys, app, apple),
+      [followLinks(follow, apple), noteCompletion(() => files, () => session?.path ?? path)],
     );
     following.attach(session.view);
     session.onUpdate = (u) => following.editorUpdated(u);
@@ -438,10 +448,16 @@ async function openFromHash(): Promise<void> {
   showStatus();
 }
 
-/** A click on a link of the preview (the frame is never navigated). */
-function follow(link: LinkClick): void {
+/** A click on a link of the preview (the frame is never navigated), or a
+ * link of the text followed (editorlinks.ts): one rule for both. */
+function follow(link: LinkClick | EditorLink): void {
   const from = session?.path ?? "";
-  const target: LinkTarget = link.wikilink ? resolveWikilink(link.href, files) : resolveLink(link.href, from, fileSet);
+  const target: LinkTarget =
+    "none" in link
+      ? { kind: "none", why: link.none }
+      : link.wikilink
+        ? resolveWikilink(link.href, files)
+        : resolveLink(link.href, from, fileSet);
   switch (target.kind) {
     case "fragment":
       if (!preview.scrollTo(target.fragment)) status.tell(`There is no #${target.fragment} in ${from}.`);

@@ -19,7 +19,7 @@ import {
 import { history } from "@codemirror/commands";
 import { search } from "@codemirror/search";
 import { type ChangeDesc, ChangeSet, Compartment, EditorState, type Extension, Text } from "@codemirror/state";
-import { drawSelection, EditorView, highlightSpecialChars, type ViewUpdate } from "@codemirror/view";
+import { drawSelection, EditorView, highlightSpecialChars, tooltips, type ViewUpdate } from "@codemirror/view";
 
 import { closePairs, wrapSelection } from "./commands";
 import type { Connection } from "./connection";
@@ -84,6 +84,8 @@ export class Session {
     private hidesMarkup: boolean,
     /** The text's keys (keymap.ts). */
     private keymap: Extension,
+    /** What else the text does that is the page's (links: editorlinks.ts). */
+    private readonly extra: Extension = [],
   ) {
     this.confirmed = Text.of(opened.text.split("\n"));
     this.savedText = this.confirmed;
@@ -106,6 +108,10 @@ export class Session {
         wrapSelection,
         closePairs,
         this.keys.of(this.keymap),
+        this.extra,
+        // a tooltip (a formula being typed, the notes `[[` offers, the
+        // button at a link) stays in the text's pane: not under the bar
+        tooltips({ tooltipSpace: (view) => view.scrollDOM.getBoundingClientRect() }),
         EditorView.lineWrapping,
         this.label.of(this.named(this.path)),
         collab({ startVersion: version, clientID: this.conn.client }),

@@ -144,3 +144,68 @@ function decodeLoose(s: string): string {
     return s;
   }
 }
+
+/** What a link's destination, as written in the text, says (the `href`
+ * pandoc gives it): without its `<…>`, its backslash escapes and its
+ * character references read. */
+export function hrefOfDestination(raw: string): string {
+  let s = raw.trim();
+  if (s.startsWith("<") && s.endsWith(">")) s = s.slice(1, -1);
+  const named: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+  return s.replace(
+    /\\([!-/:-@[-`{-~])|&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|amp|lt|gt|quot|apos|nbsp);/g,
+    (all: string, escaped: string | undefined, ref: string | undefined) => {
+      if (escaped !== undefined) return escaped;
+      const r = ref ?? "";
+      const name = named[r];
+      if (name !== undefined) return name;
+      const code = r[1] === "x" || r[1] === "X" ? parseInt(r.slice(2), 16) : parseInt(r.slice(1), 10);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : all;
+    },
+  );
+}
+
+/** The path of the file `to` relative to the folder of the file `from`
+ * (both relative to the vault). */
+export function relativePath(from: string, to: string): string {
+  const dir = dirOf(from);
+  const a = dir === "" ? [] : dir.split("/");
+  const b = to.split("/");
+  let i = 0;
+  while (i < a.length && i < b.length - 1 && a[i] === b[i]) i++;
+  return [...a.slice(i).map(() => ".."), ...b.slice(i)].join("/");
+}
+
+/** A Markdown link, written in the note at `from`, to the note at `to`,
+ * with `text` as its text: `[text](relative/path.md)` (a note chosen is linked so, never by a wikilink). In the
+ * text, what Markdown would read as syntax is escaped (`escapeText`); in
+ * the destination, what a URL or the link would read otherwise is
+ * percent-encoded (`%`, `#`, `?`, `\`, `<`, `>`, control characters), and a
+ * path with spaces or parentheses is put in `<…>`. `resolveLink` reads it
+ * back to `to`. */
+export function markdownLink(text: string, from: string, to: string): string {
+  let path = relativePath(from, to).replace(
+    /[%#?\\<>\u0000-\u001f\u007f]/g,
+    (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0"),
+  );
+  // (a first segment with a colon would be read as a scheme)
+  if (path.split("/")[0]!.includes(":")) path = "./" + path;
+  const destination = /[ ()]/.test(path) ? `<${path}>` : path;
+  return `[${escapeText(text)}](${destination})`;
+}
+
+/** `text` with what Markdown (pandoc's, with its extensions) would read as
+ * syntax in a link's text backslash-escaped: brackets, emphasis, code,
+ * math, sub- and superscript (and a note's `^`), strikeout, raw HTML, a
+ * citation's `@`, a highlight's `==`, a table's pipe, and the `&` of a
+ * character reference. An `_` or `@` inside a word is left as it is (it is
+ * no syntax there). */
+export function escapeText(text: string): string {
+  const word = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
+  return text.replace(/[\\`*_[\]<>$~^@&=|]/g, (c: string, i: number) => {
+    if ((c === "_" || c === "@") && word(text[i - 1]) && word(text[i + 1])) return c;
+    if (c === "&" && !/^&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);/.test(text.slice(i))) return c;
+    if (c === "=" && text[i - 1] !== "=" && text[i + 1] !== "=") return c;
+    return "\\" + c;
+  });
+}

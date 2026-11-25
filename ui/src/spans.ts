@@ -300,3 +300,68 @@ export function spansNamed(t: SpanTable, names: readonly string[], wanted: reado
   }
   return list;
 }
+
+/** A link the reader found, and where what it points to is written. */
+export interface LinkAt {
+  /** the whole link */
+  from: number;
+  to: number;
+  /** - `destination`: an inline link's destination, as written (`<…>`
+   *   and escapes too);
+   * - `autolink`: an autolink's address, between its `<` and `>`;
+   * - `wikilink`: a wikilink's page (`Page#section`);
+   * - `reference`: a link by reference, its label (the text, for
+   *   `[label][]` and `[label]`, and for `[text]()`, which has no
+   *   address): its definition says where it goes (`definitionOf`). */
+  kind: "destination" | "autolink" | "wikilink" | "reference";
+  at: readonly [number, number];
+}
+
+/** The link at `pos` (touching counts, as for the markup it shows): an
+ * inline link, a link by reference, an autolink or a wikilink; not an
+ * image. */
+export function linkAt(t: SpanTable, names: readonly string[], pos: number): LinkAt | null {
+  const name = (j: number) => names[t.style[j]!] ?? "";
+  const spans = spansIn(t, Math.max(0, pos - 1), pos);
+  for (let k = spans.length - 1; k >= 0; k--) {
+    const i = spans[k]!;
+    const kind = name(i);
+    const [from, to] = [t.start[i]!, t.end[i]!];
+    if (from > pos || to < pos) continue;
+    if (kind !== "link" && kind !== "wikilink" && kind !== "autolink") continue;
+    const child = (n: string) => childrenOf(t, names, i, n)[0];
+    const place = (j: number) => [t.start[j]!, t.end[j]!] as const;
+    const destination = child("link-destination");
+    if (kind === "link") {
+      if (destination !== undefined) return { from, to, kind: "destination", at: place(destination) };
+      const label = child("link-label") ?? child("link-text");
+      return { from, to, kind: "reference", at: label === undefined ? [from + 1, from + 1] : place(label) };
+    }
+    if (destination !== undefined) return { from, to, kind: "wikilink", at: place(destination) };
+    // between the first marker and the last: `[[`…`]]`, `<`…`>`
+    const marks = childrenOf(t, names, i, "link-marker");
+    const a = marks.length > 0 ? t.end[marks[0]!]! : from;
+    const b = marks.length > 1 ? t.start[marks[marks.length - 1]!]! : to;
+    return { from, to, kind: kind === "wikilink" ? "wikilink" : "autolink", at: [a, Math.max(a, b)] };
+  }
+  return null;
+}
+
+/** The definitions of links by reference (`[label]: destination`): each
+ * label's place and its destination's, in the text's order. */
+export function definitionsIn(t: SpanTable, names: readonly string[]): { label: readonly [number, number]; destination: readonly [number, number] }[] {
+  const name = (j: number) => names[t.style[j]!] ?? "";
+  const out: { label: readonly [number, number]; destination: readonly [number, number] }[] = [];
+  for (const i of spansNamed(t, names, ["link-label"])) {
+    if (name(i - 1) !== "link-definition-marker" || name(i + 1) !== "link-definition-marker") continue;
+    if (name(i + 2) !== "link-destination" || t.parent[i + 2] !== t.parent[i]) continue;
+    out.push({ label: [t.start[i]!, t.end[i]!], destination: [t.start[i + 2]!, t.end[i + 2]!] });
+  }
+  return out;
+}
+
+/** A label as links by reference match it: case and runs of white space
+ * do not count. */
+export function normalLabel(label: string): string {
+  return label.trim().replace(/\s+/g, " ").toLowerCase().toUpperCase();
+}

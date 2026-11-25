@@ -12,8 +12,10 @@
 // - no bare Option-letter is bound on an Apple keyboard (they type
 //   characters), nor a Ctrl-letter beyond those the system has;
 // - the rest is VS Code's where it has a key for the thing (quick open,
-//   find, a line moved or copied, indenting), and what writing programs
-//   agree on where it has none (strong, emphasis, a link).
+//   find, a line moved or copied, indenting, F12 to follow a link), and
+//   what writing programs agree on where it has none (strong, emphasis, a
+//   link; Option-Enter or Alt-Enter follows one: F12 asks for fn on a
+//   Mac's own keyboard).
 
 import { type Extension, Prec } from "@codemirror/state";
 import { EditorView, type KeyBinding, keymap } from "@codemirror/view";
@@ -86,6 +88,8 @@ const COMMON: Block[] = [
       "secondary-b": "format.strong",
       "secondary-i": "format.emphasis",
       "secondary-k": "format.link",
+      f12: "link.follow",
+      "alt-enter": "link.follow",
       escape: "editor.escape",
     },
   },
