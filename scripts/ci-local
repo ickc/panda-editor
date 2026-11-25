@@ -34,6 +34,8 @@ ui_() {
     node --experimental-strip-types --test ui/tests/siunitx.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/rendering.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/spans.test.mjs >/dev/null
+    # the two grounds' contrast, read from ui/public/grounds.css
+    node --test ui/tests/grounds.test.mjs >/dev/null
     npm_ready e2e
     (cd e2e && npm run --silent check)
 }

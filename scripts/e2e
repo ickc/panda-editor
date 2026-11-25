@@ -3,8 +3,10 @@
 # and the loop"). The server runs here, on the host, on a free loopback
 # port, against a temporary copy of e2e/vault; the browsers run in the
 # Playwright container (no display), on the host's network, with the
-# repository and that vault mounted. Each server's data folder is in the
-# same temporary folder (never the real one). Arguments go to `playwright test`:
+# repository and that vault mounted. Each server's data folder and the
+# person's settings file are in the same temporary folder (never the real
+# ones); the settings' folder is mounted too, so that a test can write the
+# file (e2e/tests/settings.spec.ts). Arguments go to `playwright test`:
 #
 #     scripts/e2e                         # all, in the three engines
 #     scripts/e2e --project webkit        # one engine
@@ -54,8 +56,9 @@ address_in() {
 }
 
 cp -R e2e/vault "$work/vault"
-mkdir "$work/data"
-target/release/panda serve "$work/vault" --data "$work/data" --port 0 --ui ui/dist >"$work/server.log" 2>&1 &
+mkdir "$work/data" "$work/config"
+target/release/panda serve "$work/vault" --data "$work/data" --port 0 --ui ui/dist \
+    --settings "$work/config/settings.json" >"$work/server.log" 2>&1 &
 server=$!
 url=$(address_in "$work/server.log")
 if [ -z "$url" ]; then
@@ -74,7 +77,8 @@ restarting() {
     local port=0
     : >"$work/restart.log"
     while [ ! -e "$work/control/stop" ]; do
-        target/release/panda serve "$work/rvault" --data "$work/rdata" --port "$port" --ui ui/dist >>"$work/restart.log" 2>&1 &
+        target/release/panda serve "$work/rvault" --data "$work/rdata" --port "$port" --ui ui/dist \
+            --settings "$work/config/restart-settings.json" >>"$work/restart.log" 2>&1 &
         local pid=$!
         echo "$pid" >|"$work/control/pid"
         if [ "$port" = 0 ]; then
@@ -105,8 +109,8 @@ echo "== restarting server at $rurl, vault $work/rvault"
 status=0
 podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -v "$repo:/work" -v "$work/vault:$work/vault" -w /work/e2e \
-    -v "$work/rvault:$work/rvault" -v "$work/control:$work/control" \
-    -e PANDA_URL="$url" -e PANDA_VAULT="$work/vault" -e CI=1 \
+    -v "$work/rvault:$work/rvault" -v "$work/control:$work/control" -v "$work/config:$work/config" \
+    -e PANDA_URL="$url" -e PANDA_VAULT="$work/vault" -e CI=1 -e PANDA_SETTINGS="$work/config/settings.json" \
     -e PANDA_RESTART_URL="$rurl" -e PANDA_RESTART_VAULT="$work/rvault" -e PANDA_CONTROL="$work/control" \
     "$image" npx playwright test "$@" || status=$?
 

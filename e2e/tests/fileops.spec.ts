@@ -332,12 +332,17 @@ test("on a phone's screen: the actions are there, and work", async ({ page }, in
   const dir = `t/${info.project.name}-phone`;
   writeDoc(`${dir}/note.md`, "# Note\n");
   await page.goto("/");
-  const panes = page.getByRole("navigation", { name: "Panes" });
-  await panes.getByRole("button", { name: "Files" }).click();
+  // the menu is the mark's: a drawer
+  const menu = page.locator("#files-toggle");
+  // a file chosen in the drawer closes it (once the tree has handled the
+  // click)
+  const closed = () => expect(menu).toHaveAttribute("aria-expanded", "false");
   // reveal the folder through the filter's way round: the address
   await page.goto(hrefOf(`${dir}/note.md`));
   await expect.poll(() => editorText(page)).toBe("# Note\n");
-  await panes.getByRole("button", { name: "Files" }).click();
+  await menu.click();
+  // (once it has slid in)
+  await expect.poll(async () => (await page.locator("#sidebar").boundingBox())?.x).toBe(0);
   await expect(page.locator("#file-actions")).toBeVisible();
   for (const b of await page.locator("#file-actions button").all()) {
     await expect(b).toBeInViewport();
@@ -346,7 +351,8 @@ test("on a phone's screen: the actions are there, and work", async ({ page }, in
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
   // a new note: the editor pane shows it
   await item(page, `${dir}/note.md`).locator("> .row").click();
-  await panes.getByRole("button", { name: "Files" }).click();
+  await closed();
+  await menu.click();
   await action(page, "note").click();
   await field(page).fill("from the phone");
   await field(page).press("Enter");
@@ -354,9 +360,10 @@ test("on a phone's screen: the actions are there, and work", async ({ page }, in
   await expect(page.locator("#sidebar")).toBeHidden();
   await expect(page).toHaveURL(new RegExp(`${hrefOf(`${dir}/from the phone.md`).slice(1)}$`));
   // renamed by tapping
-  await panes.getByRole("button", { name: "Files" }).click();
+  await menu.click();
   await item(page, `${dir}/from the phone.md`).locator("> .row").click();
-  await panes.getByRole("button", { name: "Files" }).click();
+  await closed();
+  await menu.click();
   await action(page, "rename").click();
   await field(page).fill("phoned");
   await field(page).press("Enter");
@@ -370,7 +377,8 @@ test("on a phone's screen: the actions are there, and work", async ({ page }, in
   expect(exists(`${dir}/sub/phoned.md`)).toBe(true);
   // removed: the editor shows the nearest note
   await item(page, `${dir}/sub/phoned.md`).locator("> .row").click();
-  await panes.getByRole("button", { name: "Files" }).click();
+  await closed();
+  await menu.click();
   page.once("dialog", (d) => void d.accept());
   await action(page, "remove").click();
   await expect.poll(() => editorText(page)).toBe("# Note\n");

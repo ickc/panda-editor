@@ -139,12 +139,14 @@ impl Conn {
                 }
                 self.greeted = true;
                 self.state.docs.register(self.id, &self.tx);
+                let (settings, about) = self.state.user.current();
                 let answer = Answer::Hello {
                     protocol: PROTOCOL,
                     vault: self.state.docs.vault().name(),
                     instance: self.state.instance.clone(),
-                    notes: self.state.notes.clone(),
+                    notes: self.state.notes.iter().cloned().chain(about).collect(),
                     styles: style::STYLES.to_vec(),
+                    settings: Some(Box::new(settings)),
                 };
                 self.send(Message::ok(id, answer));
             }

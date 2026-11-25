@@ -2,6 +2,8 @@
 // TypeScript. panda-core's `protocol.rs` is the other half; keep the two
 // alike.
 
+import type { LookSettings } from "./look";
+
 /** CodeMirror's `ChangeSet.toJSON()`. */
 export type ChangesJSON = unknown;
 
@@ -64,6 +66,14 @@ export interface HelloAnswer {
   notes?: string[];
   /** The styles that `styled` events' tokens number. */
   styles?: Style[];
+  /** The person's settings (their settings file, read by the core). */
+  settings?: Settings;
+}
+
+/** The person's settings (DESIGN, "The person's settings file"): the
+ * file they come from ("" when there is none), and the look's values. */
+export interface Settings extends LookSettings {
+  file: string;
 }
 export interface ListAnswer {
   files: FileEntry[];
@@ -187,6 +197,9 @@ export type ServerEvent =
   /** A change on disk could not be merged; the file's text is in `copy`. */
   | { t: "conflict"; path: string; copy: string }
   | { t: "notice"; message: string }
+  /** The person's settings file changed: the settings in force, and what
+   * in the file was not used. */
+  | { t: "settings"; settings: Settings; notes?: string[] }
   /** An error that answers no request (a save that failed). */
   | { t: "error"; code: string; message: string };
 

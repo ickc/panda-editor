@@ -53,6 +53,8 @@ export class Preview {
   linksFollowed = 0;
   /** The elements marked as the cursor's block. */
   private marked: Element[] = [];
+  /** Sets the frame's root's look (look.ts: its ground, fonts, size). */
+  private root: (root: HTMLElement) => void = () => {};
 
   constructor(
     private readonly frame: HTMLIFrameElement,
@@ -76,9 +78,20 @@ export class Preview {
     );
     // Whatever takes the frame elsewhere (nothing should), come back.
     frame.addEventListener("load", () => {
-      if (this.document() === null) frame.src = "/preview.html";
-      else this.fill();
+      const doc = this.document();
+      if (doc === null) frame.src = "/preview.html";
+      else {
+        this.root(doc.documentElement);
+        this.fill();
+      }
     });
+  }
+
+  /** How the frame's root element is to look, now and after every load. */
+  setRoot(apply: (root: HTMLElement) => void): void {
+    this.root = apply;
+    const doc = this.document();
+    if (doc !== null) apply(doc.documentElement);
   }
 
   /** The frame's document, if it is the preview's and has loaded. */

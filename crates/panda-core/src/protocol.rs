@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::changes::ChangeSet;
 use crate::style::Style;
+use crate::user::UserSettings;
 
 /// The protocol's version, sent in `hello`.
 pub const PROTOCOL: u32 = 0;
@@ -258,6 +259,24 @@ pub enum Message {
     /// Something the person should know that answers no request (the
     /// history database failed and this run keeps it in memory).
     Notice { message: String },
+    /// The person's settings file changed (`user.rs`): the settings now in
+    /// force, and a sentence for each thing in the file that was not used.
+    Settings {
+        settings: Settings,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        notes: Vec<String>,
+    },
+}
+
+/// The person's settings as the page gets them: in `hello` and in the
+/// `settings` event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settings {
+    /// The file they are read from, for the person to find it; empty when
+    /// there is none (no configuration folder is known).
+    pub file: String,
+    #[serde(flatten)]
+    pub values: UserSettings,
 }
 
 /// The fields of an `ok`, by request. Untagged: the request's `id` says
@@ -281,6 +300,10 @@ pub enum Answer {
         /// The styles that `styled` events' tokens number (`style::STYLES`).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         styles: Vec<Style>,
+        /// The person's settings (added 2026-11-25); what in their file was
+        /// not used is in `notes`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settings: Option<Box<Settings>>,
     },
     List {
         files: Vec<FileEntry>,
@@ -503,11 +526,23 @@ mod tests {
                 instance: "x".into(),
                 notes: vec![],
                 styles: vec![],
+                settings: None,
             },
         );
         assert_eq!(
             m.to_json(),
             r#"{"t":"ok","id":1,"protocol":0,"vault":"v","instance":"x"}"#
+        );
+        let m = Message::Settings {
+            settings: Settings {
+                file: "s.json".into(),
+                values: UserSettings::default(),
+            },
+            notes: vec![],
+        };
+        assert_eq!(
+            m.to_json(),
+            r#"{"t":"settings","settings":{"file":"s.json","write":{"ground":"auto","font":"","size":16},"read":{"ground":"auto","font":"","size":17}}}"#
         );
         let m = Message::ok(4, Answer::Push { accepted: true });
         assert_eq!(m.to_json(), r#"{"t":"ok","id":4,"accepted":true}"#);
@@ -663,8 +698,19 @@ mod tests {
                     instance: "x".into(),
                     notes: vec![],
                     styles: crate::style::STYLES[..2].to_vec(),
+                    settings: Some(Box::new(Settings {
+                        file: "/home/x/.config/panda/settings.json".into(),
+                        values: UserSettings::default(),
+                    })),
                 },
             ),
+            Message::Settings {
+                settings: Settings {
+                    file: "s.json".into(),
+                    values: UserSettings::default(),
+                },
+                notes: vec!["s.json: it is not valid JSON".into()],
+            },
         ] {
             let back: Message = serde_json::from_str(&m.to_json()).unwrap();
             assert_eq!(back, m);

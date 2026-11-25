@@ -1,43 +1,27 @@
-/* The page: a bar, the files, the editor and the preview. On a wide screen
-   the three side by side (the files can be hidden); under 720 px one pane
-   at a time, switched by the buttons at the bottom (layout.ts has the same
-   width). The page's height is the visible area's (--app-height, set from
+/* The page (DESIGN, "The look: ink and paper"). Every colour is a token of
+   /grounds.css (--ground, --raised, --line, --muted, --text, --seal), on
+   the ground its region's `data-ground` names (look.ts). No other hue:
+   things are told apart by weight, slant, an underline, fixed width, and
+   the other ground (selected, pressed, highlighted: `text` behind,
+   `ground` written on it). The seal is for trouble only, with words.
+
+   On a wide screen three columns, each with a header of one height: the
+   menu (the files; it can be hidden), the editor, the preview. Under
+   720 px (layout.ts has the same width) one bar, one pane at a time, and
+   the menu a drawer over a scrim. The mark is the menu's button in both.
+   The page's height is the visible area's (--app-height, set from
    visualViewport), so that an on-screen keyboard does not cover the
-   editor. System fonts, light and dark from the system. */
+   editor. */
 :root {
-  color-scheme: light dark;
-  --text: #1f2328;
-  --muted: #59636e;
-  --line: #d1d9e0;
-  --bar: #f6f8fa;
-  --hover: #eef1f4;
-  --selected: #ddf4ff;
-  --accent: #0969da;
-  --warn-bg: #fff8c5;
-  --warn: #7d4e00;
-  --danger-bg: #cf222e;
-  --danger-text: #ffffff;
-  --math: #8250df;
-  --raw: #116329;
   --side: 16rem;
+  --head: calc(52px + env(safe-area-inset-top));
+  --mark-col: 3.5rem;
   --target: 2.25rem;
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --text: #e6edf3;
-    --muted: #9198a1;
-    --line: #3d444d;
-    --bar: #151b23;
-    --hover: #1f2630;
-    --selected: #102a44;
-    --accent: #4493f8;
-    --warn-bg: #3a2d05;
-    --warn: #e3b341;
-    --danger-bg: #da3633;
-    --math: #d2a8ff;
-    --raw: #7ee787;
-  }
+  --ui-font: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
+  /* a selection that keeps the text readable on both grounds */
+  --selection: rgb(128 128 128 / 0.35);
+  font-family: var(--ui-font);
 }
 /* a finger needs larger targets than a pointer */
 @media (pointer: coarse) {
@@ -54,22 +38,18 @@ body {
 }
 body {
   display: grid;
-  grid-template:
-    "bar bar" auto
-    "alert alert" auto
-    "notice notice" auto
-    "side work" minmax(0, 1fr)
-    / var(--side) minmax(0, 1fr);
+  grid-template-columns: [mark] var(--mark-col) [side] calc(var(--side) - var(--mark-col)) [write] minmax(0, 1fr) [read] minmax(0, 1fr);
+  grid-template-rows: [head] var(--head) [alert] auto [notice] auto [main] minmax(0, 1fr);
   font-size: 14px;
   line-height: 1.4;
   color: var(--text);
-  background: Canvas;
+  background: var(--ground);
 }
 body[data-sidebar="hidden"] {
-  grid-template-columns: 0 minmax(0, 1fr);
+  grid-template-columns: [mark] var(--mark-col) [side] 0 [write] minmax(0, calc(50% - var(--mark-col))) [read] minmax(0, 1fr);
 }
-body[data-sidebar="hidden"] #sidebar {
-  display: none;
+::selection {
+  background: var(--selection);
 }
 
 button {
@@ -78,15 +58,19 @@ button {
   min-height: var(--target);
   padding: 0 0.75rem;
   border: 1px solid var(--line);
-  border-radius: 6px;
-  background: Canvas;
+  border-radius: 8px;
+  background: transparent;
   cursor: pointer;
 }
 button:hover {
-  background: var(--hover);
+  background: var(--raised);
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--text);
   outline-offset: -2px;
 }
 /* Safari zooms into a text field whose text is under 16 px */
@@ -96,76 +80,174 @@ input,
 }
 input {
   font-family: inherit;
-  color: inherit;
+  color: var(--text);
   min-height: var(--target);
-  padding: 0 0.6rem;
+  padding: 0 0.7rem;
   border: 1px solid var(--line);
-  border-radius: 6px;
-  background: Canvas;
+  border-radius: 10px;
+  background: var(--ground);
   box-sizing: border-box;
   width: 100%;
 }
+input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+[hidden] {
+  display: none !important;
+}
 
+/* ---- the mark: the menu's button ---- */
+.mark {
+  grid-area: 1 / 1;
+  align-self: end;
+  justify-self: center;
+  z-index: 3;
+  width: 44px;
+  height: 44px;
+  min-height: 0;
+  margin-bottom: calc((52px - 44px) / 2);
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+}
+.mark:hover {
+  background: transparent;
+}
+.mark img {
+  display: block;
+  width: 44px;
+  height: 44px;
+  transition: transform 150ms ease;
+}
+/* drawn white on ink, as it is on paper */
+.mark[data-ground="ink"] img {
+  filter: invert(1);
+}
+/* turned half round while the drawer is open */
+body[data-drawer] .mark img {
+  transform: rotate(180deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .mark img,
+  #sidebar {
+    transition: none !important;
+  }
+}
+
+/* ---- the headers: writing's (the bar on a narrow screen), reading's ---- */
 #bar {
-  grid-area: bar;
+  grid-column: write;
+  grid-row: head;
   display: flex;
-  gap: 0.75rem;
   align-items: center;
+  gap: 0.5rem;
   min-width: 0;
-  padding: max(0.35rem, env(safe-area-inset-top)) max(0.75rem, env(safe-area-inset-right)) 0.35rem
-    max(0.75rem, env(safe-area-inset-left));
+  padding: env(safe-area-inset-top) 1rem 0 1.25rem;
   border-bottom: 1px solid var(--line);
-  background: var(--bar);
+  color: var(--text);
+  background: var(--ground);
 }
-#bar .icon .label {
-  margin-left: 0.4rem;
+body[data-sidebar="hidden"] #bar {
+  grid-column: mark / read;
+  padding-left: var(--mark-col);
 }
-#vault {
-  white-space: nowrap;
-}
-#file {
+#bar .doc {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex: 1;
   min-width: 0;
+}
+/* the note's name: the button that opens quick open */
+#file {
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: var(--target);
+  padding: 0 0.4rem;
+  border: 0;
+  border-radius: 8px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-align: left;
+}
+#file:empty::before {
+  content: "Open a note…";
   color: var(--muted);
 }
-#find {
-  margin-left: auto;
-  white-space: nowrap;
+#file .dir,
+#file .flag {
+  color: var(--muted);
+}
+#file .name {
+  font-weight: 650;
+}
+#file .ext {
+  display: none;
+}
+#file[data-removed] .name {
+  font-style: italic;
 }
 #status {
+  margin-left: auto;
   white-space: nowrap;
   color: var(--muted);
-  min-width: 5.5em;
-  text-align: right;
 }
-#status[data-state="reconnecting"],
-#status[data-state="offline"] {
-  color: var(--warn);
-  font-weight: 600;
+#status:empty {
+  display: none;
 }
+#status[data-state="reconnecting"] {
+  color: var(--text);
+  font-weight: 650;
+}
+#status[data-state="offline"],
 #status[data-state="failed"] {
-  color: var(--danger-bg);
+  color: var(--seal);
   font-weight: 700;
 }
+#read-head {
+  grid-column: read;
+  grid-row: head;
+  display: flex;
+  align-items: center;
+  padding: env(safe-area-inset-top) 1.25rem 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  background: var(--ground);
+}
+#panes {
+  display: none;
+}
 
-/* A failed save: across the page, red, until the file is saved. */
+/* A failed save: across the page, in the seal's colour, until the file is
+   saved. */
+#alert,
+#notice {
+  grid-column: write / -1;
+  padding: 0.6rem max(1rem, env(safe-area-inset-right)) 0.6rem 1.25rem;
+}
+body[data-sidebar="hidden"] #alert,
+body[data-sidebar="hidden"] #notice {
+  grid-column: 1 / -1;
+  padding-left: max(1.25rem, env(safe-area-inset-left));
+}
 #alert {
-  grid-area: alert;
-  padding: 0.6rem max(0.75rem, env(safe-area-inset-right)) 0.6rem max(0.75rem, env(safe-area-inset-left));
-  background: var(--danger-bg);
-  color: var(--danger-text);
-  font-weight: 600;
+  grid-row: alert;
+  border-bottom: 2px solid var(--seal);
+  color: var(--seal);
+  background: var(--ground);
+  font-weight: 650;
 }
 #notice {
-  grid-area: notice;
+  grid-row: notice;
   display: flex;
   align-items: center;
   gap: 0.75rem;
-  padding: 0.25rem max(0.75rem, env(safe-area-inset-right)) 0.25rem max(0.75rem, env(safe-area-inset-left));
-  background: var(--warn-bg);
+  padding-block: 0.25rem;
   border-bottom: 1px solid var(--line);
+  background: var(--raised);
 }
 #notice p {
   margin: 0;
@@ -174,24 +256,44 @@ input {
 }
 #notice button {
   border: 0;
-  background: transparent;
   font-size: 1.2em;
 }
-[hidden] {
-  display: none !important;
-}
 
+/* ---- the menu: the files' column, or the drawer ---- */
 #sidebar {
-  grid-area: side;
+  grid-column: mark / write;
+  grid-row: 1 / -1;
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow-y: auto;
   border-right: 1px solid var(--line);
   padding-left: env(safe-area-inset-left);
+  color: var(--text);
+  background: var(--raised);
+}
+#sidebar:focus {
+  outline: none;
+}
+body[data-sidebar="hidden"] #sidebar {
+  display: none;
+}
+#sidebar .head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: var(--head);
+  padding: env(safe-area-inset-top) 0.75rem 0 calc(var(--mark-col) + 0.1rem);
+  font-size: 16px;
+}
+#vault {
+  font-weight: 650;
 }
 #filter {
-  margin: 0.5rem;
-  width: calc(100% - 1rem);
+  flex: none;
+  margin: 0 0.75rem 0.5rem;
+  width: calc(100% - 1.5rem);
 }
 .summary {
   margin: 0 0.75rem;
@@ -206,10 +308,10 @@ input {
 .matches {
   list-style: none;
   margin: 0;
-  padding: 0.25rem 0 1rem;
+  padding: 0.25rem 0.5rem 0.75rem;
   overflow: auto;
-  flex: 1;
-  min-height: 0;
+  flex: 1 1 auto;
+  min-height: 6rem;
 }
 #tree ul {
   list-style: none;
@@ -220,56 +322,70 @@ input {
   display: flex;
   align-items: center;
   min-height: var(--target);
-  padding: 0 0.75rem 0 0.5rem;
+  padding: 0 0.6rem 0 0.4rem;
   color: inherit;
   text-decoration: none;
   overflow-wrap: anywhere;
   cursor: pointer;
-  border-radius: 4px;
+  border-radius: 8px;
 }
 #tree .row:hover {
-  background: var(--hover);
+  background: var(--line);
 }
 #tree [data-kind="folder"] > .row::before {
-  content: "▸";
+  content: "›";
   display: inline-block;
   width: 1em;
   color: var(--muted);
+  font-weight: 650;
+  text-align: center;
   transition: transform 0.1s;
 }
 #tree [data-kind="folder"][aria-expanded="true"] > .row::before {
   transform: rotate(90deg);
 }
 #tree [data-kind="file"] > .row {
-  padding-left: 1.5rem;
+  padding-left: 1.4rem;
 }
 #tree [aria-selected="true"] > .row {
-  background: var(--selected);
-  font-weight: 600;
+  color: var(--ground);
+  background: var(--text);
+  font-weight: 650;
 }
 #tree [role="treeitem"]:focus {
   outline: none;
 }
 #tree [role="treeitem"]:focus-visible > .row {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--text);
   outline-offset: -2px;
+}
+#tree [role="treeitem"][aria-selected="true"]:focus-visible > .row {
+  outline-color: var(--ground);
+  outline-offset: -4px;
 }
 /* The actions on notes and folders, under the tree; hidden while the
    filter's list takes the tree's place. */
 #file-actions {
+  flex: none;
   display: flex;
   flex-wrap: wrap;
-  gap: 0.25rem;
-  padding: 0.4rem 0.5rem max(0.4rem, env(safe-area-inset-bottom));
+  gap: 0.3rem;
+  padding: 0.6rem 0.75rem;
   border-top: 1px solid var(--line);
 }
 #file-actions button {
-  padding: 0 0.5rem;
-  font-size: 0.9em;
+  padding: 0 0.6rem;
 }
-#file-actions button:disabled {
-  opacity: 0.5;
-  cursor: default;
+#file-actions .prominent {
+  flex: 1 0 100%;
+  border-color: var(--text);
+  color: var(--ground);
+  background: var(--text);
+  font-weight: 650;
+}
+#file-actions .prominent:focus-visible {
+  outline-color: var(--ground);
+  outline-offset: -4px;
 }
 #tree[hidden] ~ #file-actions,
 #tree[hidden] ~ #file-error {
@@ -278,7 +394,7 @@ input {
 #file-error,
 #tree .error {
   margin: 0 0.75rem 0.5rem;
-  color: var(--danger-bg);
+  color: var(--seal);
   font-size: 0.9em;
   overflow-wrap: anywhere;
 }
@@ -290,16 +406,90 @@ input {
 }
 /* a name typed in place, in the tree */
 #tree form.edit {
-  padding: 0.15rem 0.5rem 0.15rem 1.5rem;
+  padding: 0.15rem 0.5rem 0.15rem 1.4rem;
 }
 #tree [data-kind="folder"] > form.edit {
   padding-left: 0.5rem;
 }
 #tree form.edit input[aria-invalid="true"] {
-  border-color: var(--danger-bg);
+  border-color: var(--seal);
 }
+/* this note's and the view's entries, and where the settings are */
+.menu-more {
+  flex: none;
+  padding: 0.25rem 0.5rem max(0.75rem, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+}
+.menu-more .section {
+  margin: 0.6rem 0.5rem 0.15rem;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.menu-more .item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0 0.5rem;
+  border: 0;
+  text-align: left;
+}
+.menu-more .item:hover {
+  background: var(--line);
+}
+/* a switch: the knob's side and the fill say on or off */
+.switch .knob {
+  flex: none;
+  position: relative;
+  box-sizing: border-box;
+  width: 40px;
+  height: 24px;
+  border: 1.5px solid var(--muted);
+  border-radius: 12px;
+}
+.switch .knob::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 150ms ease;
+}
+.switch[aria-pressed="true"] .knob {
+  border-color: var(--text);
+  background: var(--text);
+}
+.switch[aria-pressed="true"] .knob::after {
+  background: var(--ground);
+  transform: translateX(16px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .switch .knob::after {
+    transition: none;
+  }
+}
+.settings-file {
+  margin: 0.6rem 0.5rem 0;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.settings-file:empty {
+  display: none;
+}
+#scrim {
+  display: none;
+}
+
 .matches .offer {
-  color: var(--accent);
+  font-weight: 650;
 }
 .matches [role="option"] {
   display: flex;
@@ -307,53 +497,80 @@ input {
   justify-content: center;
   min-height: var(--target);
   padding: 0.15rem 0.75rem;
+  border-radius: 8px;
   cursor: pointer;
 }
 .matches [role="option"]:hover {
-  background: var(--hover);
+  background: var(--raised);
+}
+#sidebar .matches [role="option"]:hover {
+  background: var(--line);
 }
 .matches [role="option"][aria-selected="true"] {
-  background: var(--selected);
+  color: var(--ground);
+  background: var(--text);
 }
 .matches .dir {
   color: var(--muted);
   font-size: 0.85em;
 }
+.matches [aria-selected="true"] .dir {
+  color: inherit;
+}
 .matches .dir:empty {
   display: none;
 }
 
+/* ---- the editor and the preview ---- */
 #work {
-  grid-area: work;
+  grid-column: write / -1;
+  grid-row: main;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   min-height: 0;
+}
+body[data-sidebar="hidden"] #work {
+  grid-column: 1 / -1;
 }
 #editor {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  border-right: 1px solid var(--line);
+  color: var(--text);
+  background: var(--ground);
 }
 #editor .cm-editor {
   height: 100%;
+  font-size: var(--write-size, 16px);
 }
 #editor .cm-scroller {
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-family: var(--write-font, var(--mono));
   line-height: 1.55;
 }
 #editor .cm-content {
-  padding: 0.75rem 0 4rem;
+  padding: 1.25rem 0 4rem;
+  caret-color: var(--text);
 }
 #editor .cm-line {
-  padding: 0 0.9rem;
+  padding: 0 1.25rem;
 }
 #editor .cm-focused {
   outline: none;
 }
+#editor .cm-cursor {
+  border-left: 2px solid var(--text);
+  margin-left: -1px;
+}
+#editor .cm-selectionBackground,
+#editor .cm-content ::selection {
+  background: var(--selection);
+}
 /* The text styled (styling.ts): a class for each of the core's styles
    (style.rs), `ps-` and its name. The text stays what was typed, in one
-   font; syntax that is not content (every marker) is dimmer. */
+   font; every marker and what is not prose is muted; the rest is told
+   apart by weight, slant, an underline (solid: a link to the web; dotted:
+   what points into the vault or the document), a raised ground with a
+   hairline (code), or the other ground (highlight). */
 #editor .ps-marker,
 #editor .ps-metadata,
 #editor .ps-thematic-break,
@@ -361,7 +578,10 @@ input {
 #editor .ps-link-destination,
 #editor .ps-link-title,
 #editor .ps-link-label,
-#editor .ps-html-comment {
+#editor .ps-html-comment,
+#editor .ps-attributes,
+#editor .ps-list-marker,
+#editor .ps-task-marker {
   color: var(--muted);
 }
 #editor .ps-heading-1,
@@ -372,18 +592,18 @@ input {
 #editor .ps-heading-6,
 #editor .ps-strong,
 #editor .ps-definition-term {
-  font-weight: 650;
+  font-weight: 700;
 }
 #editor .ps-heading-1 {
-  font-size: 1.5em;
-  line-height: 1.3;
-}
-#editor .ps-heading-2 {
-  font-size: 1.3em;
+  font-size: 1.35em;
   line-height: 1.35;
 }
+#editor .ps-heading-2 {
+  font-size: 1.2em;
+  line-height: 1.4;
+}
 #editor .ps-heading-3 {
-  font-size: 1.15em;
+  font-size: 1.1em;
   line-height: 1.45;
 }
 #editor .ps-emphasis,
@@ -394,43 +614,32 @@ input {
   text-decoration: line-through;
 }
 #editor .ps-highlight {
-  background: var(--warn-bg);
-}
-#editor .ps-code,
-#editor .ps-raw-inline,
-#editor .ps-code-block,
-#editor .ps-raw-block {
-  background: var(--bar);
+  color: var(--ground);
+  background: var(--text);
 }
 #editor .ps-code,
 #editor .ps-raw-inline {
-  border-radius: 3px;
+  border-radius: 4px;
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+#editor .ps-code-block,
+#editor .ps-raw-block {
+  background: var(--raised);
 }
 #editor .ps-link-text,
-#editor .ps-autolink,
-#editor .ps-wikilink,
-#editor .ps-footnote-reference,
-#editor .ps-citation-key,
-#editor .ps-list-marker,
-#editor .ps-task-marker {
-  color: var(--accent);
-}
-#editor .ps-inline-math,
-#editor .ps-display-math {
-  color: var(--math);
-}
-#editor .ps-raw-html,
-#editor .ps-html-block,
-#editor .ps-html-tag,
-#editor .ps-raw-tex,
-#editor .ps-raw-inline,
-#editor .ps-raw-block {
-  color: var(--raw);
-}
-#editor .ps-link-text {
+#editor .ps-autolink {
   text-decoration: underline;
-  text-underline-offset: 0.15em;
+  text-underline-offset: 0.18em;
 }
+#editor .ps-wikilink,
+#editor .ps-citation-key,
+#editor .ps-footnote-reference {
+  text-decoration: underline dotted;
+  text-underline-offset: 0.18em;
+}
+/* math, raw HTML and TeX: in the text's colour, their markers muted (as
+   every marker) */
 /* (with their markers hidden, nothing else says what they are) */
 #editor .ps-superscript,
 #editor .ps-subscript {
@@ -448,11 +657,12 @@ input {
 }
 /* a hard break's two spaces can be seen */
 #editor .ps-hard-break {
-  background: var(--selected);
+  background: var(--line);
 }
 #preview-pane {
   min-width: 0;
   min-height: 0;
+  background: var(--ground);
 }
 #preview {
   display: block;
@@ -461,30 +671,32 @@ input {
   border: 0;
 }
 
-#panes {
-  display: none;
+/* ---- the dialogs, on the writing side's ground ---- */
+dialog {
+  color: var(--text);
+  background: var(--ground);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 12px 40px rgb(0 0 0 / 0.35);
 }
-
+dialog::backdrop {
+  background: rgb(0 0 0 / 0.45);
+}
 #quick-open {
   width: min(40rem, calc(100vw - 2rem));
   max-height: min(32rem, calc(var(--app-height, 100dvh) - 4rem));
   margin: 4rem auto auto;
   padding: 0.5rem;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  color: var(--text);
-  background: Canvas;
-  box-shadow: 0 10px 40px rgb(0 0 0 / 0.25);
 }
 #quick-open[open] {
   display: flex;
   flex-direction: column;
 }
-#quick-open::backdrop {
-  background: rgb(0 0 0 / 0.25);
-}
 #quick-open .summary {
   margin: 0.35rem 0.25rem;
+}
+#quick-open .matches {
+  padding: 0.25rem 0 0;
 }
 
 #history {
@@ -492,19 +704,11 @@ input {
   max-height: calc(var(--app-height, 100dvh) - 4rem);
   margin: 2rem auto auto;
   padding: 0.75rem;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  color: var(--text);
-  background: Canvas;
-  box-shadow: 0 10px 40px rgb(0 0 0 / 0.25);
 }
 #history[open] {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
-}
-#history::backdrop {
-  background: rgb(0 0 0 / 0.25);
 }
 #history .head {
   display: flex;
@@ -535,8 +739,9 @@ input {
   border-radius: 0;
 }
 #history ul button[aria-pressed="true"] {
-  background: var(--hover);
-  font-weight: 600;
+  color: var(--ground);
+  background: var(--text);
+  font-weight: 650;
 }
 #history pre {
   margin: 0;
@@ -545,74 +750,155 @@ input {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 8px;
   padding: 0.5rem;
+  font-family: var(--mono);
+  background: var(--raised);
 }
 #history pre:empty {
   display: none;
 }
 #history .restore {
   align-self: flex-start;
-}
-#file[data-removed] {
-  color: var(--warn);
+  color: var(--ground);
+  background: var(--text);
+  border-color: var(--text);
+  font-weight: 650;
 }
 
+/* ---- one pane at a time ---- */
 @media (max-width: 719.98px) {
+  :root {
+    --head: calc(56px + env(safe-area-inset-top));
+  }
   body,
   body[data-sidebar="hidden"] {
-    grid-template:
-      "bar" auto
-      "alert" auto
-      "notice" auto
-      "main" minmax(0, 1fr)
-      "panes" auto
-      / minmax(0, 1fr);
+    grid-template-columns: [mark] calc(var(--mark-col) + env(safe-area-inset-left)) minmax(0, 1fr);
+    grid-template-rows: [head] var(--head) [alert] auto [notice] auto [main] minmax(0, 1fr);
   }
-  #files-toggle,
+  .mark {
+    margin-bottom: calc((56px - 44px) / 2);
+    margin-left: env(safe-area-inset-left);
+  }
+  /* the one bar: the mark, the note's name with the status under it, and
+     the switch between writing and reading */
+  #bar,
+  body[data-sidebar="hidden"] #bar {
+    grid-column: 1 / -1;
+    padding: env(safe-area-inset-top) max(0.5rem, env(safe-area-inset-right)) 0
+      calc(var(--mark-col) + env(safe-area-inset-left));
+  }
+  #bar .doc {
+    position: relative;
+    align-self: stretch;
+    align-items: stretch;
+  }
+  /* the name's button covers the status under it, so that it is a
+     finger's size */
   #file {
+    flex: 1 1 auto;
+    display: block;
+    align-self: center;
+    min-height: 44px;
+    padding: 4px 0.4rem 18px;
+    font-size: 16px;
+    line-height: 1.35;
+  }
+  #file .dir {
     display: none;
   }
-  #sidebar,
-  #work {
-    grid-area: main;
-    border: 0;
+  #status {
+    position: absolute;
+    left: 0.4rem;
+    bottom: calc(50% - 22px + 4px);
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.2;
+    pointer-events: none;
   }
-  body[data-sidebar] #sidebar {
+  #read-head {
+    display: none;
+  }
+  #panes {
+    flex: none;
     display: flex;
+    height: 44px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    overflow: hidden;
   }
-  body:not([data-pane="files"]) #sidebar,
-  body[data-pane="files"] #work {
-    display: none;
+  #panes button {
+    width: 58px;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    font-size: 14px;
   }
-  #work {
+  #panes button + button {
+    border-left: 1px solid var(--line);
+  }
+  #panes button[aria-pressed="true"] {
+    color: var(--ground);
+    background: var(--text);
+    font-weight: 650;
+  }
+  #panes button[aria-pressed="true"]:focus-visible {
+    outline-color: var(--ground);
+  }
+  #alert,
+  #notice,
+  body[data-sidebar="hidden"] #alert,
+  body[data-sidebar="hidden"] #notice {
+    grid-column: 1 / -1;
+    padding-left: max(1rem, env(safe-area-inset-left));
+  }
+  #work,
+  body[data-sidebar="hidden"] #work {
+    grid-column: 1 / -1;
     grid-template-columns: minmax(0, 1fr);
   }
-  #editor {
-    border: 0;
+  #editor .cm-line {
+    padding: 0 max(1rem, env(safe-area-inset-right)) 0 max(1rem, env(safe-area-inset-left));
   }
   body[data-pane="editor"] #preview-pane,
   body[data-pane="preview"] #editor {
     display: none;
   }
-  #panes {
-    grid-area: panes;
+  /* the drawer */
+  #sidebar,
+  body[data-sidebar="hidden"] #sidebar {
     display: flex;
-    gap: 0.25rem;
-    padding: 0.25rem max(0.5rem, env(safe-area-inset-right)) max(0.25rem, env(safe-area-inset-bottom))
-      max(0.5rem, env(safe-area-inset-left));
-    border-top: 1px solid var(--line);
-    background: var(--bar);
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 2;
+    width: min(85vw, 24rem);
+    height: var(--app-height, 100dvh);
+    box-sizing: border-box;
+    visibility: hidden;
+    transform: translateX(-100%);
+    transition:
+      transform 150ms ease,
+      visibility 0s 150ms;
   }
-  #panes button {
-    flex: 1;
-    min-height: 2.75rem;
-    border: 0;
-    background: transparent;
+  body[data-drawer] #sidebar {
+    visibility: visible;
+    transform: none;
+    transition: transform 150ms ease;
   }
-  #panes button[aria-pressed="true"] {
-    color: var(--accent);
-    font-weight: 700;
-    background: var(--selected);
+  #sidebar .head {
+    padding-left: calc(var(--mark-col) + 0.1rem);
+    font-size: 17px;
+  }
+  #scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    background: rgb(0 0 0 / 0.5);
+  }
+  #scrim[hidden] {
+    display: none;
   }
 }

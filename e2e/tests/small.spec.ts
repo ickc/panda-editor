@@ -1,10 +1,11 @@
-// Small screens (layout.ts, style.css): under 720 px one pane at a time,
-// with a switch between the files, the editor and the preview; text fields
-// at 16 px (Safari zooms into smaller ones); targets a finger can hit; the
-// page's height follows the visible area (`visualViewport`) so that the
-// line being typed stays in view. Run in the three engines at a phone's
-// width, and with Playwright's iPhone and iPad (WebKit). A real on-screen
-// keyboard cannot be tested here: a smaller viewport stands in for it.
+// Small screens (layout.ts, style.css): under 720 px one bar, one pane at
+// a time with a switch between writing and reading, and the menu a drawer
+// that the mark opens; text fields at 16 px (Safari zooms into smaller
+// ones); targets a finger can hit; the page's height follows the visible
+// area (`visualViewport`) so that the line being typed stays in view. Run
+// in the three engines at a phone's width, and with Playwright's iPhone and
+// iPad (WebKit). A real on-screen keyboard cannot be tested here: a smaller
+// viewport stands in for it.
 
 import { expect, type Page } from "@playwright/test";
 
@@ -33,29 +34,34 @@ async function visiblePanes(page: Page): Promise<string[]> {
 const noSideways = (page: Page) =>
   page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
 
-test("one pane at a time, and a clear switch", async ({ page }, info) => {
+test("one pane at a time, the menu a drawer, and a clear switch", async ({ page }, info) => {
   test.skip(info.project.name === "ipad", "an iPad is wide: the next test");
   await phone(page, info.project.name);
   const dir = `t/${info.project.name}-small`;
   writeDoc(`${dir}/note.md`, "# A note\n\nOn a phone.\n");
   await page.goto("/");
-  // nothing open: the files
-  await expect.poll(() => visiblePanes(page)).toEqual(["files"]);
-  const panes = page.getByRole("navigation", { name: "Panes" });
+  // nothing open: the menu, open
+  await expect.poll(() => visiblePanes(page)).toEqual(["files", "editor"]);
+  await expect(page.locator("#files-toggle")).toHaveAttribute("aria-expanded", "true");
+  const panes = page.getByRole("group", { name: "Write or read" });
   await expect(panes).toBeVisible();
-  await expect(panes.getByRole("button", { name: "Files" })).toHaveAttribute("aria-pressed", "true");
   expect(await noSideways(page)).toBe(true);
-  // a file chosen: the editor
+  // a file chosen: the drawer closes, the editor shows it
   await page.getByRole("combobox", { name: "Filter files by path" }).fill(`${info.project.name}-small note`);
   await page.locator("#matches [role=option]").first().click();
   await expect.poll(() => editorText(page)).toBe("# A note\n\nOn a phone.\n");
   await expect.poll(() => visiblePanes(page)).toEqual(["editor"]);
-  await expect(panes.getByRole("button", { name: "Editor" })).toHaveAttribute("aria-pressed", "true");
-  // the preview, and back
-  await panes.getByRole("button", { name: "Preview" }).click();
+  await expect(page.locator("#files-toggle")).toHaveAttribute("aria-expanded", "false");
+  await expect(panes.getByRole("button", { name: "Write" })).toHaveAttribute("aria-pressed", "true");
+  // the note's name in the bar, without its folders
+  await expect(page.locator("#file .name")).toHaveText("note");
+  await expect(page.locator("#file .dir")).toBeHidden();
+  // reading, and back
+  await panes.getByRole("button", { name: "Read" }).click();
   await expect.poll(() => visiblePanes(page)).toEqual(["preview"]);
+  await expect(panes.getByRole("button", { name: "Read" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.frameLocator("#preview").locator("h1")).toHaveText("A note");
-  await panes.getByRole("button", { name: "Editor" }).click();
+  await panes.getByRole("button", { name: "Write" }).click();
   await expect.poll(() => visiblePanes(page)).toEqual(["editor"]);
   expect(await noSideways(page)).toBe(true);
 
@@ -64,14 +70,15 @@ test("one pane at a time, and a clear switch", async ({ page }, info) => {
     ["#filter", "#quick-input", ".cm-content"].map((s) => parseFloat(getComputedStyle(document.querySelector(s)!).fontSize)),
   );
   for (const s of sizes) expect(s).toBeGreaterThanOrEqual(16);
-  // a finger's targets: the switch everywhere, everything on a touch screen
-  for (const b of await panes.getByRole("button").all()) {
+  // a finger's targets: the bar's everywhere, the menu's on a touch screen
+  for (const b of [...(await panes.getByRole("button").all()), page.locator("#files-toggle"), page.locator("#file")]) {
     expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   }
   if (info.project.name === "iphone") {
-    await panes.getByRole("button", { name: "Files" }).click();
+    await page.locator("#files-toggle").click();
+    await expect.poll(async () => (await page.locator("#sidebar").boundingBox())?.x).toBe(0);
     await page.locator("#filter").fill(""); // the tree again
-    for (const target of [page.locator("#tree .row").first(), page.locator("#find"), page.locator("#filter")]) {
+    for (const target of [page.locator("#tree .row").first(), page.locator("#filter"), page.locator("#history-button"), page.locator("#markup-toggle")]) {
       expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     }
   }
@@ -112,7 +119,7 @@ test("a tablet: the editor and the preview side by side, the files on demand", a
   writeDoc(name, "# Tablet\n");
   await page.goto(hrefOf(name));
   await expect.poll(() => editorText(page)).toBe("# Tablet\n");
-  await expect(page.getByRole("navigation", { name: "Panes" })).toBeHidden();
+  await expect(page.getByRole("group", { name: "Write or read" })).toBeHidden();
   // narrower than three panes need: the files start hidden
   await expect.poll(() => visiblePanes(page)).toEqual(["editor", "preview"]);
   const toggle = page.locator("#files-toggle");
@@ -124,6 +131,8 @@ test("a tablet: the editor and the preview side by side, the files on demand", a
   await page.reload();
   await expect.poll(() => visiblePanes(page)).toEqual(["files", "editor", "preview"]);
   // touch targets
-  expect((await page.locator("#tree .row").first().boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  for (const target of [page.locator("#tree .row").first(), toggle, page.locator("#file"), page.locator("#follow-toggle")]) {
+    expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  }
   expect(await noSideways(page)).toBe(true);
 });

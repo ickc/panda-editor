@@ -6,6 +6,7 @@
 
 pub mod docs;
 mod ui;
+mod user;
 mod watch;
 mod ws;
 
@@ -44,6 +45,10 @@ pub struct Config {
     /// time are still checked when a page opens it: the tests turn it off
     /// to test that fallback.
     pub watch: bool,
+    /// The person's settings file (`panda_core::user`; `--settings`, by
+    /// default the configuration folder's), read at start and watched.
+    /// `None`: Panda's defaults, and nothing read.
+    pub settings: Option<PathBuf>,
 }
 
 pub struct AppState {
@@ -59,6 +64,9 @@ pub struct AppState {
     /// This vault's folder in the data folder, if it could be used.
     pub data_dir: Option<PathBuf>,
     ui_files: ui::Cache,
+    /// The person's settings file.
+    user: Arc<user::UserFile>,
+    _user_watcher: Option<user::Watcher>,
     /// Held for the server's life: one server per vault and data folder.
     _lock: Option<File>,
     _watcher: Option<watch::Watcher>,
@@ -165,7 +173,23 @@ impl AppState {
         for n in &notes {
             eprintln!("panda: {n}");
         }
+        let user = Arc::new(user::UserFile::new(config.settings));
+        for n in user.current().1 {
+            eprintln!("panda: {n}");
+        }
         let docs = Arc::new(Docs::new(vault, extensions, history, config.debounce));
+        let user_watcher = match user.path() {
+            Some(_) => match user::watch(user.clone(), docs.clone()) {
+                Ok(w) => Some(w),
+                Err(e) => {
+                    eprintln!(
+                        "panda: the settings file is not watched ({e}): it is read at the next start"
+                    );
+                    None
+                }
+            },
+            None => None,
+        };
         let instance = docs.shared().instance();
         if let Some(events) = events {
             tokio::spawn(watch::run(events, docs.clone()));
@@ -180,6 +204,8 @@ impl AppState {
             notes,
             data_dir,
             ui_files: ui::Cache::default(),
+            user,
+            _user_watcher: user_watcher,
             _lock: lock,
             _watcher: watcher,
         }))

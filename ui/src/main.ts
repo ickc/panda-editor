@@ -12,10 +12,11 @@ import { Filter, QuickOpen } from "./finder";
 import { Follow } from "./follow";
 import { History } from "./history";
 import { Layout } from "./layout";
+import { DEFAULT_LOOK, Look } from "./look";
 import { recall, remember } from "./memory";
 import { hrefOf, type LinkTarget, placeOfHash, resolveLink, resolveWikilink } from "./paths";
 import { type LinkClick, Preview } from "./preview";
-import { type FileEntry, ProtocolError, type Style } from "./protocol";
+import { type FileEntry, ProtocolError, type Settings, type Style } from "./protocol";
 import { Renderings } from "./rendering";
 import { Stylings, tableOf } from "./spans";
 import { StatusLine } from "./status";
@@ -35,6 +36,8 @@ const layout = new Layout(
   document.body,
   element("panes"),
   element<HTMLButtonElement>("files-toggle"),
+  element("sidebar"),
+  element("scrim"),
   () => session?.keepCursorInView(),
   { leaving: (p) => following.leaving(p), shown: (p) => following.shown(p) },
 );
@@ -70,6 +73,16 @@ const preview = new Preview(
   () => following.previewMoved(),
 );
 const following = new Follow(preview, element<HTMLIFrameElement>("preview"), element<HTMLButtonElement>("follow-toggle"));
+const look = new Look(layout, preview, {
+  bar: element("bar"),
+  mark: element("files-toggle"),
+  menu: element("sidebar"),
+  readHead: element("read-head"),
+  previewPane: element("preview-pane"),
+});
+const settingsFile = element("settings-file");
+/** What the notice last said about the settings file. */
+let settingsSaid = "";
 const historyButton = element<HTMLButtonElement>("history-button");
 /** Whether markup is hidden away from the cursor: a switch, on until the
  * person turns it off (remembered per browser, a
@@ -208,7 +221,7 @@ function closeRemoved(path: string, trash: string): void {
   preview.clear();
   renderings.clear();
   stylings.clear();
-  fileName.textContent = "";
+  showName("");
   document.title = "Panda";
   if (recall(`last:${vault}`) === path) remember(`last:${vault}`, "");
   const what =
@@ -260,16 +273,36 @@ function openNearest(): void {
   } else {
     keepNotice = false;
     window.history.replaceState(null, "", location.pathname + location.search);
-    if (layout.narrow) layout.show("files");
+    if (layout.narrow) layout.openMenu();
   }
+}
+
+/** The note's name in the bar (the button that opens quick open): its
+ * folders, its name and its extension apart, for the style sheet to show
+ * what fits; marked when its file was removed on disk. */
+function showName(path: string, removed = false): void {
+  const part = (cls: string, text: string) => {
+    const s = document.createElement("span");
+    s.className = cls;
+    s.textContent = text;
+    return s;
+  };
+  const slash = path.lastIndexOf("/") + 1;
+  const ext = /\.md$/i.test(path) ? path.length - 3 : path.length;
+  fileName.replaceChildren();
+  if (path !== "") {
+    fileName.append(part("dir", path.slice(0, slash)), part("name", path.slice(slash, ext)), part("ext", path.slice(ext)));
+  }
+  if (removed) fileName.append(part("flag", " (removed on disk)"));
+  if (removed) fileName.dataset["removed"] = "";
+  else delete fileName.dataset["removed"];
+  fileName.setAttribute("aria-label", path === "" ? "Open a file by name" : `Open a file by name (${fileName.textContent})`);
 }
 
 /** Marks the file's name in the bar when its file was removed on disk. */
 function markRemoved(removed: boolean): void {
   if (session === null) return;
-  if (removed) fileName.dataset["removed"] = "";
-  else delete fileName.dataset["removed"];
-  fileName.textContent = removed ? `${session.path} (removed on disk)` : session.path;
+  showName(session.path, removed);
 }
 
 /** Opens the file the address names, if it is not open; with no file
@@ -280,10 +313,11 @@ async function openFromHash(): Promise<void> {
   if (path === "") {
     const last = recall(`last:${vault}`);
     if (last) location.replace(hrefOf(last));
-    else if (layout.narrow) layout.show("files");
+    else if (layout.narrow) layout.openMenu();
     return;
   }
-  if (layout.narrow && layout.pane === "files") layout.show("editor");
+  // (a file chosen in the drawer: it closes)
+  layout.closeMenu();
   if (path === session?.path) {
     if (fragment && !preview.scrollTo(fragment)) preview.scrollLater(fragment);
     return;
@@ -309,8 +343,7 @@ async function openFromHash(): Promise<void> {
     session.onUpdate = (u) => following.editorUpdated(u);
     if (focusNext === path) session.view.focus();
     focusNext = "";
-    fileName.textContent = path;
-    delete fileName.dataset["removed"];
+    showName(path);
     historyButton.disabled = false;
     document.title = `${path} · Panda`;
     tree.setCurrent(path);
@@ -353,6 +386,15 @@ function openTab(url: string): void {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
+/** The person's settings, from the core: the look, and where the file is
+ * (the menu's last line). */
+function applySettings(settings: Settings | undefined): void {
+  look.set(settings ?? DEFAULT_LOOK);
+  const file = settings?.file ?? "";
+  settingsFile.textContent = file === "" ? "" : `Settings: ${file}`;
+  settingsFile.title = file === "" ? "" : "A JSON file you edit (the fonts, sizes and grounds); Panda follows it as it is saved";
+}
+
 conn.onStatus(showStatus);
 window.addEventListener("online", showStatus);
 window.addEventListener("offline", showStatus);
@@ -360,7 +402,8 @@ window.addEventListener("offline", showStatus);
 conn.onReady((hello) => {
   connected = true;
   vault = hello.vault;
-  vaultName.textContent = hello.vault;
+  vaultName.title = `The vault: ${hello.vault}`;
+  applySettings(hello.settings);
   instance = hello.instance;
   styles = hello.styles ?? [];
   if (hello.notes !== undefined && hello.notes.length > 0) status.tell(hello.notes.join(" "));
@@ -392,12 +435,23 @@ conn.onEvent((e) => {
     status.tell(e.message);
     return;
   }
+  if (e.t === "settings") {
+    // what the file holds that was not used; when it is put right, the
+    // notice that said so goes
+    applySettings(e.settings);
+    const said = (e.notes ?? []).join(" ");
+    const shown = element("notice").querySelector("p")?.textContent ?? "";
+    if (said !== "") status.tell(said);
+    else if (shown !== "" && shown === settingsSaid) status.tell("");
+    settingsSaid = said;
+    return;
+  }
   if (session === null || e.path !== session.path) return;
   switch (e.t) {
     case "renamed":
       // the same document, under its new name: nothing is reloaded
       session.rename(e.to);
-      fileName.textContent = e.to;
+      showName(e.to);
       document.title = `${e.to} · Panda`;
       tree.setCurrent(e.to);
       remember(`last:${vault}`, e.to);
@@ -463,7 +517,13 @@ window.addEventListener(
   },
   true,
 );
-element("find").addEventListener("click", () => quickOpen.show());
+fileName.addEventListener("click", () => quickOpen.show());
+// the open note chosen again in the drawer: no address changes, but the
+// drawer closes as for any note chosen
+element("tree").addEventListener("click", (e) => {
+  const a = (e.target as Element).closest<HTMLAnchorElement>("a.row");
+  if (a !== null && a.hash === location.hash) layout.closeMenu();
+});
 historyButton.addEventListener("click", () => {
   if (session !== null) void history.show(session.path);
 });

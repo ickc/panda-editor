@@ -1,30 +1,12 @@
-/* The preview of pandoc's HTML: a comfortable measure, system fonts, light
-   and dark from the system, and what pandoc writes made to read well
-   (headings, tables, footnotes, code, figures, definition lists, task
-   lists, block quotes, math). */
-:root {
-  color-scheme: light dark;
-  --text: #1f2328;
-  --muted: #59636e;
-  --line: #d1d9e0;
-  --code: #f6f8fa;
-  --link: #0969da;
-  --error: #cf222e;
-  --mark: #fff8c5;
-  --here: #b6d3f5;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --text: #e6edf3;
-    --muted: #9198a1;
-    --line: #3d444d;
-    --code: #151b23;
-    --link: #4493f8;
-    --error: #ff7b72;
-    --mark: #3a2d05;
-    --here: #2a4a72;
-  }
-}
+/* The preview of pandoc's HTML, on the reading side's ground (the page
+   sets `data-ground` on this frame's root: look.ts; the tokens are
+   /grounds.css's, which preview.html loads first): a comfortable measure,
+   the system's serif, and what pandoc writes made to read well (headings,
+   tables, footnotes, code, figures, definition lists, task lists, block
+   quotes, math). No hue: links are underlined in the text's colour (solid
+   to the web, dotted into the vault or the document); the seal only for a
+   formula that failed. The person's font and size (their settings file)
+   come as --read-font and --read-size. */
 html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
@@ -33,9 +15,11 @@ body {
   margin: 0 auto;
   max-width: 42rem;
   padding: 1.25rem max(1.25rem, env(safe-area-inset-right)) 5rem max(1.25rem, env(safe-area-inset-left));
-  font: 17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: var(--read-font, ui-serif, "New York", "Iowan Old Style", Charter, Georgia, serif);
+  font-size: var(--read-size, 17px);
+  line-height: 1.55;
   color: var(--text);
-  background: Canvas;
+  background: var(--ground);
   overflow-wrap: break-word;
   hyphens: auto;
 }
@@ -48,7 +32,7 @@ h5,
 h6 {
   line-height: 1.25;
   margin: 1.8em 0 0.6em;
-  font-weight: 650;
+  font-weight: 700;
   hyphens: manual;
 }
 h1 {
@@ -99,7 +83,7 @@ hr {
 
 /* links: this page follows them (they are activators, see preview.ts) */
 a {
-  color: var(--link);
+  color: inherit;
 }
 details.panda-link,
 details.panda-link > summary {
@@ -110,7 +94,7 @@ details.panda-link > summary {
   cursor: pointer;
   text-decoration: underline;
   text-decoration-thickness: 1px;
-  text-underline-offset: 0.15em;
+  text-underline-offset: 0.18em;
 }
 details.panda-link > summary::-webkit-details-marker {
   display: none;
@@ -121,44 +105,57 @@ details.panda-link::details-content {
   display: none;
 }
 details.panda-link > summary:focus-visible {
-  outline: 2px solid var(--link);
+  outline: 2px solid var(--text);
   outline-offset: 1px;
   border-radius: 2px;
 }
-a.wikilink {
+/* what points into the vault or the document: a dotted line */
+a.wikilink > details.panda-link > summary,
+a.footnote-ref > details.panda-link > summary,
+a.footnote-back > details.panda-link > summary {
   text-decoration-style: dotted;
+}
+span.citation {
+  text-decoration: underline dotted;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+}
+::selection {
+  background: rgb(128 128 128 / 0.35);
 }
 
 code,
 pre,
 kbd,
 samp {
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  font-size: 0.88em;
+  font-family: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
+  font-size: 0.85em;
 }
 code {
   padding: 0.1em 0.3em;
-  border-radius: 4px;
-  background: var(--code);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--raised);
 }
 pre {
   padding: 0.8rem 1rem;
   overflow-x: auto;
-  border-radius: 6px;
-  background: var(--code);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raised);
   line-height: 1.45;
   hyphens: none;
 }
 pre code {
   padding: 0;
+  border: 0;
   background: none;
   font-size: 1em;
 }
 
 blockquote {
   padding: 0 1em;
-  border-left: 0.25em solid var(--line);
-  color: var(--muted);
+  border-left: 3px solid var(--line);
 }
 
 /* a wide table scrolls in its own box (preview.ts wraps each in one),
@@ -188,7 +185,7 @@ td {
   vertical-align: top;
 }
 th {
-  background: var(--code);
+  background: var(--raised);
   font-weight: 600;
 }
 
@@ -223,13 +220,15 @@ ul.task-list {
   padding-left: 0.4em;
 }
 ul.task-list input[type="checkbox"] {
+  accent-color: var(--text);
   margin: 0 0.5em 0 0;
   vertical-align: -0.1em;
 }
 
+/* highlighted: the other ground */
 mark {
-  background: var(--mark);
-  color: inherit;
+  color: var(--ground);
+  background: var(--text);
 }
 sup,
 sub {
@@ -237,9 +236,6 @@ sub {
 }
 
 /* footnotes: pandoc's references, the section at the end and the way back */
-a.footnote-ref {
-  text-decoration: none;
-}
 a.footnote-ref sup {
   font-size: 0.75em;
 }
@@ -250,9 +246,6 @@ section.footnotes {
 }
 section.footnotes hr {
   margin: 0 0 1em;
-}
-a.footnote-back {
-  text-decoration: none;
 }
 
 /* pandoc's title block */
@@ -283,7 +276,7 @@ span.math.display {
 }
 /* a formula that is a link (\eqref): MathJax draws in the text's colour */
 details.panda-link mjx-container {
-  color: var(--link);
+  color: inherit;
 }
 span.math.display mjx-container[display="true"] {
   margin: 0;
@@ -292,9 +285,9 @@ span.math.math-pending {
   color: var(--muted);
 }
 span.math-error {
-  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  font-size: 0.88em;
-  color: var(--error);
+  font-family: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
+  font-size: 0.85em;
+  color: var(--seal);
   text-decoration: wavy underline;
   text-decoration-skip-ink: none;
   white-space: pre-wrap;
@@ -306,6 +299,6 @@ span.math-error {
    colour, makes the gap) */
 .panda-here {
   box-shadow:
-    -0.4rem 0 0 0 Canvas,
-    -0.6rem 0 0 0 var(--here);
+    -0.4rem 0 0 0 var(--ground),
+    -0.6rem 0 0 0 var(--muted);
 }

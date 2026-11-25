@@ -1,4 +1,4 @@
-//! `panda serve FOLDER [--data DIR] [--port 7263] [--ui DIR] [--allow-login NAME]`
+//! `panda serve FOLDER [--data DIR] [--port 7263] [--ui DIR] [--allow-login NAME] [--settings FILE]`
 //! `panda export-git FOLDER [--data DIR] [-o FILE] [--author "Name <address>"]`
 
 #![forbid(unsafe_code)]
@@ -9,11 +9,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use panda_core::history::History;
-use panda_core::{Vault, git_export, settings};
+use panda_core::{Vault, git_export, settings, user};
 use panda_server::{AppState, Config, DEBOUNCE};
 
 const USAGE: &str =
     "usage: panda serve FOLDER [--data DIR] [--port 7263] [--ui DIR] [--allow-login NAME]
+                   [--settings FILE]
        panda export-git FOLDER [--data DIR] [-o FILE] [--author \"Name <address>\"]
 
 serve: serves the Markdown files of FOLDER for editing in a browser, on
@@ -23,7 +24,9 @@ platform's data folder, ~/.local/share/panda on Linux); never inside the
 vault. --port 0 takes a free port; the address is printed. --ui is the
 built interface (default ui/dist). --allow-login requires Tailscale's
 Tailscale-User-Login header to be NAME on every request (for `tailscale
-serve`).
+serve`). --settings is the person's settings file, JSON (default: the
+platform's configuration folder's settings.json, ~/.config/panda on Linux);
+read at start and watched, never written.
 
 export-git: writes the vault's whole history as a `git fast-import` stream,
 one commit for each version, oldest first, on the branch main, to standard
@@ -40,6 +43,7 @@ struct ServeArgs {
     port: u16,
     ui: PathBuf,
     allow_login: Option<String>,
+    settings: Option<PathBuf>,
 }
 
 struct ExportArgs {
@@ -67,6 +71,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut port = 7263;
     let mut ui = PathBuf::from("ui/dist");
     let mut allow_login = None;
+    let mut settings = None;
     let mut output = None;
     let mut author = git_export::DEFAULT_IDENTITY.to_string();
     while let Some(arg) = args.next() {
@@ -78,6 +83,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--ui" if !export => ui = PathBuf::from(value()?),
             "--allow-login" if !export => allow_login = Some(value()?),
+            "--settings" if !export => settings = Some(PathBuf::from(value()?)),
             "-o" | "--output" if export => output = Some(PathBuf::from(value()?)),
             "--author" if export => author = git_export::parse_identity(&value()?)?,
             "-h" | "--help" => return Err(String::new()),
@@ -101,6 +107,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             port,
             ui,
             allow_login,
+            settings,
         })
     })
 }
@@ -145,6 +152,7 @@ async fn serve(args: ServeArgs) -> std::io::Result<()> {
         allow_login: args.allow_login,
         debounce: DEBOUNCE,
         watch: true,
+        settings: args.settings.or_else(user::default_path),
     })?;
     // the loopback address only (DESIGN, "Security rules")
     let listener =

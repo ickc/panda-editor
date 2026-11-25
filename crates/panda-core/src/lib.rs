@@ -18,6 +18,7 @@ pub mod render;
 pub mod save;
 pub mod settings;
 pub mod style;
+pub mod user;
 pub mod vault;
 
 pub use changes::{ChangeError, ChangeSet};

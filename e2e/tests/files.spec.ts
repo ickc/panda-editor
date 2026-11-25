@@ -146,8 +146,8 @@ test("the quick-open: Ctrl-P, type, Enter", async ({ page }, info) => {
   await input.press("Enter");
   await expect(dialog).toBeHidden();
   await expect.poll(() => editorText(page)).toBe("# Quarterly review\n");
-  // Escape leaves it; so does the button's way in
-  await page.locator("#find").click();
+  // Escape leaves it; the note's name in the bar is another way in
+  await page.locator("#file").click();
   await expect(dialog).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
@@ -251,7 +251,7 @@ test("landmarks, labels and a visible focus", async ({ page }, info) => {
   await page.goto(hrefOf(name));
   await expect.poll(() => editorText(page)).toBe("# A11y\n");
   await expect(page.getByRole("banner")).toBeVisible();
-  await expect(page.getByRole("navigation", { name: "Files" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Files and settings" })).toBeVisible();
   await expect(page.getByRole("main")).toBeVisible();
   await expect(page.getByRole("tree", { name: "Files of the vault" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Editor" })).toBeVisible();

@@ -44,6 +44,21 @@ pub async fn start_full(
     settings: Option<&str>,
     watch: bool,
 ) -> Server {
+    start_inner(debounce, allow_login, settings, watch, None).await
+}
+
+/// A server that reads the person's settings file `user`.
+pub async fn start_with_user_settings(user: PathBuf) -> Server {
+    start_inner(Duration::from_millis(50), None, None, true, Some(user)).await
+}
+
+async fn start_inner(
+    debounce: Duration,
+    allow_login: Option<&str>,
+    settings: Option<&str>,
+    watch: bool,
+    user: Option<PathBuf>,
+) -> Server {
     let vault = tempfile::tempdir().unwrap();
     if let Some(text) = settings {
         std::fs::create_dir(vault.path().join(".panda")).unwrap();
@@ -85,6 +100,7 @@ pub async fn start_full(
         allow_login: allow_login.map(str::to_string),
         debounce,
         watch,
+        settings: user,
     })
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

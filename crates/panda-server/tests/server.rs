@@ -750,3 +750,73 @@ async fn a_page_that_does_not_read_is_disconnected() {
     assert!(previews < 150, "{previews} previews");
     assert!(closed, "the slow page was never disconnected");
 }
+
+/// The person's settings file (`panda_core::user`): in `hello`, and a
+/// `settings` event to every page when it changes; bad JSON says so and
+/// keeps the values.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_persons_settings_reach_every_page() {
+    let config = tempfile::tempdir().unwrap();
+    let file = config.path().join("settings.json");
+    std::fs::write(&file, r#"{"read": {"ground": "ink"}}"#).unwrap();
+    let s = start_with_user_settings(file.clone()).await;
+    let mut c = Client::connect(&s).await;
+    let mut d = Client::connect(&s).await;
+    let hello = c
+        .request(json!({"t": "hello", "protocol": 0, "client": "c"}))
+        .await;
+    assert_eq!(hello["settings"]["file"], file.display().to_string());
+    assert_eq!(hello["settings"]["read"]["ground"], "ink");
+    assert_eq!(hello["settings"]["write"]["size"], 16);
+    assert!(hello.get("notes").is_none());
+    // written as an editor saves: another file renamed over it
+    let tmp = config.path().join(".settings.json.tmp");
+    std::fs::write(&tmp, r#"{"write": {"size": 20, "font": "Menlo"}}"#).unwrap();
+    std::fs::rename(&tmp, &file).unwrap();
+    for p in [&mut c, &mut d] {
+        let e = p
+            .wait(|m| m["t"] == "settings" && m["settings"]["write"]["size"] == 20)
+            .await;
+        assert_eq!(e["settings"]["write"]["font"], "Menlo");
+        // (a key left out is its default again)
+        assert_eq!(e["settings"]["read"]["ground"], "auto");
+        assert!(e.get("notes").is_none());
+    }
+    // bad JSON: a sentence, and the values stay
+    std::fs::write(&file, r#"{"write": {"size": 30,}}"#).unwrap();
+    let e = c
+        .wait(|m| m["t"] == "settings" && m.get("notes").is_some())
+        .await;
+    assert_eq!(e["settings"]["write"]["size"], 20);
+    let note = e["notes"][0].as_str().unwrap();
+    assert!(note.contains("not valid JSON"), "{note}");
+    // a page that comes now is told too
+    let mut late = Client::connect(&s).await;
+    let hello = late
+        .request(json!({"t": "hello", "protocol": 0, "client": "l"}))
+        .await;
+    assert_eq!(hello["settings"]["write"]["size"], 20);
+    assert!(
+        hello["notes"][0]
+            .as_str()
+            .unwrap()
+            .contains("not valid JSON")
+    );
+    // a value out of range: named, the last good one kept
+    std::fs::write(&file, r#"{"write": {"size": 99, "font": "Menlo"}}"#).unwrap();
+    let e = c
+        .wait(|m| {
+            m["t"] == "settings"
+                && m["notes"]
+                    .as_array()
+                    .is_some_and(|n| n.iter().any(|n| n.as_str().unwrap().contains("write.size")))
+        })
+        .await;
+    assert_eq!(e["settings"]["write"]["size"], 20);
+    // removed: the defaults
+    std::fs::remove_file(&file).unwrap();
+    let e = c
+        .wait(|m| m["t"] == "settings" && m["settings"]["write"]["size"] == 16)
+        .await;
+    assert_eq!(e["settings"]["write"]["font"], "");
+}

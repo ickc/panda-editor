@@ -14,16 +14,19 @@ Markdown files in a browser.
   rules, the history database (SQLite), the three-way merge, rendering
   through pandadown and the text's styling from its source spans,
   protocol 0's types, the rules for names and the
-  operations on notes and folders (a trash, never an unlink).
+  operations on notes and folders (a trash, never an unlink), the
+  person's settings file.
 - `crates/panda-server`: the command `panda` (`panda serve`, `panda
   export-git`): HTTP and a WebSocket over the core, with axum and tokio;
-  the journal before each acknowledgement, the watcher of the vault.
+  the journal before each acknowledgement, the watchers of the vault and
+  of the person's settings file.
 - `ui/`: the interface: Vite, strict TypeScript, CodeMirror 6, MathJax 4
   (loaded when a document has a formula), no framework. The folder tree
   with its actions (new note, new folder, rename, move, remove), the
   filter and the quick-open (Ctrl-P or Cmd-P), the editor (its text
   styled by the reader that makes the preview), the preview in
-  a sandboxed frame, the status line, one pane at a time on a phone.
+  a sandboxed frame, the status line, one pane at a time on a phone with
+  the menu a drawer; the look is "ink and paper" (two grounds, no hue).
   DESIGN.md's "Architecture" lists its modules.
 - `e2e/`: the end-to-end tests (Playwright) and their small vault of
   invented text; `global-setup.ts` adds 3000 generated files to the
@@ -51,7 +54,16 @@ Support/panda` on macOS, `%LOCALAPPDATA%\panda` on Windows; never inside
 the vault, which is refused), `--port N` (0 takes a free one; the address
 is printed), `--ui DIR` (default `ui/dist`), `--allow-login NAME` (behind
 `tailscale serve`: every request must carry `Tailscale-User-Login:
-NAME`). The server listens on 127.0.0.1 only.
+NAME`), `--settings FILE` (the person's settings file, below). The
+server listens on 127.0.0.1 only.
+
+The look is set in a JSON file you edit, `settings.json` in Panda's
+configuration folder (`~/.config/panda` on Linux, `~/Library/Application
+Support/panda` on macOS, `%APPDATA%\panda` on Windows; never made by
+Panda): each side's ground (`auto`, `system`, `ink`, `paper`), font and
+size. The open pages follow it as it is saved; what it holds that is not
+used is said in the page's notice. DESIGN.md, "The person's settings
+file", has the keys.
 
 The vault gets a small settings file, `.panda/vault.toml`: its identifier
 (keep it when the vault is copied or synced: it finds the history) and

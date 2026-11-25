@@ -1,40 +1,45 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-ground="ink">
   <head>
     <meta charset="utf-8" />
     <!-- viewport-fit=cover: the page reaches under a phone's rounded
          corners and notch, and pads itself by the safe-area insets -->
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="color-scheme" content="light dark" />
+    <!-- the ground of the bar at the top (look.ts keeps it so), for a
+         phone's browser chrome -->
+    <meta name="theme-color" content="#0e0e0e" />
     <title>Panda</title>
+    <!-- the two grounds' tokens, shared with the preview's frame -->
+    <link rel="stylesheet" href="/grounds.css" />
   </head>
   <body data-pane="editor">
+    <!-- The mark: the menu's button everywhere (the files and the settings;
+         on a wide screen it shows or hides the files' column). -->
+    <button id="files-toggle" class="mark" type="button" aria-label="Menu: files and settings" aria-controls="sidebar" aria-expanded="false">
+      <img src="/mark.svg" alt="" width="44" height="44" />
+    </button>
+    <!-- The writing side's header; on a narrow screen, the one bar. -->
     <header id="bar">
-      <button id="files-toggle" class="icon" type="button" aria-controls="sidebar" aria-expanded="true" title="Show or hide the files">
-        <span aria-hidden="true">☰</span><span class="label">Files</span>
-      </button>
-      <strong id="vault">Panda</strong>
-      <span id="file" aria-live="off"></span>
-      <button id="find" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+P Meta+P" title="Open a file by name (Ctrl-P or Cmd-P)">
-        Open…
-      </button>
-      <button id="history-button" type="button" aria-haspopup="dialog" title="The versions of this file, to see or restore one" disabled>
-        History
-      </button>
-      <button id="follow-toggle" type="button" aria-pressed="true" title="Keep the editor and the preview at the same place">
-        Follow
-      </button>
-      <button id="markup-toggle" type="button" aria-pressed="true" title="Hide markup (the ** of strong, a link's address) away from the cursor">
-        Hide markup
-      </button>
-      <span id="status" role="status" data-state="connecting">Connecting…</span>
+      <div class="doc">
+        <button id="file" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+P Meta+P" aria-label="Open a file by name" title="Open a file by name (Ctrl-P or Cmd-P)"></button>
+        <span id="status" role="status" data-state="connecting">Connecting…</span>
+      </div>
+      <!-- On a narrow screen one pane at a time: writing or reading. -->
+      <div id="panes" role="group" aria-label="Write or read">
+        <button type="button" data-pane="editor" aria-pressed="true">Write</button>
+        <button type="button" data-pane="preview" aria-pressed="false">Read</button>
+      </div>
     </header>
+    <div id="read-head" aria-hidden="true">Preview</div>
     <div id="alert" role="alert" hidden></div>
     <div id="notice" role="status" hidden>
       <p></p>
       <button type="button" aria-label="Dismiss the notice">×</button>
     </div>
-    <nav id="sidebar" aria-label="Files">
+    <!-- The menu: a drawer on a narrow screen, the files' column on a wide
+         one. -->
+    <nav id="sidebar" aria-label="Files and settings" tabindex="-1">
+      <div class="head"><strong id="vault">Panda</strong></div>
       <input id="filter" type="search" placeholder="Filter by path" aria-label="Filter files by path" />
       <p id="filter-summary" class="summary" aria-live="polite"></p>
       <ul id="matches" class="matches" aria-label="Matching files"></ul>
@@ -42,7 +47,7 @@
       <!-- They act on the tree's item with the focus (fileops.ts); their
            names say which. -->
       <div id="file-actions" role="group" aria-label="Notes and folders">
-        <button type="button" data-action="note">New note</button>
+        <button type="button" data-action="note" class="prominent">New note</button>
         <button type="button" data-action="folder">New folder</button>
         <button type="button" data-action="rename" aria-keyshortcuts="F2">Rename</button>
         <button type="button" data-action="move">Move</button>
@@ -50,7 +55,24 @@
         <button type="button" data-action="removed" aria-haspopup="dialog" title="The notes removed, to see or restore one">Removed…</button>
       </div>
       <p id="file-error" role="alert" hidden></p>
+      <div class="menu-more">
+        <h2 class="section" id="this-note">This note</h2>
+        <div role="group" aria-labelledby="this-note">
+          <button id="history-button" class="item" type="button" aria-haspopup="dialog" title="The versions of this file, to see or restore one" disabled>History</button>
+        </div>
+        <h2 class="section" id="view-title">View</h2>
+        <div role="group" aria-labelledby="view-title">
+          <button id="markup-toggle" class="item switch" type="button" aria-pressed="true" title="Hide markup (the ** of strong, a link's address) away from the cursor">
+            <span>Hide markup</span><span class="knob" aria-hidden="true"></span>
+          </button>
+          <button id="follow-toggle" class="item switch" type="button" aria-pressed="true" title="Keep the editor and the preview at the same place">
+            <span>Reading follows writing</span><span class="knob" aria-hidden="true"></span>
+          </button>
+        </div>
+        <p id="settings-file" class="settings-file"></p>
+      </div>
     </nav>
+    <div id="scrim" hidden></div>
     <main id="work">
       <section id="editor" aria-label="Editor"></section>
       <section id="preview-pane" aria-label="Preview">
@@ -60,12 +82,6 @@
         <iframe id="preview" title="Preview" sandbox="allow-same-origin" src="/preview.html"></iframe>
       </section>
     </main>
-    <!-- On a narrow screen one pane at a time; these switch between them. -->
-    <nav id="panes" aria-label="Panes">
-      <button type="button" data-pane="files" aria-pressed="false">Files</button>
-      <button type="button" data-pane="editor" aria-pressed="true">Editor</button>
-      <button type="button" data-pane="preview" aria-pressed="false">Preview</button>
-    </nav>
     <dialog id="quick-open" aria-label="Open a file">
       <input id="quick-input" type="text" placeholder="Type part of a file’s name or path" aria-label="File name or path" />
       <p id="quick-summary" class="summary" aria-live="polite"></p>

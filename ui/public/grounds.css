@@ -1,0 +1,35 @@
+/* The two grounds, ink and paper (DESIGN, "The look: ink and paper"):
+   every colour of the page and of the preview is one of these tokens, and
+   this file is their one place (the page and the preview's frame both load
+   it; ui/tests/grounds.test.mjs checks their contrast). A region is on a
+   ground by an attribute, `data-ground="ink"` or `"paper"`, which the page
+   sets (look.ts); native controls and scrollbars follow `color-scheme`.
+
+   - ground: what the text sits on
+   - raised: a region above it (the files, code), and a hover
+   - line: hairlines and borders
+   - muted: what is not content (markers, a path's folders, "Saved")
+   - text: the text, the focus ring; and "the other ground": selected,
+     pressed, highlighted are drawn as `text` on which `ground` is written
+   - seal: trouble only, always with words (a failed save, offline, an
+     error)
+
+   A softer set (lower contrast) would be a third and fourth block here. */
+[data-ground="ink"] {
+  color-scheme: dark;
+  --ground: #0e0e0e;
+  --raised: #1b1b1b;
+  --line: #2f2f2f;
+  --muted: #8f8f8f;
+  --text: #ededed;
+  --seal: #e5533d;
+}
+[data-ground="paper"] {
+  color-scheme: light;
+  --ground: #ffffff;
+  --raised: #f4f4f4;
+  --line: #dcdcdc;
+  --muted: #5e5e5e;
+  --text: #111111;
+  --seal: #b3261e;
+}

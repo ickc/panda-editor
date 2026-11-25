@@ -480,15 +480,15 @@ test("a narrow screen: switching panes lands on the same place", async ({ page }
   await page.setViewportSize({ width: 390, height: 760 });
   const name = docName(info, "follow-narrow");
   const headings = await open(page, name, 30);
-  const panes = page.getByRole("navigation", { name: "Panes" });
+  const panes = page.getByRole("group", { name: "Write or read" });
   await expect(page.locator("#preview-pane")).toBeHidden();
   await wheel(page, "editor", 100);
   await editorTo(page, "Section 14", headings);
-  await panes.getByRole("button", { name: "Preview" }).click();
+  await panes.getByRole("button", { name: "Read" }).click();
   await expect.poll(async () => Math.abs(await previewTop(page, "#section-14"))).toBeLessThan(3);
   // the preview scrolled to section 22; back to the editor: there
   await previewTo(page, "#section-22");
-  await panes.getByRole("button", { name: "Editor" }).click();
+  await panes.getByRole("button", { name: "Write" }).click();
   await expect.poll(async () => Math.abs((await editorLine(page, "## Section 22")) ?? 100)).toBeLessThan(3);
 });
 

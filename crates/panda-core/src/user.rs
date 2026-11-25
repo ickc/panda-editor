@@ -1,0 +1,446 @@
+//! The person's settings: `settings.json` in their configuration folder for
+//! Panda (DESIGN, "The person's settings file"). Not the vault's
+//! `.panda/vault.toml` (`settings.rs`), which travels with a vault: this
+//! one is the person's, the same for every vault they open.
+//!
+//! A plain file they edit, read by the core; the page never writes it.
+//! Strict JSON, version 0 of its schema, every key optional:
+//!
+//! ```json
+//! {
+//!   "write": { "ground": "auto", "font": "", "size": 16 },
+//!   "read": { "ground": "auto", "font": "", "size": 17 }
+//! }
+//! ```
+//!
+//! Nothing in it ever stops anything: bad JSON, an unknown key or a value
+//! out of range each gives one plain sentence, and the last good values
+//! (or the defaults) stay in force.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// The file's name in the configuration folder.
+pub const FILE_NAME: &str = "settings.json";
+
+/// The sizes a side's text may take, in pixels.
+pub const SIZES: std::ops::RangeInclusive<u64> = 12..=32;
+
+/// The longest font list accepted, in characters.
+pub const FONT_MAX: usize = 200;
+
+/// Which ground a side is drawn on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Ground {
+    /// Side by side, writing on ink and reading on paper; one
+    /// pane at a time, both follow the system's light or dark.
+    Auto,
+    /// The system's light or dark, everywhere.
+    System,
+    Ink,
+    Paper,
+}
+
+impl Ground {
+    const NAMES: [(&'static str, Ground); 4] = [
+        ("auto", Ground::Auto),
+        ("system", Ground::System),
+        ("ink", Ground::Ink),
+        ("paper", Ground::Paper),
+    ];
+}
+
+/// One side's look: writing (the editor, the files, the bars) or reading
+/// (the preview).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Side {
+    pub ground: Ground,
+    /// A CSS font-family list; empty for Panda's own.
+    pub font: String,
+    /// Pixels.
+    pub size: u32,
+}
+
+/// The settings in force.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserSettings {
+    pub write: Side,
+    pub read: Side,
+}
+
+impl Default for UserSettings {
+    fn default() -> Self {
+        UserSettings {
+            write: Side {
+                ground: Ground::Auto,
+                font: String::new(),
+                size: 16,
+            },
+            read: Side {
+                ground: Ground::Auto,
+                font: String::new(),
+                size: 17,
+            },
+        }
+    }
+}
+
+/// What reading the file gave: the settings in force, and a sentence for
+/// each thing in it that was not used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Loaded {
+    pub settings: UserSettings,
+    pub notes: Vec<String>,
+}
+
+/// The configuration folder's file: `$XDG_CONFIG_HOME/panda` or
+/// `~/.config/panda` on Linux and other Unix systems, `~/Library/Application
+/// Support/panda` on macOS, `%APPDATA%\panda` on Windows (the roaming one: a
+/// person's settings may follow them). `None` when the platform's variables
+/// do not say.
+pub fn default_path() -> Option<PathBuf> {
+    let var = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let base = if cfg!(windows) {
+        var("APPDATA")?
+    } else if cfg!(target_os = "macos") {
+        var("HOME")?.join("Library/Application Support")
+    } else {
+        var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|h| h.join(".config")))?
+    };
+    Some(base.join("panda").join(FILE_NAME))
+}
+
+/// Reads the file at `path`. A file that is not there is the defaults,
+/// with nothing to say (it is never made); one that cannot be read keeps
+/// `last`, with a sentence.
+pub fn read(path: &Path, last: &UserSettings) -> Loaded {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let mut loaded = match std::str::from_utf8(&bytes) {
+                Ok(text) => parse(text, last),
+                Err(_) => Loaded {
+                    settings: last.clone(),
+                    notes: vec!["it is not UTF-8 text, so nothing in it was used".into()],
+                },
+            };
+            for n in &mut loaded.notes {
+                *n = format!("{}: {n}", path.display());
+            }
+            loaded
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Loaded {
+            settings: UserSettings::default(),
+            notes: Vec::new(),
+        },
+        Err(e) => Loaded {
+            settings: last.clone(),
+            notes: vec![format!(
+                "{}: it cannot be read ({e}), so the settings stay as they were",
+                path.display()
+            )],
+        },
+    }
+}
+
+/// Reads the file's text. A key that is not there takes its default; a key
+/// whose value is refused keeps its value in `last`; bad JSON keeps `last`
+/// whole.
+pub fn parse(text: &str, last: &UserSettings) -> Loaded {
+    let mut notes = Vec::new();
+    let top = match serde_json::from_str::<Value>(text) {
+        Ok(Value::Object(m)) => m,
+        Ok(_) => {
+            notes.push(
+                "it must be a JSON object ({\"write\": {...}, \"read\": {...}}), so nothing in it \
+                 was used"
+                    .into(),
+            );
+            return Loaded {
+                settings: last.clone(),
+                notes,
+            };
+        }
+        Err(e) => {
+            notes.push(format!(
+                "it is not valid JSON ({e}), so the settings stay as they were"
+            ));
+            return Loaded {
+                settings: last.clone(),
+                notes,
+            };
+        }
+    };
+    let defaults = UserSettings::default();
+    let mut settings = defaults.clone();
+    for (key, value) in &top {
+        match key.as_str() {
+            "write" => {
+                settings.write = side("write", value, &defaults.write, &last.write, &mut notes)
+            }
+            "read" => settings.read = side("read", value, &defaults.read, &last.read, &mut notes),
+            _ => notes.push(format!(
+                "the key \"{key}\" is not known (the keys are \"write\" and \"read\"), so it was \
+                 left out"
+            )),
+        }
+    }
+    Loaded { settings, notes }
+}
+
+fn side(name: &str, value: &Value, default: &Side, last: &Side, notes: &mut Vec<String>) -> Side {
+    let Value::Object(m) = value else {
+        notes.push(format!(
+            "\"{name}\" must be an object such as {{\"ground\": \"auto\"}}, so it stays as it was"
+        ));
+        return last.clone();
+    };
+    let mut out = default.clone();
+    for (key, v) in m {
+        match key.as_str() {
+            "ground" => out.ground = ground(name, v, last.ground, notes),
+            "font" => out.font = font(name, v, &last.font, notes),
+            "size" => out.size = size(name, v, last.size, notes),
+            _ => notes.push(format!(
+                "the key \"{name}.{key}\" is not known (the keys are \"ground\", \"font\" and \
+                 \"size\"), so it was left out"
+            )),
+        }
+    }
+    out
+}
+
+fn ground(name: &str, v: &Value, last: Ground, notes: &mut Vec<String>) -> Ground {
+    let found = v
+        .as_str()
+        .and_then(|s| Ground::NAMES.iter().find(|(n, _)| *n == s))
+        .map(|(_, g)| *g);
+    found.unwrap_or_else(|| {
+        notes.push(format!(
+            "\"{name}.ground\" is {v}; it takes \"auto\", \"system\", \"ink\" or \"paper\", so it \
+             stays \"{}\"",
+            Ground::NAMES
+                .iter()
+                .find(|(_, g)| *g == last)
+                .map_or("auto", |(n, _)| n)
+        ));
+        last
+    })
+}
+
+fn font(name: &str, v: &Value, last: &str, notes: &mut Vec<String>) -> String {
+    let allowed =
+        |c: char| c.is_alphanumeric() || matches!(c, ' ' | ',' | '"' | '\'' | '-' | '_' | '.');
+    match v.as_str() {
+        Some(s) if s.chars().count() <= FONT_MAX && s.chars().all(allowed) => s.to_string(),
+        _ => {
+            notes.push(format!(
+                "\"{name}.font\" is refused: it takes a CSS font list (\"\" for Panda's own) of at \
+                 most {FONT_MAX} letters, digits, spaces, commas, quotes, hyphens, underscores \
+                 and periods, so it stays {}",
+                if last.is_empty() {
+                    "Panda's own".to_string()
+                } else {
+                    format!("{last:?}")
+                }
+            ));
+            last.to_string()
+        }
+    }
+}
+
+fn size(name: &str, v: &Value, last: u32, notes: &mut Vec<String>) -> u32 {
+    match v.as_u64() {
+        Some(n) if SIZES.contains(&n) => n as u32,
+        _ => {
+            notes.push(format!(
+                "\"{name}.size\" is {v}; it takes a whole number of pixels from {} to {}, so it \
+                 stays {last}",
+                SIZES.start(),
+                SIZES.end()
+            ));
+            last
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ok(text: &str) -> UserSettings {
+        let l = parse(text, &UserSettings::default());
+        assert!(l.notes.is_empty(), "{:?}", l.notes);
+        l.settings
+    }
+
+    #[test]
+    fn the_example_is_the_defaults() {
+        let text = r#"{
+          "write": { "ground": "auto", "font": "", "size": 16 },
+          "read": { "ground": "auto", "font": "", "size": 17 }
+        }"#;
+        assert_eq!(ok(text), UserSettings::default());
+        assert_eq!(ok("{}"), UserSettings::default());
+    }
+
+    #[test]
+    fn values_are_read() {
+        let s = ok(
+            r#"{"write": {"ground": "paper", "font": "\"Iosevka Term\", monospace", "size": 18},
+                "read": {"ground": "ink", "size": 20}}"#,
+        );
+        assert_eq!(s.write.ground, Ground::Paper);
+        assert_eq!(s.write.font, "\"Iosevka Term\", monospace");
+        assert_eq!(s.write.size, 18);
+        assert_eq!(s.read.ground, Ground::Ink);
+        assert_eq!(s.read.font, "");
+        assert_eq!(s.read.size, 20);
+        assert_eq!(
+            ok(r#"{"read": {"ground": "system"}}"#).read.ground,
+            Ground::System
+        );
+        // letters beyond ASCII are letters
+        assert_eq!(
+            ok(r#"{"read": {"font": "Noto Serif CJK 日本"}}"#).read.font,
+            "Noto Serif CJK 日本"
+        );
+    }
+
+    #[test]
+    fn a_key_left_out_takes_its_default_again() {
+        let mut last = UserSettings::default();
+        last.write.size = 20;
+        let l = parse("{}", &last);
+        assert_eq!(l.settings.write.size, 16);
+    }
+
+    #[test]
+    fn a_bad_value_keeps_the_last_good_one_and_says_so() {
+        let mut last = UserSettings::default();
+        last.write.size = 20;
+        last.read.font = "Georgia".into();
+        last.read.ground = Ground::Paper;
+        let l = parse(
+            r#"{"write": {"size": 40, "ground": "ink"}, "read": {"font": "x; color: red", "ground": "dark"}}"#,
+            &last,
+        );
+        assert_eq!(l.settings.write.size, 20);
+        assert_eq!(l.settings.write.ground, Ground::Ink);
+        assert_eq!(l.settings.read.font, "Georgia");
+        assert_eq!(l.settings.read.ground, Ground::Paper);
+        assert_eq!(l.notes.len(), 3, "{:?}", l.notes);
+        assert!(
+            l.notes
+                .iter()
+                .any(|n| n.contains("\"write.size\" is 40") && n.contains("12 to 32"))
+        );
+        assert!(l.notes.iter().any(|n| n.contains("\"read.font\"")));
+        assert!(
+            l.notes
+                .iter()
+                .any(|n| n.contains("\"read.ground\" is \"dark\""))
+        );
+        for bad in [r#"11"#, r#"33"#, r#"16.5"#, r#""16""#, r#"-1"#, r#"null"#] {
+            let l = parse(&format!(r#"{{"write": {{"size": {bad}}}}}"#), &last);
+            assert_eq!(l.settings.write.size, 20, "{bad}");
+            assert_eq!(l.notes.len(), 1, "{bad}");
+        }
+        let long = "a".repeat(FONT_MAX + 1);
+        let l = parse(&format!(r#"{{"read": {{"font": "{long}"}}}}"#), &last);
+        assert_eq!(l.settings.read.font, "Georgia");
+        let fine = "a".repeat(FONT_MAX);
+        assert_eq!(
+            parse(&format!(r#"{{"read": {{"font": "{fine}"}}}}"#), &last)
+                .settings
+                .read
+                .font,
+            fine
+        );
+        for bad in ["a;b", "url(x)", "a\\\\b", "a{b}", "a/b", "a:b"] {
+            let l = parse(&format!(r#"{{"read": {{"font": "{bad}"}}}}"#), &last);
+            assert_eq!(l.settings.read.font, "Georgia", "{bad}");
+        }
+    }
+
+    #[test]
+    fn unknown_keys_are_named_and_left_out() {
+        let l = parse(
+            r#"{"theme": "x", "write": {"colour": 1, "size": 14}}"#,
+            &UserSettings::default(),
+        );
+        assert_eq!(l.settings.write.size, 14);
+        assert_eq!(l.notes.len(), 2);
+        assert!(l.notes[0].contains("\"theme\""));
+        assert!(l.notes[1].contains("\"write.colour\""));
+        let l = parse(r#"{"write": 3}"#, &UserSettings::default());
+        assert_eq!(l.settings, UserSettings::default());
+        assert_eq!(l.notes.len(), 1);
+    }
+
+    #[test]
+    fn bad_json_keeps_the_last_settings_whole() {
+        let mut last = UserSettings::default();
+        last.read.ground = Ground::Ink;
+        // strict JSON: no comments, no trailing commas
+        for bad in ["{", "// c\n{}", r#"{"write": {"size": 16,}}"#, "[]", ""] {
+            let l = parse(bad, &last);
+            assert_eq!(l.settings, last, "{bad}");
+            assert_eq!(l.notes.len(), 1, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let mut last = UserSettings::default();
+        last.write.size = 30;
+        // not there: the defaults, nothing said, nothing made
+        assert_eq!(
+            read(&path, &last),
+            Loaded {
+                settings: UserSettings::default(),
+                notes: vec![]
+            }
+        );
+        assert!(!path.exists());
+        std::fs::write(&path, r#"{"write": {"size": 13}}"#).unwrap();
+        assert_eq!(read(&path, &last).settings.write.size, 13);
+        // a sentence names the file
+        std::fs::write(&path, "{").unwrap();
+        let l = read(&path, &last);
+        assert_eq!(l.settings, last);
+        assert!(l.notes[0].starts_with(&path.display().to_string()));
+        std::fs::write(&path, b"{\"write\": \"\xff\"}").unwrap();
+        assert_eq!(read(&path, &last).settings, last);
+        // a folder where the file would be cannot be read
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let l = read(&path, &last);
+        assert_eq!(l.settings, last);
+        assert_eq!(l.notes.len(), 1);
+    }
+
+    #[test]
+    fn the_folder_is_the_platforms() {
+        if let Some(p) = default_path() {
+            assert!(p.is_absolute());
+            assert!(p.ends_with("panda/settings.json"));
+        }
+    }
+
+    #[test]
+    fn written_as_the_protocol_sends_it() {
+        assert_eq!(
+            serde_json::to_string(&UserSettings::default()).unwrap(),
+            r#"{"write":{"ground":"auto","font":"","size":16},"read":{"ground":"auto","font":"","size":17}}"#
+        );
+    }
+}
