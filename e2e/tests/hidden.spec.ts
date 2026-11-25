@@ -30,6 +30,10 @@ const DOC = [
   "",
   "[r]: /u",
   "",
+  "| a **b** | $x$ |",
+  "|---------|-----|",
+  "| [c](u)  | d   |",
+  "",
 ].join("\n");
 
 const HIDDEN = [
@@ -39,13 +43,19 @@ const HIDDEN = [
   "",
   "https://example.org and * and H2O",
   "",
-  "![alt](pic.png) and $x$",
+  // (the formula is drawn: drawn.spec.ts; an image in a line of text is as typed)
+  "![alt](pic.png) and ",
   "",
-  "- an item",
+  "• an item",
   "",
   "> a quote",
   "",
   "[r]: /u",
+  "",
+  // a table is as typed, all of it: its pipes stay where they are
+  "| a **b** | $x$ |",
+  "|---------|-----|",
+  "| [c](u)  | d   |",
   "",
 ];
 
@@ -62,7 +72,9 @@ test("away from the cursor, markup is not drawn; the text is as typed", async ({
   const name = docName(info, "hidden");
   await open(page, name, DOC, HIDDEN);
   // what is left keeps its style
-  await expect(page.locator(".cm-content .ps-strong")).toHaveText("strong");
+  await expect(page.locator(".cm-content .ps-strong").first()).toHaveText("strong");
+  // (and in the table, as typed)
+  await expect(page.locator(".cm-content .ps-strong").nth(1)).toHaveText("**b**");
   await expect(page.locator(".cm-content .ps-link-text").first()).toHaveText("link");
   await expect(page.locator(".cm-content .ps-code")).toHaveText("code");
   // (what it looks like, kept with the test's results)

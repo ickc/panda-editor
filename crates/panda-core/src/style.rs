@@ -458,6 +458,19 @@ mod tests {
         };
         assert_eq!(names(wiki), ["wikilink", "link-marker", "link-marker"]);
         assert!(!names(default_extensions()).contains(&"wikilink"));
+        // with a `|`: the page, then the text shown, which the editor
+        // leaves alone when it hides markup
+        assert_eq!(
+            spans(&tokens("[[Some Page|shown]]\n", wiki)),
+            [
+                (0, 19, "wikilink"),
+                (0, 2, "link-marker"),
+                (2, 11, "link-destination"),
+                (11, 12, "link-marker"),
+                (12, 17, "link-text"),
+                (17, 19, "link-marker"),
+            ]
+        );
     }
 
     /// A patch applied as a page applies it.

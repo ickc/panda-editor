@@ -16,11 +16,12 @@ import {
   sendableUpdates,
   type Update,
 } from "@codemirror/collab";
-import { type ChangeDesc, ChangeSet, Compartment, EditorState, Text } from "@codemirror/state";
+import { type ChangeDesc, ChangeSet, Compartment, EditorState, type Extension, Text } from "@codemirror/state";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
 import { minimalSetup } from "codemirror";
 
 import type { Connection } from "./connection";
+import { imageBase } from "./drawing";
 import { type HelloAnswer, type OpenAnswer, ProtocolError, type Style, type UpdateJSON } from "./protocol";
 import type { SpanTable } from "./spans";
 import { hideMarkup, showSpans, styling } from "./styling";
@@ -93,7 +94,7 @@ export class Session {
       extensions: [
         minimalSetup,
         EditorView.lineWrapping,
-        this.label.of(EditorView.contentAttributes.of({ "aria-label": `Text of ${this.path}` })),
+        this.label.of(this.named(this.path)),
         collab({ startVersion: version, clientID: this.conn.client }),
         this.look.of(styling(this.styles)),
         this.hiding.of(hideMarkup.of(this.hidesMarkup)),
@@ -106,6 +107,16 @@ export class Session {
         }),
       ],
     });
+  }
+
+  /** What depends on the document's name: the editor's label, and where
+   * its images are (relative to its folder, among the vault's files). */
+  private named(path: string): Extension {
+    const dir = path.split("/").slice(0, -1).map(encodeURIComponent);
+    return [
+      EditorView.contentAttributes.of({ "aria-label": `Text of ${path}` }),
+      imageBase.of(new URL(["/vault", ...dir, ""].join("/"), location.origin).href),
+    ];
   }
 
   /** Hides markup away from the cursor, or shows all of it (the switch). */
@@ -138,9 +149,7 @@ export class Session {
    * its text, its versions and what is not yet sent, under `path`. */
   rename(path: string): void {
     this.path = path;
-    this.view.dispatch({
-      effects: this.label.reconfigure(EditorView.contentAttributes.of({ "aria-label": `Text of ${path}` })),
-    });
+    this.view.dispatch({ effects: this.label.reconfigure(this.named(path)) });
     this.push();
   }
 

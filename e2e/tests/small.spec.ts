@@ -9,7 +9,7 @@
 
 import { expect, type Page } from "@playwright/test";
 
-import { editorText, hrefOf, test, writeDoc } from "./helpers";
+import { editorText, expectOnDisk, hrefOf, test, writeDoc } from "./helpers";
 
 const PHONE = { width: 390, height: 760 };
 
@@ -135,4 +135,30 @@ test("a tablet: the editor and the preview side by side, the files on demand", a
     expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   }
   expect(await noSideways(page)).toBe(true);
+});
+
+test("a task's box is ticked by a tap, which does not raise the keyboard", async ({ page, hasTouch }, info) => {
+  test.skip(!hasTouch, "a finger's tap: the phone and the tablet");
+  // (as a new browser: markup hidden, so the box is drawn; drawn.spec.ts)
+  await page.addInitScript(() => {
+    try {
+      localStorage.setItem("panda:markup", "hidden");
+    } catch {
+      // no storage: a new browser hides markup anyway
+    }
+  });
+  const name = `t/${info.project.name}-small/tasks.md`;
+  writeDoc(name, "- [ ] to do\n- [x] done\n");
+  await page.goto(hrefOf(name));
+  const boxes = page.locator(".cm-content .pd-task");
+  await expect(boxes).toHaveCount(2);
+  await boxes.first().tap();
+  await expect(boxes.first()).toHaveAttribute("aria-checked", "true");
+  await expectOnDisk(name, "- [x] to do\n- [x] done\n");
+  // ticking is not writing: the editor did not take the focus
+  expect(await page.evaluate(() => document.activeElement?.closest(".cm-editor") ?? null)).toBeNull();
+  await boxes.nth(1).tap();
+  await expect(boxes.nth(1)).toHaveAttribute("aria-checked", "false");
+  await expectOnDisk(name, "- [x] to do\n- [ ] done\n");
+  await expect(boxes).toHaveCount(2);
 });

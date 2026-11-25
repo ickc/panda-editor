@@ -1,0 +1,162 @@
+/* Drawn in place (drawing.ts; DESIGN's section of that name): what the
+   editor draws as what it means, in the place of its markup. A drawing
+   takes the room of what it stands for wherever it can (a bullet one
+   character, a task's box three, a quote's `>` its own), so that showing
+   the markup at the cursor moves nothing in a fixed-width font. */
+#editor .pd-bullet {
+  display: inline-block;
+  width: 1ch;
+  text-align: center;
+  color: var(--muted);
+}
+/* a task's box: `[ ]` or `[x]`, three characters wide */
+#editor .pd-task {
+  display: inline-block;
+  position: relative;
+  width: 3ch;
+  height: 1em;
+  vertical-align: -0.1em;
+  cursor: pointer;
+}
+#editor .pd-task::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0.95em;
+  height: 0.95em;
+  margin: -0.475em 0 0 -0.475em;
+  box-sizing: border-box;
+  border: 1.5px solid var(--muted);
+  border-radius: 0.22em;
+}
+#editor .pd-task[aria-checked="true"]::before {
+  border-color: var(--text);
+  background: var(--text);
+}
+/* (the tick, in the ground's colour: two sides of a small box, turned) */
+#editor .pd-task[aria-checked="true"]::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0.26em;
+  height: 0.52em;
+  margin: -0.36em 0 0 -0.16em;
+  box-sizing: border-box;
+  border: solid var(--ground);
+  border-width: 0 0.13em 0.13em 0;
+  transform: rotate(45deg);
+}
+/* a thematic break: a rule across the line, in the line's own height */
+#editor .pd-rule {
+  display: inline-block;
+  width: 100%;
+  border-top: 1px solid var(--muted);
+  vertical-align: middle;
+}
+/* a quote's `>`: its room kept, the bar at the line's start says it */
+#editor .pd-quote {
+  color: transparent;
+}
+
+/* A formula. In a line of text it sits on the line; on lines of its own
+   it is in the middle of the column and scrolls if it is wider. */
+#editor .pd-math mjx-container {
+  margin: 0;
+}
+#editor .pd-math-display {
+  display: inline-block;
+}
+/* (and no taller than a screenful: a formula comes from a document, which
+   may be anyone's) */
+#editor .pd-math-block {
+  padding: 0.5em 0.9rem;
+  max-height: 40em;
+  text-align: center;
+  overflow: auto;
+}
+/* one that cannot be typeset, or not yet: its source */
+#editor .pd-math-source {
+  white-space: pre-wrap;
+  text-align: left;
+}
+#editor .pd-math-error {
+  text-decoration: underline dotted var(--seal);
+  text-underline-offset: 0.2em;
+}
+/* being typed: drawn under its source; while its TeX does not stand, the
+   drawing that did, dimmed, and why */
+#editor .pd-math-live {
+  margin: 0 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raised);
+  min-height: 1.55em;
+}
+#editor .pd-stale {
+  opacity: 0.4;
+}
+#editor .pd-why {
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 0.8em;
+  color: var(--muted);
+}
+#editor .pd-why:empty {
+  display: none;
+}
+#editor .cm-tooltip {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--raised);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.25);
+}
+#editor .pd-math-tip {
+  box-sizing: border-box;
+  max-width: min(36rem, calc(100vw - 2rem));
+  min-width: 2.5em;
+  min-height: 1.6em;
+  padding: 0.45em 0.7em;
+  overflow-x: auto;
+  text-align: center;
+}
+
+/* An image alone on its line: a box of one height (drawing.ts has the
+   same number), the image whole inside it, its description under it. */
+#editor .pd-image {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  height: 12rem;
+  box-sizing: border-box;
+  padding: 0.4rem 0.9rem;
+}
+#editor .pd-image img {
+  flex: 1;
+  min-height: 0;
+  max-width: 100%;
+  object-fit: contain;
+  object-position: left center;
+}
+#editor .pd-image .pd-missing {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+  padding: 0 1rem;
+  color: var(--muted);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+#editor .pd-image .pd-caption {
+  flex: none;
+  color: var(--muted);
+  font-size: 0.85em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

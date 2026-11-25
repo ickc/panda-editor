@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { hiddenIn, spansIn, Stylings, tableOf } from "../src/spans.ts";
+import { drawnIn, hiddenIn, spansIn, spansNamed, Stylings, tableOf } from "../src/spans.ts";
 
 // `# Hi *you*`: a heading (style 0) with its marker (2), emphasis (1) with
 // its two markers (3)
@@ -120,6 +120,8 @@ test("the spans in a stretch are those a plain search finds", () => {
 const NAMES = [
   "heading-1", "emphasis", "strong", "code", "link", "link-text", "link-destination", "image", "autolink",
   "heading-marker", "emphasis-marker", "code-marker", "link-marker", "escape", "block-quote", "quote-marker",
+  "wikilink", "list-marker", "task-marker", "thematic-break", "inline-math", "display-math", "math-marker",
+  "table",
 ];
 const N = (name) => NAMES.indexOf(name) + 1;
 
@@ -262,4 +264,149 @@ test("code, escapes, and what stays as typed", () => {
   assert.deepEqual(hiddenOf(spans, 2).length, 2);
   // a code block's fences are not a code span's backticks
   assert.deepEqual(hiddenOf([[0, 9, "heading-1"], [2, 3, "code-marker"]], null), []);
+});
+
+test("of a wikilink with a text, everything but the text is hidden", () => {
+  // `[[page|shown]]` (the title after the pipe) and `[[page]]`
+  const spans = [
+    [0, 14, "wikilink"],
+    [0, 2, "link-marker"],
+    [2, 6, "link-destination"],
+    [6, 7, "link-marker"],
+    [7, 12, "link-text"],
+    [12, 14, "link-marker"],
+    [15, 23, "wikilink"],
+    [15, 17, "link-marker"],
+    [21, 23, "link-marker"],
+  ];
+  assert.deepEqual(hiddenOf(spans, null), [
+    [0, 7, false],
+    [12, 14, false],
+    [15, 17, false],
+    [21, 23, false],
+  ]);
+  // the cursor at the first: all of it shown
+  assert.deepEqual(hiddenOf(spans, 9), [
+    [15, 17, false],
+    [21, 23, false],
+  ]);
+});
+
+// ---- drawn in place
+
+/** What is drawn of `spans`, with the cursor at `cursor` (null: none). */
+function drawnOf(spans, cursor) {
+  const t = tableOf(tokensOf(spans));
+  const all = t.start.map((_, i) => i);
+  const near = (from, to) => cursor !== null && cursor >= from && cursor <= to;
+  return drawnIn(t, NAMES, all, near);
+}
+
+test("bullets, task boxes, rules and a quote's markers are drawn", () => {
+  // `- a`, `- [ ] b`, `---`, `> c`: the markers only (items have no style)
+  const spans = [
+    [0, 1, "list-marker"],
+    [4, 5, "list-marker"],
+    [6, 9, "task-marker"],
+    [12, 15, "thematic-break"],
+    [16, 19, "block-quote"],
+    [16, 17, "quote-marker"],
+  ];
+  assert.deepEqual(drawnOf(spans, null), [
+    { kind: "bullet", from: 0, to: 1, blank: false },
+    // a task's box stands for its bullet too
+    { kind: "bullet", from: 4, to: 5, blank: true },
+    { kind: "task", from: 6, to: 9 },
+    { kind: "rule", from: 12, to: 15 },
+    { kind: "quote", from: 16, to: 17 },
+  ]);
+  // the cursor at one shows it as typed (touching counts), and only it
+  assert.deepEqual(
+    drawnOf(spans, 9).map((d) => d.kind),
+    ["bullet", "bullet", "rule", "quote"],
+  );
+  assert.deepEqual(
+    drawnOf(spans, 13).map((d) => d.kind),
+    ["bullet", "bullet", "task", "quote"],
+  );
+});
+
+test("a formula is drawn from what is between its delimiters", () => {
+  // `$x$ and $$y$$`
+  const spans = [
+    [0, 3, "inline-math"],
+    [0, 1, "math-marker"],
+    [2, 3, "math-marker"],
+    [8, 13, "display-math"],
+    [8, 10, "math-marker"],
+    [11, 13, "math-marker"],
+  ];
+  assert.deepEqual(drawnOf(spans, null), [
+    { kind: "math", from: 0, to: 3, display: false, tex: [1, 2] },
+    { kind: "math", from: 8, to: 13, display: true, tex: [10, 11] },
+  ]);
+  assert.deepEqual(drawnOf(spans, 3), [{ kind: "math", from: 8, to: 13, display: true, tex: [10, 11] }]);
+  // one without its two delimiters at its ends is left as typed
+  assert.deepEqual(drawnOf([[0, 3, "inline-math"], [0, 1, "math-marker"]], null), []);
+  assert.deepEqual(drawnOf([[0, 3, "inline-math"]], null), []);
+});
+
+test("an image with a destination of its own is drawn", () => {
+  // `![alt](pic.png)`, `![](p)` and `![i][r]`
+  const spans = [
+    [0, 15, "image"],
+    [0, 2, "link-marker"],
+    [2, 5, "link-text"],
+    [5, 6, "link-marker"],
+    [6, 7, "link-marker"],
+    [7, 14, "link-destination"],
+    [14, 15, "link-marker"],
+    [16, 22, "image"],
+    [16, 18, "link-marker"],
+    [18, 19, "link-marker"],
+    [19, 20, "link-marker"],
+    [20, 21, "link-destination"],
+    [21, 22, "link-marker"],
+    [23, 30, "image"],
+    [23, 25, "link-marker"],
+    [25, 26, "link-text"],
+    [26, 27, "link-marker"],
+  ];
+  assert.deepEqual(drawnOf(spans, null), [
+    { kind: "image", from: 0, to: 15, destination: [7, 14], text: [2, 5] },
+    { kind: "image", from: 16, to: 22, destination: [20, 21], text: null },
+  ]);
+  assert.deepEqual(drawnOf(spans, 15).length, 1);
+});
+
+test("the spans of some styles, all of them", () => {
+  const t = tableOf(tokensOf([
+    [0, 3, "inline-math"],
+    [0, 1, "math-marker"],
+    [2, 3, "math-marker"],
+    [5, 8, "emphasis"],
+    [9, 14, "display-math"],
+  ]));
+  assert.deepEqual(spansNamed(t, NAMES, ["inline-math", "display-math"]), [0, 4]);
+  assert.deepEqual(spansNamed(t, NAMES, ["image"]), []);
+  // (kept for the table: the same list again)
+  assert.equal(spansNamed(t, NAMES, ["inline-math", "display-math"]), spansNamed(t, NAMES, ["inline-math", "display-math"]));
+});
+
+test("a table is as typed: nothing in it is hidden or drawn", () => {
+  // `| **b** | $x$ |` in a table, and the same after it
+  const cell = (at) => [
+    [at + 2, at + 7, "strong"],
+    [at + 2, at + 4, "emphasis-marker"],
+    [at + 5, at + 7, "emphasis-marker"],
+    [at + 10, at + 13, "inline-math"],
+    [at + 10, at + 11, "math-marker"],
+    [at + 12, at + 13, "math-marker"],
+  ];
+  const spans = [[0, 40, "table"], ...cell(0), ...cell(50)];
+  assert.deepEqual(hiddenOf(spans, null), [
+    [52, 54, false],
+    [55, 57, false],
+  ]);
+  assert.deepEqual(drawnOf(spans, null), [{ kind: "math", from: 60, to: 63, display: false, tex: [61, 62] }]);
 });

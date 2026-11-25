@@ -160,17 +160,31 @@ interface Tags {
   labels: Record<string, EquationLabel>;
 }
 
+/** MathJax's handler of HTML documents, with `safe`: registered once,
+ * for every renderer of the page. */
+let adaptor: ReturnType<typeof browserAdaptor> | null = null;
+function registered(): ReturnType<typeof browserAdaptor> {
+  if (adaptor === null) {
+    adaptor = browserAdaptor();
+    SafeHandler(RegisterHTMLHandler(adaptor));
+  }
+  return adaptor;
+}
+
 export class MathJaxRenderer implements MathRenderer {
   readonly stylesheet: string;
   private readonly doc: MathDocument<HTMLElement, Text, Document>;
   private readonly tex: TeX<HTMLElement, Text, Document>;
 
-  constructor() {
-    const adaptor = browserAdaptor();
-    SafeHandler(RegisterHTMLHandler(adaptor));
+  /** A renderer with its own definitions and numbering (the preview has
+   * one, the editor another: each walks the document at its own pace).
+   * Not `numbered`: equations get no numbers, which are the whole
+   * document's to give (the editor draws a formula from its own text). */
+  constructor(numbered = true) {
+    const adaptor = registered();
     this.tex = new TeX({
       packages: PACKAGES,
-      tags: "ams",
+      tags: numbered ? "ams" : "none",
       // links to equations are fragments of the preview's document
       baseURL: "",
       maxMacros: 1000,

@@ -114,6 +114,12 @@ export interface Hidden {
   spaces: boolean;
 }
 
+/** Whether the span `i` is in a span of the style `name`. */
+function inside(t: SpanTable, names: readonly string[], i: number, name: string): boolean {
+  for (let p = t.parent[i]!; p >= 0; p = t.parent[p]!) if (names[t.style[p]!] === name) return true;
+  return false;
+}
+
 /** The elements whose delimiters are hidden with them. */
 const DELIMITED: Record<string, readonly string[]> = {
   "emphasis-marker": ["emphasis", "strong", "strikeout", "superscript", "subscript", "highlight"],
@@ -130,14 +136,16 @@ const DELIMITED: Record<string, readonly string[]> = {
  *   and highlight, a code span's backticks, an autolink's `<` `>` and a
  *   wikilink's brackets, unless the cursor is at the element;
  * - of a link, everything but its text (brackets, destination, title,
- *   label), unless the cursor is at the link;
+ *   label), unless the cursor is at the link; of a wikilink with a text
+ *   (`[[text|page]]`), the same;
  * - a heading's opening `#`s and the spaces after them, unless the cursor
  *   is at the heading;
  * - an escape's backslash, unless the cursor is at it or at the character
  *   it escapes.
  *
- * An image, math, a code block's fences, a list item's bullet, a quote's
- * `>`, attributes and a note's markers stay as typed. */
+ * A code block's fences, attributes and a note's markers stay as typed;
+ * and a table, all of it: what is hidden in a cell would move its pipes,
+ * which a table aligned in its source is read by. */
 export function hiddenIn(
   t: SpanTable,
   names: readonly string[],
@@ -148,6 +156,7 @@ export function hiddenIn(
   const at = (i: number) => near(t.start[i]!, t.end[i]!);
   const out: Hidden[] = [];
   for (const i of shown) {
+    if (inside(t, names, i, "table")) continue;
     const kind = name(i);
     const parent = t.parent[i]!;
     const within = parent >= 0 ? name(parent) : "";
@@ -158,7 +167,8 @@ export function hiddenIn(
       if (within.startsWith("heading-") && t.start[i] === t.start[parent] && !at(parent)) {
         out.push({ from: t.start[i]!, to: t.end[i]!, spaces: true });
       }
-    } else if (kind === "link") {
+    } else if (kind === "link" || kind === "wikilink") {
+      // (a wikilink has a text of its own only with a `|`: `[[text|page]]`)
       if (at(i)) continue;
       for (let j = i + 1; j < t.start.length && t.start[j]! < t.end[i]!; j++) {
         if (t.parent[j] !== i || name(j) !== "link-text") continue;
@@ -179,4 +189,114 @@ export function hiddenIn(
     end = h.to;
     return true;
   });
+}
+
+/** Something drawn as what it means, in the place of its markup (DESIGN,
+ * "Drawn in place"): `from`..`to` is what the drawing stands for. */
+export type Drawn =
+  /** a list item's bullet (`-`, `*`, `+`); `blank` when a task's box
+   * follows it, which stands for both */
+  | { kind: "bullet"; from: number; to: number; blank: boolean }
+  /** a task's box (`[ ]`, `[x]`) */
+  | { kind: "task"; from: number; to: number }
+  /** a thematic break */
+  | { kind: "rule"; from: number; to: number }
+  /** a block quote's `>`: not drawn, its room kept */
+  | { kind: "quote"; from: number; to: number }
+  /** a formula; `tex` is what is between its delimiters */
+  | { kind: "math"; from: number; to: number; display: boolean; tex: readonly [number, number] }
+  /** an image with a destination of its own; `text` its description */
+  | {
+      kind: "image";
+      from: number;
+      to: number;
+      destination: readonly [number, number];
+      text: readonly [number, number] | null;
+    };
+
+/** A span's children of one style, in the text's order. */
+function childrenOf(t: SpanTable, names: readonly string[], i: number, name: string): number[] {
+  const out: number[] = [];
+  for (let j = i + 1; j < t.start.length && t.start[j]! < t.end[i]!; j++) {
+    if (t.parent[j] === i && names[t.style[j]!] === name) out.push(j);
+  }
+  return out;
+}
+
+/** What the span `i` is drawn as, if anything: by its place among the
+ * spans alone (the text decides the rest: which bullet, which box). */
+export function drawnOf(t: SpanTable, names: readonly string[], i: number): Drawn | null {
+  const name = (j: number) => names[t.style[j]!] ?? "";
+  const from = t.start[i]!;
+  const to = t.end[i]!;
+  switch (name(i)) {
+    case "list-marker": {
+      const next = i + 1;
+      const blank = next < t.start.length && t.parent[next] === t.parent[i] && name(next) === "task-marker";
+      return { kind: "bullet", from, to, blank };
+    }
+    case "task-marker":
+      return { kind: "task", from, to };
+    case "thematic-break":
+      return { kind: "rule", from, to };
+    case "quote-marker":
+      return { kind: "quote", from, to };
+    case "inline-math":
+    case "display-math": {
+      // its two delimiters, at its ends
+      const marks = childrenOf(t, names, i, "math-marker");
+      const [a, b] = [marks[0], marks[marks.length - 1]];
+      if (marks.length !== 2 || t.start[a!] !== from || t.end[b!] !== to) return null;
+      return { kind: "math", from, to, display: name(i) === "display-math", tex: [t.end[a!]!, t.start[b!]!] };
+    }
+    case "image": {
+      // (an image by reference has its destination elsewhere: as typed)
+      const destination = childrenOf(t, names, i, "link-destination")[0];
+      if (destination === undefined) return null;
+      const text = childrenOf(t, names, i, "link-text")[0];
+      return {
+        kind: "image",
+        from,
+        to,
+        destination: [t.start[destination]!, t.end[destination]!],
+        text: text === undefined ? null : [t.start[text]!, t.end[text]!],
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+/** Of the spans `shown`, what is drawn in place, away from the cursor
+ * (`near`, as for `hiddenIn`: the cursor at a drawing shows its markup),
+ * in the text's order. Nothing in a table, which stays as typed. */
+export function drawnIn(
+  t: SpanTable,
+  names: readonly string[],
+  shown: readonly number[],
+  near: (from: number, to: number) => boolean,
+): Drawn[] {
+  const out: Drawn[] = [];
+  for (const i of shown) {
+    const d = drawnOf(t, names, i);
+    if (d !== null && !near(d.from, d.to) && !inside(t, names, i, "table")) out.push(d);
+  }
+  return out;
+}
+
+/** The spans of some styles, all of them, in the text's order (kept for a
+ * table: the formulas of a document are asked for at every change). */
+const listed = new WeakMap<SpanTable, Map<string, number[]>>();
+export function spansNamed(t: SpanTable, names: readonly string[], wanted: readonly string[]): number[] {
+  const key = wanted.join(" ");
+  let lists = listed.get(t);
+  if (lists === undefined) listed.set(t, (lists = new Map()));
+  let list = lists.get(key);
+  if (list === undefined) {
+    const styles = new Set(wanted.map((w) => names.indexOf(w)).filter((s) => s >= 0));
+    list = [];
+    for (let i = 0; i < t.style.length; i++) if (styles.has(t.style[i]!)) list.push(i);
+    lists.set(key, list);
+  }
+  return list;
 }

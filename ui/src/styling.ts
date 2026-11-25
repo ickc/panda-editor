@@ -15,12 +15,51 @@
 // code span's backticks, a link's brackets and destination, a heading's
 // `#`s: `hiddenIn` in spans.ts has the rules). The text is never changed,
 // and what the cursor is at is shown as typed.
+//
+// Drawn in place (DESIGN's section of that name; the same switch): a
+// bullet, a task's box, a rule, a formula and an image are drawn as what
+// they mean (`drawnIn` in spans.ts has the rules, drawing.ts the
+// drawings). What takes whole lines (a display formula, an image) is the
+// state's to give, for the whole text; the rest is given for the lines
+// on screen.
 
-import { type ChangeDesc, type Extension, Facet, type Range, StateEffect, StateField } from "@codemirror/state";
-import { Decoration, type DecorationSet, type EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import {
+  type ChangeDesc,
+  type EditorState,
+  type Extension,
+  Facet,
+  Prec,
+  type Range,
+  StateEffect,
+  StateField,
+  type Transaction,
+} from "@codemirror/state";
+import {
+  Decoration,
+  type DecorationSet,
+  EditorView,
+  keymap,
+  showTooltip,
+  type Tooltip,
+  type TooltipView,
+  ViewPlugin,
+  type ViewUpdate,
+} from "@codemirror/view";
 
+import {
+  type Drawing,
+  drawBlock,
+  drawInline,
+  drawLive,
+  type Formula,
+  formulasOf,
+  imageBase,
+  liveMath,
+  math,
+  wholeLines,
+} from "./drawing";
 import type { Style } from "./protocol";
-import { hiddenIn, type SpanTable, spansIn } from "./spans";
+import { drawnIn, drawnOf, hiddenIn, type SpanTable, spansIn, spansNamed } from "./spans";
 
 interface Styled {
   table: SpanTable;
@@ -50,63 +89,49 @@ export function showSpans(view: EditorView, table: SpanTable, since: ChangeDesc)
  * switch reconfigures it). */
 export const hideMarkup = Facet.define<boolean, boolean>({ combine: (values) => values.some((v) => v) });
 
+/** Whether the editor has the focus, for what the state gives (a view
+ * knows by itself): without it nothing is "at the cursor". */
+const setFocused = StateEffect.define<boolean>();
+const focused = StateField.define<boolean>({
+  create: () => false,
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(setFocused)) return e.value;
+    return value;
+  },
+});
+
+/** The formulas' renderer arrived (drawing.ts): what was drawn without
+ * it is drawn again. */
+const mathReady = StateEffect.define<null>();
+
 const hidden = Decoration.replace({});
+
+/** The spans' places in the editor's text, and the editor's in theirs. */
+function placesOf(s: Styled) {
+  const before = (pos: number) => Math.min(pos, s.since.length);
+  return {
+    // what is typed at a span's edge is outside it
+    startOf: (pos: number) => s.since.mapPos(before(pos), 1),
+    endOf: (pos: number) => s.since.mapPos(before(pos), -1),
+    back: s.since.invertedDesc,
+  };
+}
+
+/** Whether what a transaction did can change what is hidden or drawn. */
+function touches(tr: Transaction): boolean {
+  return (
+    tr.docChanged ||
+    tr.selection !== undefined ||
+    tr.reconfigured ||
+    tr.effects.some((e) => e.is(setStyled) || e.is(setFocused) || e.is(mathReady))
+  );
+}
 
 /** What `styling` makes of the core's styles. */
 interface Looks {
   names: readonly string[];
   marks: readonly (Decoration | null)[];
   lines: readonly (Decoration | null)[];
-}
-
-/** The decorations of the lines on screen (and those CodeMirror draws
- * around them). */
-function decorate(view: EditorView, { names, marks, lines }: Looks): DecorationSet {
-  const s = view.state.field(styled);
-  if (s === null) return Decoration.none;
-  const doc = view.state.doc;
-  const { from, to } = view.viewport;
-  // the lines on screen, in the text the spans are of
-  const back = s.since.invertedDesc;
-  const before = (pos: number) => Math.min(pos, s.since.length);
-  // what is typed at a span's edge is outside it
-  const startOf = (pos: number) => s.since.mapPos(before(pos), 1);
-  const endOf = (pos: number) => s.since.mapPos(before(pos), -1);
-  const out: Range<Decoration>[] = [];
-  const shown = spansIn(s.table, back.mapPos(from, -1), back.mapPos(to, 1));
-  if (view.state.facet(hideMarkup)) {
-    // The cursor shows what it is at, while the editor has the focus (a
-    // text just opened shows no markup: its cursor is nowhere yet).
-    const cursors = view.hasFocus ? view.state.selection.ranges.map((r) => [back.mapPos(r.from, -1), back.mapPos(r.to, 1)] as const) : [];
-    const near = (a: number, b: number) => cursors.some(([f, t]) => f <= b && t >= a);
-    for (const h of hiddenIn(s.table, names, shown, near)) {
-      const start = startOf(h.from);
-      let end = endOf(h.to);
-      const line = doc.lineAt(start);
-      if (h.spaces) while (end < line.to && /[ \t]/.test(line.text[end - line.from]!)) end++;
-      // (within its line: what hides a line break is not a plugin's to give)
-      if (end > start && end <= line.to) out.push(hidden.range(start, end));
-    }
-  }
-  for (const i of shown) {
-    const start = startOf(s.table.start[i]!);
-    const end = endOf(s.table.end[i]!);
-    const style = s.table.style[i]!;
-    const mark = marks[style];
-    if (mark != null && end > start) out.push(mark.range(start, end));
-    const line = lines[style];
-    if (line == null || end < start) continue;
-    // each line the span has a part of (a span that ends where a line
-    // starts has none of that line)
-    const last = Math.min(end, to);
-    let l = doc.lineAt(Math.max(start, from));
-    for (;;) {
-      out.push(line.range(l.from));
-      if (l.to + 1 >= last || l.number >= doc.lines) break;
-      l = doc.line(l.number + 1);
-    }
-  }
-  return Decoration.set(out, true);
 }
 
 /** The extension: shows what `showSpans` gives, in the core's `styles`
@@ -118,12 +143,238 @@ export function styling(styles: readonly Style[]): Extension {
     s.shape === "line" ? null : Decoration.mark({ class: s.shape === "marker" ? `ps-marker ps-${s.name}` : `ps-${s.name}` }),
   );
   const lines = styles.map((s) => (s.shape === "line" ? Decoration.line({ class: `ps-${s.name}` }) : null));
-  const looks: Looks = { names: styles.map((s) => s.name), marks, lines };
+  const names = styles.map((s) => s.name);
+  const looks: Looks = { names, marks, lines };
+
+  /** What drawing needs of a state (made once for each). */
+  const drawings = new WeakMap<EditorState, Drawing>();
+  const drawingOf = (state: EditorState, s: Styled): Drawing => {
+    let x = drawings.get(state);
+    if (x === undefined) {
+      const p = placesOf(s);
+      x = {
+        doc: state.doc,
+        startOf: p.startOf,
+        endOf: p.endOf,
+        formulas: formulasOf(state.doc, s.table, names, p),
+        base: state.facet(imageBase),
+      };
+      drawings.set(state, x);
+    }
+    return x;
+  };
+
+  /** The formula the cursor is in (touching counts), which is drawn as
+   * it is typed: `whole` when it is on lines of its own (drawn under
+   * them; one in a line of text has a tooltip). TeX being typed often
+   * stops being a formula for a moment (the reader wants its braces
+   * closed): the formula is then `held`, while the cursor stays between
+   * its delimiters, so that its drawing does not come and go. */
+  interface AtCursor {
+    f: Formula;
+    whole: boolean;
+  }
+  const formulaAt = (state: EditorState, s: Styled): Formula | null => {
+    const head = state.selection.main.head;
+    const { back } = placesOf(s);
+    const reaching = spansIn(s.table, Math.max(0, back.mapPos(head, -1) - 1), back.mapPos(head, 1));
+    for (const i of reaching.reverse()) {
+      const d = drawnOf(s.table, names, i);
+      if (d === null || d.kind !== "math") continue;
+      const f = drawingOf(state, s).formulas.get(d.from);
+      if (f !== undefined && head >= f.from && head <= f.to) return f;
+    }
+    return null;
+  };
+  const atCursor = StateField.define<AtCursor | null>({
+    create: () => null,
+    update(value, tr) {
+      if (!touches(tr)) return value;
+      const state = tr.state;
+      const s = state.field(styled);
+      if (s === null || !state.facet(hideMarkup) || !state.field(focused)) return null;
+      const whole = (f: Formula) => f.display && wholeLines(state.doc, f.from, f.to) !== null;
+      const now = formulaAt(state, s);
+      if (now !== null) return { f: now, whole: whole(now) };
+      if (value === null) return null;
+      // held: the same stretch of the text, its delimiters still there
+      const was = value.f;
+      const from = tr.changes.mapPos(was.from, 1);
+      const to = tr.changes.mapPos(was.to, -1);
+      const head = state.selection.main.head;
+      const [a, b] = [from + was.open.length, to - was.close.length];
+      if (a > b || head < from || head > to) return null;
+      if (state.doc.sliceString(from, a) !== was.open || state.doc.sliceString(b, to) !== was.close) return null;
+      const f = { ...was, from, to, source: state.doc.sliceString(from, to), tex: state.doc.sliceString(a, b) };
+      return { f, whole: whole(f) };
+    },
+  });
+
+  /** What takes whole lines: a display formula on lines of its own and an
+   * image alone on its line, drawn in their place away from the cursor;
+   * at the cursor, the formula is drawn under its source. */
+  const blocksOf = (state: EditorState): DecorationSet => {
+    const s = state.field(styled);
+    if (s === null || !state.facet(hideMarkup)) return Decoration.none;
+    const candidates = spansNamed(s.table, names, ["display-math", "image"]);
+    const typed = state.field(atCursor);
+    const live = typed !== null && typed.whole ? typed.f : null;
+    if (candidates.length === 0 && live === null) return Decoration.none;
+    try {
+      const x = drawingOf(state, s);
+      const cursors = state.field(focused) ? state.selection.ranges : [];
+      const near = (a: number, b: number) => cursors.some((r) => r.from <= b && r.to >= a);
+      const out: Range<Decoration>[] = [];
+      let end = -1;
+      for (const i of candidates) {
+        const d = drawnOf(s.table, names, i);
+        const b = d === null ? null : drawBlock(d, x, near);
+        // (never two on one line)
+        if (b === null || b.range.from <= end) continue;
+        // (nor over the formula being typed, should the spans be behind)
+        if (live !== null && b.range.from <= live.to && b.to >= live.from) continue;
+        out.push(b.range);
+        end = b.to;
+      }
+      if (live !== null) out.push(drawLive(live, state.doc));
+      return Decoration.set(out, true);
+    } catch (e) {
+      // a drawing must never cost the text: as typed, then
+      console.error("drawing in place failed", e);
+      return Decoration.none;
+    }
+  };
+  const blocks = StateField.define<DecorationSet>({
+    create: blocksOf,
+    update: (value, tr) => (touches(tr) ? blocksOf(tr.state) : value),
+    provide: (f) => EditorView.decorations.from(f),
+  });
+
+  /** Up and down step into what is drawn in the place of whole lines (by
+   * themselves they step over it, as over one thing): onto its first
+   * line from above, its last from below, which shows its markup. */
+  const stepInto = (view: EditorView, forward: boolean): boolean => {
+    const state = view.state;
+    const main = state.selection.main;
+    const drawn = state.field(blocks);
+    if (!main.empty || drawn.size === 0) return false;
+    const line = state.doc.lineAt(main.head);
+    // (within a line that wraps, the keys move within it)
+    const target = view.moveVertically(main, forward).head;
+    if (target >= line.from && target <= line.to && target !== main.head) return false;
+    const next = forward ? line.to + 1 : line.from - 1;
+    if (next < 0 || next > state.doc.length) return false;
+    let edge = -1;
+    drawn.between(next, next, (a, b, value) => {
+      if (b > a && value.spec.block === true) edge = forward ? a : b;
+    });
+    if (edge < 0) return false;
+    view.dispatch({ selection: { anchor: edge }, scrollIntoView: true, userEvent: "select" });
+    return true;
+  };
+
+  /** The tooltip of a formula being typed in a line of text. */
+  const tipped = (state: EditorState): Formula | null => {
+    const typed = state.field(atCursor);
+    return typed === null || typed.whole ? null : typed.f;
+  };
+  // (one function for every tooltip: CodeMirror then keeps the tooltip
+  // while its formula is typed, and `update` draws it again)
+  const liveTip = (view: EditorView): TooltipView => {
+    const live = liveMath();
+    live.show(tipped(view.state));
+    return { dom: live.dom, update: (u) => live.show(tipped(u.state)) };
+  };
+  const tip = StateField.define<Tooltip | null>({
+    create: () => null,
+    update(value, tr) {
+      if (!touches(tr)) return value;
+      const f = tipped(tr.state);
+      if (f === null) return null;
+      return value !== null && value.pos === f.from ? value : { pos: f.from, above: false, arrow: false, create: liveTip };
+    },
+    provide: (f) => showTooltip.from(f),
+  });
+
+  /** The decorations of the lines on screen (and those CodeMirror draws
+   * around them). */
+  const decorate = (view: EditorView): DecorationSet => {
+    const state = view.state;
+    const s = state.field(styled);
+    if (s === null) return Decoration.none;
+    const doc = state.doc;
+    const { from, to } = view.viewport;
+    // the lines on screen, in the text the spans are of
+    const { startOf, endOf, back } = placesOf(s);
+    const out: Range<Decoration>[] = [];
+    const shown = spansIn(s.table, back.mapPos(from, -1), back.mapPos(to, 1));
+    if (state.facet(hideMarkup)) {
+      // The cursor shows what it is at, while the editor has the focus (a
+      // text just opened shows no markup: its cursor is nowhere yet).
+      const cursors = view.hasFocus ? state.selection.ranges.map((r) => [back.mapPos(r.from, -1), back.mapPos(r.to, 1)] as const) : [];
+      const near = (a: number, b: number) => cursors.some(([f, t]) => f <= b && t >= a);
+      const replaced: Range<Decoration>[] = [];
+      for (const h of hiddenIn(s.table, names, shown, near)) {
+        const start = startOf(h.from);
+        let end = endOf(h.to);
+        const line = doc.lineAt(start);
+        if (h.spaces) while (end < line.to && /[ \t]/.test(line.text[end - line.from]!)) end++;
+        // (within its line: what hides a line break is not a plugin's to give)
+        if (end > start && end <= line.to) replaced.push(hidden.range(start, end));
+      }
+      try {
+        const x = drawingOf(state, s);
+        for (const d of drawnIn(s.table, names, shown, near)) {
+          const r = drawInline(d, x);
+          if (r === null) continue;
+          // (a quote's `>` keeps its room: a mark, nothing replaced)
+          if (d.kind === "quote") out.push(r);
+          else replaced.push(r);
+        }
+      } catch (e) {
+        console.error("drawing in place failed", e);
+      }
+      // none inside another, nor in lines the state draws whole
+      const taken: [number, number][] = [];
+      state.field(blocks).between(from, to, (a, b) => {
+        if (b > a) taken.push([a, b]);
+      });
+      replaced.sort((a, b) => a.from - b.from || b.to - a.to);
+      let end = -1;
+      for (const r of replaced) {
+        if (r.from < end || taken.some(([a, b]) => r.from >= a && r.to <= b)) continue;
+        end = r.to;
+        out.push(r);
+      }
+    }
+    for (const i of shown) {
+      const start = startOf(s.table.start[i]!);
+      const end = endOf(s.table.end[i]!);
+      const style = s.table.style[i]!;
+      const mark = marks[style];
+      if (mark != null && end > start) out.push(mark.range(start, end));
+      const line = looks.lines[style];
+      if (line == null || end < start) continue;
+      // each line the span has a part of (a span that ends where a line
+      // starts has none of that line)
+      const last = Math.min(end, to);
+      let l = doc.lineAt(Math.max(start, from));
+      for (;;) {
+        out.push(line.range(l.from));
+        if (l.to + 1 >= last || l.number >= doc.lines) break;
+        l = doc.line(l.number + 1);
+      }
+    }
+    return Decoration.set(out, true);
+  };
+
   const plugin = ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
+      private readonly stop: () => void;
       constructor(view: EditorView) {
-        this.decorations = decorate(view, looks);
+        this.decorations = decorate(view);
+        this.stop = math.listen(() => view.dispatch({ effects: mathReady.of(null) }));
       }
       update(u: ViewUpdate): void {
         const hiding = u.state.facet(hideMarkup);
@@ -132,14 +383,36 @@ export function styling(styles: readonly Style[]): Extension {
           u.viewportChanged ||
           u.startState.field(styled) !== u.state.field(styled) ||
           u.startState.facet(hideMarkup) !== hiding ||
-          // what is hidden depends on where the cursor is
-          (hiding && (u.selectionSet || u.focusChanged))
+          // what is hidden or drawn depends on where the cursor is, and
+          // on the formulas' renderer
+          (hiding &&
+            (u.selectionSet ||
+              u.focusChanged ||
+              u.startState.field(blocks) !== u.state.field(blocks) ||
+              u.transactions.some((tr) => tr.effects.some((e) => e.is(mathReady)))))
         ) {
-          this.decorations = decorate(u.view, looks);
+          this.decorations = decorate(u.view);
         }
+      }
+      destroy(): void {
+        this.stop();
       }
     },
     { decorations: (p) => p.decorations },
   );
-  return [styled, plugin];
+  return [
+    styled,
+    focused,
+    EditorView.focusChangeEffect.of((_, focusing) => setFocused.of(focusing)),
+    atCursor,
+    blocks,
+    Prec.high(
+      keymap.of([
+        { key: "ArrowDown", run: (view) => stepInto(view, true) },
+        { key: "ArrowUp", run: (view) => stepInto(view, false) },
+      ]),
+    ),
+    tip,
+    plugin,
+  ];
 }

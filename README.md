@@ -24,7 +24,9 @@ Markdown files in a browser.
   (loaded when a document has a formula), no framework. The folder tree
   with its actions (new note, new folder, rename, move, remove), the
   filter and the quick-open (Ctrl-P or Cmd-P), the editor (its text
-  styled by the reader that makes the preview), the preview in
+  styled by the reader that makes the preview; markup hidden and
+  bullets, task boxes, formulas and images drawn in place, away from
+  the cursor), the preview in
   a sandboxed frame, the status line, one pane at a time on a phone with
   the menu a drawer; the look is "ink and paper" (two grounds, no hue).
   DESIGN.md's "Architecture" lists its modules.

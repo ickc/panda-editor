@@ -4,6 +4,7 @@
 // back and forward work and an address can be opened on another device.
 
 import "./style.css";
+import "./drawn.css";
 
 import { Connection } from "./connection";
 import { Session } from "./editor";
