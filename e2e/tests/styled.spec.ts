@@ -7,9 +7,9 @@
 // document, only the lines on screen are decorated, and its styling
 // follows a key in the time recorded here (not asserted).
 
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
-import { docName, expectOnDisk, hrefOf, openDoc, summary, toEnd, writeDoc } from "./helpers";
+import { docName, expectOnDisk, hrefOf, openDoc, summary, test, toEnd, writeDoc } from "./helpers";
 
 /** The texts of the editor's elements of a class, in order. */
 function texts(page: Page, cls: string): Promise<string[]> {

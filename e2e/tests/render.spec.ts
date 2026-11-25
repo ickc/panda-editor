@@ -2,9 +2,9 @@
 // place, and shows the vault's images. The time from a key to the
 // preview's update is recorded (an annotation), not yet asserted.
 
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 
-import { docName, openDoc, preview, toEnd, writeDoc } from "./helpers";
+import { docName, openDoc, preview, test, toEnd, writeDoc } from "./helpers";
 
 const doc = `# A heading here
 

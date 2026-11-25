@@ -2,9 +2,9 @@
 // mark, non-ASCII text and emoji (integrity rules 1 and 4, through the
 // whole loop).
 
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 
-import { docName, expectState, editorText, expectOnDisk, openDoc, toEnd, toStart, writeDoc } from "./helpers";
+import { docName, expectState, editorText, expectOnDisk, openDoc, test, toEnd, toStart, writeDoc } from "./helpers";
 
 test("a \\n file", async ({ page }, info) => {
   const name = docName(info, "lf");

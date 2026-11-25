@@ -5,10 +5,10 @@
 // vault holds `many/`, a few thousand generated files (global-setup.ts):
 // the times the tree, the filter and the quick-open take are recorded.
 
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 import { MANY } from "../global-setup";
-import { editorText, hrefOf, writeDoc } from "./helpers";
+import { editorText, hrefOf, test, writeDoc } from "./helpers";
 
 const item = (page: Page, path: string) => page.locator(`#tree [role="treeitem"][data-path="${path}"]`);
 const focusedPath = (page: Page) => page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset["path"] ?? null);
@@ -181,7 +181,8 @@ test("the address names the file; the last one is remembered", async ({ page, br
   await p2.goto("/");
   await expect(p2.locator("#tree [role=treeitem]").first()).toBeVisible();
   await p2.goto(hrefOf(name));
-  await expect.poll(() => editorText(p2)).toBe("# Remembered\n");
+  // (as a new browser: markup hidden)
+  await expect.poll(() => editorText(p2)).toBe("Remembered\n");
   await p2.locator("#files-toggle").click();
   expect(errors).toEqual([]);
   await context.close();

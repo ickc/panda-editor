@@ -4,9 +4,9 @@
 // integrity rule 3 sits between the key and the acknowledgement, and these
 // show what it costs.
 
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 
-import { docName, openDoc, preview, summary, toEnd, writeDoc } from "./helpers";
+import { docName, openDoc, preview, summary, test, toEnd, writeDoc } from "./helpers";
 
 test("a key to its acknowledgement and to the preview", async ({ page }, info) => {
   // Every answer `accepted: true` the page receives, with its time, seen

@@ -2,8 +2,9 @@
 // section of that name): away from the cursor, the markers that only
 // delimit are not drawn; what the cursor is at is shown as typed; the
 // text itself is never changed; typing works as before. It is a switch,
-// off in a new browser (the text as typed), remembered by the browser,
-// and working without storage.
+// on in a new browser, remembered by the browser, and working without
+// storage. (Playwright's own `test`: a new browser, where the other
+// specs' remembers markup shown.)
 
 import { expect, type Page, test } from "@playwright/test";
 
@@ -48,21 +49,18 @@ const HIDDEN = [
   "",
 ];
 
-/** Opens a document of `text` and switches hiding on. */
-async function open(page: Page, name: string, text: string): Promise<void> {
+/** Opens a document of `text` in a new browser, which hides markup: its
+ * lines are drawn as `lines`. */
+async function open(page: Page, name: string, text: string, lines: string[]): Promise<void> {
   writeDoc(name, text);
   await page.goto(hrefOf(name));
-  await expect.poll(() => drawn(page)).toEqual(text.split("\n"));
-  const toggle = page.locator("#markup-toggle");
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#markup-toggle")).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => drawn(page)).toEqual(lines);
 }
 
 test("away from the cursor, markup is not drawn; the text is as typed", async ({ page }, info) => {
   const name = docName(info, "hidden");
-  await open(page, name, DOC);
-  await expect.poll(() => drawn(page)).toEqual(HIDDEN);
+  await open(page, name, DOC, HIDDEN);
   // what is left keeps its style
   await expect(page.locator(".cm-content .ps-strong")).toHaveText("strong");
   await expect(page.locator(".cm-content .ps-link-text").first()).toHaveText("link");
@@ -99,7 +97,7 @@ test("away from the cursor, markup is not drawn; the text is as typed", async ({
 
 test("typing with markup hidden", async ({ page }, info) => {
   const name = docName(info, "hidden-typing");
-  await open(page, name, "One\n\nTwo\n");
+  await open(page, name, "One\n\nTwo\n", ["One", "", "Two", ""]);
   await page.locator(".cm-content").click();
   await page.keyboard.press("Control+End");
   // what is being typed is at the cursor: shown
@@ -122,22 +120,29 @@ test("typing with markup hidden", async ({ page }, info) => {
   await expectOnDisk(name, "# One\n\nTwo\na **newer** [link](u) and `code`");
 });
 
-test("the switch: off at first, remembered, and without storage", async ({ page }, info) => {
+test("the switch: on at first, remembered, and without storage", async ({ page }, info) => {
   const name = docName(info, "hidden-switch");
-  // (a new browser shows the text as typed; `open` switches hiding on)
-  await open(page, name, DOC);
-  await expect.poll(() => drawn(page)).toEqual(HIDDEN);
-  // remembered by this browser
-  await page.reload();
-  await expect(page.locator("#markup-toggle")).toHaveAttribute("aria-pressed", "true");
-  await expect.poll(() => drawn(page)).toEqual(HIDDEN);
-  await page.locator("#markup-toggle").click();
-  await expect(page.locator("#markup-toggle")).toHaveAttribute("aria-pressed", "false");
+  // (a new browser hides markup)
+  await open(page, name, DOC, HIDDEN);
+  const toggle = page.locator("#markup-toggle");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await expect.poll(() => drawn(page)).toEqual(DOC.split("\n"));
-  await page.locator("#markup-toggle").click();
+  // remembered by this browser, either way
+  await page.reload();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(() => drawn(page)).toEqual(DOC.split("\n"));
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
   await expect.poll(() => drawn(page)).toEqual(HIDDEN);
+  await page.reload();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => drawn(page)).toEqual(HIDDEN);
+  await toggle.click();
+  await expect.poll(() => drawn(page)).toEqual(DOC.split("\n"));
 
-  // storage refused: as a new browser, and it still switches
+  // storage refused: as a new browser (though this one remembers markup
+  // shown), and it still switches
   const other = await page.context().newPage();
   await other.addInitScript(() => {
     Object.defineProperty(window, "localStorage", {
@@ -147,10 +152,11 @@ test("the switch: off at first, remembered, and without storage", async ({ page 
     });
   });
   await other.goto(hrefOf(name));
-  await expect.poll(() => drawn(other)).toEqual(DOC.split("\n"));
-  await other.locator("#markup-toggle").click();
+  await expect(other.locator("#markup-toggle")).toHaveAttribute("aria-pressed", "true");
   await expect.poll(() => drawn(other)).toEqual(HIDDEN);
   await other.locator("#markup-toggle").click();
   await expect.poll(() => drawn(other)).toEqual(DOC.split("\n"));
+  await other.locator("#markup-toggle").click();
+  await expect.poll(() => drawn(other)).toEqual(HIDDEN);
   await other.close();
 });

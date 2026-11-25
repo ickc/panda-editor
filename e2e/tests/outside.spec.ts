@@ -7,9 +7,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 
-import { docName, editorText, expectOnDisk, expectState, openDoc, preview, toStart, vault, writeDoc } from "./helpers";
+import { docName, editorText, expectOnDisk, expectState, openDoc, preview, test, toStart, vault, writeDoc } from "./helpers";
 
 test("a change on disk appears in the editor and the preview", async ({ page }, info) => {
   const name = docName(info, "disk");

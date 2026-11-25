@@ -9,9 +9,9 @@
 // on disk. The time from a scroll to the other pane settling, and the size
 // of `rendered` for a 110 KB document, are recorded, not asserted.
 
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
-import { docName, hrefOf, preview, summary, toEnd, writeDoc } from "./helpers";
+import { docName, hrefOf, preview, summary, test, toEnd, writeDoc } from "./helpers";
 
 /** A long document: sections with prose, tables, display formulas, code
  * and images of known height. Returns its text and each heading's line. */
@@ -462,6 +462,9 @@ test("following switched off, remembered, and without storage", async ({ page },
   });
   await other.goto(hrefOf(name));
   await expect(preview(other).locator("h2")).toHaveCount(30);
+  // (as a new browser it hides markup; `editorTo` knows the lines as typed)
+  await other.locator("#markup-toggle").click();
+  await expect(other.locator("#markup-toggle")).toHaveAttribute("aria-pressed", "false");
   await settled(other);
   const t2 = other.locator("#follow-toggle");
   await expect(t2).toHaveAttribute("aria-pressed", "true");

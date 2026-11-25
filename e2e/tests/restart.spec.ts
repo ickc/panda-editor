@@ -9,9 +9,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 
-import { editorText, expectState, hrefOf, toEnd } from "./helpers";
+import { editorText, expectState, hrefOf, test, toEnd } from "./helpers";
 
 const url = process.env.PANDA_RESTART_URL ?? "";
 const vault = process.env.PANDA_RESTART_VAULT ?? "";

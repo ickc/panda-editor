@@ -8,9 +8,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { expect, type Page, test, type WebSocketRoute } from "@playwright/test";
+import { expect, type Page, type WebSocketRoute } from "@playwright/test";
 
-import { editorText, expectOnDisk, hrefOf, readDoc, toEnd, vault, writeDoc } from "./helpers";
+import { editorText, expectOnDisk, hrefOf, newContext, readDoc, test, toEnd, vault, writeDoc } from "./helpers";
 
 const item = (page: Page, p: string) => page.locator(`#tree [role="treeitem"][data-path="${p}"]`);
 const action = (page: Page, name: string) => page.locator(`#file-actions button[data-action="${name}"]`);
@@ -34,7 +34,7 @@ const exists = (name: string) => fs.existsSync(path.join(vault, name));
 test("a new note and a new folder, by keyboard alone", async ({ browser }, info) => {
   const dir = `t/${info.project.name}-new-keys`;
   writeDoc(`${dir}/first.md`, "# First\n");
-  const [ca, cb] = await Promise.all([browser.newContext(), browser.newContext()]);
+  const [ca, cb] = await Promise.all([newContext(browser), newContext(browser)]);
   const [a, b] = await Promise.all([ca.newPage(), cb.newPage()]);
   await open(a, `${dir}/first.md`, "# First\n");
   // (the other page has a note of that folder open, so that the folder is
@@ -86,7 +86,7 @@ test("rename in place (F2) and move (the path), by keyboard; another page follow
   const dir = `t/${info.project.name}-rename-keys`;
   writeDoc(`${dir}/old name.md`, "# Old\n");
   writeDoc(`${dir}/folder/inside.md`, "# Inside\n");
-  const [ca, cb] = await Promise.all([browser.newContext(), browser.newContext()]);
+  const [ca, cb] = await Promise.all([newContext(browser), newContext(browser)]);
   const [a, b] = await Promise.all([ca.newPage(), cb.newPage()]);
   await open(a, `${dir}/old name.md`, "# Old\n");
   await open(b, `${dir}/old name.md`, "# Old\n");
@@ -187,7 +187,7 @@ test("by pointer: new note, new folder, rename, move, remove", async ({ page }, 
 test("typing while another page renames the note loses nothing", async ({ browser }, info) => {
   const dir = `t/${info.project.name}-race`;
   writeDoc(`${dir}/typed.md`, "Start\n");
-  const [ca, cb] = await Promise.all([browser.newContext(), browser.newContext()]);
+  const [ca, cb] = await Promise.all([newContext(browser), newContext(browser)]);
   const [a, b] = await Promise.all([ca.newPage(), cb.newPage()]);
   await open(a, `${dir}/typed.md`, "Start\n");
   await open(b, `${dir}/typed.md`, "Start\n");
@@ -256,7 +256,7 @@ test("refusals are shown under the name typed", async ({ page }, info) => {
 test("the quick-open makes a note when nothing matches", async ({ browser }, info) => {
   const dir = `t/${info.project.name}-quick-make`;
   writeDoc(`${dir}/there.md`, "# There\n");
-  const [ca, cb] = await Promise.all([browser.newContext(), browser.newContext()]);
+  const [ca, cb] = await Promise.all([newContext(browser), newContext(browser)]);
   const [page, other] = await Promise.all([ca.newPage(), cb.newPage()]);
   await page.goto("/");
   await open(other, `${dir}/there.md`, "# There\n");
@@ -289,7 +289,7 @@ test("a removed note goes to the trash, the other page is told, and it is restor
   const dir = `t/${info.project.name}-trash`;
   writeDoc(`${dir}/keep.md`, "# Keep\n");
   writeDoc(`${dir}/gone.md`, "# Gone\n");
-  const [ca, cb] = await Promise.all([browser.newContext(), browser.newContext()]);
+  const [ca, cb] = await Promise.all([newContext(browser), newContext(browser)]);
   const [a, b] = await Promise.all([ca.newPage(), cb.newPage()]);
   await open(a, `${dir}/gone.md`, "# Gone\n");
   await open(b, `${dir}/gone.md`, "# Gone\n");
@@ -380,7 +380,7 @@ test("on a phone's screen: the actions are there, and work", async ({ page }, in
 test("typing that never reached the server when the note was removed is kept in a new note", async ({ browser }, info) => {
   const dir = `t/${info.project.name}-unsent`;
   writeDoc(`${dir}/note.md`, "# Note\n");
-  const [ca, cb] = await Promise.all([browser.newContext(), browser.newContext()]);
+  const [ca, cb] = await Promise.all([newContext(browser), newContext(browser)]);
   const [a, b] = await Promise.all([ca.newPage(), cb.newPage()]);
   // the second page's messages to the server are held while `hold`
   let hold = false;

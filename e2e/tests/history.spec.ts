@@ -3,9 +3,9 @@
 // preview and the disk, and can itself be undone by restoring the version
 // before it.
 
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 
-import { docName, editorText, expectOnDisk, expectState, openDoc, preview, toEnd, writeDoc } from "./helpers";
+import { docName, editorText, expectOnDisk, expectState, openDoc, preview, test, toEnd, writeDoc } from "./helpers";
 
 test("versions listed, shown and restored", async ({ page }, info) => {
   const name = docName(info, "history");

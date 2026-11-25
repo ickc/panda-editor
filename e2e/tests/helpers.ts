@@ -4,7 +4,34 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { expect, type Page, type TestInfo } from "@playwright/test";
+import { test as base, type Browser, type BrowserContext, expect, type Page, type TestInfo } from "@playwright/test";
+
+/** A new browser hides markup (main.ts), and these tests read the editor's
+ * lines as typed: their browsers remember the switch as "shown", as a
+ * person's does who turned it off. (hidden.spec.ts, whose subject the
+ * switch is, uses Playwright's own `test`.) */
+function remembersMarkupShown(): void {
+  try {
+    if (localStorage.getItem("panda:markup") === null) localStorage.setItem("panda:markup", "shown");
+  } catch {
+    // a page without storage (about:blank, or a test that refuses it)
+  }
+}
+
+/** Playwright's `test`, in a browser that shows markup. */
+export const test = base.extend({
+  context: async ({ context }, use) => {
+    await context.addInitScript(remembersMarkupShown);
+    await use(context);
+  },
+});
+
+/** One more browser for a test (another person's), showing markup too. */
+export async function newContext(browser: Browser): Promise<BrowserContext> {
+  const context = await browser.newContext();
+  await context.addInitScript(remembersMarkupShown);
+  return context;
+}
 
 export const vault = process.env.PANDA_VAULT ?? "";
 export const server = new URL(process.env.PANDA_URL ?? "http://invalid");

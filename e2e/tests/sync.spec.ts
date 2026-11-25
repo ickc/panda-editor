@@ -2,14 +2,14 @@
 // reload keeps the text; typing while the connection is cut and restored
 // loses nothing.
 
-import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
+import { expect, type Page, type WebSocketRoute } from "@playwright/test";
 
-import { docName, expectState, editorText, expectOnDisk, openDoc, readDoc, toEnd, toStart, writeDoc } from "./helpers";
+import { docName, expectState, editorText, expectOnDisk, newContext, openDoc, readDoc, test, toEnd, toStart, writeDoc } from "./helpers";
 
 test("two pages on one file converge", async ({ browser }, info) => {
   const name = docName(info, "two");
   writeDoc(name, "middle\n");
-  const [a, b] = await Promise.all([browser.newContext(), browser.newContext()]);
+  const [a, b] = await Promise.all([newContext(browser), newContext(browser)]);
   const pa = await a.newPage();
   const pb = await b.newPage();
   await openDoc(pa, name, "middle\n");

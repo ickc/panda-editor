@@ -5,9 +5,9 @@
 // whose HTML did not change is not typeset again. The time from a key to
 // the preview's update in a document of 500 formulas is recorded.
 
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
-import { docName, openDoc, preview, summary, timeKeys, toEnd, writeDoc } from "./helpers";
+import { docName, openDoc, preview, summary, test, timeKeys, toEnd, writeDoc } from "./helpers";
 
 /** What each formula of the frame shows, by the id of the span around it
  * (`[$...$]{#id}`), read from MathJax's SVG (each `<use>` names its

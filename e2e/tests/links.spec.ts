@@ -6,9 +6,9 @@
 // every other scheme does nothing. Footnotes and their way back, and
 // equation references, work. The keyboard follows links too.
 
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
-import { docName, editorText, preview, writeDoc } from "./helpers";
+import { docName, editorText, preview, test, writeDoc } from "./helpers";
 
 /** Records the page's `window.open` calls (and opens all but mailto:, which
  * would leave the browser). */

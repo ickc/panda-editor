@@ -71,9 +71,10 @@ const preview = new Preview(
 );
 const following = new Follow(preview, element<HTMLIFrameElement>("preview"), element<HTMLButtonElement>("follow-toggle"));
 const historyButton = element<HTMLButtonElement>("history-button");
-/** Whether markup is hidden away from the cursor: a switch, off until
- * the person turns it on (remembered per browser, a convenience). */
-let hidesMarkup = recall("markup") === "hidden";
+/** Whether markup is hidden away from the cursor: a switch, on until the
+ * person turns it off (remembered per browser, a
+ * convenience: a browser that keeps nothing hides markup). */
+let hidesMarkup = recall("markup") !== "shown";
 const markupToggle = element<HTMLButtonElement>("markup-toggle");
 markupToggle.setAttribute("aria-pressed", String(hidesMarkup));
 markupToggle.addEventListener("click", () => {

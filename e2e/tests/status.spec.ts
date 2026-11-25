@@ -6,9 +6,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { expect, type Page, test, type WebSocketRoute } from "@playwright/test";
+import { expect, type Page, type WebSocketRoute } from "@playwright/test";
 
-import { docName, expectOnDisk, expectState, openDoc, toEnd, vault, writeDoc } from "./helpers";
+import { docName, expectOnDisk, expectState, openDoc, test, toEnd, vault, writeDoc } from "./helpers";
 
 /** Records every state the status line takes, in order. */
 async function recordStates(page: Page): Promise<void> {

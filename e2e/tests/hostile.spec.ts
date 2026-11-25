@@ -10,9 +10,9 @@
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { expect, type FrameLocator, type Page, test, type TestInfo } from "@playwright/test";
+import { expect, type FrameLocator, type Page, type TestInfo } from "@playwright/test";
 
-import { docName, preview, server, writeDoc } from "./helpers";
+import { docName, preview, server, test, writeDoc } from "./helpers";
 
 function hostile(c: string): string {
   const run = (tag: string) => `parent.pwned='${tag}';top.pwned='${tag}';fetch('${c}/ran-${tag}')`;

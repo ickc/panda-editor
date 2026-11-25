@@ -6,9 +6,9 @@
 // width, and with Playwright's iPhone and iPad (WebKit). A real on-screen
 // keyboard cannot be tested here: a smaller viewport stands in for it.
 
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
-import { editorText, hrefOf, writeDoc } from "./helpers";
+import { editorText, hrefOf, test, writeDoc } from "./helpers";
 
 const PHONE = { width: 390, height: 760 };
 
