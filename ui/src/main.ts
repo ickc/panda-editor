@@ -14,11 +14,12 @@ import { Follow } from "./follow";
 import { History } from "./history";
 import { type AppCommands, defaults, editorKeys, isApple, type Keys, listenForKeys, resolve } from "./keymap";
 import { Layout } from "./layout";
+import { onMathLoading, retryMath } from "./mathload";
 import { DEFAULT_LOOK, Look } from "./look";
 import { recall, remember } from "./memory";
 import { hrefOf, type LinkTarget, placeOfHash, resolveLink, resolveWikilink } from "./paths";
 import { type LinkClick, Preview } from "./preview";
-import { type FileEntry, ProtocolError, type Settings, type Style } from "./protocol";
+import { ConnectionLost, type FileEntry, ProtocolError, type Settings, type Style } from "./protocol";
 import { Renderings } from "./rendering";
 import { Stylings, tableOf } from "./spans";
 import { StatusLine } from "./status";
@@ -326,8 +327,15 @@ function markRemoved(removed: boolean): void {
 /** Opens the file the address names, if it is not open; with no file
  * named, the one this browser had open last. */
 async function openFromHash(): Promise<void> {
-  if (conn.status !== "open") return;
   const { path, fragment } = placeOfHash(location.hash);
+  if (conn.status !== "open") {
+    // (it opens when the connection is back: `onReady`)
+    if (path !== "" && path !== session?.path) {
+      layout.closeMenu();
+      status.tell(`${path} opens when the connection to the server is back.`);
+    }
+    return;
+  }
   if (path === "") {
     const last = recall(`last:${vault}`);
     if (last) location.replace(hrefOf(last));
@@ -379,6 +387,13 @@ async function openFromHash(): Promise<void> {
     remember(`last:${vault}`, path);
     if (fragment) preview.scrollLater(fragment);
   } catch (e) {
+    if (e instanceof ConnectionLost) {
+      // the connection dropped while it was asked for: it is asked for
+      // again when the connection is back (`onReady`)
+      status.tell(`${path} opens when the connection to the server is back.`);
+      showStatus();
+      return;
+    }
     const why = e instanceof ProtocolError ? e.message : String(e);
     status.tell(`${path} could not be opened: ${why}`);
     if (recall(`last:${vault}`) === path) remember(`last:${vault}`, "");
@@ -449,14 +464,38 @@ conn.onReady((hello) => {
     keepNotice = session === null;
   }
   refreshList().catch(() => {});
+  retryMath();
   if (session !== null) {
     const s = session;
-    s.resume(hello).catch((e) => {
-      // removed (or renamed) while this page was away
-      if (e instanceof ProtocolError && e.code === "not-found" && session === s) closeRemoved(s.path, "");
-    });
+    s.resume(hello)
+      .then(() => {
+        // another note was asked for while the connection was away
+        if (session === s && placeOfHash(location.hash).path !== s.path) void openFromHash();
+      })
+      .catch((e) => {
+        // removed (or renamed) while this page was away
+        if (e instanceof ProtocolError && e.code === "not-found" && session === s) closeRemoved(s.path, "");
+      });
   }
   else void openFromHash();
+});
+
+// The formulas' code (mathload.ts): when it failed to arrive, the person
+// is told, once, until it does; it is tried again when the network may be
+// back.
+const MATH_MISSING =
+  "Formulas cannot be shown yet: their code did not arrive (the network?). Panda tries again by itself; reloading the page works too.";
+let mathTold = false;
+onMathLoading((state) => {
+  const shown = element("notice").querySelector("p")?.textContent ?? "";
+  if (state === "failed" && !mathTold) {
+    mathTold = true;
+    status.tell(MATH_MISSING);
+  } else if (state === "arrived" && shown === MATH_MISSING) status.tell("");
+});
+window.addEventListener("online", retryMath);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") retryMath();
 });
 
 conn.onEvent((e) => {

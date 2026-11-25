@@ -14,6 +14,7 @@ import { Facet, type Range, type Text } from "@codemirror/state";
 import { Decoration, type EditorView, WidgetType } from "@codemirror/view";
 
 import { definesSomething, type MathRenderer } from "./math";
+import { loadMath } from "./mathload";
 import { type Drawn, drawnOf, type SpanTable, spansNamed } from "./spans";
 
 /** Where the text's places are in the editor's text, which may be ahead
@@ -53,7 +54,9 @@ class EditorMath {
   private load(): void {
     if (this.loading) return;
     this.loading = true;
-    void import("./mathjax").then((m) => {
+    // (a promise that never fails: mathload.ts tries again until the
+    // code arrives)
+    void loadMath().then((m) => {
       const r = new m.MathJaxRenderer(false);
       if (document.getElementById("panda-editor-math") === null) {
         const style = document.createElement("style");

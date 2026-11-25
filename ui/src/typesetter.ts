@@ -15,6 +15,7 @@
 // first time).
 
 import { definesSomething, type EquationLabel, type MathRenderer, references, texOf, type Typeset } from "./math";
+import { loadMath } from "./mathload";
 
 export interface Formula {
   /** pandoc's `<span class="math inline|display">`, in the frame. */
@@ -100,7 +101,9 @@ export class Typesetter {
   /** The renderer, loaded the first time a document has a formula (it is
    * the largest part of the page's code). */
   private load(): Promise<MathRenderer> {
-    this.renderer ??= import("./mathjax").then((m) => {
+    // (a promise that never fails: mathload.ts tries again until the
+    // code arrives, and the newest pass, waiting here, then goes on)
+    this.renderer ??= loadMath().then((m) => {
       const r = new m.MathJaxRenderer();
       this.ready(r.stylesheet);
       return r;

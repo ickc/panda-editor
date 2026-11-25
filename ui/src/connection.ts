@@ -2,6 +2,15 @@
 // and reconnection. After every (re)connection it says hello, then tells
 // whoever registered with `onReady`, so that they can follow their
 // documents again and catch up (the editor pulls; see editor.ts).
+//
+// A socket can die without a `close` event for a long while (a phone that
+// slept, a VPN that dropped): it looks open and delivers nothing. So the
+// page checks that the server still answers when it is shown again, when
+// the browser says it is online, and when a request has waited long with
+// nothing heard; a socket that does not answer the check in a few seconds
+// is given up and a new one made. The check is a `close` of no note, which
+// the core answers at once and which changes nothing (no message of its
+// own was needed).
 
 import {
   type Answers,
@@ -13,6 +22,11 @@ import {
 } from "./protocol";
 
 export type Status = "connecting" | "open" | "offline";
+
+/** How long a request waits with nothing heard before the server is
+ * checked, and how long the check waits before the socket is given up. */
+const QUIET_MS = 10_000;
+const CHECK_MS = 4_000;
 
 interface Waiting {
   resolve: (answer: never) => void;
@@ -37,9 +51,38 @@ export class Connection {
   private events: ((e: ServerEvent) => void)[] = [];
   private statuses: ((s: Status) => void)[] = [];
   private delay = 250;
+  /** When something last came from the server. */
+  private lastHeard = 0;
+  /** A check is waiting for its answer. */
+  private checking = false;
 
   constructor(private readonly url: string) {
     this.connect();
+    const check = () => this.check();
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") check();
+    });
+    window.addEventListener("pageshow", (e) => {
+      if (e.persisted) check();
+    });
+    window.addEventListener("online", check);
+  }
+
+  /** Makes sure the socket still carries answers: a cheap request, and a
+   * socket that does not answer it in a few seconds is given up (a new one
+   * is made at once). */
+  check(): void {
+    const ws = this.ws;
+    if (ws === null || ws.readyState !== WebSocket.OPEN || this.status !== "open" || this.checking) return;
+    this.checking = true;
+    const sent = Date.now();
+    const id = this.nextId++;
+    this.waiting.set(id, { resolve: () => {}, reject: () => {} });
+    ws.send(JSON.stringify({ t: "close", path: "", id }));
+    setTimeout(() => {
+      this.checking = false;
+      if (this.ws === ws && this.lastHeard < sent) this.lost(ws, 0);
+    }, CHECK_MS);
   }
 
   onReady(f: (hello: HelloAnswer) => void): void {
@@ -68,6 +111,11 @@ export class Connection {
       return Promise.reject(new ConnectionLost());
     }
     const id = this.nextId++;
+    const sent = Date.now();
+    // nothing heard for long while it waits: is the server still there?
+    setTimeout(() => {
+      if (this.ws === ws && this.waiting.has(id) && this.lastHeard < sent) this.check();
+    }, QUIET_MS);
     return new Promise((resolve, reject) => {
       this.waiting.set(id, { resolve: resolve as (a: never) => void, reject });
       ws.send(JSON.stringify({ ...r, id }));
@@ -93,17 +141,30 @@ export class Connection {
         ws.close();
       }
     };
-    ws.onmessage = (m: MessageEvent<string>) => this.receive(m.data);
-    ws.onclose = () => {
+    ws.onmessage = (m: MessageEvent<string>) => {
       if (this.ws !== ws) return;
-      this.ws = null;
-      for (const w of this.waiting.values()) w.reject(new ConnectionLost());
-      this.waiting.clear();
-      this.setStatus("offline");
-      // try again, less and less often (at most every 5 s)
-      setTimeout(() => this.connect(), this.delay);
-      this.delay = Math.min(this.delay * 2, 5000);
+      this.lastHeard = Date.now();
+      this.receive(m.data);
     };
+    ws.onclose = () => this.lost(ws, this.delay);
+  }
+
+  /** `ws` closed, or was given up: what waited on it fails, and a new
+   * socket is tried after `wait` ms (then less and less often, at most
+   * every 5 s). */
+  private lost(ws: WebSocket, wait: number): void {
+    if (this.ws !== ws) return;
+    this.ws = null;
+    this.checking = false;
+    ws.onmessage = null;
+    ws.onclose = null;
+    ws.onopen = null;
+    if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close();
+    for (const w of this.waiting.values()) w.reject(new ConnectionLost());
+    this.waiting.clear();
+    this.setStatus("offline");
+    setTimeout(() => this.connect(), wait);
+    this.delay = Math.min(Math.max(this.delay, 250) * 2, 5000);
   }
 
   private receive(data: string): void {
