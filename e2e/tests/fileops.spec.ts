@@ -10,7 +10,7 @@ import * as path from "node:path";
 
 import { expect, type Page, type WebSocketRoute } from "@playwright/test";
 
-import { editorText, expectOnDisk, hrefOf, newContext, readDoc, test, toEnd, vault, writeDoc } from "./helpers";
+import { editorText, expectOnDisk, heightOf, hrefOf, newContext, readDoc, test, toEnd, vault, writeDoc } from "./helpers";
 
 const item = (page: Page, p: string) => page.locator(`#tree [role="treeitem"][data-path="${p}"]`);
 const action = (page: Page, name: string) => page.locator(`#file-actions button[data-action="${name}"]`);
@@ -346,7 +346,7 @@ test("on a phone's screen: the actions are there, and work", async ({ page }, in
   await expect(page.locator("#file-actions")).toBeVisible();
   for (const b of await page.locator("#file-actions button").all()) {
     await expect(b).toBeInViewport();
-    expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(36);
+    expect(await heightOf(b)).toBeGreaterThanOrEqual(36);
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
   // a new note: the editor pane shows it

@@ -34,8 +34,8 @@ export default defineConfig({
     { name: "firefox", use: { ...devices["Desktop Firefox"] }, testIgnore: LAST },
     // An iPhone and an iPad (Safari, so WebKit): the small screens'
     // tests only. A real on-screen keyboard cannot be tested here.
-    { name: "iphone", use: { ...devices["iPhone 15"] }, testMatch: "small.spec.ts" },
-    { name: "ipad", use: { ...devices["iPad Pro 11"] }, testMatch: "small.spec.ts" },
+    { name: "iphone", use: { ...devices["iPhone 15"] }, testMatch: ["small.spec.ts", "reading.spec.ts"] },
+    { name: "ipad", use: { ...devices["iPad Pro 11"] }, testMatch: ["small.spec.ts", "reading.spec.ts"] },
     // After all the others, in WebKit alone: the tests that write the
     // person's settings file, which changes the look of every page of the
     // one server (a font size would move the scroll tests' lines), and

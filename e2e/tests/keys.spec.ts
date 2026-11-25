@@ -1,6 +1,7 @@
 // Commands and keys (DESIGN's section of that name; commands.ts,
 // keymap.ts): Enter goes on with a list or a quote and ends an empty item,
-// Tab moves an item in and out, strong, emphasis and a link by their keys,
+// Tab moves an item in and out (and elsewhere never leaves the text),
+// brackets that close themselves, strong, emphasis and a link by their keys,
 // a selection wrapped by what is typed over it, finding in the note, the
 // key that would save the page taken; and, on an Apple keyboard, Command
 // for the commands while the system's text keys (Ctrl with a letter) keep
@@ -63,7 +64,8 @@ test("Tab moves an item under the one before it, Shift-Tab back out; an empty it
   await page.keyboard.press("Tab");
   await page.keyboard.press("Shift+Tab");
   await expectOnDisk(name, text);
-  // the first item has nothing to go under, and the key stays the text's
+  // the first item has nothing to go under: nothing happens, and the key
+  // stays the text's
   await selectAt(page, 0, 0);
   await page.keyboard.press("Tab");
   await page.keyboard.press("End");
@@ -167,10 +169,100 @@ test("a link by its key; a selection wrapped by what is typed over it", async ({
   await expectOnDisk(name, "`[one]`(u) two\n[t](https://example.org/a)\n[x]()$");
   await page.keyboard.type("**");
   await expectOnDisk(name, "`**[one]**`(u) two\n[t](https://example.org/a)\n[x]()$");
-  // (with nothing selected the character is only itself)
+  // (with nothing selected `*` is only itself; a bracket closes itself)
   await page.keyboard.press("End");
   await page.keyboard.type("(*");
-  await expectOnDisk(name, "`**[one]**`(u) two(*\n[t](https://example.org/a)\n[x]()$");
+  await expectOnDisk(name, "`**[one]**`(u) two(*)\n[t](https://example.org/a)\n[x]()$");
+  // a brace typed over a selection goes around it too, once
+  await selectAt(page, 2, 3);
+  await page.keyboard.type("{");
+  await expectOnDisk(name, "`**[one]**`(u) two(*)\n[t](https://example.org/a)\n{[x]}()$");
+  await page.keyboard.type("z");
+  await expectOnDisk(name, "`**[one]**`(u) two(*)\n[t](https://example.org/a)\n{z}()$");
+});
+
+/** Whether the text has the keyboard's focus. */
+const inText = (page: Page) => page.evaluate(() => document.activeElement?.classList.contains("cm-content") ?? false);
+
+test("Tab never leaves the text: spaces to the next stop, lines a level in and out; Escape then Tab leaves it", async ({ page }, info) => {
+  const name = docName(info, "keys-tab-text");
+  const text = "ab\none\ntwo\n\tthree";
+  writeDoc(name, text);
+  await openDoc(page, name, text);
+  // after two characters: two spaces to the next stop, then four
+  await selectAt(page, 0, 0);
+  await page.keyboard.press("End");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("|");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("|");
+  await expectOnDisk(name, "ab  |   |\none\ntwo\n\tthree");
+  expect(await inText(page)).toBe(true);
+  // two lines selected: each a level in, and out; once more out, nothing
+  await selectAt(page, 1, 0);
+  await page.keyboard.press("Shift+ArrowDown");
+  await page.keyboard.press("Shift+End");
+  await page.keyboard.press("Tab");
+  await expectOnDisk(name, "ab  |   |\n    one\n    two\n\tthree");
+  await page.keyboard.press("Shift+Tab");
+  await expectOnDisk(name, "ab  |   |\none\ntwo\n\tthree");
+  await page.keyboard.press("Shift+Tab");
+  expect(await inText(page)).toBe(true);
+  // a tab at the line's beginning goes by Shift-Tab
+  await selectAt(page, 3, 0);
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.type("x");
+  await expectOnDisk(name, "ab  |   |\none\ntwo\nxthree");
+  expect(await inText(page)).toBe(true);
+  // Escape, then Tab: the focus leaves the text (CodeMirror's way out)
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Tab");
+  expect(await inText(page)).toBe(false);
+  await expectOnDisk(name, "ab  |   |\none\ntwo\nxthree");
+});
+
+test("brackets close themselves and are typed over; Backspace takes an empty pair; undo", async ({ page }, info) => {
+  const name = docName(info, "keys-pairs");
+  writeDoc(name, "");
+  await openDoc(page, name, "");
+  await page.locator(".cm-content").click();
+  await page.keyboard.type("- [ ] task\n");
+  await expectOnDisk(name, "- [ ] task\n- [ ] ");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("[text](url) and [[x");
+  await expectOnDisk(name, "- [ ] task\n\n[text](url) and [[x]]");
+  await page.keyboard.type("]]y");
+  await expectOnDisk(name, "- [ ] task\n\n[text](url) and [[x]]y");
+  // Backspace between an empty pair: both go
+  await page.keyboard.type(" (");
+  await expectOnDisk(name, "- [ ] task\n\n[text](url) and [[x]]y ()");
+  await page.keyboard.press("Backspace");
+  await expectOnDisk(name, "- [ ] task\n\n[text](url) and [[x]]y ");
+  // not before a word: no closer
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.type("(");
+  await expectOnDisk(name, "- [ ] task\n\n[text](url) and [[x]](y ");
+});
+
+test("a closer the editor did not add is typed, not skipped; undo takes an auto-closed pair at once", async ({ page }, info) => {
+  const name = docName(info, "keys-pairs-own");
+  const text = "(a) b";
+  writeDoc(name, text);
+  await openDoc(page, name, text);
+  await selectAt(page, 0, 2);
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.type(")");
+  await expectOnDisk(name, "(a)) b");
+  await page.keyboard.press("End");
+  // (a pause: the undo history groups what is typed together)
+  await page.waitForTimeout(700);
+  await page.keyboard.type(" {");
+  await expectOnDisk(name, "(a)) b {}");
+  const mod = await secondary(page);
+  await page.keyboard.press(`${mod}+z`);
+  await expectOnDisk(name, "(a)) b");
 });
 
 test("finding in the note: the key opens it, Enter goes to what is found, Escape closes it", async ({ page }, info) => {

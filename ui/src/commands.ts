@@ -3,15 +3,17 @@
 // (keymap.ts) a person can change. Moving, selecting and deleting are
 // CodeMirror's commands under our names; what Markdown adds is here: the
 // next item of a list, an item moved in or out, strong, emphasis, a link,
-// a selection wrapped by the character typed over it.
+// a selection wrapped by the character typed over it, Tab that never
+// leaves the text, brackets that close themselves.
 //
 // What a line is (an item, a quote, code) is the reader's to say: the
 // commands ask the spans wherever those are current, and read the text
 // only for what was typed since (lists.ts).
 
+import { closeBrackets, deleteBracketPair } from "@codemirror/autocomplete";
 import * as cm from "@codemirror/commands";
 import { closeSearchPanel, findNext, findPrevious, openSearchPanel } from "@codemirror/search";
-import { EditorSelection, type EditorState, type Extension, type Line } from "@codemirror/state";
+import { countColumn, EditorSelection, EditorState, type Extension, type Line } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 
 import { entered, type Lead, leadOf, shift } from "./lists";
@@ -94,8 +96,9 @@ function newLine(view: EditorView): boolean {
 }
 
 /** Tab and Shift-Tab in a list: the items the selection touches go a
- * level in (under the item before them) or out. Not at a list, the key is
- * not taken (it moves the focus, as in any page). */
+ * level in (under the item before them) or out; where they cannot move,
+ * nothing happens, and the key is the list's all the same. Not at a list:
+ * false. */
 function shiftItems(inward: boolean): (view: EditorView) => boolean {
   return (view) => {
     const { state } = view;
@@ -125,6 +128,95 @@ function shiftItems(inward: boolean): (view: EditorView) => boolean {
     return true;
   };
 }
+
+/** The width of a level of indentation, in spaces. */
+const INDENT = 4;
+
+/** The lines the selection's ranges touch, in order, each once (a range
+ * that ends at a line's very beginning does not touch that line). */
+function touchedLines(state: EditorState): Line[] {
+  const numbers = new Set<number>();
+  for (const r of state.selection.ranges) {
+    const first = state.doc.lineAt(r.from).number;
+    let last = state.doc.lineAt(r.to).number;
+    if (last > first && state.doc.line(last).from === r.to) last--;
+    for (let n = first; n <= last; n++) numbers.add(n);
+  }
+  return [...numbers].sort((a, b) => a - b).map((n) => state.doc.line(n));
+}
+
+/** The touched lines a level in (blank lines are left alone). */
+function indentLines(view: EditorView): boolean {
+  const { state } = view;
+  if (state.readOnly) return true;
+  const changes = touchedLines(state)
+    .filter((l) => l.text.trim() !== "")
+    .map((l) => ({ from: l.from, insert: " ".repeat(INDENT) }));
+  if (changes.length > 0) view.dispatch({ changes, scrollIntoView: true, userEvent: "input.indent" });
+  return true;
+}
+
+/** The touched lines a level out: up to a level of spaces, or one tab,
+ * from each one's beginning; nothing to take, nothing happens. */
+function outdentLines(view: EditorView): boolean {
+  const { state } = view;
+  if (state.readOnly) return true;
+  const changes = [];
+  for (const l of touchedLines(state)) {
+    const take = l.text.startsWith("\t") ? 1 : Math.min(INDENT, /^ */.exec(l.text)![0].length);
+    if (take > 0) changes.push({ from: l.from, to: l.from + take });
+  }
+  if (changes.length > 0) view.dispatch({ changes, scrollIntoView: true, userEvent: "delete.dedent" });
+  return true;
+}
+
+/** Spaces from each cursor to the next tab stop (every `INDENT` columns);
+ * a selection's lines go a level in instead. */
+function insertIndent(view: EditorView): boolean {
+  const { state } = view;
+  if (state.readOnly) return true;
+  if (state.selection.ranges.some((r) => !r.empty)) return indentLines(view);
+  view.dispatch(
+    state.update(
+      state.changeByRange((r) => {
+        const line = state.doc.lineAt(r.head);
+        const column = countColumn(line.text, state.tabSize, r.head - line.from);
+        const insert = " ".repeat(INDENT - (column % INDENT));
+        return { changes: { from: r.head, insert }, range: EditorSelection.cursor(r.head + insert.length) };
+      }),
+      { scrollIntoView: true, userEvent: "input.indent" },
+    ),
+  );
+  return true;
+}
+
+/** Tab and Shift-Tab, which never leave the text: in a list, its items move (`shiftItems`); elsewhere
+ * spaces to the next tab stop, or the lines a level in or out. The key is
+ * always taken: CodeMirror's Escape-then-Tab, or `editor.toggle_tab_focus`,
+ * moves the focus out. */
+function tabKey(inward: boolean): (view: EditorView) => boolean {
+  const items = shiftItems(inward);
+  return (view) => {
+    if (view.state.selection.ranges.length === 1 && items(view)) return true;
+    return inward ? insertIndent(view) : outdentLines(view);
+  };
+}
+
+/** The brackets that close themselves as they are typed (DESIGN, "Commands
+ * and keys"): only these. Quotes, backticks, `*`, `_` and `$` are not: an
+ * unclosed one is harmless in Markdown, and closing them misfires
+ * (apostrophes, bullets, snake_case, prices, fences). The one place to
+ * change them. */
+export const PAIRS: readonly string[] = ["(", "[", "{"];
+
+/** CodeMirror's closing of brackets, for `PAIRS`: the closer is added at
+ * a line's end, before white space or before a closer or punctuation
+ * (CodeMirror's own `before`), and typed over only where the editor put
+ * it; Backspace between an empty pair takes both (`delete.left`). */
+export const closePairs: Extension = [
+  EditorState.languageData.of(() => [{ closeBrackets: { brackets: [...PAIRS] } }]),
+  closeBrackets(),
+];
 
 /** How many of `char` are just before `pos`, or just after it. */
 function count(state: EditorState, pos: number, char: string, forward: boolean): number {
@@ -238,12 +330,14 @@ const AROUND: Readonly<Record<string, string>> = {
   "~": "~",
   "[": "]",
   "(": ")",
+  "{": "}",
   '"': '"',
 };
 
 /** A selection is wrapped by an emphasis marker, a backtick, a dollar, a
  * bracket or a quote typed over it (typed twice, `**`), and stays
- * selected. */
+ * selected. It comes before `closePairs` in the editor (editor.ts), so
+ * that a bracket typed over a selection is this one's. */
 export const wrapSelection: Extension = EditorView.inputHandler.of((view, from, to, text) => {
   const close = AROUND[text];
   const sel = view.state.selection.main;
@@ -298,7 +392,7 @@ export const EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = {
   "select.document_end": { run: cm.selectDocEnd },
   "select.all": { run: cm.selectAll },
   // deleting
-  "delete.left": { run: cm.deleteCharBackward, prevent: true },
+  "delete.left": { run: (v) => deleteBracketPair(v) || cm.deleteCharBackward(v), prevent: true },
   "delete.right": { run: cm.deleteCharForward, prevent: true },
   "delete.word_left": { run: cm.deleteGroupBackward, prevent: true },
   "delete.word_right": { run: cm.deleteGroupForward, prevent: true },
@@ -321,9 +415,12 @@ export const EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = {
   "line.move_down": { run: cm.moveLineDown },
   "line.copy_up": { run: cm.copyLineUp },
   "line.copy_down": { run: cm.copyLineDown },
-  "line.indent": { run: cm.indentMore },
-  "line.outdent": { run: cm.indentLess },
-  // lists
+  "line.indent": { run: indentLines },
+  "line.outdent": { run: outdentLines },
+  // Tab and Shift-Tab: never out of the text
+  "edit.indent": { run: tabKey(true), prevent: true },
+  "edit.outdent": { run: tabKey(false), prevent: true },
+  // lists only (false elsewhere: for a person's keymap)
   "list.indent": { run: shiftItems(true) },
   "list.outdent": { run: shiftItems(false) },
   // Markdown

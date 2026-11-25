@@ -85,7 +85,9 @@ The keys are a table too: every key is bound to a command's name, and a
 (`[{"context": "editor", "bindings": {"alt-b": "cursor.word_left",
 "ctrl-t": null}}]`; `secondary` is Command on an Apple keyboard and Ctrl
 on any other). Enter goes on with a list or a quote, Tab moves an item in
-and out, `secondary-b`, `-i` and `-k` make strong, emphasis and a link,
+and out and elsewhere indents (it never leaves the text: Escape, then
+Tab, does), `(`, `[` and `{` close themselves and their closer is typed
+over, `secondary-b`, `-i` and `-k` make strong, emphasis and a link,
 `secondary-f` finds in the note. On a Mac, Ctrl with a letter keeps the
 system's meaning. DESIGN.md, "Commands and keys", has the commands and
 the rules.

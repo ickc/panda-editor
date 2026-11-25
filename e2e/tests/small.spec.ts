@@ -9,7 +9,7 @@
 
 import { expect, type Page } from "@playwright/test";
 
-import { editorText, expectOnDisk, hrefOf, test, writeDoc } from "./helpers";
+import { editorText, expectOnDisk, heightOf, hrefOf, test, writeDoc } from "./helpers";
 
 const PHONE = { width: 390, height: 760 };
 
@@ -72,14 +72,14 @@ test("one pane at a time, the menu a drawer, and a clear switch", async ({ page 
   for (const s of sizes) expect(s).toBeGreaterThanOrEqual(16);
   // a finger's targets: the bar's everywhere, the menu's on a touch screen
   for (const b of [...(await panes.getByRole("button").all()), page.locator("#files-toggle"), page.locator("#file")]) {
-    expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect(await heightOf(b)).toBeGreaterThanOrEqual(44);
   }
   if (info.project.name === "iphone") {
     await page.locator("#files-toggle").click();
     await expect.poll(async () => (await page.locator("#sidebar").boundingBox())?.x).toBe(0);
     await page.locator("#filter").fill(""); // the tree again
     for (const target of [page.locator("#tree .row").first(), page.locator("#filter"), page.locator("#history-button"), page.locator("#markup-toggle")]) {
-      expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      expect(await heightOf(target)).toBeGreaterThanOrEqual(44);
     }
   }
 });
@@ -132,7 +132,7 @@ test("a tablet: the editor and the preview side by side, the files on demand", a
   await expect.poll(() => visiblePanes(page)).toEqual(["files", "editor", "preview"]);
   // touch targets
   for (const target of [page.locator("#tree .row").first(), toggle, page.locator("#file"), page.locator("#follow-toggle")]) {
-    expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect(await heightOf(target)).toBeGreaterThanOrEqual(44);
   }
   expect(await noSideways(page)).toBe(true);
 });

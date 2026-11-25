@@ -21,7 +21,7 @@ import { search } from "@codemirror/search";
 import { type ChangeDesc, ChangeSet, Compartment, EditorState, type Extension, Text } from "@codemirror/state";
 import { drawSelection, EditorView, highlightSpecialChars, type ViewUpdate } from "@codemirror/view";
 
-import { wrapSelection } from "./commands";
+import { closePairs, wrapSelection } from "./commands";
 import type { Connection } from "./connection";
 import { imageBase } from "./drawing";
 import { type HelloAnswer, type OpenAnswer, ProtocolError, type Style, type UpdateJSON } from "./protocol";
@@ -104,6 +104,7 @@ export class Session {
         drawSelection(),
         search({ top: true }),
         wrapSelection,
+        closePairs,
         this.keys.of(this.keymap),
         EditorView.lineWrapping,
         this.label.of(this.named(this.path)),

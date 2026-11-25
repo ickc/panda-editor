@@ -4,7 +4,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { test as base, type Browser, type BrowserContext, expect, type Page, type TestInfo } from "@playwright/test";
+import { test as base, type Browser, type BrowserContext, expect, type Locator, type Page, type TestInfo } from "@playwright/test";
 
 /** A new browser hides markup (main.ts), and these tests read the editor's
  * lines as typed: their browsers remember the switch as "shown", as a
@@ -99,6 +99,20 @@ export async function toStart(page: Page): Promise<void> {
 }
 
 export const preview = (page: Page) => page.frameLocator("#preview");
+
+/** A target's height once it is drawn, to the pixel: an engine may give a
+ * hair under the whole number while a drawer settles, and the tree is
+ * drawn again whenever another test makes a note (no box for a moment). */
+export async function heightOf(target: Locator): Promise<number> {
+  let height = 0;
+  await expect
+    .poll(async () => {
+      height = Math.round((await target.boundingBox())?.height ?? 0);
+      return height;
+    })
+    .toBeGreaterThan(0);
+  return height;
+}
 
 /** Types `chars` one at a time after `before` (the paragraph's text so
  * far, cursor already at its end) and returns, for each key, the time
