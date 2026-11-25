@@ -450,8 +450,32 @@ conn.onStatus(showStatus);
 window.addEventListener("online", showStatus);
 window.addEventListener("offline", showStatus);
 
+// The address began to serve another folder (connection.ts; one `panda
+// open` stopped, another started on the same port). A page that holds
+// nothing unsent starts again, on that folder. One that holds typing the
+// first folder's server may never have had stays as it is, as when
+// offline: nothing of it goes to the other folder, the person is told to
+// copy it, and it is sent by itself if the first folder is served here
+// again.
+let otherVaultSaid = false;
+conn.onOtherVault((hello) => {
+  const s = session;
+  if (s === null || s.unsent() === null) {
+    location.reload();
+    return;
+  }
+  otherVaultSaid = true;
+  status.fail(
+    `This address now serves another folder (${hello.vault}). What you typed last in ${s.path} may not have been saved: copy it from this page before you reload. It is saved by itself if the first folder is served here again.`,
+  );
+});
+
 conn.onReady((hello) => {
   connected = true;
+  if (otherVaultSaid) {
+    otherVaultSaid = false;
+    status.fail("");
+  }
   vault = hello.vault;
   vaultName.title = `The vault: ${hello.vault}`;
   const unknown = applySettings(hello.settings);

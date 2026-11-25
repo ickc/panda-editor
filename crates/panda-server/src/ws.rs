@@ -123,7 +123,7 @@ impl Conn {
     async fn handle(&mut self, text: &str) {
         let request = match protocol::parse_request(text) {
             Ok(r) => r,
-            Err(m) => return self.send(m),
+            Err(m) => return self.send(*m),
         };
         if !self.greeted && !matches!(request, Request::Hello { .. }) {
             return self.refuse(Some(request.id()), ErrorCode::Protocol, "say hello first");
@@ -143,6 +143,7 @@ impl Conn {
                 let answer = Answer::Hello {
                     protocol: PROTOCOL,
                     vault: self.state.docs.vault().name(),
+                    vault_id: self.state.vault_id.clone(),
                     instance: self.state.instance.clone(),
                     notes: self.state.notes.iter().cloned().chain(about).collect(),
                     styles: style::STYLES.to_vec(),

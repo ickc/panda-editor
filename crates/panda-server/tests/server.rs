@@ -28,6 +28,9 @@ async fn each_message_of_protocol_0() {
         s.vault.path().file_name().unwrap().to_str().unwrap()
     );
     assert!(hello["instance"].as_str().is_some_and(|i| !i.is_empty()));
+    // (the vault's own, from its settings file: a page knows by it that
+    // its address serves another folder)
+    assert!(hello["vault-id"].as_str().is_some_and(|i| !i.is_empty()));
     // list
     let list = c.request(json!({"t": "list"})).await;
     let paths: Vec<&str> = list["files"]

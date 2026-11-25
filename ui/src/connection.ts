@@ -11,6 +11,14 @@
 // is given up and a new one made. The check is a `close` of no note, which
 // the core answers at once and which changes nothing (no message of its
 // own was needed).
+//
+// The server that answers may not be the one this page came from: one
+// `panda open` stopped and another started on another folder at the same
+// port. `hello` names the vault by its id.
+// When the id is not the first one's, the connection is not used: nothing
+// this page holds is sent to that folder, whoever registered with
+// `onOtherVault` is told, and the page goes on trying, as when offline,
+// in case the first folder is served here again.
 
 import {
   type Answers,
@@ -27,6 +35,8 @@ export type Status = "connecting" | "open" | "offline";
  * checked, and how long the check waits before the socket is given up. */
 const QUIET_MS = 10_000;
 const CHECK_MS = 4_000;
+/** How long before a server that serves another vault is asked again. */
+const OTHER_VAULT_MS = 5_000;
 
 interface Waiting {
   resolve: (answer: never) => void;
@@ -55,6 +65,9 @@ export class Connection {
   private lastHeard = 0;
   /** A check is waiting for its answer. */
   private checking = false;
+  /** The vault this page came from: the id in its first `hello`. */
+  private vaultId: string | null = null;
+  private otherVault: ((hello: HelloAnswer) => void) | null = null;
 
   constructor(private readonly url: string) {
     this.connect();
@@ -90,6 +103,11 @@ export class Connection {
   }
   onEvent(f: (e: ServerEvent) => void): void {
     this.events.push(f);
+  }
+  /** `f` is called, instead of the `onReady` functions, each time the
+   * server that answers serves another vault than this page's. */
+  onOtherVault(f: (hello: HelloAnswer) => void): void {
+    this.otherVault = f;
   }
   /** Returns a function that stops the calls. */
   onStatus(f: (s: Status) => void): () => void {
@@ -134,6 +152,13 @@ export class Connection {
     ws.onopen = async () => {
       try {
         const hello = await this.request({ t: "hello", protocol: 0, client: this.client });
+        const vaultId = hello["vault-id"] ?? "";
+        if (this.vaultId !== null && vaultId !== this.vaultId) {
+          this.lost(ws, OTHER_VAULT_MS);
+          this.otherVault?.(hello);
+          return;
+        }
+        this.vaultId = vaultId;
         this.delay = 250;
         this.setStatus("open");
         for (const f of this.ready) f(hello);

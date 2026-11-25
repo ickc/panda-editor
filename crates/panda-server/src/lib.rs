@@ -65,6 +65,10 @@ pub struct AppState {
     /// The history database's identifier (protocol 0's `hello`): versions
     /// mean something only within one.
     instance: String,
+    /// The vault's identifier (its settings file's `id`), sent with
+    /// `hello`: a page left open at an address that begins to serve
+    /// another vault knows it by this.
+    vault_id: String,
     /// What the person should know about the settings and the history,
     /// sent with `hello`.
     notes: Vec<String>,
@@ -209,6 +213,7 @@ impl AppState {
             allow_login: config.allow_login,
             secret: config.secret,
             instance,
+            vault_id: settings.id.clone(),
             notes,
             data_dir,
             ui_files: ui::Cache::default(),

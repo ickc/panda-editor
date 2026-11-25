@@ -59,6 +59,9 @@ export interface Style {
 export interface HelloAnswer {
   protocol: 0;
   vault: string;
+  /** The vault's identifier: another one at a reconnection means that
+   * this address now serves another folder (connection.ts). */
+  "vault-id"?: string;
   /** The history database's identifier: versions mean something only
    * within one. */
   instance: string;

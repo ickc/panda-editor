@@ -9,11 +9,15 @@
 // - a note opened while the connection is away, or whose request was lost
 //   with it, opens when it is back;
 // - a socket that looks open but carries nothing is given up and a new one
-//   made (connection.ts).
+//   made (connection.ts);
+// - an address that begins to serve another folder (one `panda open`
+//   stopped, another started on the same port, the page
+//   kept): the page starts again on it, unless it holds typing the
+//   first folder never had, which then goes nowhere but stays to be copied.
 
 import { expect, type Page, type WebSocketRoute } from "@playwright/test";
 
-import { editorText, hrefOf, preview, test, writeDoc } from "./helpers";
+import { editorText, hrefOf, openDoc, preview, readDoc, test, toEnd, writeDoc } from "./helpers";
 
 const NARROW = { width: 600, height: 800 };
 
@@ -116,9 +120,11 @@ test("the formulas' code is fetched again at once when the browser is back onlin
  * connection: `kill()` closes them as a network would, `block` refuses new
  * ones, `deafen()` makes the current ones pass nothing on from then on (in
  * either way) without closing, `dropOpens` closes a connection that is
- * sent an `open` request instead of passing it on. */
+ * sent an `open` request instead of passing it on, `otherVault` makes the
+ * server name another vault in its `hello` (another folder served at the
+ * address). */
 async function relay(page: Page) {
-  const state = { block: false, dropOpens: false, connections: 0 };
+  const state = { block: false, dropOpens: false, otherVault: false, connections: 0 };
   const live: { ws: WebSocketRoute; deaf: boolean }[] = [];
   await page.routeWebSocket(/\/ws$/, (ws) => {
     state.connections++;
@@ -137,7 +143,9 @@ async function relay(page: Page) {
       server.send(m);
     });
     server.onMessage((m) => {
-      if (!c.deaf) ws.send(m);
+      if (c.deaf) return;
+      const other = state.otherVault && typeof m === "string" && m.includes('"vault-id":"');
+      ws.send(other ? m.replace(/"vault-id":"[^"]*"/, '"vault-id":"another"') : m);
     });
     live.push(c);
   });
@@ -233,4 +241,58 @@ test.describe("the connection on a narrow window, reading", () => {
       expect(net.state.connections).toBe(2);
     });
   }
+});
+
+test.describe("an address that begins to serve another folder", () => {
+  test.beforeEach(({}, info) => {
+    test.skip(!["webkit", "chromium", "firefox"].includes(info.project.name), "the desktop engines");
+  });
+
+  test("a page that holds nothing unsent starts again", async ({ page }, info) => {
+    const net = await relay(page);
+    const name = `t/${info.project.name}-other-vault/plain.md`;
+    writeDoc(name, "# Kept\n");
+    await page.goto(hrefOf(name));
+    await expect.poll(() => editorText(page)).toContain("Kept");
+    await page.evaluate(() => ((window as unknown as { first?: boolean }).first = true));
+    net.state.otherVault = true;
+    const loaded = page.waitForEvent("load");
+    await net.kill();
+    await loaded;
+    // (a new page: the folder it finds first is its own from then on)
+    await expect.poll(() => editorText(page)).toContain("Kept");
+    expect(await page.evaluate(() => (window as unknown as { first?: boolean }).first)).toBeUndefined();
+    await expect(page.locator("#alert")).toBeHidden();
+  });
+
+  test("a page that holds unsent typing keeps it, sends it nowhere and says so; the first folder back, it is saved", async ({ page }, info) => {
+    test.setTimeout(90_000);
+    const net = await relay(page);
+    const name = `t/${info.project.name}-other-vault/typed.md`;
+    const text = "# Typed\n\nplain\n";
+    writeDoc(name, text);
+    await openDoc(page, name, text);
+    net.state.block = true;
+    await net.kill();
+    await expect(page.locator("#status")).toHaveAttribute("data-state", /reconnecting|offline/);
+    await toEnd(page);
+    await page.keyboard.type("unsent words");
+    net.state.otherVault = true;
+    net.state.block = false;
+    const alert = page.locator("#alert");
+    await expect(alert).toContainText("now serves another folder", { timeout: 20_000 });
+    await expect(alert).toContainText(name);
+    // asked again, it is still another folder: nothing was written to it,
+    // and the typing is where it was
+    const asked = net.state.connections;
+    await expect.poll(() => net.state.connections, { timeout: 20_000 }).toBeGreaterThan(asked);
+    expect(readDoc(name).toString()).toBe(text);
+    expect(await editorText(page)).toBe(`${text}unsent words`);
+    await expect(page.locator("#status")).toHaveAttribute("data-state", /reconnecting|offline/);
+    await expect(alert).toBeVisible();
+    // the first folder served here again
+    net.state.otherVault = false;
+    await expect.poll(() => readDoc(name).toString(), { timeout: 20_000 }).toBe(`${text}unsent words`);
+    await expect(alert).toBeHidden();
+  });
 });

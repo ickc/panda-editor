@@ -337,6 +337,9 @@ async fn a_missing_database_starts_a_new_history_and_the_file_is_the_truth() {
     let second = edit(addr, "c").await;
     stop(child);
     assert_ne!(first["instance"], second["instance"]);
+    // (the same vault all the same: its id is in its settings file)
+    assert_eq!(first["vault-id"], "missing");
+    assert_eq!(second["vault-id"], "missing");
     assert_eq!(
         std::fs::read_to_string(vault.path().join("a.md")).unwrap(),
         "a\nbc"

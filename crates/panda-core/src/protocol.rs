@@ -292,6 +292,12 @@ pub enum Answer {
     Hello {
         protocol: u32,
         vault: String,
+        /// The vault's identifier (its settings file's `id`; added
+        /// 2026-11-25). A page that reconnects and finds another one is
+        /// at an address that now serves another folder: what it holds
+        /// belongs to the first, and is merged into nothing here.
+        #[serde(rename = "vault-id", default, skip_serializing_if = "String::is_empty")]
+        vault_id: String,
         /// This run of the server. Versions count updates since the server
         /// loaded a document, so they mean something only within one
         /// instance: a client that reconnects to another one must not
@@ -482,13 +488,14 @@ impl Message {
 }
 
 /// Reads a request; on failure, the error to send back, with the request's
-/// `id` when one can be found in it.
-pub fn parse_request(text: &str) -> Result<Request, Message> {
+/// `id` when one can be found in it (boxed: a message is large beside a
+/// request).
+pub fn parse_request(text: &str) -> Result<Request, Box<Message>> {
     serde_json::from_str(text).map_err(|e| {
         let id = serde_json::from_str::<serde_json::Value>(text)
             .ok()
             .and_then(|v| v.get("id").and_then(serde_json::Value::as_u64));
-        Message::error(id, ErrorCode::BadRequest, e.to_string())
+        Box::new(Message::error(id, ErrorCode::BadRequest, e.to_string()))
     })
 }
 
@@ -528,6 +535,7 @@ mod tests {
             Answer::Hello {
                 protocol: 0,
                 vault: "v".into(),
+                vault_id: "0a1b".into(),
                 instance: "x".into(),
                 notes: vec![],
                 styles: vec![],
@@ -536,7 +544,7 @@ mod tests {
         );
         assert_eq!(
             m.to_json(),
-            r#"{"t":"ok","id":1,"protocol":0,"vault":"v","instance":"x"}"#
+            r#"{"t":"ok","id":1,"protocol":0,"vault":"v","vault-id":"0a1b","instance":"x"}"#
         );
         let m = Message::Settings {
             settings: Box::new(Settings {
@@ -701,6 +709,7 @@ mod tests {
                 Answer::Hello {
                     protocol: 0,
                     vault: "v".into(),
+                    vault_id: "0a1b".into(),
                     instance: "x".into(),
                     notes: vec![],
                     styles: crate::style::STYLES[..2].to_vec(),
@@ -732,7 +741,7 @@ mod tests {
     fn a_bad_request_keeps_its_id_when_it_has_one() {
         let e = parse_request(r#"{"t":"open","id":9}"#).unwrap_err();
         assert!(matches!(
-            e,
+            *e,
             Message::Error {
                 id: Some(9),
                 code: ErrorCode::BadRequest,
@@ -740,6 +749,6 @@ mod tests {
             }
         ));
         let e = parse_request("not json").unwrap_err();
-        assert!(matches!(e, Message::Error { id: None, .. }));
+        assert!(matches!(*e, Message::Error { id: None, .. }));
     }
 }

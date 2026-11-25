@@ -251,6 +251,7 @@ async fn a_restart_is_a_dropped_connection() {
         .request(json!({"t": "hello", "protocol": 0, "client": "b"}))
         .await;
     assert_eq!(again["instance"], hello["instance"]);
+    assert_eq!(again["vault-id"], hello["vault-id"]);
     let open = b.request(json!({"t": "open", "path": "a.md"})).await;
     assert_eq!(open["version"], 3);
     assert_eq!(open["text"], "xxxab\n");
