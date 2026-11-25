@@ -366,3 +366,45 @@ test("a formula's drawing follows the keys in a long document", async ({ page },
   info.annotations.push({ type: "key-to-formula-ms", description: summary(times) });
   await expectOnDisk(name, longDoc(300, box) + "\n\nLast: $x^2+y_1+z$ here.\n");
 });
+
+test("a line that begins with markers or spaces wraps under its text", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1000, height: 700 });
+  const name = docName(info, "drawn-hang");
+  const long = "words enough to wrap twice in a column this narrow, and then some more words, and more again, to be sure of it";
+  const text = [`- [ ] ${long}`, "", `- ${long}`, "", `> ${long}`, "", `    ${long}`, "", `12. ${long}`, "", long, ""].join("\n");
+  await open(page, name, text);
+  await expect(page.locator(".cm-content .pd-task")).toHaveCount(1);
+  // where each row of the line's text begins, from the line's left edge
+  const rows = (n: number) =>
+    page
+      .locator(".cm-content .cm-line")
+      .nth(n)
+      .evaluate((line) => {
+        const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+        let last: Node | null = null;
+        while (walker.nextNode()) if ((walker.currentNode.textContent ?? "").length > 40) last = walker.currentNode;
+        const r = document.createRange();
+        r.selectNodeContents(last!);
+        const text = (last!.textContent ?? "").replace(/^\s+/, "");
+        r.setStart(last!, (last!.textContent ?? "").length - text.length);
+        const left = line.getBoundingClientRect().left;
+        const tops = new Map<number, number>();
+        for (const rect of r.getClientRects()) {
+          const top = Math.round(rect.top);
+          tops.set(top, Math.min(tops.get(top) ?? Infinity, Math.round(rect.left - left)));
+        }
+        return [...tops.values()];
+      });
+  for (const n of [0, 2, 4, 6, 8]) {
+    const lefts = await rows(n);
+    expect(lefts.length, `line ${n} wraps`).toBeGreaterThan(1);
+    for (const left of lefts) expect(Math.abs(left - lefts[0]!), `line ${n}: ${lefts}`).toBeLessThan(2);
+  }
+  // a paragraph's rows all begin at the margin, as before
+  const plain = await rows(10);
+  const first = await rows(0);
+  expect(plain.length).toBeGreaterThan(1);
+  expect(new Set(plain).size).toBe(1);
+  expect(first[0]!).toBeGreaterThan(plain[0]!);
+  expect(readDoc(name).toString()).toBe(text);
+});

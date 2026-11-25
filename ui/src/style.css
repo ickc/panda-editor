@@ -551,8 +551,13 @@ body[data-sidebar="hidden"] #work {
   padding: 1.25rem 0 4rem;
   caret-color: var(--text);
 }
+/* (the text's margins, which what is drawn in place keeps to: drawn.css) */
+#editor {
+  --pad-left: 1.25rem;
+  --pad-right: 1.25rem;
+}
 #editor .cm-line {
-  padding: 0 1.25rem;
+  padding: 0 var(--pad-right) 0 var(--pad-left);
 }
 #editor .cm-focused {
   outline: none;
@@ -858,8 +863,9 @@ dialog::backdrop {
     grid-column: 1 / -1;
     grid-template-columns: minmax(0, 1fr);
   }
-  #editor .cm-line {
-    padding: 0 max(1rem, env(safe-area-inset-right)) 0 max(1rem, env(safe-area-inset-left));
+  #editor {
+    --pad-left: max(1rem, env(safe-area-inset-left));
+    --pad-right: max(1rem, env(safe-area-inset-right));
   }
   body[data-pane="editor"] #preview-pane,
   body[data-pane="preview"] #editor {

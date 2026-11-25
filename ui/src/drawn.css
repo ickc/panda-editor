@@ -71,7 +71,7 @@
 /* (and no taller than a screenful: a formula comes from a document, which
    may be anyone's) */
 #editor .pd-math-block {
-  padding: 0.5em 0.9rem;
+  padding: 0.5em var(--pad-right) 0.5em var(--pad-left);
   max-height: 40em;
   text-align: center;
   overflow: auto;
@@ -88,7 +88,7 @@
 /* being typed: drawn under its source; while its TeX does not stand, the
    drawing that did, dimmed, and why */
 #editor .pd-math-live {
-  margin: 0 0.9rem;
+  margin: 0 var(--pad-right) 0 var(--pad-left);
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--raised);
@@ -130,7 +130,7 @@
   gap: 0.25rem;
   height: 12rem;
   box-sizing: border-box;
-  padding: 0.4rem 0.9rem;
+  padding: 0.4rem var(--pad-right) 0.4rem var(--pad-left);
 }
 #editor .pd-image img {
   flex: 1;
@@ -159,4 +159,16 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* A line that begins with spaces, or with a list's or a quote's markers:
+   where it wraps, its later rows begin under its text (styling.ts gives
+   `--hang`, the width of that beginning in characters). What is in the
+   line starts its own rows where it stands. */
+#editor .cm-line[style*="--hang"] {
+  padding-left: calc(var(--pad-left) + var(--hang));
+  text-indent: calc(-1 * var(--hang));
+}
+#editor .cm-line > * {
+  text-indent: 0;
 }

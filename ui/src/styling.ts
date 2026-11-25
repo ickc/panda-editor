@@ -334,6 +334,32 @@ export function styling(styles: readonly Style[]): Extension {
       } catch (e) {
         console.error("drawing in place failed", e);
       }
+      // A line that begins with spaces, or with a list's or a quote's
+      // markers, wraps under its text, not under its beginning: `--hang`
+      // is how wide that beginning is, in characters (drawn.css).
+      const leading = new Map<number, [number, number][]>();
+      for (const i of shown) {
+        const kind = names[s.table.style[i]!];
+        if (kind !== "list-marker" && kind !== "task-marker" && kind !== "quote-marker") continue;
+        const [a, b] = [startOf(s.table.start[i]!), endOf(s.table.end[i]!)];
+        if (b <= a) continue;
+        const line = doc.lineAt(a).from;
+        leading.set(line, [...(leading.get(line) ?? []), [a, b]]);
+      }
+      for (let pos = from; pos <= to; ) {
+        const line = doc.lineAt(pos);
+        pos = line.to + 1;
+        let at = line.from;
+        for (const [a, b] of (leading.get(line.from) ?? []).sort((x, y) => x[0] - y[0])) {
+          if (a < at || !/^ *$/.test(doc.sliceString(at, a))) break;
+          at = b;
+        }
+        const hang = at - line.from + /^ */.exec(line.text.slice(at - line.from, at - line.from + 60))![0].length;
+        // (not a line of spaces only, nor a beginning too wide to hang by)
+        if (hang > 0 && hang <= 40 && hang < line.length) {
+          out.push(Decoration.line({ attributes: { style: `--hang:${hang}ch` } }).range(line.from));
+        }
+      }
       // none inside another, nor in lines the state draws whole
       const taken: [number, number][] = [];
       state.field(blocks).between(from, to, (a, b) => {
