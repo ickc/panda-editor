@@ -41,6 +41,13 @@ test("a list's bullets and boxes, a rule and a quote's markers", async ({ page }
   // the quote's `>` keeps its room, not drawn; a number is as typed
   await expect(line(6).locator(".pd-quote")).toHaveText(">");
   await expect(line(6).locator(".pd-quote")).toHaveCSS("color", "rgba(0, 0, 0, 0)");
+  // (the character itself, whichever mark is the inner one)
+  const seen = await line(6).evaluate((l) => {
+    const walker = document.createTreeWalker(l, NodeFilter.SHOW_TEXT);
+    walker.nextNode();
+    return [walker.currentNode.textContent, getComputedStyle(walker.currentNode.parentElement!).color];
+  });
+  expect(seen).toEqual([">", "rgba(0, 0, 0, 0)"]);
   await expect(line(8)).toHaveText("1. first");
 
   // a drawing is as wide as its markup: showing it moves nothing

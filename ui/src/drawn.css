@@ -56,7 +56,10 @@
   vertical-align: middle;
 }
 /* a quote's `>`: its room kept, the bar at the line's start says it */
-#editor .pd-quote {
+/* (whichever of the two marks on it, this and the marker's style, is the
+   inner one) */
+#editor .pd-quote,
+#editor .pd-quote .ps-marker {
   color: transparent;
 }
 
