@@ -1,0 +1,185 @@
+//! Search in the notes' text (`search.rs`) over a vault on disk: what the
+//! list hides is not searched, links out of the vault are not followed,
+//! files that are not UTF-8 or too large are counted and left, an open
+//! document is searched by its text in the core, and the answer is
+//! bounded.
+
+use std::fs;
+use std::path::Path;
+
+use panda_core::Vault;
+use panda_core::search::{FILE_MAX, Found, HITS_MAX, search};
+
+fn found(v: &Vault, q: &str) -> Found {
+    search(v, q, |_| None).unwrap()
+}
+
+fn places(f: &Found) -> Vec<(String, u32)> {
+    f.hits.iter().map(|h| (h.path.clone(), h.line)).collect()
+}
+
+fn vault() -> (tempfile::TempDir, Vault) {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    fs::write(root.join("a.md"), "# A\n\nThe Kalman filter.\n").unwrap();
+    fs::create_dir(root.join("sub")).unwrap();
+    // CRLF, a byte order mark: lines as the editor counts them
+    fs::write(root.join("sub/b.md"), "\u{feff}one\r\ntwo\r\nkalman\r\n").unwrap();
+    fs::write(root.join("sub/old.md"), "x\ry\rKALMAN\r").unwrap();
+    // not notes, or hidden: never searched
+    fs::write(root.join("notes.txt"), "kalman\n").unwrap();
+    fs::create_dir(root.join(".hidden")).unwrap();
+    fs::write(root.join(".hidden/h.md"), "kalman\n").unwrap();
+    fs::write(root.join(".dot.md"), "kalman\n").unwrap();
+    let v = Vault::open(root).unwrap();
+    (d, v)
+}
+
+#[test]
+fn the_notes_the_list_shows_and_no_other() {
+    let (_d, v) = vault();
+    let f = found(&v, "kalman");
+    assert_eq!(
+        places(&f),
+        [
+            ("a.md".into(), 3),
+            ("sub/b.md".into(), 3),
+            ("sub/old.md".into(), 3)
+        ]
+    );
+    assert!(!f.more);
+    assert_eq!(f.skipped, 0);
+    // the byte order mark is not the text's
+    assert_eq!(found(&v, "one").hits[0].col, 0);
+    // nothing for an empty query
+    assert!(found(&v, "  ").hits.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn links_out_of_the_vault_are_not_followed() {
+    use std::os::unix::fs::symlink;
+    let (d, v) = vault();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("secret.md"), "secret kalman\n").unwrap();
+    fs::create_dir(outside.path().join("dir")).unwrap();
+    fs::write(outside.path().join("dir/s.md"), "secret kalman\n").unwrap();
+    symlink(outside.path().join("secret.md"), d.path().join("out.md")).unwrap();
+    symlink(outside.path().join("dir"), d.path().join("outdir")).unwrap();
+    // a link to a note inside: the note is searched once
+    symlink(d.path().join("a.md"), d.path().join("again.md")).unwrap();
+    // a link to a file that is no note
+    symlink(d.path().join("notes.txt"), d.path().join("txt.md")).unwrap();
+    let f = found(&v, "kalman");
+    assert!(f.hits.iter().all(|h| !h.text.contains("secret")));
+    let paths: Vec<&str> = f.hits.iter().map(|h| h.path.as_str()).collect();
+    assert_eq!(paths, ["a.md", "sub/b.md", "sub/old.md"]);
+}
+
+#[test]
+fn files_that_are_not_text_or_too_large_are_counted_and_left() {
+    let (d, v) = vault();
+    fs::write(d.path().join("latin1.md"), b"caf\xe9 kalman\n").unwrap();
+    fs::write(d.path().join("binary.md"), [0xff, 0xfe, 0, 0, 1, 2, 3]).unwrap();
+    // NUL bytes are UTF-8: searched as they are
+    fs::write(d.path().join("nul.md"), "a\0b kalman\0\n").unwrap();
+    let big = fs::File::create(d.path().join("big.md")).unwrap();
+    big.set_len(FILE_MAX + 1).unwrap();
+    let f = found(&v, "kalman");
+    assert_eq!(f.skipped, 3);
+    let paths: Vec<&str> = f.hits.iter().map(|h| h.path.as_str()).collect();
+    assert_eq!(paths, ["a.md", "nul.md", "sub/b.md", "sub/old.md"]);
+    assert_eq!(f.hits[1].text, "a\0b kalman\0");
+}
+
+#[test]
+fn an_open_document_is_searched_by_its_text() {
+    let (d, v) = vault();
+    let a = d.path().join("a.md").canonicalize().unwrap();
+    let f = search(&v, "kalman", |p: &Path| {
+        (p == a).then(|| "typed, not saved:\nno filter\nKalman again\n".to_string())
+    })
+    .unwrap();
+    assert_eq!(f.hits[0].path, "a.md");
+    assert_eq!(f.hits[0].line, 3);
+    assert_eq!(f.hits[0].text, "Kalman again");
+}
+
+#[test]
+fn the_answer_is_bounded() {
+    let (d, v) = vault();
+    for i in 0..30 {
+        fs::write(d.path().join(format!("n{i:02}.md")), "kalman\n".repeat(5)).unwrap();
+    }
+    let f = found(&v, "kalman");
+    assert_eq!(f.hits.len(), HITS_MAX);
+    assert!(f.more);
+    // a very long line of one file: one hit, its text cut
+    fs::write(d.path().join("long.md"), "kalman ".repeat(1 << 20)).unwrap();
+    let f = found(&v, "Kalman");
+    let long = f.hits.iter().find(|h| h.path == "long.md").unwrap();
+    assert!(long.text.chars().count() <= panda_core::search::TEXT_MAX + 2);
+    assert_eq!(f.hits.iter().filter(|h| h.path == "long.md").count(), 1);
+}
+
+/// The time of one search over a vault of 3,000 notes as the browser
+/// tests make (`e2e/global-setup.ts`), and over 3,000 notes of about
+/// 3 KB each; printed, not checked. Run it in a release build:
+///
+///     cargo test --release -p panda-core --test search -- --ignored --nocapture
+#[test]
+#[ignore = "a measurement: run it by hand, in a release build"]
+fn time_of_a_search() {
+    let topics = [
+        "algebra",
+        "biology",
+        "chemistry",
+        "drafts",
+        "economics",
+        "physics",
+        "reading",
+        "travel",
+    ];
+    let make = |body: &dyn Fn(usize, &str) -> String| {
+        let d = tempfile::tempdir().unwrap();
+        for i in 0..3000 {
+            let topic = topics[i % topics.len()];
+            let year = 2010 + (i / topics.len()) % 15;
+            let dir = d
+                .path()
+                .join(format!("many/{topic}/{year}/part-{}", i / 400));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(format!("note {i:04} {topic}.md")), body(i, topic)).unwrap();
+        }
+        d
+    };
+    let paragraph = "Some prose of a note, with a [link](other.md), *emphasis* and a formula \
+                     $e^{i\\pi} + 1 = 0$, long enough to wrap in the editor at most widths.\n\n";
+    for (what, d) in [
+        (
+            "the browser tests' vault (3,000 notes of a few bytes)",
+            make(&|i, topic| format!("# Note {i}\n\nAbout {topic}.\n")),
+        ),
+        (
+            "3,000 notes of about 3 KB (9 MB)",
+            make(&|i, topic| format!("# Note {i}\n\nAbout {topic}.\n\n{}", paragraph.repeat(20))),
+        ),
+    ] {
+        let v = Vault::open(d.path()).unwrap();
+        for q in ["zebra crossing", "about physics", "Note"] {
+            let _ = found(&v, q); // (the disk's cache)
+            let runs = 10;
+            let t = std::time::Instant::now();
+            let mut f = Found::default();
+            for _ in 0..runs {
+                f = found(&v, q);
+            }
+            let each = t.elapsed() / runs;
+            println!(
+                "{what}: {q:?}: {each:.1?} a search ({} lines, more: {})",
+                f.hits.len(),
+                f.more
+            );
+        }
+    }
+}

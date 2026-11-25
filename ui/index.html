@@ -83,7 +83,10 @@
       </section>
     </main>
     <dialog id="quick-open" aria-label="Open a file">
-      <input id="quick-input" type="text" placeholder="Type part of a file’s name or path" aria-label="File name or path" />
+      <div class="quick-row">
+        <input id="quick-input" type="text" placeholder="Type part of a file’s name or path" aria-label="File name or path" />
+        <button id="quick-text" type="button" aria-pressed="false" title="Search the text of every note (Ctrl-Shift-F, Cmd-Shift-F on a Mac); again: file names">Text</button>
+      </div>
       <p id="quick-summary" class="summary" aria-live="polite"></p>
       <ul id="quick-list" class="matches" aria-label="Files"></ul>
     </dialog>

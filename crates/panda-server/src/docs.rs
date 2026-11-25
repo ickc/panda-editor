@@ -37,8 +37,8 @@ use panda_core::files::{self, OpError};
 use panda_core::history::{self, History, Origin};
 use panda_core::protocol::{Answer, ErrorCode, FileEntry, Message, Removal, Update, VersionInfo};
 use panda_core::render::{self, Extensions};
-use panda_core::style;
 use panda_core::{Document, Vault, encoding, merge, save};
+use panda_core::{search, style};
 use tokio::sync::{Notify, mpsc};
 
 /// How many updates a document keeps for `pull`, in memory and in the
@@ -636,6 +636,23 @@ impl Docs {
         drop(states);
         self.tell_files(vec![], vec![key], vec![]);
         Ok(trash)
+    }
+
+    /// `search` (off the async threads: it reads every note): the lines
+    /// that hold `query`, an open document's from its text in the core.
+    pub fn search(&self, query: &str) -> Result<search::Found, Refusal> {
+        if query.chars().count() > search::QUERY_MAX {
+            return Err((
+                ErrorCode::BadRequest,
+                format!("a query has at most {} characters", search::QUERY_MAX),
+            ));
+        }
+        let open_text = |file: &Path| {
+            let doc = lock(&self.open).get(file).cloned()?;
+            let s = lock(&doc.state);
+            (!s.trashed).then(|| s.doc.text())
+        };
+        search::search(self.vault(), query, open_text).map_err(|e| (ErrorCode::Io, e.to_string()))
     }
 
     /// `removals`: the notes Panda removed that are not there now.

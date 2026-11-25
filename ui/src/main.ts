@@ -19,7 +19,7 @@ import { DEFAULT_LOOK, Look } from "./look";
 import { recall, remember } from "./memory";
 import { hrefOf, type LinkTarget, placeOfHash, resolveLink, resolveWikilink } from "./paths";
 import { type LinkClick, Preview } from "./preview";
-import { ConnectionLost, type FileEntry, ProtocolError, type Settings, type Style } from "./protocol";
+import { ConnectionLost, type FileEntry, ProtocolError, type SearchHit, type Settings, type Style } from "./protocol";
 import { Renderings } from "./rendering";
 import { Stylings, tableOf } from "./spans";
 import { StatusLine } from "./status";
@@ -62,8 +62,13 @@ const quickOpen = new QuickOpen(
   element<HTMLInputElement>("quick-input"),
   element("quick-list"),
   element("quick-summary"),
-  (p) => go(p),
-  (name) => makeNote(name),
+  element<HTMLButtonElement>("quick-text"),
+  {
+    open: (p) => go(p),
+    openAt: (hit) => openAt(hit),
+    make: (name) => makeNote(name),
+    search: (query) => conn.request({ t: "search", query }),
+  },
 );
 /** The rendering the page has, to put the core's patches into. */
 const renderings = new Renderings();
@@ -127,7 +132,14 @@ let session: Session | null = null;
  * in commands.ts). */
 const app: AppCommands = {
   "note.quick_open": () => {
-    quickOpen.show();
+    quickOpen.show("names");
+    return true;
+  },
+  // the quick-open searching the notes' text, with the text's selection
+  // when it is a few words of one line (as VS Code's search does)
+  "note.search": () => {
+    const sel = session?.view.state.sliceDoc(session.view.state.selection.main.from, session.view.state.selection.main.to) ?? "";
+    quickOpen.show("text", sel.includes("\n") || sel.length > 200 ? "" : sel.trim());
     return true;
   },
   // Typing is saved as it is typed: the key is taken so that the browser
@@ -174,6 +186,28 @@ function go(path: string, fragment = ""): void {
   const href = hrefOf(path, fragment);
   if (location.hash === href) void openFromHash();
   else location.hash = href;
+}
+
+/** A line found in the notes' text, to go to when its note is open. */
+let placeNext: SearchHit | null = null;
+
+/** Opens the note of `hit` with its match selected in the editor (the
+ * address names the note only: a line is not a place worth keeping). */
+function openAt(hit: SearchHit): void {
+  placeNext = hit;
+  go(hit.path);
+}
+
+/** The note `path` is open: the line found in it, if one waits, is
+ * selected and in view, in the editor (the pane that shows on a narrow
+ * screen), which has the focus where there is a keyboard to type with. */
+function goToPlace(path: string): void {
+  const p = placeNext;
+  if (p === null || p.path !== path || session === null) return;
+  placeNext = null;
+  if (layout.narrow) layout.show("editor");
+  session.select(p.line, p.col, p.len);
+  if (!layout.narrow) session.view.focus();
 }
 
 function setFiles(paths: string[]): void {
@@ -346,6 +380,7 @@ async function openFromHash(): Promise<void> {
   layout.closeMenu();
   if (path === session?.path) {
     if (fragment && !preview.scrollTo(fragment)) preview.scrollLater(fragment);
+    goToPlace(path);
     return;
   }
   session?.close();
@@ -379,6 +414,7 @@ async function openFromHash(): Promise<void> {
     following.attach(session.view);
     session.onUpdate = (u) => following.editorUpdated(u);
     if (focusNext === path) session.view.focus();
+    goToPlace(path);
     focusNext = "";
     showName(path);
     historyButton.disabled = false;
@@ -394,6 +430,7 @@ async function openFromHash(): Promise<void> {
       showStatus();
       return;
     }
+    if (placeNext?.path === path) placeNext = null;
     const why = e instanceof ProtocolError ? e.message : String(e);
     status.tell(`${path} could not be opened: ${why}`);
     if (recall(`last:${vault}`) === path) remember(`last:${vault}`, "");
@@ -611,7 +648,7 @@ window.addEventListener("hashchange", () => void openFromHash());
 // The page's keys (keymap.ts): wherever the focus is in this page (in the
 // preview's frame the browser's own keys apply: it runs no script).
 listenForKeys(window, () => keys, app, () => session?.view ?? null);
-fileName.addEventListener("click", () => quickOpen.show());
+fileName.addEventListener("click", () => quickOpen.show("names"));
 // the open note chosen again in the drawer: no address changes, but the
 // drawer closes as for any note chosen
 element("tree").addEventListener("click", (e) => {

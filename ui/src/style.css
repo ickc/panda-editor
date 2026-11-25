@@ -777,6 +777,45 @@ dialog::backdrop {
 #quick-open .matches {
   padding: 0.25rem 0 0;
 }
+.quick-row {
+  display: flex;
+  gap: 0.4rem;
+}
+.quick-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+#quick-text {
+  flex: none;
+}
+#quick-text[aria-pressed="true"] {
+  color: var(--ground);
+  background: var(--text);
+  border-color: var(--text);
+}
+/* a line found in the notes' text: the line, its match marked, then
+   where it is; the first under the files a rule apart */
+.matches .hit .text {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.matches .hit mark {
+  color: inherit;
+  background: var(--selection);
+  border-radius: 2px;
+}
+.matches .first-hit {
+  position: relative;
+  margin-top: 0.6rem;
+}
+.matches .first-hit::before {
+  content: "";
+  position: absolute;
+  top: -0.3rem;
+  left: 0.5rem;
+  right: 0.5rem;
+  border-top: 1px solid var(--line);
+}
 
 #history {
   width: min(48rem, calc(100vw - 2rem));

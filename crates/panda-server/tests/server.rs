@@ -891,3 +891,41 @@ async fn the_persons_keymap_reaches_every_page() {
         .await;
     assert!(e.get("notes").is_none());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_finds_an_open_document_by_its_text() {
+    // (saved a minute after the last change: the file is not the text)
+    let s = start_with(Duration::from_secs(60), None).await;
+    let mut c = Client::connect(&s).await;
+    c.request(json!({"t": "open", "path": "a.md"})).await;
+    let push = c
+        .request(json!({"t": "push", "path": "a.md", "version": 0,
+            "updates": [{"client": "c1", "changes": insert(20, 9, "Typed kalman. ")}]}))
+        .await;
+    assert_eq!(push["accepted"], true);
+    let on_disk = std::fs::read_to_string(s.file("a.md")).unwrap();
+    assert!(!on_disk.contains("kalman"));
+    // another page searches: the core's text, not the file
+    let mut other = Client::connect(&s).await;
+    let found = other
+        .request(json!({"t": "search", "query": "KALMAN"}))
+        .await;
+    assert_eq!(found["t"], "ok");
+    assert_eq!(found["more"], false);
+    assert_eq!(
+        found["hits"],
+        json!([{"path": "a.md", "line": 3, "col": 6, "text": "Typed kalman. Some text.",
+            "at": 6, "len": 6}])
+    );
+    // the file that is not UTF-8 is counted
+    assert_eq!(found["skipped"], 1);
+    // CRLF: lines as the editor counts them
+    let found = other.request(json!({"t": "search", "query": "two"})).await;
+    assert_eq!(found["hits"][0]["path"], "crlf.md");
+    assert_eq!(found["hits"][0]["line"], 2);
+    // a query too long is refused
+    let long = "x".repeat(panda_core::search::QUERY_MAX + 1);
+    let refused = other.request(json!({"t": "search", "query": long})).await;
+    assert_eq!(refused["t"], "error");
+    assert_eq!(refused["code"], "bad-request");
+}

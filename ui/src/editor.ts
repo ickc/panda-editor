@@ -151,6 +151,20 @@ export class Session {
     this.view.dispatch({ effects: EditorView.scrollIntoView(head, { y: "nearest", yMargin: 24 }) });
   }
 
+  /** Selects `len` characters at `col` of line `line` (from 1; both kept
+   * within the text, which may have changed since they were found) and
+   * scrolls them to the middle of the editor. */
+  select(line: number, col: number, len: number): void {
+    const doc = this.view.state.doc;
+    const l = doc.line(Math.min(Math.max(1, line), doc.lines));
+    const from = l.from + Math.min(Math.max(0, col), l.length);
+    const to = Math.min(from + Math.max(0, len), l.to);
+    this.view.dispatch({
+      selection: { anchor: from, head: to },
+      effects: EditorView.scrollIntoView(from, { y: "center" }),
+    });
+  }
+
   /** The whole text, when some of it never reached the core (typed
    * while the document was being removed, or while offline); null when
    * the core has it all. */

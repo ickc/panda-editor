@@ -17,6 +17,7 @@ pub mod names;
 pub mod protocol;
 pub mod render;
 pub mod save;
+pub mod search;
 pub mod settings;
 pub mod style;
 pub mod user;

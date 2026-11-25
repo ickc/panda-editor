@@ -129,6 +129,12 @@ pub enum Request {
     Removals {
         id: u64,
     },
+    /// The lines of the notes that hold `query` (one phrase, case
+    /// ignored), from a scan of what `list` gives (`search.rs`).
+    Search {
+        id: u64,
+        query: String,
+    },
 }
 
 impl Request {
@@ -150,7 +156,8 @@ impl Request {
             | Request::CreateFolder { id, .. }
             | Request::Rename { id, .. }
             | Request::Remove { id, .. }
-            | Request::Removals { id } => *id,
+            | Request::Removals { id }
+            | Request::Search { id, .. } => *id,
         }
     }
 }
@@ -363,6 +370,15 @@ pub enum Answer {
     Made {
         path: String,
     },
+    /// `search`: the lines found, in the order of the notes' paths and
+    /// their lines; `more` when there were more than those given; `skipped`
+    /// the files not searched (not UTF-8, or too large).
+    Search {
+        hits: Vec<SearchHit>,
+        more: bool,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        skipped: u32,
+    },
     /// `close`, `restore`: nothing more to say.
     Done {},
 }
@@ -384,6 +400,26 @@ pub struct VersionInfo {
     pub origin: String,
     /// In bytes.
     pub size: i64,
+}
+
+/// A line that `search` found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub path: String,
+    /// From 1, in the document's own lines (the editor's).
+    pub line: u32,
+    /// Where the match begins in its line, in UTF-16 code units.
+    pub col: u32,
+    /// The line around the match: at most about `search::TEXT_MAX`
+    /// characters, with `…` where it was cut.
+    pub text: String,
+    /// Where the match is in `text`, in UTF-16 code units.
+    pub at: u32,
+    pub len: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// A note Panda removed, as `removals` lists it.
@@ -521,6 +557,7 @@ mod tests {
             r#"{"t":"rename","id":13,"from":"a/c.md","to":"e/c.md"}"#,
             r#"{"t":"remove","id":14,"path":"e"}"#,
             r#"{"t":"removals","id":15}"#,
+            r#"{"t":"search","id":16,"query":"a phrase"}"#,
         ];
         for (i, c) in cases.iter().enumerate() {
             let r = parse_request(c).unwrap();
@@ -679,6 +716,21 @@ mod tests {
                 path: "a.md".into(),
                 copy: "b.md".into(),
             },
+            Message::ok(
+                16,
+                Answer::Search {
+                    hits: vec![SearchHit {
+                        path: "a.md".into(),
+                        line: 3,
+                        col: 4,
+                        text: "The cat".into(),
+                        at: 4,
+                        len: 3,
+                    }],
+                    more: true,
+                    skipped: 0,
+                },
+            ),
             Message::Rendered {
                 path: "a.md".into(),
                 version: 3,

@@ -4,14 +4,26 @@
 // typed; when no file matches, its one entry makes a note of the name
 // typed). Both are WAI-ARIA comboboxes: the focus stays in the text field,
 // the arrows move through the list, Enter opens, Escape leaves.
+//
+// The quick-open also searches the notes' text (Ctrl-Shift-F or
+// Cmd-Shift-F, or its "Text" switch): the files whose path holds the
+// phrase, then the lines found by the core (`search`), each a choice of
+// the same list, which opens the note at that line.
 
 import { filterPaths, rankPaths } from "./match";
 import { dirOf } from "./paths";
+import type { SearchAnswer, SearchHit } from "./protocol";
 import { shownName } from "./tree";
 
 /** How many files a list shows: enough to choose from, few enough to be
  * drawn at once. */
 const SHOWN = 200;
+/** How many files a search of the text shows above the lines found. */
+const NAMES_WITH_TEXT = 5;
+/** The pause in typing before the text is searched, and the shortest
+ * query searched (in characters). */
+const SEARCH_DELAY_MS = 150;
+const SEARCH_MIN = 2;
 
 /** An entry of a list that is not a file: what it says, and what choosing
  * it does. */
@@ -20,12 +32,20 @@ interface Offer {
   run: () => void;
 }
 
+/** A choice of a list: a file, or a line found in one. */
+export interface Choice {
+  path: string;
+  hit?: SearchHit;
+}
+
+const keyOf = (c: Choice) => (c.hit === undefined ? c.path : `${c.path}\n${c.hit.line}\n${c.hit.text}`);
+
 /** A text field and the list it drives. */
 class Combobox {
-  private paths: string[] = [];
+  private choices: Choice[] = [];
   private offer: Offer | null = null;
   private active = -1;
-  /** The query and the paths drawn, to draw again only what changed. */
+  /** The query and the choices drawn, to draw again only what changed. */
   private query = "";
   private drawn = "";
   private static count = 0;
@@ -35,7 +55,7 @@ class Combobox {
     private readonly input: HTMLInputElement,
     private readonly list: HTMLElement,
     private readonly summary: HTMLElement,
-    private readonly choose: (path: string) => void,
+    private readonly choose: (c: Choice) => void,
   ) {
     input.setAttribute("role", "combobox");
     input.setAttribute("aria-autocomplete", "list");
@@ -50,7 +70,10 @@ class Combobox {
       const li = (e.target as Element).closest<HTMLElement>('[role="option"]');
       if (li === null) return;
       if (li.dataset["offer"] !== undefined) this.offer?.run();
-      else this.choose(li.dataset["path"] ?? "");
+      else {
+        const c = this.choices[Number(li.dataset["index"])];
+        if (c !== undefined) this.choose(c);
+      }
     });
   }
 
@@ -62,7 +85,7 @@ class Combobox {
       this.offer = offer;
       return;
     }
-    this.paths = [];
+    this.choices = [];
     this.offer = offer;
     this.query = query;
     this.drawn = "";
@@ -84,52 +107,77 @@ class Combobox {
     this.summary.textContent = text;
   }
 
+  /** Shows files, `total` of them in all. */
   show(paths: string[], total: number, query: string): void {
+    this.showChoices(
+      paths.slice(0, SHOWN).map((path) => ({ path })),
+      query === "" ? "" : paths.length === 0 ? "No file matches." : `${paths.length} of ${total} files${paths.length > SHOWN ? ` (the first ${SHOWN} shown)` : ""}.`,
+      query,
+    );
+  }
+
+  /** Shows `choices`, with `summary` above them. */
+  showChoices(choices: Choice[], summary: string, query: string): void {
     this.offer = null;
-    const shown = paths.slice(0, SHOWN);
     const sameQuery = query === this.query;
-    const before = this.paths[this.active];
-    this.paths = paths;
+    const before = this.choices[this.active];
+    const beforeKey = before === undefined ? null : keyOf(before);
+    this.choices = choices;
     this.query = query;
-    this.summarize(paths.length, total, query);
+    this.summary.textContent = summary;
     // Files made or removed by another program change the list while it
     // is shown: what did not change is not drawn again (a click in it
     // would be lost), and the active one stays.
-    const key = shown.join("\n");
+    const keys = choices.map(keyOf);
+    const key = keys.join("\n\n");
     if (key === this.drawn) return;
     this.drawn = key;
+    let firstHit = true;
     this.list.replaceChildren(
-      ...shown.map((p, i) => {
+      ...choices.map((c, i) => {
         const li = document.createElement("li");
         li.id = this.prefix + i;
         li.setAttribute("role", "option");
         li.setAttribute("aria-selected", "false");
-        li.dataset["path"] = p;
-        const name = document.createElement("span");
-        name.className = "name";
-        name.textContent = shownName(p);
-        const dir = document.createElement("span");
-        dir.className = "dir";
-        dir.textContent = dirOf(p);
-        li.append(name, dir);
-        li.title = p;
+        li.dataset["path"] = c.path;
+        li.dataset["index"] = String(i);
+        if (c.hit === undefined) {
+          const name = document.createElement("span");
+          name.className = "name";
+          name.textContent = shownName(c.path);
+          const dir = document.createElement("span");
+          dir.className = "dir";
+          dir.textContent = dirOf(c.path);
+          li.append(name, dir);
+          li.title = c.path;
+        } else {
+          const h = c.hit;
+          li.dataset["line"] = String(h.line);
+          li.classList.add("hit");
+          if (firstHit && i > 0) li.classList.add("first-hit");
+          firstHit = false;
+          const text = document.createElement("span");
+          text.className = "text";
+          const mark = document.createElement("mark");
+          mark.textContent = h.text.slice(h.at, h.at + h.len);
+          text.append(h.text.slice(0, h.at), mark, h.text.slice(h.at + h.len));
+          const where = document.createElement("span");
+          where.className = "dir";
+          where.textContent = `${c.path}, line ${h.line}`;
+          li.append(text, where);
+          li.title = `${c.path}, line ${h.line}`;
+        }
         return li;
       }),
     );
-    this.input.setAttribute("aria-expanded", String(shown.length > 0));
+    this.input.setAttribute("aria-expanded", String(choices.length > 0));
     this.active = -1;
-    const kept = sameQuery && before !== undefined ? shown.indexOf(before) : -1;
-    this.setActive(kept >= 0 ? kept : shown.length > 0 ? 0 : -1);
-  }
-
-  private summarize(count: number, total: number, query: string): void {
-    const more = count > SHOWN ? ` (the first ${SHOWN} shown)` : "";
-    this.summary.textContent =
-      query === "" ? "" : count === 0 ? "No file matches." : `${count} of ${total} files${more}.`;
+    const kept = sameQuery && beforeKey !== null ? keys.indexOf(beforeKey) : -1;
+    this.setActive(kept >= 0 ? kept : choices.length > 0 ? 0 : -1);
   }
 
   clear(): void {
-    this.paths = [];
+    this.choices = [];
     this.offer = null;
     this.drawn = "";
     this.query = "";
@@ -159,7 +207,7 @@ class Combobox {
       e.preventDefault();
       return;
     }
-    const n = Math.min(this.paths.length, SHOWN);
+    const n = this.choices.length;
     switch (e.key) {
       case "ArrowDown":
         if (n > 0) this.setActive((this.active + 1) % n);
@@ -168,8 +216,8 @@ class Combobox {
         if (n > 0) this.setActive((this.active - 1 + n) % n);
         break;
       case "Enter": {
-        const p = this.paths[this.active];
-        if (p !== undefined) this.choose(p);
+        const c = this.choices[this.active];
+        if (c !== undefined) this.choose(c);
         break;
       }
       default:
@@ -192,7 +240,7 @@ export class Filter {
     private readonly tree: HTMLElement,
     open: (path: string) => void,
   ) {
-    this.box = new Combobox(input, list, summary, (p) => open(p));
+    this.box = new Combobox(input, list, summary, (c) => open(c.path));
     input.addEventListener("input", () => this.update());
     input.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && input.value !== "") {
@@ -217,6 +265,21 @@ export class Filter {
   }
 }
 
+/** What the quick-open finds: files by their names, or the notes' text. */
+export type Finding = "names" | "text";
+
+/** What the quick-open needs of the page. */
+export interface QuickOpenActions {
+  open: (path: string) => void;
+  /** Opens a note at a line found. */
+  openAt: (hit: SearchHit) => void;
+  /** Makes a note of the name typed; an error to show, or null when it
+   * is made (and opened). */
+  make: (name: string) => Promise<string | null>;
+  /** Searches the notes' text (the core's `search`). */
+  search: (query: string) => Promise<SearchAnswer>;
+}
+
 /** The quick-open dialog. */
 export class QuickOpen {
   private files: string[] = [];
@@ -224,26 +287,36 @@ export class QuickOpen {
   /** Where the focus was, to go back to when the dialog closes without
    * opening anything. */
   private returnTo: HTMLElement | null = null;
+  private finding: Finding = "names";
+  /** The search waiting for a pause in typing. */
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  /** The newest search asked: an answer to an older one is dropped. */
+  private asked = 0;
+  /** The newest answer, and the query it answers. */
+  private answer: { query: string; found: SearchAnswer } | null = null;
 
   constructor(
     private readonly dialog: HTMLDialogElement,
     private readonly input: HTMLInputElement,
     list: HTMLElement,
     summary: HTMLElement,
-    private readonly open: (path: string) => void,
-    /** Makes a note of the name typed; an error to show, or null when it
-     * is made (and opened). */
-    private readonly make: (name: string) => Promise<string | null> = async () => "not offered",
+    private readonly textSwitch: HTMLButtonElement,
+    private readonly actions: QuickOpenActions,
   ) {
-    this.box = new Combobox(input, list, summary, (p) => this.choose(p));
+    this.box = new Combobox(input, list, summary, (c) => this.choose(c));
     input.addEventListener("input", () => this.update());
     dialog.addEventListener("close", () => {
+      this.stopSearch();
       this.returnTo?.focus();
       this.returnTo = null;
     });
     // a click on the backdrop closes it
     dialog.addEventListener("click", (e) => {
       if (e.target === dialog) dialog.close();
+    });
+    textSwitch.addEventListener("click", () => {
+      this.setFinding(this.finding === "text" ? "names" : "text");
+      this.input.focus();
     });
   }
 
@@ -252,23 +325,54 @@ export class QuickOpen {
     if (this.dialog.open) this.update();
   }
 
-  show(): void {
-    if (this.dialog.open) return;
+  /** Opens the dialog finding `finding`; when it is open, it switches to
+   * it, keeping what was typed. `query` (the text's selection) is put in
+   * the field, selected. */
+  show(finding: Finding = "names", query = ""): void {
+    if (this.dialog.open) {
+      this.setFinding(finding);
+      if (query !== "") this.fill(query);
+      return;
+    }
     this.returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     this.input.value = "";
     this.box.clear();
+    this.answer = null;
     this.dialog.showModal();
     this.input.focus();
+    this.setFinding(finding);
+    if (query !== "") this.fill(query);
+  }
+
+  private fill(query: string): void {
+    this.input.value = query;
+    this.input.select();
     this.update();
   }
 
-  private choose(path: string): void {
+  private setFinding(finding: Finding): void {
+    this.finding = finding;
+    const text = finding === "text";
+    this.textSwitch.setAttribute("aria-pressed", String(text));
+    this.dialog.setAttribute("aria-label", text ? "Search the notes’ text" : "Open a file");
+    this.input.setAttribute("aria-label", text ? "Words to find in the notes" : "File name or path");
+    this.input.placeholder = text ? "Type words to find in every note" : "Type part of a file’s name or path";
+    this.update();
+  }
+
+  private choose(c: Choice): void {
     this.returnTo = null;
     this.dialog.close();
-    this.open(path);
+    if (c.hit === undefined) this.actions.open(c.path);
+    else this.actions.openAt(c.hit);
   }
 
   private update(): void {
+    if (this.finding === "text") {
+      this.updateText();
+      return;
+    }
+    this.stopSearch();
     const q = this.input.value;
     // with nothing typed, the files in the order the vault lists them
     const ranked = q.trim() === "" ? this.files : rankPaths(this.files, q, this.files.length);
@@ -281,8 +385,69 @@ export class QuickOpen {
     this.box.show(ranked, this.files.length, name);
   }
 
+  /** The text's state: the files whose path holds the phrase at once,
+   * then the lines found, after a pause in typing. */
+  private updateText(): void {
+    const q = this.input.value.trim();
+    if ([...q].length < SEARCH_MIN) {
+      this.stopSearch();
+      this.answer = null;
+      this.box.showChoices([], q === "" ? "Type words to find them in every note." : "Type one more character.", q);
+      return;
+    }
+    if (this.answer?.query !== q) {
+      if (this.timer !== null) clearTimeout(this.timer);
+      this.asked++;
+      this.timer = setTimeout(() => this.search(q), SEARCH_DELAY_MS);
+    }
+    this.drawText(q);
+  }
+
+  private drawText(q: string): void {
+    const lower = q.toLowerCase();
+    const names = this.files.filter((p) => p.toLowerCase().includes(lower));
+    const shownNames = names.slice(0, NAMES_WITH_TEXT);
+    const found = this.answer?.query === q ? this.answer.found : null;
+    const choices: Choice[] = shownNames.map((path) => ({ path }));
+    for (const hit of found?.hits ?? []) choices.push({ path: hit.path, hit });
+    const files =
+      names.length === 0
+        ? "No file’s name holds it"
+        : `${names.length} file${names.length === 1 ? "" : "s"} by name${names.length > NAMES_WITH_TEXT ? ` (the first ${NAMES_WITH_TEXT} shown)` : ""}`;
+    let lines = "searching the text…";
+    if (found !== null) {
+      const n = found.hits.length;
+      lines = n === 0 ? "no line holds it" : `${n}${found.more ? "+" : ""} line${n === 1 && !found.more ? "" : "s"}${found.more ? ` (the first ${n} shown)` : ""}`;
+      const skipped = found.skipped ?? 0;
+      if (skipped > 0) lines += `; ${skipped} file${skipped === 1 ? " was" : "s were"} not searched (not UTF-8, or too large)`;
+    }
+    this.box.showChoices(choices, `${files}; ${lines}.`, q);
+  }
+
+  private async search(q: string): Promise<void> {
+    this.timer = null;
+    const mine = this.asked;
+    let found: SearchAnswer;
+    try {
+      found = await this.actions.search(q);
+    } catch (e) {
+      if (mine === this.asked && this.dialog.open) this.box.say(`The text could not be searched: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    // a newer search was asked meanwhile, or the dialog closed or moved on
+    if (mine !== this.asked || !this.dialog.open || this.finding !== "text") return;
+    this.answer = { query: q, found };
+    if (this.input.value.trim() === q) this.drawText(q);
+  }
+
+  private stopSearch(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    this.asked++;
+  }
+
   private async makeNote(name: string): Promise<void> {
-    const why = await this.make(name);
+    const why = await this.actions.make(name);
     if (why === null) {
       this.returnTo = null;
       this.dialog.close();
@@ -291,4 +456,3 @@ export class QuickOpen {
     }
   }
 }
-

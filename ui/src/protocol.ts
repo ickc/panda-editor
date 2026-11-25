@@ -45,7 +45,9 @@ export type Request =
   /** A note or a folder moved to the vault's trash. */
   | { t: "remove"; path: string }
   /** The notes removed, newest first. */
-  | { t: "removals" };
+  | { t: "removals" }
+  /** The lines of the notes that hold `query` (one phrase, case ignored). */
+  | { t: "search"; query: string };
 
 /** A style of the text: its name (the class `ps-` and the name, in the
  * style sheet), and what it is shown on: each line its span has a part of,
@@ -146,6 +148,27 @@ export interface Removal {
 export interface RemovalsAnswer {
   removals: Removal[];
 }
+/** A line `search` found. Places are UTF-16 code units (a string's
+ * indices). */
+export interface SearchHit {
+  path: string;
+  /** From 1. */
+  line: number;
+  /** Where the match begins in its line. */
+  col: number;
+  /** The line around the match (`…` where it was cut). */
+  text: string;
+  /** Where the match is in `text`. */
+  at: number;
+  len: number;
+}
+export interface SearchAnswer {
+  hits: SearchHit[];
+  /** More lines were found than those given. */
+  more: boolean;
+  /** Files not searched: not UTF-8, or too large. */
+  skipped?: number;
+}
 
 /** The answer to each request. */
 export interface Answers {
@@ -166,6 +189,7 @@ export interface Answers {
   rename: MadeAnswer;
   remove: TrashedAnswer;
   removals: RemovalsAnswer;
+  search: SearchAnswer;
 }
 
 export type LineEnding = "lf" | "crlf" | "cr";

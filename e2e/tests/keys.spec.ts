@@ -346,5 +346,13 @@ test("an Apple keyboard: Command for the commands, and Ctrl with a letter stays 
   await expectOnDisk(name, "**new**\nXthree fourY");
   await page.keyboard.press("Meta+p");
   await expect(page.locator("#quick-open")).toBeVisible();
+  // the notes' text: Command-Shift-F; Ctrl-Shift-F stays the system's
+  // (a character selected)
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#quick-open")).toBeHidden();
+  await page.keyboard.press("Shift+Control+F");
+  await expect(page.locator("#quick-open")).toBeHidden();
+  await page.keyboard.press("Meta+Shift+F");
+  await expect(page.getByRole("dialog", { name: "Search the notes’ text" })).toBeVisible();
   await context.close();
 });

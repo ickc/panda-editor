@@ -283,6 +283,20 @@ impl Conn {
                 )
                 .await;
             }
+            Request::Search { id, query } => {
+                // (on the blocking threads: another page's typing does not
+                // wait for the scan)
+                self.run(
+                    id,
+                    move |s| s.docs.search(&query),
+                    |f| Answer::Search {
+                        hits: f.hits,
+                        more: f.more,
+                        skipped: f.skipped,
+                    },
+                )
+                .await;
+            }
             Request::Removals { id } => {
                 self.run(
                     id,

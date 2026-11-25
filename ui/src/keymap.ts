@@ -33,6 +33,7 @@ const COMMON: Block[] = [
   {
     bindings: {
       "secondary-p": "note.quick_open",
+      "secondary-shift-f": "note.search",
       "secondary-s": "note.save",
       "secondary-f": "find.open",
       "secondary-g": "find.next",
