@@ -305,6 +305,10 @@ impl Vault {
         if !real.starts_with(self.root()) {
             return Err(outside());
         }
+        // (a vault made before the ignore file was: it gets one now)
+        if let Some(panda) = real.parent() {
+            crate::settings::ignore_trash(panda);
+        }
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();

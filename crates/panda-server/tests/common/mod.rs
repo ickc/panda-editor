@@ -44,17 +44,40 @@ pub async fn start_full(
     settings: Option<&str>,
     watch: bool,
 ) -> Server {
-    start_inner(debounce, allow_login, settings, watch, None).await
+    start_inner(debounce, allow_login, None, settings, watch, None).await
 }
 
 /// A server that reads the person's settings file `user`.
 pub async fn start_with_user_settings(user: PathBuf) -> Server {
-    start_inner(Duration::from_millis(50), None, None, true, Some(user)).await
+    start_inner(
+        Duration::from_millis(50),
+        None,
+        None,
+        None,
+        true,
+        Some(user),
+    )
+    .await
+}
+
+/// A server behind a proxy that adds a login and a secret path (`panda
+/// open --tailnet`).
+pub async fn start_with_secret(allow_login: &str, secret: &str) -> Server {
+    start_inner(
+        Duration::from_millis(50),
+        Some(allow_login),
+        Some(secret),
+        None,
+        true,
+        None,
+    )
+    .await
 }
 
 async fn start_inner(
     debounce: Duration,
     allow_login: Option<&str>,
+    secret: Option<&str>,
     settings: Option<&str>,
     watch: bool,
     user: Option<PathBuf>,
@@ -98,6 +121,7 @@ async fn start_inner(
         data: data.path().to_path_buf(),
         ui: ui.path().to_path_buf(),
         allow_login: allow_login.map(str::to_string),
+        secret: secret.map(str::to_string),
         debounce,
         watch,
         settings: user,

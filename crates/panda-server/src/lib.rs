@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod docs;
+pub mod open;
 mod ui;
 mod user;
 mod watch;
@@ -40,6 +41,11 @@ pub struct Config {
     /// With Tailscale in front: every request must carry
     /// `Tailscale-User-Login` with this name.
     pub allow_login: Option<String>,
+    /// With a proxy in front that adds it (`tailscale serve` given a
+    /// backend with a path: `panda open --tailnet`): every request's path
+    /// begins with `/SECRET`, and nothing is answered outside it. A program
+    /// that reaches the loopback port without knowing it gets nothing.
+    pub secret: Option<String>,
     pub debounce: Duration,
     /// Whether to watch the vault (rule 6). Without it, a file's size and
     /// time are still checked when a page opens it: the tests turn it off
@@ -55,6 +61,7 @@ pub struct AppState {
     pub docs: Arc<Docs>,
     ui: PathBuf,
     allow_login: Option<String>,
+    secret: Option<String>,
     /// The history database's identifier (protocol 0's `hello`): versions
     /// mean something only within one.
     instance: String,
@@ -200,6 +207,7 @@ impl AppState {
             // interface, and its files answer 404)
             ui: config.ui.canonicalize().unwrap_or(config.ui),
             allow_login: config.allow_login,
+            secret: config.secret,
             instance,
             notes,
             data_dir,
@@ -224,13 +232,50 @@ pub async fn serve(listener: tokio::net::TcpListener, state: Arc<AppState>) -> s
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
-    Router::new()
+    let secret = state.secret.clone();
+    let app = Router::new()
         .route("/healthz", get(|| async { "ok\n" }))
         .route("/ws", get(websocket))
         .route("/vault/{*path}", get(vault_file))
         .fallback(ui_file)
         .layer(middleware::from_fn_with_state(state.clone(), guard))
-        .with_state(state)
+        .with_state(state);
+    let Some(secret) = secret else {
+        return app;
+    };
+    // Everything under the secret path, and nothing anywhere else: the
+    // path is taken off before the routes see the request.
+    let prefix = format!("/{secret}");
+    Router::new().fallback(move |mut req: Request| {
+        let app = app.clone();
+        let inner = under(&prefix, req.uri());
+        async move {
+            let Some(uri) = inner else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            *req.uri_mut() = uri;
+            match tower::ServiceExt::oneshot(app, req).await {
+                Ok(res) => res,
+                Err(never) => match never {},
+            }
+        }
+    })
+}
+
+/// `uri` without the path `prefix` it must begin with (`/SECRET/x?q` is
+/// `/x?q`, `/SECRET` is `/`); `None` when it is not under it.
+fn under(prefix: &str, uri: &Uri) -> Option<Uri> {
+    let rest = uri.path().strip_prefix(prefix)?;
+    let path = match rest {
+        "" => "/",
+        rest if rest.starts_with('/') => rest,
+        _ => return None,
+    };
+    let inner = match uri.query() {
+        Some(q) => format!("{path}?{q}"),
+        None => path.to_string(),
+    };
+    inner.parse().ok()
 }
 
 /// The interface's page: only its own scripts, and connections to this

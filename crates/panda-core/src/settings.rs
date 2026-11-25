@@ -167,7 +167,29 @@ fn create(root: &Path) -> io::Result<String> {
     }
     let text = format!("{NEW_FILE}\nid = \"{id}\"\nformat = \"{DEFAULT_FORMAT}\"\n");
     save::write_atomic(&root.join(SETTINGS_FILE), text.as_bytes())?;
+    ignore_trash(&dir);
     Ok(id)
+}
+
+/// Git's ignore file of the vault's `.panda` folder (which the caller has
+/// checked to be the vault's own): the trash holds the notes removed, which
+/// are not for a repository, while the settings file beside it is. Made
+/// when there is none; whatever is there is left as it is (so a person's
+/// own, and a link, are never written through). Not being able to make it
+/// stops nothing.
+pub(crate) fn ignore_trash(panda: &Path) {
+    use io::Write as _;
+    let made = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(panda.join(".gitignore"));
+    if let Ok(mut file) = made {
+        let _ = file.write_all(
+            b"# Panda's trash holds the notes removed in Panda: not for a repository.\n\
+              # (vault.toml beside it is: it names the vault, so that its history is found.)\n\
+              trash/\n",
+        );
+    }
 }
 
 /// The platform's place for an application's data, with `panda` in it:
@@ -324,6 +346,37 @@ mod tests {
             (s.id.as_str(), s.format.as_str()),
             ("abc", "pfm+wikilinks_title_after_pipe")
         );
+    }
+
+    /// The vault's `.panda` gets Git's ignore file for the trash, once: a
+    /// person's own stays, and a link there is not written through.
+    #[test]
+    fn the_trash_is_ignored_by_git() {
+        let v = tempfile::tempdir().unwrap();
+        let root = v.path().canonicalize().unwrap();
+        load(&root);
+        let ignore = root.join(".panda/.gitignore");
+        let text = fs::read_to_string(&ignore).unwrap();
+        assert!(text.lines().any(|l| l == "trash/"), "{text}");
+        assert!(
+            !text
+                .lines()
+                .any(|l| l.contains("vault.toml") && !l.starts_with('#'))
+        );
+        // a person's own is left as it is
+        fs::write(&ignore, "mine\n").unwrap();
+        ignore_trash(&root.join(".panda"));
+        assert_eq!(fs::read_to_string(&ignore).unwrap(), "mine\n");
+        // a link in its place, even one to nothing, is not written through
+        #[cfg(unix)]
+        {
+            fs::remove_file(&ignore).unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let target = outside.path().join("elsewhere");
+            std::os::unix::fs::symlink(&target, &ignore).unwrap();
+            ignore_trash(&root.join(".panda"));
+            assert!(!target.exists());
+        }
     }
 
     #[test]

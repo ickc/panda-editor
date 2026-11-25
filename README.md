@@ -46,10 +46,23 @@ Needs Rust 1.97, Node 22 or later and npm; for the tests also `podman`
 ```sh
 (cd ui && npm ci && npm run build)       # the interface, into ui/dist
 cargo build --release -p panda-server    # target/release/panda
-target/release/panda serve path/to/folder
+target/release/panda open path/to/folder-or-note.md
 ```
 
-Then open <http://127.0.0.1:7263/>. Options: `--data DIR` (where the
+`panda open` prints the address to open and runs until Ctrl-C: a folder
+is the vault; a note is opened in the vault above it, or in its own
+folder. It listens on 127.0.0.1 only, on a free port. On a machine you
+reach over your tailnet, `panda open --tailnet 443 PATH` asks Tailscale
+to publish it at `https://MACHINE.TAILNET/` for your tailnet only
+(`tailscale serve`, never `funnel`), accepts your own Tailscale login
+only, and takes the port back when it stops (Ctrl-C, or the terminal
+closing). The first time, it makes `.panda/` in the folder: the vault's
+identifier (`vault.toml`, to commit if the folder is a repository) and a
+`.gitignore` for the trash. DESIGN.md, "Opening a folder", says what
+guards it and what does not.
+
+`panda serve FOLDER` is the same server on a port that stays (7263): then
+open <http://127.0.0.1:7263/>. Options: `--data DIR` (where the
 vault's history is kept, in a folder named by the vault's identifier;
 default `~/.local/share/panda` on Linux, `~/Library/Application
 Support/panda` on macOS, `%LOCALAPPDATA%\panda` on Windows; never inside

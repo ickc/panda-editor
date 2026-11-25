@@ -16,6 +16,7 @@ path = "src/main.rs"
 panda-core.workspace = true
 axum.workspace = true
 tokio.workspace = true
+tower.workspace = true
 futures-util.workspace = true
 serde_json.workspace = true
 notify.workspace = true

@@ -178,11 +178,17 @@ fn the_database_is_never_made_in_the_vault() {
         assert_eq!(code, Some(1), "--data {data}: {err}");
         assert!(err.contains(why), "--data {data}: {err}");
     }
-    // nothing was made in the vault but its settings file
+    // nothing was made in the vault but its settings file, and Git's
+    // ignore file for the trash beside it
     let made: Vec<_> = files_under(&vault);
     assert_eq!(
         made,
-        [Path::new(".panda/vault.toml"), Path::new("a.md")].map(Path::to_path_buf)
+        [
+            Path::new(".panda/.gitignore"),
+            Path::new(".panda/vault.toml"),
+            Path::new("a.md")
+        ]
+        .map(Path::to_path_buf)
     );
 }
 
@@ -227,6 +233,7 @@ async fn serve_in_process(vault: &Path, data: &Path) -> std::net::SocketAddr {
         data: data.to_path_buf(),
         ui: "/nonexistent".into(),
         allow_login: None,
+        secret: None,
         debounce: Duration::from_millis(20),
         watch: true,
         settings: None,

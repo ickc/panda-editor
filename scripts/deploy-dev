@@ -67,6 +67,13 @@ WantedBy=default.target
 EOF
 
 ln -sfn "$build" "$home/current"
+# The command, for `panda open PATH` from any folder: the newest build, by
+# a link in ~/.local/bin when that folder is there (and nothing but such a
+# link is in the way). The build's `ui` is beside the program, where the
+# program looks for it.
+if [ -d "$HOME/.local/bin" ] && { [ -L "$HOME/.local/bin/panda" ] || [ ! -e "$HOME/.local/bin/panda" ]; }; then
+    ln -sfn "$home/current/panda" "$HOME/.local/bin/panda"
+fi
 systemctl --user daemon-reload
 systemctl --user enable --quiet panda-dev
 systemctl --user restart panda-dev

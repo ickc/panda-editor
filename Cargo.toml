@@ -24,6 +24,7 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 proptest = "1.12"
 tempfile = "3"
 tokio-tungstenite = "0.30"
+tower = { version = "0.5", features = ["util"] }
 # the history database: SQLite, built in (no system library to match)
 rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache"] }
 # watching the vault for changes made by something else (integrity rule 6)
