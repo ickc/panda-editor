@@ -1,0 +1,321 @@
+// The keys (DESIGN, "Commands and keys"): a table from keystrokes to the
+// names of commands, in blocks, as a person's keymap file will be. A block
+// with the context `editor` holds while the text has the focus; one with
+// none holds anywhere in the page. Later blocks win; a key bound to null
+// is bound to nothing (the browser, or the system, then does what it does
+// with it). The defaults below are the first blocks; a person's follow.
+//
+// What guided the defaults:
+// - a key the system's text boxes give a meaning keeps that meaning (on
+//   an Apple keyboard: the arrows with Option and Command, and Ctrl with
+//   a, e, b, f, n, p, d, h, k, o, t, v);
+// - no bare Option-letter is bound on an Apple keyboard (they type
+//   characters), nor a Ctrl-letter beyond those the system has;
+// - the rest is VS Code's where it has a key for the thing (quick open,
+//   find, a line moved or copied, indenting), and what writing programs
+//   agree on where it has none (strong, emphasis, a link).
+
+import { type Extension, Prec } from "@codemirror/state";
+import { EditorView, type KeyBinding, keymap } from "@codemirror/view";
+import { base, keyName } from "w3c-keyname";
+
+import { EDITOR_COMMANDS } from "./commands";
+import { canonical, canonicalKeys, nameOfKey, parseKeys, type Stroke, toCodeMirror } from "./keys";
+import type { KeyBlock } from "./protocol";
+
+/** A block of a keymap: where its keys hold (`context`: in the text,
+ * `editor`, or, with none, anywhere in the page), and each keystroke
+ * (keys.ts) with a command's name, or null. */
+export type Block = KeyBlock;
+
+/** The keys of every keyboard. */
+const COMMON: Block[] = [
+  {
+    bindings: {
+      "secondary-p": "note.quick_open",
+      "secondary-s": "note.save",
+      "secondary-f": "find.open",
+      "secondary-g": "find.next",
+      "secondary-shift-g": "find.previous",
+      f3: "find.next",
+      "shift-f3": "find.previous",
+    },
+  },
+  {
+    context: "editor",
+    bindings: {
+      left: "cursor.left",
+      right: "cursor.right",
+      up: "cursor.up",
+      down: "cursor.down",
+      home: "cursor.line_start",
+      end: "cursor.line_end",
+      pageup: "cursor.page_up",
+      pagedown: "cursor.page_down",
+      "secondary-home": "cursor.document_start",
+      "secondary-end": "cursor.document_end",
+      "shift-left": "select.left",
+      "shift-right": "select.right",
+      "shift-up": "select.up",
+      "shift-down": "select.down",
+      "shift-home": "select.line_start",
+      "shift-end": "select.line_end",
+      "shift-pageup": "select.page_up",
+      "shift-pagedown": "select.page_down",
+      "secondary-shift-home": "select.document_start",
+      "secondary-shift-end": "select.document_end",
+      "secondary-a": "select.all",
+      backspace: "delete.left",
+      "shift-backspace": "delete.left",
+      delete: "delete.right",
+      "secondary-shift-k": "delete.line",
+      "secondary-z": "edit.undo",
+      "secondary-u": "edit.undo_selection",
+      enter: "line.new",
+      "shift-enter": "line.new_plain",
+      "secondary-enter": "line.new_below",
+      "alt-up": "line.move_up",
+      "alt-down": "line.move_down",
+      "shift-alt-up": "line.copy_up",
+      "shift-alt-down": "line.copy_down",
+      "secondary-]": "line.indent",
+      "secondary-[": "line.outdent",
+      tab: "list.indent",
+      "shift-tab": "list.outdent",
+      "secondary-b": "format.strong",
+      "secondary-i": "format.emphasis",
+      "secondary-k": "format.link",
+      escape: "editor.escape",
+    },
+  },
+];
+
+/** An Apple keyboard's own. */
+const APPLE: Block[] = [
+  {
+    context: "editor",
+    bindings: {
+      "alt-left": "cursor.word_left",
+      "alt-right": "cursor.word_right",
+      "cmd-left": "cursor.line_left",
+      "cmd-right": "cursor.line_right",
+      "cmd-up": "cursor.document_start",
+      "cmd-down": "cursor.document_end",
+      "ctrl-up": "cursor.page_up",
+      "ctrl-down": "cursor.page_down",
+      "shift-alt-left": "select.word_left",
+      "shift-alt-right": "select.word_right",
+      "shift-cmd-left": "select.line_left",
+      "shift-cmd-right": "select.line_right",
+      "shift-cmd-up": "select.document_start",
+      "shift-cmd-down": "select.document_end",
+      "shift-ctrl-up": "select.page_up",
+      "shift-ctrl-down": "select.page_down",
+      "alt-backspace": "delete.word_left",
+      "alt-delete": "delete.word_right",
+      "cmd-backspace": "delete.to_line_start",
+      "cmd-delete": "delete.to_line_end",
+      "cmd-shift-z": "edit.redo",
+      "cmd-shift-u": "edit.redo_selection",
+      "shift-alt-m": "editor.toggle_tab_focus",
+      // the system's text keys
+      "ctrl-b": "cursor.left",
+      "ctrl-f": "cursor.right",
+      "ctrl-p": "cursor.up",
+      "ctrl-n": "cursor.down",
+      "ctrl-a": "cursor.logical_line_start",
+      "ctrl-e": "cursor.logical_line_end",
+      "ctrl-v": "cursor.page_down",
+      "shift-ctrl-b": "select.left",
+      "shift-ctrl-f": "select.right",
+      "shift-ctrl-p": "select.up",
+      "shift-ctrl-n": "select.down",
+      "shift-ctrl-a": "select.logical_line_start",
+      "shift-ctrl-e": "select.logical_line_end",
+      "ctrl-d": "delete.right",
+      "ctrl-h": "delete.left",
+      "ctrl-k": "delete.to_logical_line_end",
+      "ctrl-alt-h": "delete.word_left",
+      "ctrl-o": "edit.split_line",
+      "ctrl-t": "edit.transpose",
+    },
+  },
+];
+
+/** Any other keyboard's. */
+const OTHER: Block[] = [
+  {
+    context: "editor",
+    bindings: {
+      "ctrl-left": "cursor.word_left",
+      "ctrl-right": "cursor.word_right",
+      "shift-ctrl-left": "select.word_left",
+      "shift-ctrl-right": "select.word_right",
+      "ctrl-backspace": "delete.word_left",
+      "ctrl-delete": "delete.word_right",
+      "ctrl-y": "edit.redo",
+      "ctrl-shift-z": "edit.redo",
+      "alt-u": "edit.redo_selection",
+      "ctrl-m": "editor.toggle_tab_focus",
+    },
+  },
+];
+
+/** The default keymap of a keyboard. */
+export function defaults(apple: boolean): Block[] {
+  return [...COMMON, ...(apple ? APPLE : OTHER)];
+}
+
+/** Whether this is an Apple keyboard, as far as a page can tell (a Mac,
+ * an iPhone, an iPad): `secondary` is Command there and Ctrl elsewhere. */
+export function isApple(nav: { platform: string; userAgent: string } = navigator): boolean {
+  return /Mac|iPhone|iPad|iPod/.test(nav.platform) || (/AppleWebKit/.test(nav.userAgent) && /Mobile\/\w+/.test(nav.userAgent));
+}
+
+/** The page's commands that are not the text's (main.ts gives them). */
+export type AppCommands = Readonly<Record<string, () => boolean>>;
+
+/** A keymap made ready: for each context, what each key does. */
+export interface Keys {
+  /** In the text: a sequence of keys (canonical) to a command, or null. */
+  editor: Map<string, { strokes: Stroke[]; command: string | null }>;
+  /** Anywhere: one key (canonical) to a command, or null. */
+  page: Map<string, string | null>;
+  /** What was not understood, a sentence each, for the person. */
+  problems: string[];
+}
+
+/** Reads `blocks` (the defaults, then a person's), later ones winning. */
+export function resolve(blocks: readonly Block[], apple: boolean, app: AppCommands): Keys {
+  const keys: Keys = { editor: new Map(), page: new Map(), problems: [] };
+  for (const block of blocks) {
+    if (block.context !== undefined && block.context !== "editor") {
+      keys.problems.push(`The keymap's context "${block.context}" is not known (there is "editor", or none): its keys are not used.`);
+      continue;
+    }
+    for (const [text, command] of Object.entries(block.bindings)) {
+      const strokes = parseKeys(text, apple);
+      if (typeof strokes === "string") {
+        keys.problems.push(`The keymap's key ${strokes}.`);
+        continue;
+      }
+      if (command !== null && !(command in EDITOR_COMMANDS) && !(command in app)) {
+        keys.problems.push(`The keymap binds ${text} to "${command}", which is no command.`);
+        continue;
+      }
+      if (block.context === "editor") keys.editor.set(canonicalKeys(strokes), { strokes, command });
+      else if (strokes.length > 1) {
+        keys.problems.push(`The keymap's ${text} is a sequence of keys, which only the context "editor" takes yet.`);
+      } else keys.page.set(canonical(strokes[0]!), command);
+    }
+  }
+  // A key that begins a sequence cannot also be a key by itself (which of
+  // the two was meant could only be told by waiting): the sequence has it.
+  for (const { strokes, command } of [...keys.editor.values()]) {
+    for (let n = 1; command !== null && n < strokes.length; n++) {
+      const prefix = canonicalKeys(strokes.slice(0, n));
+      const alone = keys.editor.get(prefix);
+      if (alone === undefined) continue;
+      keys.editor.delete(prefix);
+      if (alone.command !== null) {
+        keys.problems.push(`The keymap's ${prefix} begins ${canonicalKeys(strokes)}, so by itself it is ${alone.command} no more.`);
+      }
+    }
+  }
+  return keys;
+}
+
+/** The text's keys, for CodeMirror.
+ *
+ * On an Apple keyboard, Option with a character key types another
+ * character (Option-b is `∫`), and CodeMirror reads such a key by what it
+ * types. A keymap means the key: those bindings are matched here, by the
+ * key pressed, before CodeMirror's. */
+export function editorKeys(keys: Keys, app: AppCommands, apple: boolean): Extension {
+  const bindings: KeyBinding[] = [];
+  const byKey = new Map<string, { run: (view: EditorView) => boolean; prevent: boolean }>();
+  for (const [name, { strokes, command }] of keys.editor) {
+    if (command === null) continue;
+    const ours = EDITOR_COMMANDS[command];
+    const appRun = app[command];
+    const run = ours?.run ?? (appRun === undefined ? undefined : () => appRun());
+    if (run === undefined) continue;
+    const prevent = ours === undefined || ours.prevent === true;
+    const s = strokes[0]!;
+    if (apple && strokes.length === 1 && s.alt && !s.ctrl && !s.cmd && [...s.key].length === 1) {
+      byKey.set(name, { run, prevent });
+      continue;
+    }
+    bindings.push({ key: toCodeMirror(strokes), run, preventDefault: prevent, ...(ours?.inFind ? { scope: "editor search-panel" } : {}) });
+  }
+  if (byKey.size === 0) return keymap.of(bindings);
+  const optionKeys = EditorView.domEventHandlers({
+    keydown(e, view) {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return false;
+      const key = base[e.keyCode];
+      const bound = key === undefined ? undefined : byKey.get(canonical({ ctrl: false, alt: true, shift: e.shiftKey, cmd: false, key }));
+      if (bound === undefined) return false;
+      const done = bound.run(view);
+      if (done || bound.prevent) e.preventDefault();
+      return done;
+    },
+  });
+  return [Prec.high(optionKeys), keymap.of(bindings)];
+}
+
+/** The names a keymap may give the key of `e`: what it types, and, with
+ * a modifier held, the key itself (Option-b types another character on
+ * an Apple keyboard; the key is still b). */
+function namesOf(e: KeyboardEvent): string[] {
+  const out: string[] = [];
+  const add = (key: string | undefined, shift: boolean) => {
+    const name = key === undefined ? null : nameOfKey(key);
+    if (name === null) return;
+    const s = canonical({ ctrl: e.ctrlKey, alt: e.altKey, shift, cmd: e.metaKey, key: name });
+    if (!out.includes(s)) out.push(s);
+  };
+  const typed = keyName(e);
+  const char = [...typed].length === 1 && typed !== " ";
+  // (a character typed with Shift is that character: `?`, not shift-/;
+  // a letter is its key with shift)
+  const letter = char && typed.toLowerCase() !== typed.toUpperCase();
+  add(typed, e.shiftKey && (!char || letter));
+  if (char && (e.ctrlKey || e.altKey || e.metaKey)) add(base[e.keyCode], e.shiftKey);
+  return out;
+}
+
+/** The page's keys: listens on `target` for the keys bound with no
+ * context (after the text's own keys had theirs: a key the text is bound
+ * to, even to nothing, is not the page's while the text has the focus).
+ * `current` gives the keymap, and `editor` the text's view, if any. */
+export function listenForKeys(
+  target: Window,
+  current: () => Keys,
+  app: AppCommands,
+  editor: () => EditorView | null,
+): void {
+  target.addEventListener("keydown", (e) => {
+    if (e.defaultPrevented || e.isComposing) return;
+    const keys = current();
+    const view = editor();
+    const at = e.target instanceof HTMLElement ? e.target : null;
+    const inText = view !== null && at !== null && view.contentDOM.contains(at);
+    // Where something is typed (the text, a field), a key that types is
+    // not the page's: only one with Ctrl, Option or Command, or a
+    // function key.
+    const typing = at !== null && (at.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName));
+    if (typing && !e.ctrlKey && !e.altKey && !e.metaKey && !/^F\d+$/.test(e.key)) return;
+    for (const name of namesOf(e)) {
+      if (inText && keys.editor.has(name)) return;
+      const command = keys.page.get(name);
+      if (command === undefined) continue;
+      if (command === null) return;
+      const ours = EDITOR_COMMANDS[command];
+      // (a command of the text's, with no text open: the key is not taken)
+      if (ours !== undefined && view === null) return;
+      const done = ours !== undefined && view !== null ? ours.run(view) : (app[command]?.() ?? false);
+      if (done || ours === undefined || ours.prevent === true) e.preventDefault();
+      return;
+    }
+  });
+}

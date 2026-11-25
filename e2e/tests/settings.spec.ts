@@ -1,15 +1,16 @@
-// The person's settings file (DESIGN, "The person's settings file"): the
-// core reads it and watches it, and every page takes the new values
-// without a reload. It changes the look of every page of the one server
-// the tests share, so this runs in the project that comes after all the
-// others (playwright.config.ts), in WebKit, one test at a time, and puts
-// the file back as it was (not there) at the end.
+// The person's settings file (DESIGN, "The person's settings file") and
+// their keymap beside it (DESIGN, "Commands and keys"): the core reads and
+// watches them, and every page takes the new values without a reload. They
+// change the look and the keys of every page of the one server the tests
+// share, so this runs in the project that comes after all the others
+// (playwright.config.ts), in WebKit, one test at a time, and puts the
+// files back as they were (not there) at the end.
 
 import * as fs from "node:fs";
 
 import { expect, type Page } from "@playwright/test";
 
-import { docName, editorText, hrefOf, preview, test, writeDoc } from "./helpers";
+import { docName, editorText, expectOnDisk, hrefOf, newContext, preview, test, writeDoc } from "./helpers";
 
 test.describe.configure({ mode: "serial" });
 
@@ -21,8 +22,17 @@ function settings(text: string): void {
   fs.renameSync(`${file}.tmp`, file);
 }
 
+/** The keymap, in the settings file's folder. */
+const keymapFile = file.replace(/[^/]*$/, "keymap.json");
+
+function keymap(blocks: unknown): void {
+  fs.writeFileSync(`${keymapFile}.tmp`, typeof blocks === "string" ? blocks : JSON.stringify(blocks));
+  fs.renameSync(`${keymapFile}.tmp`, keymapFile);
+}
+
 test.afterAll(() => {
   fs.rmSync(file, { force: true });
+  fs.rmSync(keymapFile, { force: true });
 });
 
 const background = (page: Page, selector: string) =>
@@ -92,4 +102,104 @@ test("bad JSON: a notice that says so, and the look stays", async ({ page }, inf
   settings(JSON.stringify({ write: { size: 18 } }));
   await expect.poll(() => editor(page, "#editor .cm-editor", "fontSize")).toBe("18px");
   await expect(page.locator("#notice")).toBeHidden();
+});
+
+test("a keymap of one's own: a key bound, a key unbound, what is not understood named", async ({ page }, info) => {
+  fs.rmSync(file, { force: true });
+  const name = docName(info, "settings-keymap");
+  writeDoc(name, "one two");
+  await page.goto(hrefOf(name));
+  await expect.poll(() => editorText(page)).toBe("one two");
+  const select = async () => {
+    await page.locator(".cm-content .cm-line").first().click();
+    await page.keyboard.press("Home");
+    for (let i = 0; i < 3; i++) await page.keyboard.press("Shift+ArrowRight");
+  };
+  // Panda's own key first
+  await select();
+  await page.keyboard.press("Control+b");
+  await expectOnDisk(name, "**one** two");
+  await page.keyboard.press("Control+b");
+  await expectOnDisk(name, "one two");
+  // the person's: F6 is strong, Ctrl-B is nothing of Panda's, F7 opens a
+  // file by name anywhere, and a sequence of keys is a key
+  keymap([
+    { context: "editor", bindings: { f6: "format.strong", "secondary-b": null, "ctrl-k ctrl-e": "format.emphasis" } },
+    { bindings: { f7: "note.quick_open", f8: "no.such", "hyper-x": "note.save" } },
+    { context: "tree", bindings: { f9: "note.save" } },
+  ]);
+  await expect(page.locator("#notice")).toContainText('binds f8 to "no.such", which is no command');
+  await expect(page.locator("#notice")).toContainText('"hyper" is not a modifier');
+  await expect(page.locator("#notice")).toContainText('context "tree" is not known');
+  await page.keyboard.press("F6");
+  await expectOnDisk(name, "**one** two");
+  await page.keyboard.press("F6");
+  await expectOnDisk(name, "one two");
+  await page.keyboard.press("Control+b");
+  await page.keyboard.press("Control+k");
+  await page.keyboard.press("Control+e");
+  await expectOnDisk(name, "*one* two");
+  await page.keyboard.press("Control+k");
+  await page.keyboard.press("Control+e");
+  await expectOnDisk(name, "one two");
+  // (Ctrl-K began that sequence, so by itself it is a link's key no more)
+  await expect(page.locator("#notice")).toContainText("ctrl-k begins");
+  await page.keyboard.press("F7");
+  await expect(page.locator("#quick-open")).toBeVisible();
+  await page.keyboard.press("Escape");
+  // a page opened now has them from the start
+  const other = await page.context().newPage();
+  await other.goto(hrefOf(name));
+  await expect.poll(() => editorText(other)).toBe("one two");
+  await expect(other.locator("#notice")).toContainText("no.such");
+  await other.locator("#filter").focus();
+  await other.keyboard.press("F7");
+  await expect(other.locator("#quick-open")).toBeVisible();
+  await other.close();
+  // bad JSON: a sentence, and the keys stay
+  keymap("[{");
+  await expect(page.locator("#notice")).toContainText("keymap.json: it is not valid JSON");
+  await select();
+  await page.keyboard.press("F6");
+  await expectOnDisk(name, "**one** two");
+  // put right, with nothing in it: Panda's own keys again, the notice gone
+  keymap([]);
+  await expect(page.locator("#notice")).toBeHidden();
+  await page.keyboard.press("F6");
+  await page.keyboard.press("Control+b");
+  await expectOnDisk(name, "one two");
+});
+
+test("on an Apple keyboard a keymap's Option-letter is the key, whatever it types", async ({ browser }, info) => {
+  const name = docName(info, "settings-keymap-apple");
+  writeDoc(name, "one two three");
+  keymap([{ context: "editor", bindings: { "alt-b": "cursor.word_left", "alt-f": "cursor.word_right" } }]);
+  const context = await newContext(browser);
+  await context.addInitScript(() => Object.defineProperty(navigator, "platform", { get: () => "MacIntel" }));
+  const page = await context.newPage();
+  await page.goto(hrefOf(name));
+  await expect.poll(() => editorText(page)).toBe("one two three");
+  await page.locator(".cm-content .cm-line").first().click();
+  await page.keyboard.press("End");
+  // (as a Mac's event is: the key is b, what it types is another character)
+  const option = (key: string, code: number, types: string) =>
+    page.evaluate(
+      ([key, code, types]) => {
+        const init = { key: types as string, code: `Key${(key as string).toUpperCase()}`, altKey: true, bubbles: true, cancelable: true };
+        const event = new KeyboardEvent("keydown", init);
+        Object.defineProperty(event, "keyCode", { get: () => code });
+        document.querySelector(".cm-content")!.dispatchEvent(event);
+      },
+      [key, code, types] as const,
+    );
+  await option("b", 66, "∫");
+  await page.keyboard.type("X");
+  await expectOnDisk(name, "one two Xthree");
+  await option("b", 66, "∫");
+  await option("b", 66, "∫");
+  await option("f", 70, "ƒ");
+  await page.keyboard.type("Y");
+  await expectOnDisk(name, "one twoY Xthree");
+  await context.close();
+  keymap([]);
 });

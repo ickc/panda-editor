@@ -1,0 +1,341 @@
+// The editor's commands, each with a name (DESIGN, "Commands and keys"):
+// a key is bound to a name, never to code, so that the keys are a table
+// (keymap.ts) a person can change. Moving, selecting and deleting are
+// CodeMirror's commands under our names; what Markdown adds is here: the
+// next item of a list, an item moved in or out, strong, emphasis, a link,
+// a selection wrapped by the character typed over it.
+//
+// What a line is (an item, a quote, code) is the reader's to say: the
+// commands ask the spans wherever those are current, and read the text
+// only for what was typed since (lists.ts).
+
+import * as cm from "@codemirror/commands";
+import { closeSearchPanel, findNext, findPrevious, openSearchPanel } from "@codemirror/search";
+import { EditorSelection, type EditorState, type Extension, type Line } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+
+import { entered, type Lead, leadOf, shift } from "./lists";
+import { spansIn } from "./spans";
+import { stepIntoDrawing, type Syntax, syntaxOf } from "./styling";
+
+/** A command of the editor. */
+export interface EditorCommand {
+  run: (view: EditorView) => boolean;
+  /** The key does nothing else even when the command has nothing to do
+   * (an arrow at the text's end must not scroll the page). */
+  prevent?: boolean;
+  /** Also for keys pressed in the find panel. */
+  inFind?: boolean;
+}
+
+/** The blocks whose lines are not prose: a `-` there begins no item. */
+const OPAQUE = ["code-block", "raw-block", "html-block", "metadata", "display-math", "table"];
+
+function named(syn: Syntax, i: number): string {
+  return syn.names[syn.table.style[i]!] ?? "";
+}
+
+/** The spans that reach into `from`..`to` of the editor's text. */
+function reaching(syn: Syntax, from: number, to: number): number[] {
+  return spansIn(syn.table, syn.back.mapPos(from, -1), syn.back.mapPos(to, 1));
+}
+
+/** The beginning of `line`, if it begins a list item or a quote's line:
+ * as the reader saw it where the line is as it was read; as its text says
+ * where something was typed in it since (not in code, a table and the
+ * like). */
+function leadOfLine(state: EditorState, line: Line): Lead | null {
+  const lead = leadOf(line.text);
+  const syn = syntaxOf(state);
+  if (lead === null || syn === null) return lead;
+  const spans = reaching(syn, line.from, line.to);
+  if (!syn.current(line.from, line.to)) {
+    return spans.some((i) => OPAQUE.includes(named(syn, i)) && syn.startOf(syn.table.start[i]!) <= line.from) ? null : lead;
+  }
+  const marker = lead.marker === "" ? "quote-marker" : "list-marker";
+  const at = line.from + (lead.marker === "" ? line.text.indexOf(">") : lead.markerAt);
+  return spans.some((i) => named(syn, i) === marker && syn.startOf(syn.table.start[i]!) === at) ? lead : null;
+}
+
+/** The lines above line `number`, nearest first. */
+function* above(state: EditorState, number: number): Generator<string> {
+  for (let n = number - 1; n >= 1; n--) yield state.doc.line(n).text;
+}
+
+/** Enter: in a list item or a quote, the next item's (or the quote's)
+ * beginning; in an empty one, its beginning goes (an item of a list in a
+ * list goes a level out first); elsewhere a line break, at the line's
+ * indentation. */
+function newLine(view: EditorView): boolean {
+  const { state } = view;
+  const sel = state.selection.main;
+  if (!sel.empty || state.selection.ranges.length > 1) return cm.insertNewlineAndIndent(view);
+  const line = state.doc.lineAt(sel.head);
+  const lead = leadOfLine(state, line);
+  const e = lead === null ? null : entered(line.text, sel.head - line.from);
+  if (lead === null || e === null || e.kind === "plain") return cm.insertNewlineAndIndent(view);
+  if (e.kind === "continue") {
+    view.dispatch({
+      changes: { from: sel.head, insert: e.insert },
+      selection: { anchor: sel.head + e.insert.length },
+      scrollIntoView: true,
+      userEvent: "input",
+    });
+    return true;
+  }
+  const out = lead.marker === "" ? 0 : shift(lead, above(state, line.number), false);
+  const at = line.from + lead.markerAt;
+  view.dispatch({
+    changes: out < 0 ? { from: at + out, to: at } : { from: line.from + e.from, to: line.to },
+    scrollIntoView: true,
+    userEvent: "delete",
+  });
+  return true;
+}
+
+/** Tab and Shift-Tab in a list: the items the selection touches go a
+ * level in (under the item before them) or out. Not at a list, the key is
+ * not taken (it moves the focus, as in any page). */
+function shiftItems(inward: boolean): (view: EditorView) => boolean {
+  return (view) => {
+    const { state } = view;
+    const sel = state.selection.main;
+    const first = state.doc.lineAt(sel.from).number;
+    const last = state.doc.lineAt(sel.to).number;
+    let delta: number | null = null;
+    for (let n = first; n <= last && delta === null; n++) {
+      const line = state.doc.line(n);
+      const lead = leadOfLine(state, line);
+      if (lead !== null && lead.marker !== "") delta = shift(lead, above(state, n), inward);
+    }
+    if (delta === null) return false;
+    const changes = [];
+    for (let n = first; n <= last && delta !== 0; n++) {
+      const line = state.doc.line(n);
+      if (line.text.trim() === "") continue;
+      const at = line.from + (leadOf(line.text)?.quote ?? 0);
+      if (delta > 0) changes.push({ from: at, insert: " ".repeat(delta) });
+      else {
+        const have = /^ */.exec(state.sliceDoc(at, line.to))![0].length;
+        if (have > 0) changes.push({ from: at, to: at + Math.min(-delta, have) });
+      }
+    }
+    // (nowhere to go: the key is the list's all the same)
+    if (changes.length > 0) view.dispatch({ changes, scrollIntoView: true, userEvent: inward ? "input.indent" : "delete.dedent" });
+    return true;
+  };
+}
+
+/** How many of `char` are just before `pos`, or just after it. */
+function count(state: EditorState, pos: number, char: string, forward: boolean): number {
+  let n = 0;
+  while (n < 4 && state.sliceDoc(forward ? pos + n : pos - n - 1, forward ? pos + n + 1 : pos - n) === char) n++;
+  return n;
+}
+
+/** Strong (`**`) or emphasis (`*`), on and off: around the selection; with
+ * nothing selected, the pair with the cursor between. At the end of one
+ * already there the cursor leaves it (so the key, the words, the key
+ * again writes strong words and goes on plain); inside one, or with its
+ * text selected, its markers go. */
+function toggleMark(kind: "strong" | "emphasis"): (view: EditorView) => boolean {
+  const mark = kind === "strong" ? "**" : "*";
+  const width = mark.length;
+  return (view) => {
+    const { state } = view;
+    if (state.selection.ranges.length > 1) return true;
+    const sel = state.selection.main;
+    // spaces at the selection's ends stay outside
+    let { from, to } = sel;
+    if (!sel.empty) {
+      while (from < to && /\s/.test(state.sliceDoc(from, from + 1))) from++;
+      while (to > from && /\s/.test(state.sliceDoc(to - 1, to))) to--;
+      if (from === to) return true;
+    }
+    // (the selection stays on its text: CodeMirror moves it with the change)
+    const remove = (a: number, b: number) => {
+      view.dispatch({
+        changes: [
+          { from: a, to: a + width },
+          { from: b, to: b + width },
+        ],
+        userEvent: "delete",
+      });
+      return true;
+    };
+    // The stars right around it: two or more are strong's, an odd number
+    // has emphasis's one.
+    const stars = Math.min(count(state, from, "*", false), count(state, to, "*", true));
+    if (kind === "strong" ? stars >= 2 : stars % 2 === 1) return remove(from - width, to);
+    // what the reader says it is in
+    const syn = syntaxOf(state);
+    const line = [state.doc.lineAt(from).from, state.doc.lineAt(to).to] as const;
+    if (syn !== null && syn.current(line[0], line[1])) {
+      for (const i of reaching(syn, from, to).reverse()) {
+        if (named(syn, i) !== kind) continue;
+        const [a, b] = [syn.startOf(syn.table.start[i]!), syn.endOf(syn.table.end[i]!)];
+        if (a > from || b < to || b - a < 2 * width) continue;
+        // (written with stars or with underscores)
+        const open = state.sliceDoc(a, a + width);
+        if ((open !== mark && open !== mark.replace(/\*/g, "_")) || state.sliceDoc(b - width, b) !== open) break;
+        if (sel.empty && sel.head === b - width) {
+          view.dispatch({ selection: { anchor: b }, scrollIntoView: true, userEvent: "select" });
+          return true;
+        }
+        return remove(a, b - width);
+      }
+    } else if (sel.empty && state.sliceDoc(to, to + width) === mark && state.sliceDoc(line[0], from).includes(mark)) {
+      // typed since the reader last saw the line: at the closing marker
+      const after = count(state, to, "*", true);
+      if (kind === "strong" ? after >= 2 : after % 2 === 1) {
+        view.dispatch({ selection: { anchor: to + width }, scrollIntoView: true, userEvent: "select" });
+        return true;
+      }
+    }
+    view.dispatch({
+      changes: [
+        { from, insert: mark },
+        { from: to, insert: mark },
+      ],
+      selection: sel.empty
+        ? EditorSelection.cursor(from + width)
+        : sel.anchor <= sel.head
+          ? EditorSelection.range(from + width, to + width)
+          : EditorSelection.range(to + width, from + width),
+      scrollIntoView: true,
+      userEvent: "input",
+    });
+    return true;
+  };
+}
+
+/** A link: around the selection, the cursor where its address goes; a
+ * selected address goes where the address goes, the cursor where the
+ * text does; with nothing selected, `[]()` with the cursor in the
+ * brackets. */
+function link(view: EditorView): boolean {
+  const { state } = view;
+  if (state.selection.ranges.length > 1) return true;
+  const sel = state.selection.main;
+  const text = state.sliceDoc(sel.from, sel.to);
+  const address = /^(?:https?:\/\/|mailto:)\S+$/.test(text);
+  const insert = sel.empty ? "[]()" : address ? `[](${text})` : `[${text}]()`;
+  view.dispatch({
+    changes: { from: sel.from, to: sel.to, insert },
+    selection: { anchor: sel.from + (sel.empty || address ? 1 : text.length + 3) },
+    scrollIntoView: true,
+    userEvent: "input",
+  });
+  return true;
+}
+
+/** What a character typed over a selection puts around it instead. */
+const AROUND: Readonly<Record<string, string>> = {
+  "*": "*",
+  _: "_",
+  "`": "`",
+  $: "$",
+  "~": "~",
+  "[": "]",
+  "(": ")",
+  '"': '"',
+};
+
+/** A selection is wrapped by an emphasis marker, a backtick, a dollar, a
+ * bracket or a quote typed over it (typed twice, `**`), and stays
+ * selected. */
+export const wrapSelection: Extension = EditorView.inputHandler.of((view, from, to, text) => {
+  const close = AROUND[text];
+  const sel = view.state.selection.main;
+  if (close === undefined || from === to || view.composing || view.state.readOnly) return false;
+  if (view.state.selection.ranges.length > 1 || sel.from !== from || sel.to !== to) return false;
+  view.dispatch({
+    changes: [
+      { from, insert: text },
+      { from: to, insert: close },
+    ],
+    selection: sel.anchor <= sel.head ? EditorSelection.range(from + 1, to + 1) : EditorSelection.range(to + 1, from + 1),
+    userEvent: "input.type",
+  });
+  return true;
+});
+
+/** The editor's commands by name. */
+export const EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = {
+  // the cursor
+  "cursor.left": { run: cm.cursorCharLeft, prevent: true },
+  "cursor.right": { run: cm.cursorCharRight, prevent: true },
+  "cursor.up": { run: (v) => stepIntoDrawing(v, false) || cm.cursorLineUp(v), prevent: true },
+  "cursor.down": { run: (v) => stepIntoDrawing(v, true) || cm.cursorLineDown(v), prevent: true },
+  "cursor.word_left": { run: cm.cursorGroupLeft, prevent: true },
+  "cursor.word_right": { run: cm.cursorGroupRight, prevent: true },
+  "cursor.line_start": { run: cm.cursorLineBoundaryBackward, prevent: true },
+  "cursor.line_end": { run: cm.cursorLineBoundaryForward, prevent: true },
+  "cursor.line_left": { run: cm.cursorLineBoundaryLeft, prevent: true },
+  "cursor.line_right": { run: cm.cursorLineBoundaryRight, prevent: true },
+  "cursor.logical_line_start": { run: cm.cursorLineStart },
+  "cursor.logical_line_end": { run: cm.cursorLineEnd },
+  "cursor.page_up": { run: cm.cursorPageUp },
+  "cursor.page_down": { run: cm.cursorPageDown },
+  "cursor.document_start": { run: cm.cursorDocStart },
+  "cursor.document_end": { run: cm.cursorDocEnd },
+  // the selection
+  "select.left": { run: cm.selectCharLeft, prevent: true },
+  "select.right": { run: cm.selectCharRight, prevent: true },
+  "select.up": { run: cm.selectLineUp, prevent: true },
+  "select.down": { run: cm.selectLineDown, prevent: true },
+  "select.word_left": { run: cm.selectGroupLeft, prevent: true },
+  "select.word_right": { run: cm.selectGroupRight, prevent: true },
+  "select.line_start": { run: cm.selectLineBoundaryBackward, prevent: true },
+  "select.line_end": { run: cm.selectLineBoundaryForward, prevent: true },
+  "select.line_left": { run: cm.selectLineBoundaryLeft, prevent: true },
+  "select.line_right": { run: cm.selectLineBoundaryRight, prevent: true },
+  "select.logical_line_start": { run: cm.selectLineStart },
+  "select.logical_line_end": { run: cm.selectLineEnd },
+  "select.page_up": { run: cm.selectPageUp },
+  "select.page_down": { run: cm.selectPageDown },
+  "select.document_start": { run: cm.selectDocStart },
+  "select.document_end": { run: cm.selectDocEnd },
+  "select.all": { run: cm.selectAll },
+  // deleting
+  "delete.left": { run: cm.deleteCharBackward, prevent: true },
+  "delete.right": { run: cm.deleteCharForward, prevent: true },
+  "delete.word_left": { run: cm.deleteGroupBackward, prevent: true },
+  "delete.word_right": { run: cm.deleteGroupForward, prevent: true },
+  "delete.to_line_start": { run: cm.deleteLineBoundaryBackward, prevent: true },
+  "delete.to_line_end": { run: cm.deleteLineBoundaryForward, prevent: true },
+  "delete.to_logical_line_end": { run: cm.deleteToLineEnd },
+  "delete.line": { run: cm.deleteLine },
+  // changes
+  "edit.undo": { run: cm.undo, prevent: true },
+  "edit.redo": { run: cm.redo, prevent: true },
+  "edit.undo_selection": { run: cm.undoSelection, prevent: true },
+  "edit.redo_selection": { run: cm.redoSelection, prevent: true },
+  "edit.split_line": { run: cm.splitLine },
+  "edit.transpose": { run: cm.transposeChars },
+  // lines
+  "line.new": { run: newLine },
+  "line.new_plain": { run: cm.insertNewlineAndIndent },
+  "line.new_below": { run: cm.insertBlankLine },
+  "line.move_up": { run: cm.moveLineUp },
+  "line.move_down": { run: cm.moveLineDown },
+  "line.copy_up": { run: cm.copyLineUp },
+  "line.copy_down": { run: cm.copyLineDown },
+  "line.indent": { run: cm.indentMore },
+  "line.outdent": { run: cm.indentLess },
+  // lists
+  "list.indent": { run: shiftItems(true) },
+  "list.outdent": { run: shiftItems(false) },
+  // Markdown
+  "format.strong": { run: toggleMark("strong"), prevent: true },
+  "format.emphasis": { run: toggleMark("emphasis"), prevent: true },
+  "format.link": { run: link, prevent: true },
+  // finding in the note
+  "find.open": { run: openSearchPanel, prevent: true, inFind: true },
+  "find.next": { run: findNext, prevent: true, inFind: true },
+  "find.previous": { run: findPrevious, prevent: true, inFind: true },
+  // Escape: the find panel closes; else several cursors become one
+  "editor.escape": { run: (v) => closeSearchPanel(v) || cm.simplifySelection(v), inFind: true },
+  // Tab moves the focus instead of what it is bound to, and back
+  "editor.toggle_tab_focus": { run: cm.toggleTabFocusMode },
+};

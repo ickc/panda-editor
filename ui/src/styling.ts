@@ -28,7 +28,6 @@ import {
   type EditorState,
   type Extension,
   Facet,
-  Prec,
   type Range,
   StateEffect,
   StateField,
@@ -38,7 +37,6 @@ import {
   Decoration,
   type DecorationSet,
   EditorView,
-  keymap,
   showTooltip,
   type Tooltip,
   type TooltipView,
@@ -83,6 +81,47 @@ const styled = StateField.define<Styled | null>({
 export function showSpans(view: EditorView, table: SpanTable, since: ChangeDesc): void {
   if (since.newLength !== view.state.doc.length) return;
   view.dispatch({ effects: setStyled.of({ table, since }) });
+}
+
+/** The names of the core's styles (`styling` gives them), for what reads
+ * the spans outside this module. */
+const styleNames = Facet.define<readonly string[], readonly string[]>({ combine: (values) => values[0] ?? [] });
+
+/** The spans of an editor's text, for a command that asks the reader what
+ * something is (commands.ts): places are the editor's. */
+export interface Syntax {
+  table: SpanTable;
+  names: readonly string[];
+  /** A span's start and end in the editor's text. */
+  startOf(pos: number): number;
+  endOf(pos: number): number;
+  /** The editor's places in the text the spans are of. */
+  back: ChangeDesc;
+  /** Whether `from`..`to` is as the reader saw it (nothing typed there
+   * since the spans' version). */
+  current(from: number, to: number): boolean;
+}
+
+export function syntaxOf(state: EditorState): Syntax | null {
+  const s = state.field(styled, false);
+  if (s == null) return null;
+  const p = placesOf(s);
+  return {
+    table: s.table,
+    names: state.facet(styleNames),
+    startOf: p.startOf,
+    endOf: p.endOf,
+    back: p.back,
+    current: (from, to) => s.since.touchesRange(p.back.mapPos(from, -1), p.back.mapPos(to, 1)) === false,
+  };
+}
+
+/** Up and down stepping into what is drawn in the place of whole lines
+ * (`styling` gives it; the cursor's commands ask it first). */
+const stepper = Facet.define<(view: EditorView, forward: boolean) => boolean>();
+
+export function stepIntoDrawing(view: EditorView, forward: boolean): boolean {
+  return view.state.facet(stepper).some((step) => step(view, forward));
 }
 
 /** Whether markup is hidden away from the cursor (a facet, so that the
@@ -432,12 +471,8 @@ export function styling(styles: readonly Style[]): Extension {
     EditorView.focusChangeEffect.of((_, focusing) => setFocused.of(focusing)),
     atCursor,
     blocks,
-    Prec.high(
-      keymap.of([
-        { key: "ArrowDown", run: (view) => stepInto(view, true) },
-        { key: "ArrowUp", run: (view) => stepInto(view, false) },
-      ]),
-    ),
+    styleNames.of(names),
+    stepper.of(stepInto),
     tip,
     plugin,
   ];

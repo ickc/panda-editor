@@ -67,6 +67,16 @@ size. The open pages follow it as it is saved; what it holds that is not
 used is said in the page's notice. DESIGN.md, "The person's settings
 file", has the keys.
 
+The keys are a table too: every key is bound to a command's name, and a
+`keymap.json` beside `settings.json` binds yours after Panda's own
+(`[{"context": "editor", "bindings": {"alt-b": "cursor.word_left",
+"ctrl-t": null}}]`; `secondary` is Command on an Apple keyboard and Ctrl
+on any other). Enter goes on with a list or a quote, Tab moves an item in
+and out, `secondary-b`, `-i` and `-k` make strong, emphasis and a link,
+`secondary-f` finds in the note. On a Mac, Ctrl with a letter keeps the
+system's meaning. DESIGN.md, "Commands and keys", has the commands and
+the rules.
+
 The vault gets a small settings file, `.panda/vault.toml`: its identifier
 (keep it when the vault is copied or synced: it finds the history) and
 its reading format (`pfm`; for example `pfm+wikilinks_title_after_pipe`

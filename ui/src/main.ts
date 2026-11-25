@@ -12,6 +12,7 @@ import { FileActions, nearest } from "./fileops";
 import { Filter, QuickOpen } from "./finder";
 import { Follow } from "./follow";
 import { History } from "./history";
+import { type AppCommands, defaults, editorKeys, isApple, type Keys, listenForKeys, resolve } from "./keymap";
 import { Layout } from "./layout";
 import { DEFAULT_LOOK, Look } from "./look";
 import { recall, remember } from "./memory";
@@ -121,6 +122,22 @@ actions = new FileActions(
 );
 
 let session: Session | null = null;
+/** The page's commands that are not the text's, by name (the text's are
+ * in commands.ts). */
+const app: AppCommands = {
+  "note.quick_open": () => {
+    quickOpen.show();
+    return true;
+  },
+  // Typing is saved as it is typed: the key is taken so that the browser
+  // does not offer to save the page.
+  "note.save": () => true,
+};
+/** Whether `secondary` is Command (an Apple keyboard) or Ctrl. */
+const apple = isApple();
+document.documentElement.dataset["keyboard"] = apple ? "apple" : "other";
+/** The keys: Panda's own, then the person's (`applySettings`). */
+let keys: Keys = resolve(defaults(apple), apple, app);
 let instance = "";
 let vault = "";
 /** The styles of the text, as the core numbers them. */
@@ -339,7 +356,18 @@ async function openFromHash(): Promise<void> {
       conn.request({ t: "close", path }).catch(() => {});
       return;
     }
-    session = new Session(editorBox, conn, path, opened, instance, showStatus, (t) => status.tell(t), styles, hidesMarkup);
+    session = new Session(
+      editorBox,
+      conn,
+      path,
+      opened,
+      instance,
+      showStatus,
+      (t) => status.tell(t),
+      styles,
+      hidesMarkup,
+      editorKeys(keys, app, apple),
+    );
     following.attach(session.view);
     session.onUpdate = (u) => following.editorUpdated(u);
     if (focusNext === path) session.view.focus();
@@ -387,13 +415,20 @@ function openTab(url: string): void {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
-/** The person's settings, from the core: the look, and where the file is
- * (the menu's last line). */
-function applySettings(settings: Settings | undefined): void {
+/** The person's settings, from the core: the look, their keys, and where
+ * the file is (the menu's last line). What their keymap holds that is no
+ * key or no command is returned, a sentence each. */
+function applySettings(settings: Settings | undefined): string[] {
   look.set(settings ?? DEFAULT_LOOK);
+  keys = resolve([...defaults(apple), ...(settings?.keymap ?? [])], apple, app);
+  session?.setKeys(editorKeys(keys, app, apple));
   const file = settings?.file ?? "";
   settingsFile.textContent = file === "" ? "" : `Settings: ${file}`;
-  settingsFile.title = file === "" ? "" : "A JSON file you edit (the fonts, sizes and grounds); Panda follows it as it is saved";
+  settingsFile.title =
+    file === ""
+      ? ""
+      : "A JSON file you edit (the fonts, sizes and grounds), with your keys in keymap.json beside it; Panda follows both as they are saved";
+  return keys.problems;
 }
 
 conn.onStatus(showStatus);
@@ -404,10 +439,15 @@ conn.onReady((hello) => {
   connected = true;
   vault = hello.vault;
   vaultName.title = `The vault: ${hello.vault}`;
-  applySettings(hello.settings);
+  const unknown = applySettings(hello.settings);
   instance = hello.instance;
   styles = hello.styles ?? [];
-  if (hello.notes !== undefined && hello.notes.length > 0) status.tell(hello.notes.join(" "));
+  const notes = [...(hello.notes ?? []), ...unknown];
+  if (notes.length > 0) {
+    status.tell(notes.join(" "));
+    // (the note that opens now does not take the notice away)
+    keepNotice = session === null;
+  }
   refreshList().catch(() => {});
   if (session !== null) {
     const s = session;
@@ -439,8 +479,8 @@ conn.onEvent((e) => {
   if (e.t === "settings") {
     // what the file holds that was not used; when it is put right, the
     // notice that said so goes
-    applySettings(e.settings);
-    const said = (e.notes ?? []).join(" ");
+    const unknown = applySettings(e.settings);
+    const said = [...(e.notes ?? []), ...unknown].join(" ");
     const shown = element("notice").querySelector("p")?.textContent ?? "";
     if (said !== "") status.tell(said);
     else if (shown !== "" && shown === settingsSaid) status.tell("");
@@ -505,19 +545,9 @@ conn.onEvent((e) => {
 
 window.addEventListener("hashchange", () => void openFromHash());
 
-// Ctrl-P (Cmd-P on a Mac): the quick-open, wherever the focus is in this
-// page (in the preview's frame the browser's own keys apply: it runs no
-// script).
-window.addEventListener(
-  "keydown",
-  (e) => {
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "p") {
-      e.preventDefault();
-      quickOpen.show();
-    }
-  },
-  true,
-);
+// The page's keys (keymap.ts): wherever the focus is in this page (in the
+// preview's frame the browser's own keys apply: it runs no script).
+listenForKeys(window, () => keys, app, () => session?.view ?? null);
 fileName.addEventListener("click", () => quickOpen.show());
 // the open note chosen again in the drawer: no address changes, but the
 // drawer closes as for any note chosen

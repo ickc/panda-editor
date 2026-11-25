@@ -570,6 +570,80 @@ body[data-sidebar="hidden"] #work {
 #editor .cm-content ::selection {
   background: var(--selection);
 }
+/* Finding in the note (CodeMirror's panel, above the text): the page's
+   fields and buttons, smaller. What is found is marked by a ground, with
+   no hue: a tint, and the other ground for the one the cursor is at. */
+#editor .cm-panels {
+  font-family: system-ui, sans-serif;
+  font-size: 14px;
+  color: var(--text);
+  background: var(--raised);
+}
+#editor .cm-panels-top {
+  border-bottom: 1px solid var(--line);
+}
+#editor .cm-search {
+  position: relative;
+  padding: 0.4rem 2.75rem 0.4rem var(--pad-left);
+}
+#editor .cm-search .cm-textfield {
+  width: 11rem;
+  max-width: 100%;
+  min-height: 2rem;
+  margin: 0.15rem 0.35rem 0.15rem 0;
+  padding: 0 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 16px;
+  color: var(--text);
+  background: var(--ground);
+}
+#editor .cm-search .cm-button {
+  min-height: 2rem;
+  margin: 0.15rem 0.35rem 0.15rem 0;
+  padding: 0 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 14px;
+  color: var(--text);
+  background: var(--ground);
+}
+#editor .cm-search .cm-button:hover {
+  background: var(--raised);
+}
+#editor .cm-search label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin: 0.15rem 0.6rem 0.15rem 0;
+  font-size: 13px;
+  white-space: nowrap;
+  color: var(--muted);
+}
+#editor .cm-search label input {
+  width: auto;
+  min-height: 0;
+  accent-color: var(--text);
+}
+#editor .cm-search button[name="close"] {
+  position: absolute;
+  top: 0.3rem;
+  right: 0.5rem;
+  min-width: 2rem;
+  min-height: 2rem;
+  padding: 0;
+  border: 0;
+  font-size: 20px;
+  color: var(--muted);
+  background: transparent;
+}
+#editor .cm-searchMatch {
+  background: color-mix(in srgb, var(--text) 22%, transparent);
+}
+#editor .cm-searchMatch-selected {
+  color: var(--ground);
+  background: var(--text);
+}
 /* The text styled (styling.ts): a class for each of the core's styles
    (style.rs), `ps-` and its name. The text stays what was typed, in one
    font; every marker and what is not prose is muted; the rest is told

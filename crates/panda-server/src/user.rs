@@ -1,7 +1,8 @@
-//! The person's settings file (`panda_core::user`): read at start, and
-//! watched, so that every page connected gets the new values when the
-//! person saves it, without a reload. Its folder is watched, not the file:
-//! editors save by writing another file and renaming it over this one.
+//! The person's settings file (`panda_core::user`) and, beside it, their
+//! keymap (`panda_core::keymap`): read at start, and watched, so that every
+//! page connected gets the new values when the person saves either, without
+//! a reload. Their folder is watched, not the files: editors save by
+//! writing another file and renaming it over the one saved.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -9,6 +10,7 @@ use std::time::Duration;
 
 use notify::{RecursiveMode, Watcher as _};
 use panda_core::Message;
+use panda_core::keymap;
 use panda_core::protocol::Settings;
 use panda_core::user::{self, Loaded, UserSettings};
 use tokio::sync::mpsc;
@@ -23,7 +25,7 @@ pub struct UserFile {
     /// `None` when no configuration folder is known and none was given:
     /// the defaults, always.
     path: Option<PathBuf>,
-    loaded: Mutex<Loaded>,
+    loaded: Mutex<(Loaded, keymap::Loaded)>,
 }
 
 impl UserFile {
@@ -37,9 +39,13 @@ impl UserFile {
                 notes: Vec::new(),
             },
         };
+        let keys = match &path {
+            Some(p) => keymap::read(&keymap_beside(p), &[]),
+            None => keymap::Loaded::default(),
+        };
         UserFile {
             path,
-            loaded: Mutex::new(loaded),
+            loaded: Mutex::new((loaded, keys)),
         }
     }
 
@@ -47,51 +53,64 @@ impl UserFile {
         self.path.as_deref()
     }
 
-    /// The settings in force, as the page gets them, and what the file
-    /// held that was not used.
+    /// The settings and the keys in force, as the page gets them, and what
+    /// the two files held that was not used.
     pub fn current(&self) -> (Settings, Vec<String>) {
         let loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
-        (self.message(&loaded.settings), loaded.notes.clone())
+        (self.message(&loaded), notes_of(&loaded))
     }
 
-    fn message(&self, values: &UserSettings) -> Settings {
+    fn message(&self, (settings, keys): &(Loaded, keymap::Loaded)) -> Settings {
         Settings {
             file: self
                 .path
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
-            values: values.clone(),
+            values: settings.settings.clone(),
+            keymap: keys.blocks.clone(),
         }
     }
 
-    /// Reads the file again; the event to send when anything changed (the
-    /// values, or what is said about them).
+    /// Reads the two files again; the event to send when anything changed
+    /// (the values, the keys, or what is said about them).
     fn reload(&self) -> Option<Message> {
         let path = self.path.as_ref()?;
         let mut loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
-        let next = user::read(path, &loaded.settings);
+        let next = (
+            user::read(path, &loaded.0.settings),
+            keymap::read(&keymap_beside(path), &loaded.1.blocks),
+        );
         if next == *loaded {
             return None;
         }
-        for n in &next.notes {
+        for n in notes_of(&next) {
             eprintln!("panda: {n}");
         }
         *loaded = next;
         Some(Message::Settings {
-            settings: self.message(&loaded.settings),
-            notes: loaded.notes.clone(),
+            settings: Box::new(self.message(&loaded)),
+            notes: notes_of(&loaded),
         })
     }
+}
+
+/// The keymap's file: in the folder of the settings file.
+fn keymap_beside(settings: &Path) -> PathBuf {
+    settings.with_file_name(keymap::FILE_NAME)
+}
+
+fn notes_of((settings, keys): &(Loaded, keymap::Loaded)) -> Vec<String> {
+    settings.notes.iter().chain(&keys.notes).cloned().collect()
 }
 
 pub struct Watcher {
     _inner: notify::RecommendedWatcher,
 }
 
-/// Watches the file's folder and tells every page when the file changed.
-/// A folder that is not there is not watched (the file is read at the
-/// next start); why is returned.
+/// Watches the files' folder and tells every page when either changed. A
+/// folder that is not there is not watched (the files are read at the next
+/// start); why is returned.
 pub fn watch(file: Arc<UserFile>, docs: Arc<Docs>) -> Result<Watcher, String> {
     let path = file.path().ok_or("no settings file")?;
     let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
@@ -101,7 +120,13 @@ pub fn watch(file: Arc<UserFile>, docs: Arc<Docs>) -> Result<Watcher, String> {
     let (tx, rx) = mpsc::unbounded_channel();
     let handler = move |event: notify::Result<notify::Event>| {
         let ours = match &event {
-            Ok(e) => e.need_rescan() || e.paths.iter().any(|p| p.file_name() == Some(&name)),
+            Ok(e) => {
+                e.need_rescan()
+                    || e.paths.iter().any(|p| {
+                        p.file_name() == Some(&name)
+                            || p.file_name() == Some(keymap::FILE_NAME.as_ref())
+                    })
+            }
             Err(_) => true,
         };
         if ours {

@@ -71,9 +71,18 @@ export interface HelloAnswer {
 }
 
 /** The person's settings (DESIGN, "The person's settings file"): the
- * file they come from ("" when there is none), and the look's values. */
+ * file they come from ("" when there is none), the look's values, and
+ * their keys (the blocks of the `keymap.json` beside that file: DESIGN,
+ * "Commands and keys"). */
 export interface Settings extends LookSettings {
   file: string;
+  keymap?: KeyBlock[];
+}
+/** A block of a keymap: keystrokes to commands' names (null: to nothing),
+ * in the text (`context: "editor"`) or anywhere. */
+export interface KeyBlock {
+  context?: string;
+  bindings: Record<string, string | null>;
 }
 export interface ListAnswer {
   files: FileEntry[];

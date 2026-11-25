@@ -16,10 +16,12 @@ import {
   sendableUpdates,
   type Update,
 } from "@codemirror/collab";
+import { history } from "@codemirror/commands";
+import { search } from "@codemirror/search";
 import { type ChangeDesc, ChangeSet, Compartment, EditorState, type Extension, Text } from "@codemirror/state";
-import { EditorView, type ViewUpdate } from "@codemirror/view";
-import { minimalSetup } from "codemirror";
+import { drawSelection, EditorView, highlightSpecialChars, type ViewUpdate } from "@codemirror/view";
 
+import { wrapSelection } from "./commands";
 import type { Connection } from "./connection";
 import { imageBase } from "./drawing";
 import { type HelloAnswer, type OpenAnswer, ProtocolError, type Style, type UpdateJSON } from "./protocol";
@@ -59,6 +61,8 @@ export class Session {
   private readonly look = new Compartment();
   /** Whether markup is hidden away from the cursor (a switch). */
   private readonly hiding = new Compartment();
+  /** The text's keys (a person's keymap may change them). */
+  private readonly keys = new Compartment();
   /** Called after every update of the editor (the preview follows it). */
   onUpdate: (u: ViewUpdate) => void = () => {};
 
@@ -78,6 +82,8 @@ export class Session {
     private styles: readonly Style[],
     /** Whether markup is hidden away from the cursor. */
     private hidesMarkup: boolean,
+    /** The text's keys (keymap.ts). */
+    private keymap: Extension,
   ) {
     this.confirmed = Text.of(opened.text.split("\n"));
     this.savedText = this.confirmed;
@@ -92,7 +98,13 @@ export class Session {
     return EditorState.create({
       doc,
       extensions: [
-        minimalSetup,
+        // (every key is the keymap's: nothing is bound here)
+        highlightSpecialChars(),
+        history(),
+        drawSelection(),
+        search({ top: true }),
+        wrapSelection,
+        this.keys.of(this.keymap),
         EditorView.lineWrapping,
         this.label.of(this.named(this.path)),
         collab({ startVersion: version, clientID: this.conn.client }),
@@ -123,6 +135,12 @@ export class Session {
   hideMarkup(on: boolean): void {
     this.hidesMarkup = on;
     this.view.dispatch({ effects: this.hiding.reconfigure(hideMarkup.of(on)) });
+  }
+
+  /** Gives the text other keys (the keymap changed). */
+  setKeys(keymap: Extension): void {
+    this.keymap = keymap;
+    this.view.dispatch({ effects: this.keys.reconfigure(keymap) });
   }
 
   /** Scrolls the cursor into view (the visible area changed: the

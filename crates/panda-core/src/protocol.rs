@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::changes::ChangeSet;
+use crate::keymap::KeyBlock;
 use crate::style::Style;
 use crate::user::UserSettings;
 
@@ -262,7 +263,7 @@ pub enum Message {
     /// The person's settings file changed (`user.rs`): the settings now in
     /// force, and a sentence for each thing in the file that was not used.
     Settings {
-        settings: Settings,
+        settings: Box<Settings>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         notes: Vec<String>,
     },
@@ -277,6 +278,10 @@ pub struct Settings {
     pub file: String,
     #[serde(flatten)]
     pub values: UserSettings,
+    /// The person's keys (`keymap.rs`; added 2026-11-25): the blocks of the
+    /// `keymap.json` beside that file, which follow the interface's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keymap: Vec<KeyBlock>,
 }
 
 /// The fields of an `ok`, by request. Untagged: the request's `id` says
@@ -534,10 +539,11 @@ mod tests {
             r#"{"t":"ok","id":1,"protocol":0,"vault":"v","instance":"x"}"#
         );
         let m = Message::Settings {
-            settings: Settings {
+            settings: Box::new(Settings {
                 file: "s.json".into(),
                 values: UserSettings::default(),
-            },
+                keymap: vec![],
+            }),
             notes: vec![],
         };
         assert_eq!(
@@ -701,14 +707,19 @@ mod tests {
                     settings: Some(Box::new(Settings {
                         file: "/home/x/.config/panda/settings.json".into(),
                         values: UserSettings::default(),
+                        keymap: vec![KeyBlock {
+                            context: Some("editor".into()),
+                            bindings: [("ctrl-t".to_string(), None)].into(),
+                        }],
                     })),
                 },
             ),
             Message::Settings {
-                settings: Settings {
+                settings: Box::new(Settings {
                     file: "s.json".into(),
                     values: UserSettings::default(),
-                },
+                    keymap: vec![],
+                }),
                 notes: vec!["s.json: it is not valid JSON".into()],
             },
         ] {

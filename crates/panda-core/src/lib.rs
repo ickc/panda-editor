@@ -11,6 +11,7 @@ pub mod encoding;
 pub mod files;
 pub mod git_export;
 pub mod history;
+pub mod keymap;
 pub mod merge;
 pub mod names;
 pub mod protocol;

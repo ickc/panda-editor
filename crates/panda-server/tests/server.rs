@@ -820,3 +820,71 @@ async fn the_persons_settings_reach_every_page() {
         .await;
     assert_eq!(e["settings"]["write"]["font"], "");
 }
+
+/// The person's keymap (`panda_core::keymap`), beside their settings file:
+/// its blocks in `hello`, and a `settings` event to every page when it
+/// changes; bad JSON says so and keeps the keys; with no file, no keys.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_persons_keymap_reaches_every_page() {
+    let config = tempfile::tempdir().unwrap();
+    let file = config.path().join("settings.json");
+    let keys = config.path().join("keymap.json");
+    std::fs::write(
+        &keys,
+        r#"[{"context": "editor", "bindings": {"alt-b": "cursor.word_left"}}]"#,
+    )
+    .unwrap();
+    // (the settings file itself need not be there)
+    let s = start_with_user_settings(file.clone()).await;
+    let mut c = Client::connect(&s).await;
+    let mut d = Client::connect(&s).await;
+    let hello = c
+        .request(json!({"t": "hello", "protocol": 0, "client": "c"}))
+        .await;
+    assert_eq!(
+        hello["settings"]["keymap"],
+        json!([{"context": "editor", "bindings": {"alt-b": "cursor.word_left"}}])
+    );
+    assert_eq!(hello["settings"]["write"]["size"], 16);
+    assert!(hello.get("notes").is_none());
+    // written as an editor saves: another file renamed over it
+    let tmp = config.path().join(".keymap.json.tmp");
+    std::fs::write(&tmp, r#"[{"bindings": {"f5": "note.save", "f6": null}}]"#).unwrap();
+    std::fs::rename(&tmp, &keys).unwrap();
+    for p in [&mut c, &mut d] {
+        let e = p
+            .wait(|m| {
+                m["t"] == "settings" && m["settings"]["keymap"][0]["bindings"]["f5"] == "note.save"
+            })
+            .await;
+        assert_eq!(
+            e["settings"]["keymap"],
+            json!([{"bindings": {"f5": "note.save", "f6": null}}])
+        );
+        assert!(e.get("notes").is_none());
+    }
+    // bad JSON: a sentence that names the file, and the keys stay
+    std::fs::write(&keys, "[{").unwrap();
+    let e = c
+        .wait(|m| m["t"] == "settings" && m.get("notes").is_some())
+        .await;
+    assert_eq!(e["settings"]["keymap"][0]["bindings"]["f5"], "note.save");
+    let note = e["notes"][0].as_str().unwrap();
+    assert!(note.starts_with(&keys.display().to_string()), "{note}");
+    assert!(note.contains("not valid JSON"), "{note}");
+    // a binding refused: named, the others used
+    std::fs::write(&keys, r#"[{"bindings": {"f5": 3, "f7": "note.save"}}]"#).unwrap();
+    let e = c
+        .wait(|m| {
+            m["t"] == "settings" && m["settings"]["keymap"][0]["bindings"]["f7"] == "note.save"
+        })
+        .await;
+    assert!(e["settings"]["keymap"][0]["bindings"].get("f5").is_none());
+    assert!(e["notes"][0].as_str().unwrap().contains("\"f5\""));
+    // removed: no keys of the person's (the field is left out)
+    std::fs::remove_file(&keys).unwrap();
+    let e = c
+        .wait(|m| m["t"] == "settings" && m["settings"].get("keymap").is_none())
+        .await;
+    assert!(e.get("notes").is_none());
+}

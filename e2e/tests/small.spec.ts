@@ -162,3 +162,15 @@ test("a task's box is ticked by a tap, which does not raise the keyboard", async
   await expectOnDisk(name, "- [x] to do\n- [ ] done\n");
   await expect(boxes).toHaveCount(2);
 });
+
+test("on a phone, Enter goes on with a list and ends an empty item", async ({ page }, info) => {
+  await phone(page, info.project.name);
+  const name = `t/${info.project.name}-phone-list.md`;
+  writeDoc(name, "- one");
+  await page.goto(hrefOf(name));
+  await expect.poll(() => editorText(page)).toBe("- one");
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("\ntwo\n\nplain");
+  await expectOnDisk(name, "- one\n- two\nplain");
+});
