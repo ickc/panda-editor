@@ -15,8 +15,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::path::Path;
 
 use crate::encoding;
@@ -32,9 +31,9 @@ pub const TEXT_MAX: usize = 160;
 pub const BEFORE_MAX: usize = 40;
 /// The longest query, in characters.
 pub const QUERY_MAX: usize = 200;
-/// The largest file searched, in bytes (a note is far smaller; a file of
-/// the vault larger than this is not read whole at each search).
-pub const FILE_MAX: u64 = 16 << 20;
+/// The largest file searched, in bytes (Panda's one cap on a file read
+/// whole: [`crate::vault::FILE_MAX`]).
+pub use crate::vault::FILE_MAX;
 
 /// What a search found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -96,13 +95,7 @@ pub fn search(
 /// A file's text as the editor would have it (no byte order mark, `\n`
 /// only), or `None` when it is too large or not UTF-8.
 fn read_text(file: &Path) -> Option<Cow<'static, str>> {
-    let f = fs::File::open(file).ok()?;
-    let mut bytes = Vec::new();
-    // (bounded whatever the size said: the file may grow meanwhile)
-    f.take(FILE_MAX + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > FILE_MAX {
-        return None;
-    }
+    let bytes = crate::vault::read_capped(file).ok()?;
     let plain = !bytes.contains(&b'\r') && !bytes.starts_with("\u{feff}".as_bytes());
     if plain {
         String::from_utf8(bytes).ok().map(Cow::Owned)

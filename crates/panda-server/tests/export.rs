@@ -189,10 +189,19 @@ async fn a_real_history() -> Server {
     std::fs::write(s.file("crlf.md"), b"caf\xe9\r\n").unwrap();
     c.wait(|m| m["t"] == "conflict").await;
     c.request(json!({"t": "close", "path": "crlf.md"})).await;
-    // in a folder named .git, which Git refuses: the export leaves it out
-    std::fs::create_dir(s.file(".git")).unwrap();
-    std::fs::write(s.file(".git/notes.md"), "a link opened it\n").unwrap();
-    append_and_save(&s, &mut c, ".git/notes.md", "!").await;
+    // in a folder named .git, which Git refuses: the export leaves it out.
+    // (A page can no longer open a hidden path,
+    // nor through a link; a history made before can hold
+    // one, so it is written into the database here, beside the server.)
+    {
+        let mut h = History::open(&database(s.data.path(), s.vault.path())).unwrap();
+        let origin = panda_core::history::Origin::Opened;
+        h.record(".git/notes.md", b"a link opened it\n", origin)
+            .unwrap();
+        let origin = panda_core::history::Origin::Saved;
+        h.record(".git/notes.md", b"a link opened it\n!", origin)
+            .unwrap();
+    }
     // removed by something else: the history records no removal
     append_and_save(&s, &mut c, "sub/b.md", "z").await;
     c.request(json!({"t": "open", "path": "sub/b.md"})).await;

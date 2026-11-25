@@ -23,6 +23,7 @@ pub struct Server {
     pub addr: SocketAddr,
     pub vault: tempfile::TempDir,
     pub data: tempfile::TempDir,
+    pub state: std::sync::Arc<AppState>,
     _ui: tempfile::TempDir,
 }
 
@@ -121,6 +122,8 @@ async fn start_inner(
         data: data.path().to_path_buf(),
         ui: ui.path().to_path_buf(),
         allow_login: allow_login.map(str::to_string),
+        // (the name Tailscale's requests carry, in the tests)
+        tailnet_name: allow_login.map(|_| "box.tailnet.ts.net".to_string()),
         secret: secret.map(str::to_string),
         debounce,
         watch,
@@ -129,11 +132,12 @@ async fn start_inner(
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(panda_server::serve(listener, state));
+    tokio::spawn(panda_server::serve(listener, state.clone()));
     Server {
         addr,
         vault,
         data,
+        state,
         _ui: ui,
     }
 }
@@ -277,6 +281,16 @@ impl Drop for Running {
 /// A `panda serve` of its own (the command), on `port` (0: a free one).
 /// Returns it and its address, once it listens.
 pub fn spawn_server(vault: &Path, data: &Path, port: u16) -> (Running, SocketAddr) {
+    spawn_server_with(vault, data, port, &[])
+}
+
+/// As [`spawn_server`], with more of the command's arguments.
+pub fn spawn_server_with(
+    vault: &Path,
+    data: &Path,
+    port: u16,
+    more: &[&str],
+) -> (Running, SocketAddr) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_panda"))
         .args([
             "serve",
@@ -285,6 +299,9 @@ pub fn spawn_server(vault: &Path, data: &Path, port: u16) -> (Running, SocketAdd
             data.to_str().unwrap(),
         ])
         .args(["--port", &port.to_string(), "--ui", "/nonexistent"])
+        // (never the person's own settings file)
+        .args(["--settings", "/nonexistent/settings.json"])
+        .args(more)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

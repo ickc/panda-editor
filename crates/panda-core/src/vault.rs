@@ -2,7 +2,7 @@
 //! relative to its root and confined to it (integrity rule 7).
 
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -31,6 +31,10 @@ pub enum PathError {
     Outside,
     NotFound,
     NotMarkdown,
+    /// A part of it, as given or once links are followed, begins with
+    /// `.`: `.panda` (the settings, the trash), `.git`, what the list
+    /// hides. Not Panda's to open or serve.
+    Hidden,
     Io(io::Error),
 }
 
@@ -40,6 +44,7 @@ impl PathError {
             PathError::Outside => ErrorCode::OutsideVault,
             PathError::NotFound => ErrorCode::NotFound,
             PathError::NotMarkdown => ErrorCode::NotMarkdown,
+            PathError::Hidden => ErrorCode::OutsideVault,
             PathError::Io(_) => ErrorCode::Io,
         }
     }
@@ -51,6 +56,9 @@ impl std::fmt::Display for PathError {
             PathError::Outside => f.write_str("the path is not inside the vault"),
             PathError::NotFound => f.write_str("no such file"),
             PathError::NotMarkdown => f.write_str("not a Markdown file (.md, .markdown)"),
+            PathError::Hidden => {
+                f.write_str("a hidden name (one that begins with .) is not opened or served")
+            }
             PathError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -63,16 +71,7 @@ impl std::error::Error for PathError {}
 /// not absolute, no empty part, no `.` or `..`, no `\`; after symbolic
 /// links are followed it must still be under `root`.
 pub fn confine(root: &Path, rel: &str) -> Result<PathBuf, PathError> {
-    if rel.is_empty() || rel.contains(['\\', '\0']) {
-        return Err(PathError::Outside);
-    }
-    // each part must be one plain name, as this system reads it (on
-    // Windows that also refuses `C:`)
-    let plain = |part: &str| {
-        let mut c = Path::new(part).components();
-        matches!((c.next(), c.next()), (Some(Component::Normal(n)), None) if n == part)
-    };
-    if !rel.split('/').all(plain) {
+    if !is_plain(rel) {
         return Err(PathError::Outside);
     }
     let path = root.join(rel).canonicalize().map_err(|e| match e.kind() {
@@ -84,6 +83,51 @@ pub fn confine(root: &Path, rel: &str) -> Result<PathBuf, PathError> {
     } else {
         Err(PathError::Outside)
     }
+}
+
+/// Whether `rel` is a path with `/` whose every part is one plain name, as
+/// this system reads it (on Windows that also refuses `C:`): not absolute,
+/// no empty part, no `.` or `..`, no `\`.
+fn is_plain(rel: &str) -> bool {
+    let plain = |part: &str| {
+        let mut c = Path::new(part).components();
+        matches!((c.next(), c.next()), (Some(Component::Normal(n)), None) if n == part)
+    };
+    !rel.is_empty() && !rel.contains(['\\', '\0']) && rel.split('/').all(plain)
+}
+
+/// The largest file Panda reads whole, in bytes: a note to open, a file to
+/// search, a file a removal or a rename copies into the history. A note is
+/// far smaller; a file of the vault larger than this is never read whole
+/// into memory (`/vault/` streams it).
+pub const FILE_MAX: u64 = 16 << 20;
+
+/// The bytes of `file` when it has at most [`FILE_MAX`]; a larger one is
+/// an error of kind [`io::ErrorKind::FileTooLarge`], read no further
+/// (bounded whatever its size said: it may grow meanwhile).
+pub fn read_capped(file: &Path) -> io::Result<Vec<u8>> {
+    let too_large = || {
+        io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!("it is larger than {} MB", FILE_MAX >> 20),
+        )
+    };
+    let f = fs::File::open(file)?;
+    if f.metadata()?.len() > FILE_MAX {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    f.take(FILE_MAX + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > FILE_MAX {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
+/// A hidden name: one that begins with `.` (`.` and `..` are not names,
+/// and [`confine`] refuses them).
+fn is_hidden(part: &str) -> bool {
+    part.starts_with('.') && part != "." && part != ".."
 }
 
 pub fn is_markdown(name: &str) -> bool {
@@ -104,6 +148,15 @@ impl Vault {
         &self.root
     }
 
+    /// Whether `path` (canonical, inside the vault) has a hidden part
+    /// below the root.
+    fn is_hidden_path(&self, path: &Path) -> bool {
+        path.strip_prefix(&self.root).map_or(true, |rel| {
+            rel.components()
+                .any(|c| c.as_os_str().to_str().is_none_or(is_hidden))
+        })
+    }
+
     /// The folder's name.
     pub fn name(&self) -> String {
         self.root
@@ -112,9 +165,17 @@ impl Vault {
             .unwrap_or_default()
     }
 
-    /// The canonical path of a file of the vault (rule 7).
+    /// The canonical path of a file of the vault (rule 7), not hidden: no
+    /// part of `rel`, nor of the path it leads to, begins with `.` (what
+    /// the list hides is neither opened nor served: `.panda`, `.git`).
     pub fn resolve(&self, rel: &str) -> Result<PathBuf, PathError> {
+        if is_plain(rel) && rel.split('/').any(is_hidden) {
+            return Err(PathError::Hidden);
+        }
         let path = confine(&self.root, rel)?;
+        if self.is_hidden_path(&path) {
+            return Err(PathError::Hidden);
+        }
         if path.is_file() {
             Ok(path)
         } else {
@@ -153,6 +214,9 @@ impl Vault {
         if !parts.iter().all(plain) {
             return Err(PathError::Outside);
         }
+        if parts.iter().any(|p| is_hidden(p)) {
+            return Err(PathError::Hidden);
+        }
         // the longest part of it that is there, then the rest
         let mut path = self.root.clone();
         let mut there = 0;
@@ -166,6 +230,41 @@ impl Vault {
         }
         path.extend(&parts[there..]);
         self.key(&path).ok_or(PathError::Outside)
+    }
+
+    /// Checks again, just before it is read or written, that `file` (a
+    /// real path of the vault, kept since it was resolved) is still inside
+    /// it (rule 7): no folder between the root and the file has been
+    /// replaced by a symbolic link since (a real path has none), and the
+    /// file itself, if it is a link now, leads inside the vault. A folder
+    /// that is not there is allowed ([`Vault::make_folder`] checks what it
+    /// makes). What another program swaps in between this check and the
+    /// read or the write (microseconds) is not caught: the system calls
+    /// that would (`openat` with `O_NOFOLLOW` on each part) are not
+    /// portable.
+    pub fn still_inside(&self, file: &Path) -> io::Result<()> {
+        let outside = || {
+            io::Error::other(
+                "its folder is no longer inside the vault (a symbolic link put in its place?): \
+                 nothing is read or written there",
+            )
+        };
+        let dir = file
+            .parent()
+            .filter(|d| d.starts_with(&self.root))
+            .ok_or_else(outside)?;
+        for at in dir.ancestors().take_while(|a| *a != self.root) {
+            match fs::symlink_metadata(at) {
+                Ok(m) if m.file_type().is_symlink() => return Err(outside()),
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        match file.canonicalize() {
+            Ok(real) if !real.starts_with(&self.root) => Err(outside()),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
     }
 
     /// Makes the folder `dir` again (a document's, removed with its file by
@@ -233,9 +332,14 @@ impl Vault {
         })
     }
 
+    /// The root's folder must be readable; below it, a folder or an entry
+    /// that cannot be read is skipped (a folder of mode 000, one removed
+    /// meanwhile), so that one does not empty the whole list.
     fn walk(&self, dir: &Path, prefix: &str, l: &mut Listing) -> io::Result<()> {
         for entry in fs::read_dir(dir)? {
-            let entry = entry?;
+            let Ok(entry) = entry else {
+                continue;
+            };
             let Ok(name) = entry.file_name().into_string() else {
                 continue; // not UTF-8: no path of protocol 0 can name it
             };
@@ -243,9 +347,12 @@ impl Vault {
                 continue;
             }
             let rel = format!("{prefix}{name}");
-            let kind = entry.file_type()?;
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
             if kind.is_dir() {
-                self.walk(&entry.path(), &format!("{rel}/"), l)?;
+                // (unreadable: listed, with nothing in it)
+                let _ = self.walk(&entry.path(), &format!("{rel}/"), l);
                 l.folders.push(rel);
             } else if let Some(e) = self.entry(&rel) {
                 l.files.push(e);

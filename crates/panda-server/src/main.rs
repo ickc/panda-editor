@@ -1,5 +1,6 @@
 //! `panda open PATH [--tailnet PORT] [--data DIR] [--port N] [--ui DIR] [--settings FILE]`
-//! `panda serve FOLDER [--data DIR] [--port 7263] [--ui DIR] [--allow-login NAME] [--settings FILE]`
+//! `panda serve FOLDER [--data DIR] [--port 7263] [--ui DIR] [--allow-login NAME --tailnet-name HOST]
+//!     [--secret-file FILE] [--settings FILE]`
 //! `panda export-git FOLDER [--data DIR] [-o FILE] [--author "Name <address>"]`
 
 #![forbid(unsafe_code)]
@@ -15,7 +16,8 @@ use panda_server::{AppState, Config, DEBOUNCE, open};
 
 const USAGE: &str =
     "usage: panda open PATH [--tailnet PORT] [--data DIR] [--port N] [--ui DIR] [--settings FILE]
-       panda serve FOLDER [--data DIR] [--port 7263] [--ui DIR] [--allow-login NAME]
+       panda serve FOLDER [--data DIR] [--port 7263] [--ui DIR]
+                   [--allow-login NAME --tailnet-name HOST] [--secret-file FILE]
                    [--settings FILE]
        panda export-git FOLDER [--data DIR] [-o FILE] [--author \"Name <address>\"]
 
@@ -36,7 +38,13 @@ platform's data folder, ~/.local/share/panda on Linux); never inside the
 vault. --port 0 takes a free port; the address is printed. --ui is the
 built interface (default: the folder ui beside the program, else ui/dist).
 --allow-login requires Tailscale's Tailscale-User-Login header to be NAME
-on every request (for `tailscale serve`). --settings is the person's
+on every request (for `tailscale serve`), and the Host to be HOST (this
+machine's name in the tailnet, given with --tailnet-name) or a loopback
+name. --secret-file names a file (yours alone: mode 600) whose content,
+32 to 128 letters, digits, - or _, is a secret path: every request must
+begin with /SECRET, which is taken off, and nothing else is answered (for
+a proxy that adds it, as `tailscale serve ... http://127.0.0.1:PORT/SECRET`
+does). --settings is the person's
 settings file, JSON (default: the platform's configuration folder's
 settings.json, ~/.config/panda on Linux); read at start and watched, never
 written.
@@ -56,6 +64,8 @@ struct ServeArgs {
     port: u16,
     ui: PathBuf,
     allow_login: Option<String>,
+    tailnet_name: Option<String>,
+    secret_file: Option<PathBuf>,
     settings: Option<PathBuf>,
 }
 
@@ -110,6 +120,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut port = if open { 0 } else { 7263 };
     let mut ui = None;
     let mut allow_login = None;
+    let mut tailnet_name = None;
+    let mut secret_file = None;
     let mut tailnet = None;
     let mut settings = None;
     let mut output = None;
@@ -123,6 +135,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--ui" if !export => ui = Some(PathBuf::from(value()?)),
             "--allow-login" if serve => allow_login = Some(value()?),
+            "--tailnet-name" if serve => tailnet_name = Some(value()?),
+            "--secret-file" if serve => secret_file = Some(PathBuf::from(value()?)),
             "--tailnet" if open => {
                 let port: u16 = value()?
                     .parse()
@@ -140,6 +154,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             _ if vault.is_none() => vault = Some(PathBuf::from(arg)),
             _ => return Err("one folder only".into()),
         }
+    }
+    if allow_login.is_some() != tailnet_name.is_some() {
+        return Err(
+            "--allow-login and --tailnet-name go together: the login Tailscale's \
+                    requests carry, and this machine's name in the tailnet, their Host"
+                .into(),
+        );
     }
     let vault = vault.ok_or(if open {
         "which folder, or which note?"
@@ -169,6 +190,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             port,
             ui: ui.unwrap_or_else(default_ui),
             allow_login,
+            tailnet_name,
+            secret_file,
             settings,
         })
     })
@@ -208,12 +231,18 @@ fn data_folder(given: Option<PathBuf>) -> std::io::Result<PathBuf> {
 
 async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let data = data_folder(args.data)?;
+    // (read from a file: a command's arguments are anyone's to see)
+    let secret = match &args.secret_file {
+        Some(file) => Some(panda_server::read_secret_file(file)?),
+        None => None,
+    };
     let state = AppState::new(Config {
         vault: args.vault,
         data,
         ui: args.ui,
         allow_login: args.allow_login,
-        secret: None,
+        tailnet_name: args.tailnet_name,
+        secret,
         debounce: DEBOUNCE,
         watch: true,
         settings: args.settings.or_else(user::default_path),
@@ -257,6 +286,7 @@ async fn open_path(args: OpenArgs) -> std::io::Result<()> {
         data,
         ui: args.ui,
         allow_login: tailnet.as_ref().map(|(_, t, _)| t.login.clone()),
+        tailnet_name: tailnet.as_ref().map(|(_, t, _)| t.name.clone()),
         secret: tailnet.as_ref().map(|(_, _, secret)| secret.clone()),
         debounce: DEBOUNCE,
         watch: true,
@@ -342,7 +372,10 @@ fn export_git(args: ExportArgs) -> std::io::Result<()> {
         .map_err(|e| std::io::Error::other(format!("{}: {e}", args.vault.display())))?;
     let found = settings::peek(vault.root());
     let data = data_folder(args.data)?;
-    let db = data.join(&found.id).join("history.sqlite");
+    // (the folder a server would use: a copy of a vault has its own)
+    let data = data.canonicalize().unwrap_or(data);
+    let (dir, _) = settings::history_folder(&data, vault.root(), &found.id);
+    let db = dir.join(settings::HISTORY_FILE);
     if !db.is_file() {
         let mut why = format!(
             "no history of {} in {} (the vault's identifier is {})",
@@ -390,8 +423,8 @@ fn export_git(args: ExportArgs) -> std::io::Result<()> {
     if summary.skipped > 0 {
         let _ = writeln!(
             err,
-            "panda: {} versions were left out: their files are in a folder named .git, which Git \
-             refuses",
+            "panda: {} versions were left out: their paths have a name Git refuses (.git or \
+             git~1, in any of their spellings)",
             summary.skipped
         );
     }

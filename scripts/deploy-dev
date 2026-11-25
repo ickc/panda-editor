@@ -12,7 +12,10 @@
 # fresh copy, move $PANDA_DEV_HOME/vault away first. Its history database
 # goes in $PANDA_DEV_HOME/data (beside the vault, never in it). The
 # person's settings file is $PANDA_DEV_HOME/settings.json (not made; edit
-# it to change the look: DESIGN, "The person's settings file").
+# it to change the look: DESIGN, "The person's settings file"). The secret
+# path between Tailscale and the server is $PANDA_DEV_HOME/secret (made
+# once, mode 600; DESIGN, "Deployment"): the server reads it from there,
+# never from its command line.
 #
 # Settings, all optional:
 #   PANDA_DEV_HOME   where it is installed (~/.local/share/panda-dev)
@@ -44,13 +47,35 @@ if [ ! -d "$home/vault" ]; then
     fi
 fi
 
-# Who may use it: this machine's own Tailscale user. The name goes into the
-# unit below, outside the repository, and nowhere else.
-login="$(tailscale status --json | python3 -c '
+# Who may use it: this machine's own Tailscale user, and the name its
+# requests carry as their Host. They go into the unit below, outside the
+# repository, and nowhere else.
+status="$(tailscale status --json)"
+login="$(printf '%s' "$status" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
 print(d["User"][str(d["Self"]["UserID"])]["LoginName"])')"
+name="$(printf '%s' "$status" | python3 -c '
+import json, sys
+print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
 
+# The secret path: every request must begin with it, and Tailscale adds it
+# (the browser's address never holds it). Without it, any program that
+# reaches the loopback port could send the login header. Made once, the
+# service's alone; kept across deployments, so that open pages find the
+# server again.
+secret_file="$home/secret"
+if [ ! -s "$secret_file" ]; then
+    (umask 077 && head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n' >|"$secret_file.new")
+    mv "$secret_file.new" "$secret_file"
+fi
+chmod 600 "$secret_file"
+secret="$(cat "$secret_file")"
+
+# The service sees the system read only, the home folder read only but for
+# $PANDA_DEV_HOME (its vault, data, settings and secret), and a /tmp of
+# its own (systemd's sandboxing, which a user's service gets through a
+# user namespace). Paths are quoted: a space in $HOME must not split them.
 unit="$HOME/.config/systemd/user/panda-dev.service"
 mkdir -p "$(dirname "$unit")"
 cat >| "$unit" <<EOF
@@ -58,9 +83,13 @@ cat >| "$unit" <<EOF
 Description=Panda, the working server (panda-editor's scripts/deploy-dev)
 
 [Service]
-ExecStart=$home/current/panda serve $home/vault --data $home/data --port $port --ui $home/current/ui --allow-login $login --settings $home/settings.json
+ExecStart="$home/current/panda" serve "$home/vault" --data "$home/data" --port $port --ui "$home/current/ui" --allow-login "$login" --tailnet-name "$name" --secret-file "$home/secret" --settings "$home/settings.json"
 Restart=on-failure
 NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths="$home"
+PrivateTmp=yes
 
 [Install]
 WantedBy=default.target
@@ -78,21 +107,34 @@ systemctl --user daemon-reload
 systemctl --user enable --quiet panda-dev
 systemctl --user restart panda-dev
 
-# The server answers only requests that carry the login, as Tailscale's do.
+# The server answers only requests under the secret path that carry the
+# login, as Tailscale's do. (The address goes to curl on its standard
+# input: a command's arguments are anyone's to see.)
+healthy() {
+    printf 'url = "http://127.0.0.1:%s/%s/healthz"\n' "$port" "$secret" |
+        curl -fsS --config - -H "Tailscale-User-Login: $login" >/dev/null "$@"
+}
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-    if curl -fsS -H "Tailscale-User-Login: $login" "http://127.0.0.1:$port/healthz" >/dev/null 2>&1; then
+    if healthy 2>/dev/null; then
         break
     fi
     sleep 0.3
 done
-curl -fsS -H "Tailscale-User-Login: $login" "http://127.0.0.1:$port/healthz" >/dev/null
+healthy
 
 echo "== running: $(git rev-parse --short HEAD), vault $home/vault"
 # `tailscale serve` waits for ever, printing a link, when Serve or HTTPS is
 # not yet enabled for the tailnet (its owner's to do, once): do not hang.
-if ! out="$(timeout 20 tailscale serve --bg --https="$https" "http://127.0.0.1:$port" 2>&1)"; then
+# It replaces what the port served before (an earlier deployment's
+# mapping, with or without the secret path). The secret is on its command
+# line for a moment, and in Tailscale's configuration, which any account
+# of this machine may read: the secret keeps out programs that reach the
+# port (a container on the host's network, a page's DNS rebinding), not
+# other accounts (DESIGN, "Deployment").
+if ! out="$(timeout 20 tailscale serve --bg --https="$https" "http://127.0.0.1:$port/$secret" 2>&1)"; then
     echo "$out"
     echo "== the server runs on 127.0.0.1:$port, but Tailscale did not publish it (above)" >&2
     exit 1
 fi
-tailscale serve status
+# (the status shows the secret: not printed)
+echo "== published at https://$name:$https/"

@@ -80,19 +80,39 @@ impl std::error::Error for ExportError {}
 pub struct Summary {
     /// Commits written.
     pub versions: u64,
-    /// Versions left out: their path passes through a folder named
-    /// `.git`, which Git refuses (see [`git_refuses`]).
+    /// Versions left out: their path has a part Git refuses (`.git` in
+    /// any of its spellings; see [`git_refuses`]).
     pub skipped: u64,
     pub bytes: u64,
 }
 
-/// Whether Git refuses `path` in a tree: a part named `.git`, in any case.
-/// `git fast-import` stops the whole import at such a path ("invalid
-/// path"), so those versions are left out and counted instead. The editor
-/// never lists such a file, but a link in a document can open one.
+/// Whether Git refuses `path` in a tree. `git fast-import` stops the whole
+/// import at such a path ("invalid path"), so those versions are left out
+/// and counted instead. Its documentation asks for a canonical path (no
+/// empty part, no `.` or `..`), and `core.protectNTFS` (on by default)
+/// and `core.protectHFS` (on by default on macOS) refuse what those file
+/// systems would take for `.git`; tried with `git fast-import` 2.52 on
+/// made-up streams (the test below has the names): a part is refused
+/// when, with the code points HFS+ ignores taken out, what is before a
+/// `:` (an NTFS stream), its trailing dots and spaces dropped, is `.git`
+/// or `git~1` (NTFS's short name for it) in any case. A page cannot open a hidden path now; an older
+/// history can hold one.
 pub fn git_refuses(path: &str) -> bool {
-    path.split('/')
-        .any(|part| part.eq_ignore_ascii_case(".git"))
+    path.split('/').any(|part| {
+        if matches!(part, "" | "." | "..") {
+            return true;
+        }
+        let plain: String = part.chars().filter(|&c| !hfs_ignores(c)).collect();
+        let name = plain.split(':').next().unwrap_or("");
+        let name = name.trim_end_matches(['.', ' ']);
+        name.eq_ignore_ascii_case(".git") || name.eq_ignore_ascii_case("git~1")
+    })
+}
+
+/// The code points HFS+ leaves out of a name when it compares names (so
+/// `.g\u{200c}it` is `.git` there).
+fn hfs_ignores(c: char) -> bool {
+    matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}')
 }
 
 /// Checks an identity given as `Name <address>`, as Git writes one: a
@@ -508,6 +528,58 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("inline a.git/z.md\n") && text.contains("inline .gitx.md\n"));
         assert!(!text.contains(".git/x.md") && !text.contains("y.md"));
+    }
+
+    /// The names `git fast-import` 2.52 refused, with `core.protectNTFS`
+    /// and `core.protectHFS` on, and some it took (tried on made-up
+    /// streams, 2026-11-25).
+    #[test]
+    fn every_spelling_git_refuses() {
+        for refused in [
+            ".git/x.md",
+            ".GIT/x.md",
+            "a/.git",
+            "git~1/x.md",
+            "GIT~1/x.md",
+            ".git./x.md",
+            ".git /x.md",
+            ".git. ./x.md",
+            "git~1./x.md",
+            ".git::$INDEX_ALLOCATION/x.md",
+            ".git:foo/x.md",
+            "GiT~1::$x/y.md",
+            ".git\u{200c}/x.md",
+            ".g\u{200c}it/x.md",
+            "\u{200c}.git/x.md",
+            ".git\u{200d}/x.md",
+            ".git\u{200e}/x.md",
+            ".git\u{200f}/x.md",
+            ".git\u{202a}/x.md",
+            ".git\u{206a}/x.md",
+            ".git\u{206f}/x.md",
+            ".git\u{feff}/x.md",
+            "a/./b.md",
+            "a/../b.md",
+            "a//b.md",
+            "./x.md",
+            "x/.",
+            ".",
+            "..",
+        ] {
+            assert!(git_refuses(refused), "{refused:?}");
+        }
+        for taken in [
+            "ok/x.md",
+            "a.git/z.md",
+            ".gitx.md",
+            ".gitmodules",
+            ".git~1/x.md",
+            "git~2/x.md",
+            "\u{200b}.git/x.md",
+            "a\\b.md",
+        ] {
+            assert!(!git_refuses(taken), "{taken:?}");
+        }
     }
 
     #[test]

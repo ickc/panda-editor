@@ -308,4 +308,24 @@ fn rule_7_paths_are_confined() {
     assert_eq!(listed, ["a.md", "in.md", "sub/b.md", "sub/rel.md"]);
     #[cfg(not(unix))]
     assert_eq!(listed, ["a.md", "sub/b.md"]);
+    // hidden: neither opened nor served, as given or through a link,
+    // and not a history's name either
+    for hidden in [".hidden/h.md", ".hidden", "sub/.x.md"] {
+        assert!(
+            matches!(vault.resolve(hidden), Err(PathError::Hidden)),
+            "{hidden}"
+        );
+    }
+    assert!(matches!(
+        vault.key_of(".panda/trash/a.md"),
+        Err(PathError::Hidden)
+    ));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join(".hidden/h.md"), root.join("to-hidden.md")).unwrap();
+        assert!(matches!(
+            vault.resolve_markdown("to-hidden.md"),
+            Err(PathError::Hidden)
+        ));
+    }
 }

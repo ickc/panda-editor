@@ -202,3 +202,93 @@ async fn nothing_is_answered_outside_the_secret_path() {
     drop(ws);
     tokio::time::sleep(Duration::from_millis(10)).await;
 }
+
+/// `panda serve --secret-file` (the
+/// working service had only the login header, which any program reaching
+/// the loopback port can send): the secret path from a file of the
+/// person's alone, never from the command line; nothing answered outside
+/// it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn serve_takes_its_secret_path_from_a_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let vault = tempfile::tempdir().unwrap();
+    std::fs::write(vault.path().join("a.md"), "# Title\n").unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let keep = tempfile::tempdir().unwrap();
+    let file = keep.path().join("secret");
+    let secret = "00112233445566778899aabbccddeeff";
+    std::fs::write(&file, format!("{secret}\n")).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let login = ("Tailscale-User-Login", "someone@example.com");
+    let host = ("Host", "box.tailnet.ts.net:8443");
+    let (server, addr) = spawn_server_with(
+        vault.path(),
+        data.path(),
+        0,
+        &[
+            "--secret-file",
+            file.to_str().unwrap(),
+            "--allow-login",
+            login.1,
+            "--tailnet-name",
+            "box.tailnet.ts.net",
+        ],
+    );
+    for path in [
+        "/healthz",
+        "/vault/a.md",
+        "/",
+        "/00112233445566778899aabbccddeefe/",
+    ] {
+        let (status, body) = http_get(addr, path, &[login, host]).await;
+        assert_eq!(status, 404, "{path}");
+        assert!(!body.contains("Title"), "{path}");
+    }
+    let (status, _) = http_get(addr, &format!("/{secret}/healthz"), &[login, host]).await;
+    assert_eq!(status, 200);
+    let (status, body) = http_get(addr, &format!("/{secret}/vault/a.md"), &[login, host]).await;
+    assert_eq!(status, 200);
+    assert!(body.contains("# Title"));
+    // under it, the login and the host are still asked for
+    let (status, _) = http_get(
+        addr,
+        &format!("/{secret}/healthz"),
+        &[login, ("Host", "evil.example")],
+    )
+    .await;
+    assert_eq!(status, 403);
+    drop(server);
+    // a file others may read is refused, and so is a short secret
+    let out = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_panda"))
+            .args(["serve", vault.path().to_str().unwrap()])
+            .args(["--data", data.path().to_str().unwrap(), "--port", "0"])
+            .args(["--settings", "/nonexistent/settings.json"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let o = out(&["--secret-file", file.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("chmod 600"));
+    std::fs::write(&file, "short").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let o = out(&["--secret-file", file.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("32 to 128"));
+    // the login without the name its requests carry is refused
+    let o = out(&["--allow-login", "someone@example.com"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--tailnet-name"));
+}
+
+#[test]
+fn secrets_are_compared_whole() {
+    use panda_server::same_secret;
+    assert!(same_secret(b"abc", b"abc"));
+    assert!(!same_secret(b"abc", b"abd"));
+    assert!(!same_secret(b"abc", b"ab"));
+    assert!(!same_secret(b"", b"a"));
+}

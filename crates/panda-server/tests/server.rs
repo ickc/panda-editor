@@ -344,6 +344,9 @@ async fn bad_requests_are_answered_and_the_connection_lives() {
         ("missing.md", "not-found"),
         ("img.svg", "not-markdown"),
         ("latin1.md", "not-utf8"),
+        // hidden: what the list hides is not opened either
+        (".hidden.md", "outside-vault"),
+        (".panda/trash/t/a.md", "outside-vault"),
     ] {
         let e = c.request(json!({"t": "open", "path": path})).await;
         assert_eq!(e["code"], code, "{path}");
@@ -419,6 +422,10 @@ async fn http_routes_and_headers() {
     assert_eq!(status, 200);
     assert!(file.contains("content-security-policy: sandbox"));
     assert!(file.contains("content-type: text/plain"));
+    // no other site may embed any answer
+    for answer in [&page, &js, &file] {
+        assert!(answer.contains("cross-origin-resource-policy: same-origin"));
+    }
     assert!(file.ends_with("\r\n\r\nb\n"));
     let (status, _) = http_get(s.addr, "/vault/img.svg", &[]).await;
     assert_eq!(status, 200);
@@ -433,6 +440,18 @@ async fn http_routes_and_headers() {
     }
     let (status, _) = http_get(s.addr, "/vault/missing.md", &[]).await;
     assert_eq!(status, 404);
+    // hidden files are not served: the settings, the trash, `.git`
+    std::fs::create_dir_all(s.file(".panda/trash/t")).unwrap();
+    std::fs::write(s.file(".panda/trash/t/x.md"), "x").unwrap();
+    std::fs::write(s.file(".panda/vault.toml"), "id = \"x\"").unwrap();
+    for hidden in [
+        "/vault/.panda/vault.toml",
+        "/vault/.panda/trash/t/x.md",
+        "/vault/sub/.b.md",
+    ] {
+        let (status, _) = http_get(s.addr, hidden, &[]).await;
+        assert_eq!(status, 404, "{hidden}");
+    }
     let (status, _) = http_get(s.addr, "/../Cargo.toml", &[]).await;
     assert!(status == 403 || status == 404);
 }
@@ -492,6 +511,26 @@ async fn allow_login_requires_tailscales_header() {
     )
     .await;
     assert_eq!(status, 200);
+    // and only it, with any port, or a loopback name
+    // (another site's name pointed at 127.0.0.1, whose page
+    // sends the header, is refused)
+    for (host, want) in [
+        ("BOX.tailnet.ts.net:8443", 200),
+        ("127.0.0.1:7263", 200),
+        ("evil.example", 403),
+        ("box.tailnet.ts.net.evil.example", 403),
+    ] {
+        let (status, _) = http_get(
+            s.addr,
+            "/healthz",
+            &[
+                ("Tailscale-User-Login", "someone@example.com"),
+                ("Host", host),
+            ],
+        )
+        .await;
+        assert_eq!(status, want, "{host}");
+    }
 }
 
 /// A change set made by `insert` is one panda-core reads.
@@ -521,6 +560,8 @@ async fn sigterm_saves_first() {
             "0",
             "--ui",
             "/nonexistent",
+            "--settings",
+            "/nonexistent/settings.json",
         ])
         .stdout(Stdio::piped())
         .spawn()
@@ -928,4 +969,37 @@ async fn search_finds_an_open_document_by_its_text() {
     let refused = other.request(json!({"t": "search", "query": long})).await;
     assert_eq!(refused["t"], "error");
     assert_eq!(refused["code"], "bad-request");
+}
+
+/// At most two searches scan at once, whichever pages ask
+/// (stale requests wait rather than multiply the
+/// memory). With both places held, a page's search waits; it is answered
+/// once one is free.
+#[tokio::test(flavor = "multi_thread")]
+async fn searches_wait_for_a_place() {
+    let s = start().await;
+    assert_eq!(panda_server::docs::SEARCHES_AT_ONCE, 2);
+    let gate = s.state.docs.clone();
+    let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let _one = gate.searches().enter();
+        let two = gate.searches().enter();
+        held_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+        drop(two);
+        release_rx.recv().unwrap();
+    });
+    held_rx.recv().unwrap();
+    let mut c = Client::connect(&s).await;
+    c.send_text(r#"{"t":"search","id":77,"query":"text"}"#)
+        .await;
+    let early = tokio::time::timeout(Duration::from_millis(300), c.read()).await;
+    assert!(early.is_err(), "answered with no place free: {early:?}");
+    release_tx.send(()).unwrap();
+    let found = c.wait(|m| m["id"] == 77).await;
+    assert_eq!(found["t"], "ok");
+    assert_eq!(found["hits"][0]["path"], "a.md");
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
 }

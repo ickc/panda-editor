@@ -105,6 +105,39 @@ fn an_open_document_is_searched_by_its_text() {
     assert_eq!(f.hits[0].text, "Kalman again");
 }
 
+/// One folder that cannot be read (mode 000) is skipped: the rest of the
+/// vault is listed and searched (it once
+/// emptied the tree and broke search). The root must be readable.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_folder_is_skipped() {
+    use std::os::unix::fs::PermissionsExt;
+    let (d, v) = vault();
+    let locked = d.path().join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::write(locked.join("l.md"), "kalman\n").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let readable_anyway = fs::read_dir(&locked).is_ok(); // run as root
+    let listed = v.list();
+    let f = search(&v, "kalman", |_| None);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    if readable_anyway {
+        eprintln!("skipped: a folder of mode 000 is readable here (root?)");
+        return;
+    }
+    let listed = listed.unwrap();
+    assert!(listed.folders.contains(&"locked".to_string()));
+    assert!(listed.files.iter().any(|e| e.path == "a.md"));
+    assert_eq!(places(&f.unwrap()).len(), 3);
+    // the root itself still errs
+    let root = tempfile::tempdir().unwrap();
+    let rv = Vault::open(root.path()).unwrap();
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o000)).unwrap();
+    let r = rv.list();
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(r.is_err());
+}
+
 #[test]
 fn the_answer_is_bounded() {
     let (d, v) = vault();

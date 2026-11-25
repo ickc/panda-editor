@@ -21,7 +21,7 @@
 //! `synchronous = FULL`, so a commit that returned is on the disk (rule 3:
 //! a push is acknowledged after its commit).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -443,6 +443,28 @@ impl History {
         self.db
             .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
             .optional()
+    }
+
+    /// The vault's root this history belongs to (its canonical path, as
+    /// the server that last opened it was given it): `None` in a database
+    /// made before it was recorded.
+    pub fn root(&self) -> Result<Option<PathBuf>> {
+        Ok(self.meta("root")?.map(PathBuf::from))
+    }
+
+    /// Records `root` as the vault's root, when it is not already: a
+    /// database that has none adopts the first root that opens it, and a
+    /// vault that was moved takes its new place
+    /// ([`crate::settings::history_folder`] decides which).
+    pub fn adopt_root(&self, root: &Path) -> Result<()> {
+        let text = root.to_string_lossy();
+        if self.meta("root")?.as_deref() != Some(&*text) {
+            self.db.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('root', ?1)",
+                [&*text],
+            )?;
+        }
+        Ok(())
     }
 
     /// This database's identifier: protocol 0's `instance`. Versions mean

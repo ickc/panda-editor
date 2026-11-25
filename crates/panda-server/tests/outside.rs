@@ -340,3 +340,52 @@ async fn where_watching_does_not_work_opening_checks_the_file() {
     let u = a.wait(from_disk).await;
     assert_eq!(u["version"], 0);
 }
+
+/// Rule 7 at every read and write: a
+/// note's folder swapped for a symbolic link to a folder outside the vault
+/// after the note was opened. The next save writes nothing there and reads
+/// nothing from there; the page is told, and keeps its text.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_swapped_for_a_link_out_of_the_vault_is_not_written_through() {
+    let s = start().await;
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("b.md"), "secret\n").unwrap();
+    let mut c = Client::connect(&s).await;
+    let open = c.request(json!({"t": "open", "path": "sub/b.md"})).await;
+    assert_eq!(open["text"], "b\n");
+    // another program swaps `sub` for a link out
+    std::fs::rename(s.file("sub"), s.file("sub-was")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), s.file("sub")).unwrap();
+    let pushed = c
+        .request(json!({"t": "push", "path": "sub/b.md", "version": 0,
+            "updates": [{"client": "c", "changes": insert(2, 0, "typed ")}]}))
+        .await;
+    assert_eq!(pushed["t"], "ok", "{pushed}");
+    let e = c.wait(|m| m["t"] == "error" && m.get("id").is_none()).await;
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("no longer inside the vault"),
+        "{e}"
+    );
+    // nothing written outside, nothing read from there
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut names: Vec<_> = std::fs::read_dir(outside.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["b.md"]);
+    assert_eq!(
+        std::fs::read(outside.path().join("b.md")).unwrap(),
+        b"secret\n"
+    );
+    assert!(
+        c.pending.iter().all(|m| !m.to_string().contains("secret")),
+        "{:?}",
+        c.pending
+    );
+    assert_eq!(std::fs::read(s.file("sub-was/b.md")).unwrap(), b"b\n");
+}

@@ -37,7 +37,7 @@ use panda_core::files::{self, OpError};
 use panda_core::history::{self, History, Origin};
 use panda_core::protocol::{Answer, ErrorCode, FileEntry, Message, Removal, Update, VersionInfo};
 use panda_core::render::{self, Extensions};
-use panda_core::{Document, Vault, encoding, merge, save};
+use panda_core::{Document, Vault, encoding, merge, save, vault};
 use panda_core::{search, style};
 use tokio::sync::{Notify, mpsc};
 
@@ -181,6 +181,54 @@ pub struct Docs {
     /// replays a journal and may write (a save left half done, a
     /// conflict's second file), and an operation moves documents.
     loading: Mutex<()>,
+    /// The searches that may scan at once, whichever pages asked: the
+    /// others wait their turn (a scan holds about five bytes for each
+    /// byte of the note it reads).
+    searches: Gate,
+}
+
+/// How many searches scan the notes at once.
+pub const SEARCHES_AT_ONCE: usize = 2;
+
+/// A counted gate: at most `max` passes at once; [`Gate::enter`] waits for
+/// one (on the blocking threads).
+pub struct Gate {
+    max: usize,
+    inside: Mutex<usize>,
+    freed: std::sync::Condvar,
+}
+
+/// A place in a [`Gate`], given back when dropped.
+pub struct Pass<'a>(&'a Gate);
+
+impl Gate {
+    pub fn new(max: usize) -> Gate {
+        Gate {
+            max,
+            inside: Mutex::new(0),
+            freed: std::sync::Condvar::new(),
+        }
+    }
+
+    /// Waits for a place.
+    pub fn enter(&self) -> Pass<'_> {
+        let mut n = lock(&self.inside);
+        while *n >= self.max {
+            n = self
+                .freed
+                .wait(n)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *n += 1;
+        Pass(self)
+    }
+}
+
+impl Drop for Pass<'_> {
+    fn drop(&mut self) {
+        *lock(&self.0.inside) -= 1;
+        self.0.freed.notify_one();
+    }
 }
 
 pub struct Doc {
@@ -261,6 +309,7 @@ impl Docs {
             }),
             open: Mutex::new(HashMap::new()),
             loading: Mutex::new(()),
+            searches: Gate::new(SEARCHES_AT_ONCE),
         }
     }
 
@@ -579,10 +628,12 @@ impl Docs {
             open.insert(file, doc.clone());
         }
         // the history: each Markdown file moved, with what it holds
+        // (a file over the cap is moved, not copied into the history)
+        let mut large = 0;
         let moved = files::markdown_files(&target.path)
             .into_iter()
             .map(|(rest, path)| {
-                let bytes = fs::read(&path).ok();
+                let bytes = history_copy(&path, &mut large);
                 (
                     files::join(&from_key, &rest),
                     files::join(&to_key, &rest),
@@ -590,6 +641,7 @@ impl Docs {
                 )
             });
         self.shared.db(|h| h.renamed(moved));
+        said_large(large, &to_key, "moved");
         drop(states);
         self.tell_made(&to_key, vec![from_key]);
         Ok(to_key)
@@ -611,10 +663,15 @@ impl Docs {
             .collect::<Result<Vec<_>, _>>()?;
         let (trash, at) = vault.trash(&item).map_err(refusal)?;
         let key = vault.key(&item.path).unwrap_or_else(|| item.rel.clone());
+        // (a file over the cap goes to the trash, not into the history)
+        let mut large = 0;
         let removed = files::markdown_files(&at)
             .into_iter()
-            .filter_map(|(rest, path)| Some((files::join(&key, &rest), fs::read(&path).ok()?)));
+            .filter_map(|(rest, path)| {
+                Some((files::join(&key, &rest), history_copy(&path, &mut large)?))
+            });
         self.shared.db(|h| h.removed(removed));
+        said_large(large, &trash, "moved to the trash");
         for (doc, s) in docs.iter().zip(states.iter_mut()) {
             let old = doc.file();
             let rest = old.strip_prefix(&item.path).unwrap_or(Path::new(""));
@@ -647,12 +704,20 @@ impl Docs {
                 format!("a query has at most {} characters", search::QUERY_MAX),
             ));
         }
+        // (a place among the scans: others wait, rather than add memory)
+        let _pass = self.searches.enter();
         let open_text = |file: &Path| {
             let doc = lock(&self.open).get(file).cloned()?;
             let s = lock(&doc.state);
             (!s.trashed).then(|| s.doc.text())
         };
         search::search(self.vault(), query, open_text).map_err(|e| (ErrorCode::Io, e.to_string()))
+    }
+
+    /// The gate every search passes (for the tests: holding its places
+    /// makes searches wait).
+    pub fn searches(&self) -> &Gate {
+        &self.searches
     }
 
     /// `removals`: the notes Panda removed that are not there now.
@@ -731,6 +796,47 @@ fn conflict_path(file: &Path) -> PathBuf {
     }
 }
 
+/// A file's bytes for the history, when a rename or a removal moves it:
+/// `None` when it cannot be read or has more than [`vault::FILE_MAX`]
+/// bytes (counted in `large`), which are never read whole.
+fn history_copy(path: &Path, large: &mut usize) -> Option<Vec<u8>> {
+    match vault::read_capped(path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) => {
+            if e.kind() == io::ErrorKind::FileTooLarge {
+                *large += 1;
+            }
+            None
+        }
+    }
+}
+
+/// Says in the server's log how many files a rename or a removal did not
+/// copy into the history for their size (they are where they were moved).
+fn said_large(large: usize, to: &str, done: &str) {
+    if large > 0 {
+        eprintln!(
+            "panda: {large} Markdown files larger than {} MB were {done} ({to}) but not copied \
+             into the history",
+            vault::FILE_MAX >> 20
+        );
+    }
+}
+
+/// Why the document must not be written over its file, from what reading
+/// the file found: another program made it larger than
+/// [`vault::FILE_MAX`], so it is neither read nor replaced.
+fn write_refused(read: &io::Result<Vec<u8>>) -> Option<io::Error> {
+    match read {
+        Err(e) if e.kind() == io::ErrorKind::FileTooLarge => Some(io::Error::other(format!(
+            "the file on disk is larger than {} MB now (another program changed it): Panda \
+             neither reads nor replaces it",
+            vault::FILE_MAX >> 20
+        ))),
+        _ => None,
+    }
+}
+
 impl Doc {
     /// Loads a document: its journal replayed if it has one (rule 3),
     /// otherwise its file, which the history then records as opened. The
@@ -747,7 +853,19 @@ impl Doc {
             ErrorCode::OutsideVault,
             "not a file of the vault".to_string(),
         ))?;
-        let bytes = fs::read(&file).map_err(io_error)?;
+        let bytes = vault::read_capped(&file).map_err(|e| {
+            if e.kind() == io::ErrorKind::FileTooLarge {
+                (
+                    ErrorCode::Io,
+                    format!(
+                        "{key} is larger than {} MB: it is not opened for editing",
+                        vault::FILE_MAX >> 20
+                    ),
+                )
+            } else {
+                io_error(e)
+            }
+        })?;
         let journal = shared.db(|h| h.journal(&key)).flatten();
         let mut resumed = None;
         // a version never used before, if the journal cannot be replayed
@@ -1043,7 +1161,7 @@ impl Doc {
     fn sync_locked(&self, save: bool) -> io::Result<()> {
         // (the `io` lock is held: the place does not change meanwhile)
         let file = self.file();
-        let read = fs::read(&file);
+        let (read, refused) = self.read_disk(&file);
         let mut s = lock(&self.state);
         if s.trashed {
             return Ok(());
@@ -1056,6 +1174,11 @@ impl Doc {
         let Some(snapshot) = self.to_write(&mut s) else {
             return Ok(());
         };
+        if let Some(why) = refused {
+            // not written, not recorded: the pages are told, and keep
+            // the text (the saver tries again)
+            return self.saved(&mut s, &file, snapshot, Err(why));
+        }
         let on_disk = s.disk.clone();
         drop(s);
         // recorded before the file is written: after a crash between the
@@ -1077,7 +1200,10 @@ impl Doc {
     /// wherever it leaves the file.
     fn settle(&self) -> Result<MutexGuard<'_, State>, Refusal> {
         let file = self.file();
-        let read = fs::read(&file);
+        let (read, refused) = self.read_disk(&file);
+        if let Some(why) = refused {
+            return Err((ErrorCode::Io, format!("{}: {why}", self.key())));
+        }
         let mut s = lock(&self.state);
         let changed = matches!(&read, Ok(bytes) if *bytes != s.disk);
         self.follow_disk(&mut s, read);
@@ -1104,6 +1230,20 @@ impl Doc {
             })?;
         }
         Ok(s)
+    }
+
+    /// What the document's file holds, read as a change from outside is
+    /// (at most [`vault::FILE_MAX`] bytes, its folder confined again: rule
+    /// 7), and why the document must not be written over it, if it must
+    /// not.
+    fn read_disk(&self, file: &Path) -> (io::Result<Vec<u8>>, Option<io::Error>) {
+        if let Err(e) = self.shared.vault.still_inside(file) {
+            let read = Err(io::Error::other(e.to_string()));
+            return (read, Some(e));
+        }
+        let read = vault::read_capped(file);
+        let refused = write_refused(&read);
+        (read, refused)
     }
 
     /// What the file holds now (`read`), against what the core knows: a
@@ -1195,6 +1335,8 @@ impl Doc {
     /// Writes the file atomically (rule 2), making its folder again if
     /// something removed it.
     fn write(&self, file: &Path, bytes: &[u8]) -> io::Result<()> {
+        // (rule 7: confined again, just before)
+        self.shared.vault.still_inside(file)?;
         if let Some(dir) = file.parent()
             && !dir.is_dir()
         {
@@ -1267,7 +1409,12 @@ impl Doc {
     fn keep_beside(&self, s: &State, bytes: &[u8]) -> Option<String> {
         let copy = conflict_path(&self.file());
         let key = self.shared.vault.key(&copy);
-        match (save::write_atomic(&copy, bytes), key) {
+        let written = self
+            .shared
+            .vault
+            .still_inside(&copy)
+            .and_then(|()| save::write_atomic(&copy, bytes));
+        match (written, key) {
             (Ok(()), Some(key)) => {
                 s.broadcast(|path| Message::Conflict {
                     path: path.to_string(),

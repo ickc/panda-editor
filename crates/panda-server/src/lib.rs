@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{Path as UrlPath, Request, State, WebSocketUpgrade};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -27,6 +27,9 @@ use panda_core::settings::{self, DataDirError, SETTINGS_FILE};
 use panda_core::{PathError, Vault, render, save, vault};
 
 use crate::docs::Docs;
+
+/// The size of the pieces a file of the vault is sent in.
+const CHUNK: usize = 64 << 10;
 
 /// How long after the last change a document is saved.
 pub const DEBOUNCE: Duration = Duration::from_millis(300);
@@ -41,6 +44,11 @@ pub struct Config {
     /// With Tailscale in front: every request must carry
     /// `Tailscale-User-Login` with this name.
     pub allow_login: Option<String>,
+    /// With `allow_login`: this machine's name in the tailnet, which
+    /// Tailscale's requests carry as their `Host`. Every request's `Host`
+    /// must then be it or a loopback name (DNS rebinding: another site's
+    /// name pointed at 127.0.0.1 would otherwise reach the server).
+    pub tailnet_name: Option<String>,
     /// With a proxy in front that adds it (`tailscale serve` given a
     /// backend with a path: `panda open --tailnet`): every request's path
     /// begins with `/SECRET`, and nothing is answered outside it. A program
@@ -61,6 +69,7 @@ pub struct AppState {
     pub docs: Arc<Docs>,
     ui: PathBuf,
     allow_login: Option<String>,
+    tailnet_name: Option<String>,
     secret: Option<String>,
     /// The history database's identifier (protocol 0's `hello`): versions
     /// mean something only within one.
@@ -142,10 +151,16 @@ impl AppState {
                         None,
                     )
                 }
-                Ok(dir) => {
+                Ok((dir, copy)) => {
                     let lock = lock_folder(&dir)?;
-                    let (h, more) = History::open_or_recover(&dir.join("history.sqlite"));
+                    let (h, more) = History::open_or_recover(&dir.join(settings::HISTORY_FILE));
                     notes.extend(more);
+                    notes.extend(copy);
+                    // (a vault moved, or a database from before roots were
+                    // recorded, takes this root: `settings::history_folder`)
+                    if let Err(e) = h.adopt_root(vault.root()) {
+                        eprintln!("panda: the vault's root could not be recorded: {e}");
+                    }
                     (h, Some(dir), lock)
                 }
             };
@@ -211,6 +226,7 @@ impl AppState {
             // interface, and its files answer 404)
             ui: config.ui.canonicalize().unwrap_or(config.ui),
             allow_login: config.allow_login,
+            tailnet_name: config.tailnet_name,
             secret: config.secret,
             instance,
             vault_id: settings.id.clone(),
@@ -250,10 +266,9 @@ pub fn router(state: Arc<AppState>) -> Router {
     };
     // Everything under the secret path, and nothing anywhere else: the
     // path is taken off before the routes see the request.
-    let prefix = format!("/{secret}");
     Router::new().fallback(move |mut req: Request| {
         let app = app.clone();
-        let inner = under(&prefix, req.uri());
+        let inner = under(&secret, req.uri());
         async move {
             let Some(uri) = inner else {
                 return StatusCode::NOT_FOUND.into_response();
@@ -267,20 +282,65 @@ pub fn router(state: Arc<AppState>) -> Router {
     })
 }
 
-/// `uri` without the path `prefix` it must begin with (`/SECRET/x?q` is
-/// `/x?q`, `/SECRET` is `/`); `None` when it is not under it.
-fn under(prefix: &str, uri: &Uri) -> Option<Uri> {
-    let rest = uri.path().strip_prefix(prefix)?;
-    let path = match rest {
-        "" => "/",
-        rest if rest.starts_with('/') => rest,
-        _ => return None,
+/// `uri` without the secret path it must begin with (`/SECRET/x?q` is
+/// `/x?q`, `/SECRET` is `/`); `None` when it is not under it. The secret
+/// is compared in constant time.
+fn under(secret: &str, uri: &Uri) -> Option<Uri> {
+    let rest = uri.path().strip_prefix('/')?;
+    let (first, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
     };
+    if !same_secret(first.as_bytes(), secret.as_bytes()) {
+        return None;
+    }
     let inner = match uri.query() {
         Some(q) => format!("{path}?{q}"),
         None => path.to_string(),
     };
     inner.parse().ok()
+}
+
+/// Whether `a` and `b` are equal, in a time that depends on their
+/// lengths only (not on where they first differ): a secret is not found
+/// a byte at a time by timing the answers.
+pub fn same_secret(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+/// The secret path in `file` (`panda serve --secret-file`): its content,
+/// spaces and line breaks around it dropped; 32 to 128 letters, digits,
+/// `-` or `_`. The file must be the person's alone (on Unix: no access for
+/// the group or others), since the secret is all that keeps another
+/// program out.
+pub fn read_secret_file(file: &Path) -> std::io::Result<String> {
+    let named = |m: String| std::io::Error::other(format!("{}: {m}", file.display()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(file)
+            .map_err(|e| named(e.to_string()))?
+            .permissions()
+            .mode();
+        if mode & 0o077 != 0 {
+            return Err(named(format!(
+                "others may read it (mode {:o}): `chmod 600` it",
+                mode & 0o777
+            )));
+        }
+    }
+    let text = std::fs::read_to_string(file).map_err(|e| named(e.to_string()))?;
+    let secret = text.trim();
+    let ok = (32..=128).contains(&secret.len())
+        && secret
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !ok {
+        return Err(named(
+            "a secret path is 32 to 128 letters, digits, - or _".to_string(),
+        ));
+    }
+    Ok(secret.to_string())
 }
 
 /// The interface's page: only its own scripts, and connections to this
@@ -302,23 +362,39 @@ const VAULT_CSP: &str = "sandbox; default-src 'none'; img-src 'self'; style-src 
 /// loopback host name; and headers for every answer.
 async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> Response {
     let headers = req.headers();
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
     let allowed = match &state.allow_login {
-        Some(login) => headers
-            .get("tailscale-user-login")
-            .is_some_and(|v| v.as_bytes() == login.as_bytes()),
+        // Tailscale's login, and its name for this machine (or a loopback
+        // name: the service's own checks) as the host
+        Some(login) => {
+            headers
+                .get("tailscale-user-login")
+                .is_some_and(|v| same_secret(v.as_bytes(), login.as_bytes()))
+                && host.is_some_and(|h| {
+                    is_loopback_host(h)
+                        || state
+                            .tailnet_name
+                            .as_deref()
+                            .is_some_and(|name| host_name(h).eq_ignore_ascii_case(name))
+                })
+        }
         // Without Tailscale the browser must have asked for a loopback
         // name: another site's name pointed at 127.0.0.1 (DNS rebinding)
         // would otherwise pass the `Origin` check as same-origin.
-        None => headers
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
-            .is_some_and(is_loopback_host),
+        None => host.is_some_and(is_loopback_host),
     };
-    if !allowed {
-        return (StatusCode::FORBIDDEN, "forbidden\n").into_response();
-    }
-    let mut res = next.run(req).await;
+    let mut res = if allowed {
+        next.run(req).await
+    } else {
+        (StatusCode::FORBIDDEN, "forbidden\n").into_response()
+    };
     let h = res.headers_mut();
+    // no other site may embed what this server answers (an image, a
+    // script, a vault's file), whatever it is
+    h.insert(
+        HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -333,12 +409,16 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
     res
 }
 
-fn is_loopback_host(host: &str) -> bool {
-    let name = match host.strip_prefix('[') {
+/// The name in a `Host` header, without its port.
+fn host_name(host: &str) -> &str {
+    match host.strip_prefix('[') {
         Some(rest) => rest.split(']').next().unwrap_or(""),
         None => host.split(':').next().unwrap_or(""),
-    };
-    matches!(name, "localhost" | "127.0.0.1" | "::1")
+    }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host_name(host), "localhost" | "127.0.0.1" | "::1")
 }
 
 /// Accepted only from the page this server served: the `Origin`'s host
@@ -390,15 +470,34 @@ fn content_type(path: &Path) -> &'static str {
     }
 }
 
+/// The file at `path`, streamed in chunks of [`CHUNK`] bytes: a large file
+/// of the vault is never read whole into memory.
 async fn file_response(path: &Path, csp: Option<&'static str>) -> Response {
-    match tokio::fs::read(path).await {
-        Ok(bytes) => {
-            let mut res = bytes.into_response();
+    let opened = match tokio::fs::File::open(path).await {
+        Ok(file) => file.metadata().await.map(|m| (file, m.len())),
+        Err(e) => Err(e),
+    };
+    match opened {
+        Ok((file, len)) => {
+            // (its length as it was when opened: no more is sent, so that
+            // the length said is never exceeded if the file grows)
+            use tokio::io::AsyncReadExt;
+            let chunks = futures_util::stream::try_unfold(file.take(len), |mut file| async move {
+                let mut buf = vec![0; CHUNK];
+                let n = file.read(&mut buf).await?;
+                if n == 0 {
+                    return Ok::<_, std::io::Error>(None);
+                }
+                buf.truncate(n);
+                Ok(Some((axum::body::Bytes::from(buf), file)))
+            });
+            let mut res = axum::body::Body::from_stream(chunks).into_response();
             let h = res.headers_mut();
             h.insert(
                 header::CONTENT_TYPE,
                 HeaderValue::from_static(content_type(path)),
             );
+            h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
             if let Some(csp) = csp {
                 h.insert(
                     header::CONTENT_SECURITY_POLICY,

@@ -130,6 +130,7 @@ fn serve(vault: &Path, data: &str, cwd: &Path) -> std::process::Child {
     Command::new(env!("CARGO_BIN_EXE_panda"))
         .args(["serve", vault.to_str().unwrap(), "--data", data])
         .args(["--port", "0", "--ui", "/nonexistent"])
+        .args(["--settings", "/nonexistent/settings.json"])
         .current_dir(cwd)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -233,6 +234,7 @@ async fn serve_in_process(vault: &Path, data: &Path) -> std::net::SocketAddr {
         data: data.to_path_buf(),
         ui: "/nonexistent".into(),
         allow_login: None,
+        tailnet_name: None,
         secret: None,
         debounce: Duration::from_millis(20),
         watch: true,
@@ -417,4 +419,133 @@ async fn a_format_pandadown_refuses_is_reported_and_pfm_read() {
     c.request(json!({"t": "open", "path": "w.md"})).await;
     let r = c.event("rendered").await;
     assert!(!r["html"].as_str().unwrap().contains("wikilink"), "{r}");
+}
+
+/// The notes Panda removed, as `removals` lists them.
+async fn removals(c: &mut Client) -> Vec<Value> {
+    let r = c.request(json!({"t": "removals"})).await;
+    r["removals"].as_array().unwrap().clone()
+}
+
+fn notes(hello: &Value) -> String {
+    hello["notes"].to_string()
+}
+
+/// A folder shipped with another
+/// vault's identifier must not see that vault's history. Vault A has a
+/// removed note; B, with A's identifier and the same data folder, does
+/// not list it and cannot restore it, and is told it is taken for a copy.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_with_another_vaults_identifier_has_a_history_of_its_own() {
+    let a = vault_with_id("shared-id");
+    std::fs::write(a.path().join("private.md"), "a secret\n").unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let (server, addr) = spawn_server(a.path(), data.path(), 0);
+    let hello = edit(addr, "A").await;
+    assert!(!notes(&hello).contains("copy"), "{hello}");
+    let mut c = Client::connect_to(addr).await;
+    let r = c
+        .request(json!({"t": "remove", "path": "private.md"}))
+        .await;
+    assert_eq!(r["t"], "ok", "{r}");
+    let gone = removals(&mut c).await;
+    assert_eq!(gone.len(), 1);
+    let n = gone[0]["n"].clone();
+    stop(server);
+    // B: the same identifier, the same data folder
+    let b = vault_with_id("shared-id");
+    let (server, addr) = spawn_server(b.path(), data.path(), 0);
+    let hello = edit(addr, "B").await;
+    assert!(
+        notes(&hello).contains("taken for a copy"),
+        "{}",
+        notes(&hello)
+    );
+    let mut c = Client::connect_to(addr).await;
+    assert!(removals(&mut c).await.is_empty());
+    let r = c
+        .request(json!({"t": "restore", "path": "private.md", "n": n}))
+        .await;
+    assert_eq!(r["t"], "error", "{r}");
+    assert!(!b.path().join("private.md").exists());
+    let v = c.request(json!({"t": "versions", "path": "a.md"})).await;
+    assert_eq!(v["versions"].as_array().unwrap().len(), 2, "{v}");
+    stop(server);
+    // told once: at the next start it is its own vault's history
+    let (server, addr) = spawn_server(b.path(), data.path(), 0);
+    let hello = edit(addr, "B again").await;
+    assert!(!notes(&hello).contains("copy"), "{hello}");
+    stop(server);
+    // and A still has its own
+    let (server, addr) = spawn_server(a.path(), data.path(), 0);
+    let mut c = Client::connect_to(addr).await;
+    assert_eq!(removals(&mut c).await.len(), 1);
+    stop(server);
+}
+
+/// A vault moved to another folder keeps its history: the old root is
+/// not there any more.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_moved_vault_keeps_its_history() {
+    let top = tempfile::tempdir().unwrap();
+    let a = vault_with_id("moving");
+    let first = top.path().join("first");
+    std::fs::rename(a.path(), &first).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let (server, addr) = spawn_server(&first, data.path(), 0);
+    edit(addr, "one").await;
+    stop(server);
+    let moved = top.path().join("moved");
+    std::fs::rename(&first, &moved).unwrap();
+    let (server, addr) = spawn_server(&moved, data.path(), 0);
+    let hello = edit(addr, "two").await;
+    assert!(!notes(&hello).contains("copy"), "{hello}");
+    let mut c = Client::connect_to(addr).await;
+    let v = c.request(json!({"t": "versions", "path": "a.md"})).await;
+    // opened, saved "one", saved "two": one history
+    assert_eq!(v["versions"].as_array().unwrap().len(), 3, "{v}");
+    stop(server);
+    // the new root is recorded: the old place, made again as another
+    // vault with the identifier, is now the copy
+    std::fs::create_dir_all(first.join(".panda")).unwrap();
+    std::fs::write(first.join(".panda/vault.toml"), "id = \"moving\"\n").unwrap();
+    std::fs::write(first.join("a.md"), "a\n").unwrap();
+    let (server, addr) = spawn_server(&first, data.path(), 0);
+    let hello = edit(addr, "three").await;
+    assert!(notes(&hello).contains("taken for a copy"), "{hello}");
+    stop(server);
+}
+
+/// A database from before roots were recorded adopts the first root
+/// that opens it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_with_no_root_is_adopted() {
+    let a = vault_with_id("old-one");
+    let data = tempfile::tempdir().unwrap();
+    std::fs::create_dir(data.path().join("old-one")).unwrap();
+    {
+        let mut h =
+            panda_core::history::History::open(&data.path().join("old-one").join("history.sqlite"))
+                .unwrap();
+        h.record("a.md", b"a\n", panda_core::history::Origin::Opened)
+            .unwrap();
+        h.record("a.md", b"older\n", panda_core::history::Origin::Saved)
+            .unwrap();
+        assert_eq!(h.root().unwrap(), None);
+    }
+    let (server, addr) = spawn_server(a.path(), data.path(), 0);
+    let hello = edit(addr, "x").await;
+    assert!(!notes(&hello).contains("copy"), "{hello}");
+    let mut c = Client::connect_to(addr).await;
+    let v = c.request(json!({"t": "versions", "path": "a.md"})).await;
+    assert!(v["versions"].as_array().unwrap().len() >= 3, "{v}");
+    stop(server);
+    let h = panda_core::history::History::open_read_only(
+        &data.path().join("old-one").join("history.sqlite"),
+    )
+    .unwrap();
+    assert_eq!(h.root().unwrap(), Some(a.path().canonicalize().unwrap()));
 }

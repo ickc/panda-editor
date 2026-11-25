@@ -299,11 +299,62 @@ impl std::fmt::Display for DataDirError {
     }
 }
 
+/// The database's file in a vault's folder of the data folder.
+pub const HISTORY_FILE: &str = "history.sqlite";
+
+/// Which folder of the data folder `data` holds the history of the vault
+/// at `vault` (canonical) whose identifier is `id`, and what the person
+/// should be told. Nothing is made.
+///
+/// It is `data/ID`, whose database records the root it belongs to, unless
+/// that database records another root that is still a vault with this
+/// identifier: then this folder is a copy of that vault (or a folder
+/// shipped with its identifier), and it has a history of its own,
+/// `data/ID.HASH` (`HASH` from its root's path; `.` is in no identifier,
+/// so no vault's own folder can be named so). A recorded root that is
+/// gone, or is no longer a vault with this identifier, is a vault that
+/// was moved: `data/ID`, which then adopts the new root
+/// ([`crate::history::History::adopt_root`]); so does a database made
+/// before roots were recorded.
+pub fn history_folder(data: &Path, vault: &Path, id: &str) -> (PathBuf, Option<String>) {
+    let main = data.join(id);
+    let recorded = main
+        .join(HISTORY_FILE)
+        .is_file()
+        .then(|| crate::history::History::open_read_only(&main.join(HISTORY_FILE)).ok())
+        .flatten()
+        .and_then(|h| h.root().ok().flatten());
+    let Some(recorded) = recorded else {
+        return (main, None);
+    };
+    let other_vault =
+        recorded != vault && recorded.join(SETTINGS_FILE).is_file() && peek(&recorded).id == id;
+    if !other_vault {
+        return (main, None);
+    }
+    let digest = Sha256::digest(vault.as_os_str().as_encoded_bytes());
+    let copy = data.join(format!("{id}.{}", &hex(&digest)[..16]));
+    let note = (!copy.join(HISTORY_FILE).exists()).then(|| {
+        format!(
+            "this folder has the identifier of the vault at {} ({SETTINGS_FILE}): it is taken \
+             for a copy of it, and keeps a history of its own. To make it a vault of its own \
+             for good, give it a new id there",
+            recorded.display()
+        )
+    });
+    (copy, note)
+}
+
 /// The folder of this vault's history in the data folder `data` (made if
-/// missing): `data/ID`. `vault` must be canonical. Refused when the data
-/// folder is inside the vault, the vault inside the data folder, or both
-/// are one folder (decision 3: the database never lives in the vault).
-pub fn vault_data_dir(data: &Path, vault: &Path, id: &str) -> Result<PathBuf, DataDirError> {
+/// missing), as [`history_folder`] chooses it, and what the person should
+/// be told. `vault` must be canonical. Refused when the data folder is
+/// inside the vault, the vault inside the data folder, or both are one
+/// folder (decision 3: the database never lives in the vault).
+pub fn vault_data_dir(
+    data: &Path,
+    vault: &Path,
+    id: &str,
+) -> Result<(PathBuf, Option<String>), DataDirError> {
     use DataDirError::{Io, Refused};
     if !valid_id(id) {
         return Err(Io(format!("{id:?} is not a vault identifier")));
@@ -318,9 +369,9 @@ pub fn vault_data_dir(data: &Path, vault: &Path, id: &str) -> Result<PathBuf, Da
         .canonicalize()
         .map_err(|e| Io(format!("{}: {e}", to_be.display())))?;
     refuse_nesting(&data, vault).map_err(Refused)?;
-    let dir = data.join(id);
+    let (dir, note) = history_folder(&data, vault, id);
     fs::create_dir_all(&dir).map_err(|e| Io(format!("{}: {e}", dir.display())))?;
-    Ok(dir)
+    Ok((dir, note))
 }
 
 #[cfg(test)]
@@ -433,7 +484,7 @@ mod tests {
         let vault = top.join("vault");
         fs::create_dir(&vault).unwrap();
         let ok = vault_data_dir(&top.join("data/new"), &vault, "x1").unwrap();
-        assert_eq!(ok, top.join("data/new/x1"));
+        assert_eq!(ok, (top.join("data/new/x1"), None));
         for (data, why) in [
             (vault.clone(), "is the vault itself"),
             (vault.join("sub/data"), "inside the vault"),
