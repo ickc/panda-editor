@@ -7,7 +7,7 @@ import "./style.css";
 import "./drawn.css";
 
 import { Connection } from "./connection";
-import { type Kept, Session, sendKept } from "./editor";
+import { type Kept, keptText, Session, sendKept } from "./editor";
 import { type EditorLink, followLinks, linkAtPos, noteCompletion } from "./editorlinks";
 import { FileActions, nearest } from "./fileops";
 import { Filter, QuickOpen } from "./finder";
@@ -222,9 +222,29 @@ function sendKeptElsewhere(): void {
       })
       .catch((e) => {
         if (e instanceof ConnectionLost) kept.push(k);
-        else status.tell(`What you typed in ${k.path} before this page was loaded again could not be sent: ${e instanceof Error ? e.message : String(e)}.`);
+        else void keepBeside(k, e instanceof Error ? e.message : String(e));
       });
   }
+}
+/** Typing the core refused for its note (the note was removed meanwhile,
+ * say): its whole text is kept in a note of its own beside it, and said.
+ * When that cannot be made either, it stays in this tab, sent again at
+ * the next connection. */
+async function keepBeside(k: Kept & { vault: string; name: string }, why: string): Promise<void> {
+  const stem = k.path.replace(/\.[^./]*$/, "");
+  const text = keptText(k);
+  for (const n of ["", " 2", " 3", " 4", " 5"]) {
+    try {
+      const made = await conn.request({ t: "create", path: `${stem} (kept typing${n}).md`, text });
+      status.tell(`What you typed in ${k.path} could not be sent to it (${why}): its text is kept whole in ${made.path}.`);
+      return;
+    } catch (e) {
+      if (e instanceof ProtocolError && e.code === "exists") continue;
+      break;
+    }
+  }
+  kept.push(k);
+  status.tell(`What you typed in ${k.path} could not be sent (${why}). Keep this tab: it holds the text and tries again when the server is back.`);
 }
 window.addEventListener("pagehide", keepUnsentTyping);
 document.addEventListener("visibilitychange", () => {
@@ -595,6 +615,19 @@ function applySettings(settings: Settings | undefined): string[] {
 }
 
 conn.onStatus(showStatus);
+// A net under the status line: "Saving…" is looked at again while it
+// shows. Some change of what is saved reaches no call that draws it again
+// (found by the soak, seeds 303 and 404; the cause not found), and a person must not be told for good that their text
+// is on its way when it is on disk. How often the net caught it is kept
+// on the page for the soak to report.
+setInterval(() => {
+  if (status.state !== "saving") return;
+  showStatus();
+  if (status.state !== "saving") {
+    const root = document.documentElement;
+    root.dataset["staleStatus"] = String(Number(root.dataset["staleStatus"] ?? "0") + 1);
+  }
+}, 2000);
 window.addEventListener("online", showStatus);
 window.addEventListener("offline", showStatus);
 

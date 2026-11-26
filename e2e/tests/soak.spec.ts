@@ -557,6 +557,11 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
       }
       if (theirs === "vault" && served === "vault") break;
     }
+    // (the net under the status line, main.ts: how often "Saving…" was
+    // shown with everything saved, and put right by it; not a loss, said
+    // here so that the defect behind it stays in sight)
+    const stale = await page.evaluate(() => document.documentElement.dataset["staleStatus"] ?? "0").catch(() => "?");
+    if (stale !== "0") log("stale status", `Saving… shown with all saved, put right by the net ${stale} time(s) since the page was last loaded`);
     log(calm ? "settled" : "not settled", calm ? "" : `the status: ${await page.locator("#status").getAttribute("data-state").catch(() => "?")}`);
 
     // ---- the property ----

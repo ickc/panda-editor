@@ -168,7 +168,8 @@ test.describe("the preview's frame on a network that comes and goes", () => {
     writeDoc(name, "# Styled\n");
     await page.goto(hrefOf(name));
     await expect(preview(page).locator("h1")).toHaveText("Styled");
-    expect(failures).toBe(2);
+    // (the second sheet's request may come after the text is shown)
+    await expect.poll(() => failures).toBe(2);
     await expect.poll(() => frameStyled(page), { timeout: 15_000 }).toBe(true);
     await expect(preview(page).locator("h1")).toHaveText("Styled");
   });
@@ -336,6 +337,38 @@ test.describe("another note asked for while typing waits to be sent", () => {
       await expect.poll(() => readDoc(typed).toString(), { timeout: 20_000 }).toBe("# Typed\n\ntyped while away");
     });
   }
+});
+
+// The note left with unsent typing was removed meanwhile (by another
+// program): the core refuses the typing for it, and its whole text is
+// kept in a note beside it, said in the notice.
+test("typing left unsent for a note removed meanwhile is kept in a note beside it", async ({ page }, info) => {
+  test.skip(!["webkit", "chromium", "firefox"].includes(info.project.name), "the desktop engines");
+  test.setTimeout(60_000);
+  const net = await relay(page);
+  const dir = `t/${info.project.name}-kept-refused-${info.repeatEachIndex}`;
+  const typed = `${dir}/typed.md`;
+  const other = `${dir}/other.md`;
+  writeDoc(typed, "# Typed\n\n");
+  writeDoc(other, "# Other\n");
+  await openDoc(page, typed, "# Typed\n\n");
+  // nothing passes, the socket stays open: the other note is asked for
+  // at once, and the note left hands its typing on
+  net.state.deaf = "both";
+  net.deafen("both");
+  await toEnd(page);
+  await page.keyboard.type("typed while away");
+  await page.evaluate((h) => (location.hash = h), hrefOf(other).slice(1));
+  await page.waitForTimeout(300);
+  fs.rmSync(path.join(vault, typed));
+  await page.waitForTimeout(1500);
+  net.state.deaf = "none";
+  await net.kill();
+  await expect.poll(() => editorText(page), { timeout: 20_000 }).toBe("# Other\n");
+  const beside = `${dir}/typed (kept typing).md`;
+  await expect.poll(() => fs.existsSync(path.join(vault, beside)) && readDoc(beside).toString(), { timeout: 20_000 }).toBe("# Typed\n\ntyped while away");
+  await expect(notice(page)).toContainText("kept whole in");
+  expect(fs.existsSync(path.join(vault, typed))).toBe(false);
 });
 
 // The soak, seed 303 in Firefox, after the loss above was fixed: the page

@@ -47,15 +47,21 @@ export interface Kept {
  * merged by the core from the text it had confirmed (rule 6's merge; what
  * cannot be merged is kept in a second file, whose path is returned).
  * Nothing is sent when the core's text is that already. */
+/** The text a page before had: what it had confirmed with its
+ * unconfirmed updates. */
+export function keptText(kept: Kept): string {
+  let doc = Text.of(kept.confirmed.split("\n"));
+  for (const changes of kept.updates) doc = ChangeSet.fromJSON(changes).apply(doc);
+  return doc.toString();
+}
+
 export async function sendKept(
   conn: Connection,
   kept: Kept,
   /** Whether the page opened the note meanwhile (then it stays open). */
   opened: () => boolean,
 ): Promise<{ clean: boolean; copy: string | null }> {
-  let doc = Text.of(kept.confirmed.split("\n"));
-  for (const changes of kept.updates) doc = ChangeSet.fromJSON(changes).apply(doc);
-  const text = doc.toString();
+  const text = keptText(kept);
   const now = await conn.request({ t: "open", path: kept.path });
   try {
     if (now.text === text) return { clean: true, copy: null };
@@ -176,10 +182,11 @@ export class Session {
         this.look.of(styling(this.styles)),
         this.hiding.of(hideMarkup.of(this.hidesMarkup)),
         EditorView.updateListener.of((u) => {
-          if (u.docChanged) {
-            this.push();
-            this.changed();
-          }
+          if (u.docChanged) this.push();
+          // (after every transaction, not only a change of the text: one
+          // that only confirms this page's updates changes whether all
+          // is saved too, and the status must not be left stale)
+          if (u.transactions.length > 0) this.changed();
           this.onUpdate(u);
         }),
       ],

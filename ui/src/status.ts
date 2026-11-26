@@ -27,7 +27,13 @@ const TITLES: Record<State, string> = {
 };
 
 export class StatusLine {
-  private state: State = "connecting";
+  private current: State = "connecting";
+
+  /** The state shown. */
+  get state(): State {
+    return this.current;
+  }
+
 
   constructor(
     private readonly line: HTMLElement,
@@ -38,8 +44,8 @@ export class StatusLine {
   }
 
   set(state: State, detail = ""): void {
-    if (state === this.state && this.line.dataset["detail"] === detail) return;
-    this.state = state;
+    if (state === this.current && this.line.dataset["detail"] === detail) return;
+    this.current = state;
     this.line.dataset["state"] = state;
     this.line.dataset["detail"] = detail;
     this.line.textContent = detail ? `${WORDS[state]} ${detail}` : WORDS[state];
