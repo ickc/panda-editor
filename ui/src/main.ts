@@ -125,8 +125,10 @@ actions = new FileActions(
   conn,
   (p) => openMade(p),
   (path, trash) =>
-    status.tell(`${path} was moved to the trash (${trash}). Its versions stay in the history: “Removed…” under the files lists removed notes.`),
+    status.tell(`${path} was moved to the trash (${trash}). Its versions stay in the history: “Removed, renamed…” under the files lists removed notes.`),
   () => void history.showRemoved(),
+  element<HTMLDialogElement>("links"),
+  (t) => status.tell(t),
 );
 
 let session: Session | null = null;
@@ -389,7 +391,7 @@ function closeRemoved(path: string, trash: string): void {
   const what =
     trash === ""
       ? `${path} is not there any more (removed or renamed while this page was offline).`
-      : `${path} was moved to the trash (${trash}). Its versions stay in the history: “Removed…” under the files lists removed notes.`;
+      : `${path} was moved to the trash (${trash}). Its versions stay in the history: “Removed, renamed…” under the files lists removed notes.`;
   status.tell(what);
   keepNotice = true;
   if (unsent === null) {

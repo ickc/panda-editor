@@ -13,6 +13,7 @@ pub mod git_export;
 pub mod history;
 pub mod images;
 pub mod keymap;
+pub mod links;
 pub mod merge;
 pub mod names;
 pub mod protocol;

@@ -7,10 +7,19 @@
 
 import type { Connection } from "./connection";
 import { baseName, dirOf } from "./paths";
+import type { LinkCount } from "./protocol";
 import { collator, type FileTree, shownName, type Target } from "./tree";
 
 function why(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+/** How many notes a rename's dialog names; the rest are counted. */
+const SHOWN = 8;
+
+/** `n` and the word, plural when it is not one ("2 links"). */
+export function count(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
 
 function join(dir: string, name: string): string {
@@ -46,8 +55,12 @@ export class FileActions {
     private readonly made: (path: string) => void,
     /** Something was moved to the trash (`trash`, a path of the vault). */
     private readonly trashed: (path: string, trash: string) => void,
-    /** Lists the notes removed. */
+    /** Lists the notes removed (and the renames that changed links). */
     private readonly showRemoved: () => void,
+    /** The dialog a rename asks in when links would change. */
+    private readonly linksDialog: HTMLDialogElement,
+    /** Says something to the person (the notice). */
+    private readonly tell: (text: string) => void,
   ) {
     bar.addEventListener("click", (e) => {
       const b = (e.target as Element).closest<HTMLButtonElement>("button[data-action]");
@@ -142,12 +155,66 @@ export class FileActions {
       }
       try {
         const to = whole ? typed : join(dirOf(t.path), typed);
-        const a = await this.conn.request({ t: "rename", from: t.path, to });
+        // renamed at once when no link would change; otherwise the notes
+        // that would are listed, and the person chooses
+        let a = await this.conn.request({ t: "rename", from: t.path, to, links: "ask" });
+        if (a.links !== undefined && a.links.length > 0) {
+          const choice = await this.askLinks(t.path, a.path, a.links);
+          if (choice === "") {
+            this.tree.endEdit(t.path);
+            return null;
+          }
+          a = await this.conn.request({ t: "rename", from: t.path, to, links: choice });
+        }
         this.tree.endEdit(a.path);
+        const c = a.changed;
+        if (c !== undefined && c.notes > 0) {
+          const skipped = c.skipped ? ` ${count(c.skipped, "note")} could not be changed (gone, not UTF-8, or too large).` : "";
+          this.tell(
+            `${t.path} is now ${a.path}; ${count(c.links, "link")} in ${count(c.notes, "note")} changed to follow it. “Removed, renamed…” undoes it.${skipped}`,
+          );
+        }
         return null;
       } catch (e) {
         return why(e);
       }
+    });
+  }
+
+  /** Shows which notes' links a rename of `from` to `to` would change;
+   * resolves to the choice: "change", "keep", or "" (cancelled). */
+  private askLinks(from: string, to: string, notes: readonly LinkCount[]): Promise<"change" | "keep" | ""> {
+    const d = this.linksDialog;
+    const links = notes.reduce((n, l) => n + l.links, 0);
+    d.querySelector("h2")!.textContent = `Rename ${from} to ${to}`;
+    d.querySelector(".summary")!.textContent =
+      `${count(links, "link")} in ${count(notes.length, "note")} would break. Change them so that they keep working?`;
+    const list = d.querySelector("ul")!;
+    const shown = notes.slice(0, SHOWN);
+    list.replaceChildren(
+      ...shown.map((n) => {
+        const li = document.createElement("li");
+        li.textContent = `${n.path}: ${count(n.links, "link")}`;
+        return li;
+      }),
+    );
+    if (notes.length > shown.length) {
+      const li = document.createElement("li");
+      li.textContent = `and ${count(notes.length - shown.length, "more note")}`;
+      list.append(li);
+    }
+    d.returnValue = "";
+    return new Promise((resolve) => {
+      d.addEventListener(
+        "close",
+        () => {
+          const v = d.returnValue;
+          resolve(v === "change" || v === "keep" ? v : "");
+        },
+        { once: true },
+      );
+      d.showModal();
+      d.querySelector<HTMLButtonElement>("button.prominent")?.focus();
     });
   }
 
@@ -157,7 +224,7 @@ export class FileActions {
     const what = t.kind === "folder" ? `the folder ${t.path} and everything in it` : t.path;
     const kept = t.kind === "folder" ? "its notes' versions stay" : "its versions stay";
     const ok = window.confirm(
-      `Remove ${what}? It is moved to the vault's trash (.panda/trash), and ${kept} in the history ("Removed…" lists removed notes).`,
+      `Remove ${what}? It is moved to the vault's trash (.panda/trash), and ${kept} in the history ("Removed, renamed…" lists removed notes).`,
     );
     if (!ok) return;
     try {

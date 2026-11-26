@@ -52,7 +52,7 @@
         <button type="button" data-action="rename" aria-keyshortcuts="F2">Rename</button>
         <button type="button" data-action="move">Move</button>
         <button type="button" data-action="remove" aria-keyshortcuts="Delete">Remove</button>
-        <button type="button" data-action="removed" aria-haspopup="dialog" title="The notes removed, to see or restore one">Removed…</button>
+        <button type="button" data-action="removed" aria-haspopup="dialog" title="The notes removed, to restore one, and the renames that changed links, to undo one">Removed, renamed…</button>
       </div>
       <p id="file-error" role="alert" hidden></p>
       <div class="menu-more">
@@ -99,6 +99,19 @@
       <ul aria-label="Versions"></ul>
       <pre aria-label="The chosen version's text"></pre>
       <button type="button" class="restore" hidden>Restore</button>
+    </dialog>
+    <!-- A rename whose links would change asks first (fileops.ts). -->
+    <dialog id="links" aria-labelledby="links-title" aria-describedby="links-summary">
+      <form method="dialog">
+        <h2 id="links-title">Rename</h2>
+        <p id="links-summary" class="summary"></p>
+        <ul aria-label="Notes whose links change"></ul>
+        <div class="choices">
+          <button type="submit" value="change" class="prominent" autofocus>Rename and change the links</button>
+          <button type="submit" value="keep">Rename only</button>
+          <button type="submit" value="">Cancel</button>
+        </div>
+      </form>
     </dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>

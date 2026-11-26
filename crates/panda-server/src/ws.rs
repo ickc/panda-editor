@@ -255,7 +255,11 @@ impl Conn {
                 self.run(
                     id,
                     move |s| s.docs.create(&path, &text),
-                    |path| Answer::Made { path },
+                    |path| Answer::Made {
+                        path,
+                        links: None,
+                        changed: None,
+                    },
                 )
                 .await;
             }
@@ -263,17 +267,38 @@ impl Conn {
                 self.run(
                     id,
                     move |s| s.docs.create_folder(&path),
-                    |path| Answer::Made { path },
+                    |path| Answer::Made {
+                        path,
+                        links: None,
+                        changed: None,
+                    },
                 )
                 .await;
             }
-            Request::Rename { id, from, to } => {
+            Request::Rename {
+                id,
+                from,
+                to,
+                links,
+            } => {
                 self.run(
                     id,
-                    move |s| s.docs.rename(&from, &to),
-                    |path| Answer::Made { path },
+                    move |s| s.docs.rename(&from, &to, links),
+                    |r| r.answer(),
                 )
                 .await;
+            }
+            Request::Renames { id } => {
+                self.run(
+                    id,
+                    |s| s.docs.renames(),
+                    |renames| Answer::Renames { renames },
+                )
+                .await;
+            }
+            Request::UndoRename { id, n } => {
+                self.run(id, move |s| s.docs.undo_rename(n), |r| r.answer())
+                    .await;
             }
             Request::Remove { id, path } => {
                 self.run(

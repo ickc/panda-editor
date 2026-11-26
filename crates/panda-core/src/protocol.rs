@@ -118,6 +118,22 @@ pub enum Request {
         id: u64,
         from: String,
         to: String,
+        /// What becomes of the links to what moves (added 2026-11-26;
+        /// `keep` when not given, as before).
+        #[serde(default)]
+        links: LinksMode,
+    },
+    /// The renames that changed links and are not undone, newest first.
+    Renames {
+        id: u64,
+    },
+    /// Undoes the rename `n` (of `renames`): the item goes back to its
+    /// old path and the notes whose links it changed get their old text
+    /// there back.
+    #[serde(rename = "undo-rename")]
+    UndoRename {
+        id: u64,
+        n: i64,
     },
     /// Moves a note or a folder, with everything in it, to the vault's
     /// trash (`.panda/trash/`): nothing is unlinked.
@@ -157,6 +173,8 @@ impl Request {
             | Request::Rename { id, .. }
             | Request::Remove { id, .. }
             | Request::Removals { id }
+            | Request::Renames { id }
+            | Request::UndoRename { id, .. }
             | Request::Search { id, .. } => *id,
         }
     }
@@ -365,10 +383,22 @@ pub enum Answer {
     Removals {
         removals: Vec<Removal>,
     },
-    /// `create`, `create-folder`, `rename`: the path made (the note's with
-    /// its extension).
+    /// `create`, `create-folder`, `rename`, `undo-rename`: the path made
+    /// (the note's with its extension).
     Made {
         path: String,
+        /// `rename` with `links: "ask"` when links would change: nothing
+        /// was renamed (`path` is where it would go); these notes' links
+        /// would change.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        links: Option<Vec<LinkCount>>,
+        /// `rename` that changed links, and `undo-rename`: what it did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        changed: Option<LinksChanged>,
+    },
+    /// `renames`: the renames that changed links and are not undone.
+    Renames {
+        renames: Vec<RenameInfo>,
     },
     /// `search`: the lines found, in the order of the notes' paths and
     /// their lines; `more` when there were more than those given; `skipped`
@@ -432,6 +462,63 @@ pub struct Removal {
     pub time: i64,
     /// In bytes.
     pub size: i64,
+}
+
+/// A rename that changed links (`links.rs`), as `renames` lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameInfo {
+    /// Its number, for `undo-rename`.
+    pub n: i64,
+    pub from: String,
+    pub to: String,
+    /// Milliseconds since 1970.
+    pub time: i64,
+    /// How many notes' links it changed, and how many links.
+    pub notes: u32,
+    pub links: u32,
+}
+
+/// A note whose links a rename would change, as `rename` with `links:
+/// "ask"` lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkCount {
+    /// Its path now.
+    pub path: String,
+    pub links: u32,
+}
+
+/// What a rename did to links, or what its undo did.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinksChanged {
+    /// The notes changed and their links.
+    pub notes: u32,
+    pub links: u32,
+    /// The rename's number in the history, to undo it (`undo-rename`); not
+    /// there for an undo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n: Option<i64>,
+    /// An undo: the notes whose lines around a link changed since, which
+    /// kept their newer text there.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub kept: u32,
+    /// The notes that could not be changed: no longer there, not UTF-8, or
+    /// too large.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub skipped: u32,
+}
+
+/// What a rename does to the links that lead to what it moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinksMode {
+    /// Leaves them (as before links were kept).
+    #[default]
+    Keep,
+    /// Changes them.
+    Change,
+    /// Renames only when no link would change; otherwise renames nothing
+    /// and answers with the notes that would change.
+    Ask,
 }
 
 /// A Markdown file of the vault, as `list` gives it.
@@ -558,6 +645,9 @@ mod tests {
             r#"{"t":"remove","id":14,"path":"e"}"#,
             r#"{"t":"removals","id":15}"#,
             r#"{"t":"search","id":16,"query":"a phrase"}"#,
+            r#"{"t":"rename","id":17,"from":"a/c.md","to":"e/c.md","links":"ask"}"#,
+            r#"{"t":"renames","id":18}"#,
+            r#"{"t":"undo-rename","id":19,"n":7}"#,
         ];
         for (i, c) in cases.iter().enumerate() {
             let r = parse_request(c).unwrap();
@@ -693,6 +783,46 @@ mod tests {
                 11,
                 Answer::Made {
                     path: "a.md".into(),
+                    links: None,
+                    changed: None,
+                },
+            ),
+            Message::ok(
+                11,
+                Answer::Made {
+                    path: "b.md".into(),
+                    links: Some(vec![LinkCount {
+                        path: "c.md".into(),
+                        links: 2,
+                    }]),
+                    changed: None,
+                },
+            ),
+            Message::ok(
+                11,
+                Answer::Made {
+                    path: "b.md".into(),
+                    links: None,
+                    changed: Some(LinksChanged {
+                        notes: 1,
+                        links: 2,
+                        n: Some(7),
+                        kept: 0,
+                        skipped: 1,
+                    }),
+                },
+            ),
+            Message::ok(
+                17,
+                Answer::Renames {
+                    renames: vec![RenameInfo {
+                        n: 7,
+                        from: "a.md".into(),
+                        to: "b.md".into(),
+                        time: 9,
+                        notes: 1,
+                        links: 2,
+                    }],
                 },
             ),
             Message::ok(

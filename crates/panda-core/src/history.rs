@@ -27,7 +27,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
-use crate::protocol::{Removal, Update, VersionInfo};
+use crate::protocol::{Removal, RenameInfo, Update, VersionInfo};
 
 pub use rusqlite::Error;
 pub type Result<T> = rusqlite::Result<T>;
@@ -69,8 +69,9 @@ impl Origin {
 
 /// The schema's version (`PRAGMA user_version`): 0 before removals and
 /// renames were recorded, 1 since (the `versions` table's origins, the
-/// index by parent).
-const SCHEMA_VERSION: i64 = 1;
+/// index by parent), 2 since renames that change links are recorded (the
+/// tables `renames` and `renamed_links`, added).
+const SCHEMA_VERSION: i64 = 2;
 
 /// The `versions` table, under any name (made again by [`migrate`]).
 fn versions_table(name: &str) -> String {
@@ -110,6 +111,21 @@ CREATE TABLE IF NOT EXISTS updates (
     client TEXT NOT NULL,
     changes TEXT NOT NULL,
     PRIMARY KEY (path, version)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS renames (
+    n INTEGER PRIMARY KEY,
+    time INTEGER NOT NULL,
+    from_path TEXT NOT NULL,
+    to_path TEXT NOT NULL,
+    undone INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS renamed_links (
+    rename INTEGER NOT NULL REFERENCES renames (n),
+    path TEXT NOT NULL,
+    links INTEGER NOT NULL,
+    before BLOB NOT NULL REFERENCES texts (hash),
+    after BLOB NOT NULL REFERENCES texts (hash),
+    PRIMARY KEY (rename, path)
 ) WITHOUT ROWID;
 ";
 
@@ -211,7 +227,9 @@ fn migrate(db: &mut Connection) -> Result<()> {
     // outside a transaction)
     db.pragma_update(None, "foreign_keys", "OFF")?;
     let tx = db.transaction()?;
-    if old {
+    if version >= 1 {
+        // (from 1: tables added, nothing else changed)
+    } else if old {
         tx.execute_batch(&versions_table("versions_new"))?;
         tx.execute_batch(
             "INSERT INTO versions_new (n, path, parent, hash, time, origin)
@@ -311,6 +329,28 @@ pub struct VersionRecord<'a> {
     pub origin: &'a str,
     /// The file's bytes exactly.
     pub bytes: &'a [u8],
+}
+
+/// How many renames that changed links `renames` lists.
+pub const RENAMES_LISTED: i64 = 50;
+
+/// A note whose links a rename changed, as the history keeps it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkedNote {
+    /// Its path after the rename.
+    pub path: String,
+    pub links: u32,
+    /// Its text before the links were changed, and after (`\n` only).
+    pub before: Vec<u8>,
+    pub after: Vec<u8>,
+}
+
+/// A rename that changed links, to undo it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenameEntry {
+    pub from: String,
+    pub to: String,
+    pub notes: Vec<LinkedNote>,
 }
 
 pub struct History {
@@ -739,6 +779,96 @@ impl History {
         rows.collect()
     }
 
+    /// Records a rename that changed links (`links.rs`): for each note
+    /// changed, its path after the rename, how many links, and its text
+    /// before and after (as the editor has it: `\n` only). Returns the
+    /// entry's number, which [`History::rename_entry`] reads back to undo
+    /// it.
+    pub fn record_rename(&mut self, from: &str, to: &str, notes: &[LinkedNote]) -> Result<i64> {
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "INSERT INTO renames (time, from_path, to_path) VALUES (?1, ?2, ?3)",
+            params![now_ms(), from, to],
+        )?;
+        let n = tx.last_insert_rowid();
+        for note in notes {
+            let (before, after) = (hash(&note.before), hash(&note.after));
+            for (h, bytes) in [(before, &note.before), (after, &note.after)] {
+                tx.execute(
+                    "INSERT OR IGNORE INTO texts (hash, bytes) VALUES (?1, ?2)",
+                    params![h, bytes],
+                )?;
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO renamed_links (rename, path, links, before, after)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![n, note.path, note.links, before, after],
+            )?;
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// The renames that changed links and are not undone, newest first
+    /// (at most [`RENAMES_LISTED`]).
+    pub fn renames(&self) -> Result<Vec<RenameInfo>> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT r.n, r.from_path, r.to_path, r.time, count(l.path), coalesce(sum(l.links), 0)
+             FROM renames r LEFT JOIN renamed_links l ON l.rename = r.n
+             WHERE r.undone = 0 GROUP BY r.n ORDER BY r.n DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([RENAMES_LISTED], |r| {
+            Ok(RenameInfo {
+                n: r.get(0)?,
+                from: r.get(1)?,
+                to: r.get(2)?,
+                time: r.get(3)?,
+                notes: r.get(4)?,
+                links: r.get(5)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// The rename numbered `n` that changed links, if it is not undone:
+    /// its paths and its notes.
+    pub fn rename_entry(&self, n: i64) -> Result<Option<RenameEntry>> {
+        let row: Option<(String, String)> = self
+            .db
+            .query_row(
+                "SELECT from_path, to_path FROM renames WHERE n = ?1 AND undone = 0",
+                [n],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((from, to)) = row else {
+            return Ok(None);
+        };
+        let mut stmt = self.db.prepare_cached(
+            "SELECT l.path, l.links, b.bytes, a.bytes FROM renamed_links l
+             JOIN texts b ON b.hash = l.before JOIN texts a ON a.hash = l.after
+             WHERE l.rename = ?1 ORDER BY l.path",
+        )?;
+        let notes = stmt
+            .query_map([n], |r| {
+                Ok(LinkedNote {
+                    path: r.get(0)?,
+                    links: r.get(1)?,
+                    before: r.get(2)?,
+                    after: r.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Some(RenameEntry { from, to, notes }))
+    }
+
+    /// Marks the rename `n` undone: it is not listed, nor undone again.
+    pub fn rename_undone(&mut self, n: i64) -> Result<()> {
+        self.db
+            .execute("UPDATE renames SET undone = 1 WHERE n = ?1", [n])?;
+        Ok(())
+    }
+
     /// Calls `f` with every version of every file, in the order they were
     /// recorded (`n`, which also puts each after its parent), with its
     /// bytes. One statement reads them all, so `f` sees one consistent
@@ -938,6 +1068,33 @@ mod tests {
         );
         let paths: Vec<String> = h.removals().unwrap().into_iter().map(|r| r.path).collect();
         assert_eq!(paths, ["never.md"]);
+    }
+
+    #[test]
+    fn a_rename_that_changed_links_is_kept_until_undone() {
+        let mut h = History::in_memory().unwrap();
+        assert!(h.renames().unwrap().is_empty());
+        let note = |p: &str, links| LinkedNote {
+            path: p.into(),
+            links,
+            before: b"[a](a.md)\n".to_vec(),
+            after: b"[a](b.md)\n".to_vec(),
+        };
+        let n = h
+            .record_rename("a.md", "b.md", &[note("x.md", 1), note("y.md", 2)])
+            .unwrap();
+        let listed = h.renames().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            (listed[0].n, listed[0].from.as_str(), listed[0].to.as_str()),
+            (n, "a.md", "b.md")
+        );
+        assert_eq!((listed[0].notes, listed[0].links), (2, 3));
+        let e = h.rename_entry(n).unwrap().unwrap();
+        assert_eq!(e.notes, [note("x.md", 1), note("y.md", 2)]);
+        h.rename_undone(n).unwrap();
+        assert!(h.renames().unwrap().is_empty());
+        assert!(h.rename_entry(n).unwrap().is_none());
     }
 
     /// The schema before removals and renames (version 0), exactly.

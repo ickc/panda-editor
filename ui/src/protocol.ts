@@ -40,8 +40,16 @@ export type Request =
   | { t: "create"; path: string; text?: string }
   | { t: "create-folder"; path: string }
   /** A note or a folder renamed or moved (a note keeps a Markdown
-   * extension). */
-  | { t: "rename"; from: string; to: string }
+   * extension). `links`: what becomes of the links to what moves (and the
+   * relative links of the notes it moves): left (`keep`, as when not
+   * given), changed, or, with `ask`, the rename made only when no link
+   * would change, and otherwise the notes that would change listed. */
+  | { t: "rename"; from: string; to: string; links?: "ask" | "change" | "keep" }
+  /** The renames that changed links and are not undone, newest first. */
+  | { t: "renames" }
+  /** Undoes one: its item back at its old path, the notes' text there
+   * back (the lines changed since keep their newer text). */
+  | { t: "undo-rename"; n: number }
   /** A note or a folder moved to the vault's trash. */
   | { t: "remove"; path: string }
   /** The notes removed, newest first. */
@@ -130,9 +138,40 @@ export interface MergeAnswer {
   copy: string | null;
 }
 
-/** The answer to `create`, `create-folder` and `rename`: the path made. */
+/** The answer to `create`, `create-folder`, `rename` and `undo-rename`:
+ * the path made. */
 export interface MadeAnswer {
   path: string;
+  /** `rename` with `links: "ask"` when links would change: nothing was
+   * renamed (`path` is where it would go); the notes whose links would
+   * change. */
+  links?: LinkCount[];
+  /** A rename that changed links, or an undo: what it did. */
+  changed?: LinksChanged;
+}
+export interface LinkCount {
+  path: string;
+  links: number;
+}
+export interface LinksChanged {
+  notes: number;
+  links: number;
+  /** The rename's number, to undo it (not there for an undo). */
+  n?: number;
+  /** An undo: the notes whose lines around a link changed since, which
+   * kept their newer text. */
+  kept?: number;
+  /** Notes that could not be changed (gone, not UTF-8, too large). */
+  skipped?: number;
+}
+/** A rename that changed links and is not undone. */
+export interface RenameInfo {
+  n: number;
+  from: string;
+  to: string;
+  time: number;
+  notes: number;
+  links: number;
 }
 /** Where a removal put the note or folder (a path of the vault). */
 export interface TrashedAnswer {
@@ -187,6 +226,8 @@ export interface Answers {
   create: MadeAnswer;
   "create-folder": MadeAnswer;
   rename: MadeAnswer;
+  renames: { renames: RenameInfo[] };
+  "undo-rename": MadeAnswer;
   remove: TrashedAnswer;
   removals: RemovalsAnswer;
   search: SearchAnswer;

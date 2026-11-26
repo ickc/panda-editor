@@ -125,13 +125,17 @@ written and what is not.
 
 Under the files, buttons act on the tree's item with the focus: New
 note, New folder, Rename (F2), Move (the whole path), Remove (Delete),
-and Removed… (the notes removed, to see or restore one). A name is typed
+and Removed, renamed… (the notes removed, to see or restore one, and
+the renames that changed links, to undo one). A name is typed
 in place, in the tree; the quick-open (Ctrl-P) makes the note typed when
 no file matches. A removal moves the note or folder, with everything in
 it, to the vault's trash, `.panda/trash/` (nothing is deleted; emptying
 the trash is not built), and its notes' versions stay in the history. A
 rename keeps an open note open, in every page, with its typing and its
-history. Names that would not work on another system (Windows' reserved
+history. When links in other notes lead to what is renamed or moved (or
+a note moved has relative links), the rename first lists those notes
+and offers to change the links so that they keep working, or to rename
+only. Names that would not work on another system (Windows' reserved
 characters and names, a final space or full stop, a hidden name, two
 names that differ only by case) are refused, and the page says why.
 DESIGN.md ("Notes and folders") has the rules and what each operation

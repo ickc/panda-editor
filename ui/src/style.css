@@ -965,6 +965,53 @@ dialog::backdrop {
   font-weight: 650;
 }
 
+/* a rename whose links would change: the notes, then the three choices
+   (on a phone's width, one under the other) */
+#links {
+  width: min(32rem, calc(100vw - 2rem));
+  max-height: calc(var(--app-height, 100dvh) - 4rem);
+  margin: 4rem auto auto;
+  padding: 0.75rem;
+}
+#links form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+#links h2 {
+  margin: 0;
+  font-size: 1.1em;
+  overflow-wrap: anywhere;
+}
+#links .summary {
+  margin: 0;
+}
+#links ul {
+  margin: 0;
+  padding-left: 1.2rem;
+  max-height: 10rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#links .choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+#links .choices button {
+  flex: 1 1 auto;
+}
+#links .prominent {
+  color: var(--ground);
+  background: var(--text);
+  border-color: var(--text);
+  font-weight: 650;
+}
+#links .prominent:focus-visible {
+  outline-color: var(--ground);
+  outline-offset: -4px;
+}
+
 /* ---- one pane at a time ---- */
 @media (max-width: 719.98px) {
   :root {

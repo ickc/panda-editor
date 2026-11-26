@@ -34,12 +34,46 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use panda_core::files::{self, OpError};
-use panda_core::history::{self, History, Origin};
-use panda_core::protocol::{Answer, ErrorCode, FileEntry, Message, Removal, Update, VersionInfo};
+use panda_core::history::{self, History, LinkedNote, Origin};
+use panda_core::protocol::{
+    Answer, ErrorCode, FileEntry, LinkCount, LinksChanged, LinksMode, Message, Removal, RenameInfo,
+    Update, VersionInfo,
+};
 use panda_core::render::{self, Extensions};
 use panda_core::{Document, Vault, encoding, merge, save, vault};
-use panda_core::{search, style};
+use panda_core::{links, search, style};
 use tokio::sync::{Notify, mpsc};
+
+/// The client of the updates that change a note's links for a rename
+/// (and back, for its undo).
+pub const LINKS_CLIENT: &str = "links";
+
+/// What `rename` and `undo-rename` answer (protocol 0's `Made`).
+#[derive(Debug)]
+pub struct Renamed {
+    pub path: String,
+    /// `links: "ask"` and links would change: nothing was renamed.
+    pub links: Option<Vec<LinkCount>>,
+    pub changed: Option<LinksChanged>,
+}
+
+impl Renamed {
+    fn to(path: String) -> Renamed {
+        Renamed {
+            path,
+            links: None,
+            changed: None,
+        }
+    }
+
+    pub fn answer(self) -> Answer {
+        Answer::Made {
+            path: self.path,
+            links: self.links,
+            changed: self.changed,
+        }
+    }
+}
 
 /// How many updates a document keeps for `pull`, in memory and in the
 /// journal: between this and twice this, and always every one since the
@@ -607,12 +641,238 @@ impl Docs {
         Ok(rel)
     }
 
-    /// `rename`: moves a note or a folder to `to`; its new path. Every
-    /// open document there is saved first, then follows, open in every
-    /// page under its new path with its text, its versions and its
-    /// followers; its history and its journal follow too.
-    pub fn rename(&self, from: &str, to: &str) -> Result<String, Refusal> {
+    /// `rename`: moves a note or a folder to `to`, and does to the links
+    /// that lead to it (and the relative links of the notes it moves)
+    /// what `mode` says (DESIGN, "Links kept through a rename"). The
+    /// server finds the links itself, from the two paths: the page only
+    /// says whether to change them.
+    pub fn rename(&self, from: &str, to: &str, mode: LinksMode) -> Result<Renamed, Refusal> {
+        if mode == LinksMode::Keep {
+            let _one = lock(&self.loading);
+            return Ok(Renamed::to(self.rename_locked(from, to)?));
+        }
+        // A place among the scans (each reads every note). The scan does
+        // not hold the operations' lock, so that a page asking again and
+        // again does not hold up the others' opening notes; the move and
+        // the changes do, and each note's changes are made from its text
+        // then (the scan only says which notes to look at, with every
+        // open document added).
+        let _pass = self.searches.enter();
+        let vault = self.vault();
+        let item = vault.item(from).map_err(refusal)?;
+        let to = if !item.folder && panda_core::vault::is_markdown(from) {
+            files::note_path(to)
+        } else {
+            to.to_string()
+        };
+        // (refused here as the move would refuse it, before the scan)
+        let target = vault.target(&to, Some(&item)).map_err(refusal)?;
+        self.not_open_at(&target.path, &target.rel)?;
+        let io = |e: io::Error| (ErrorCode::Io, e.to_string());
+        let world = links::World::new(
+            vault,
+            self.shared.extensions,
+            links::Move::new(item.rel.clone(), target.rel.clone()),
+        )
+        .map_err(io)?;
+        let found = links::scan(vault, &world, |file| self.open_text(file)).map_err(io)?;
+        if found.notes.is_empty() {
+            let _one = lock(&self.loading);
+            return Ok(Renamed::to(self.rename_locked(from, &to)?));
+        }
+        if mode == LinksMode::Ask {
+            let counts = found
+                .notes
+                .iter()
+                .map(|n| LinkCount {
+                    path: n.path.clone(),
+                    links: u32::try_from(n.links).unwrap_or(u32::MAX),
+                })
+                .collect();
+            return Ok(Renamed {
+                path: target.rel,
+                links: Some(counts),
+                changed: None,
+            });
+        }
         let _one = lock(&self.loading);
+        let path = self.rename_locked(from, &to)?;
+        world.set_moved();
+        let changed = self.change_links(&world, found.notes.iter().map(|n| n.path.clone()));
+        Ok(Renamed {
+            path,
+            links: None,
+            changed: Some(changed),
+        })
+    }
+
+    /// The text of an open document whose file is `file`, if one is open.
+    fn open_text(&self, file: &Path) -> Option<String> {
+        let doc = lock(&self.open).get(file).cloned()?;
+        let s = lock(&doc.state);
+        (!s.trashed).then(|| s.doc.text())
+    }
+
+    /// The document of `file`, loaded if it is not (`loading` held by the
+    /// caller): an operation changes a note's text as any edit does.
+    fn loaded(&self, file: &Path) -> Result<Arc<Doc>, Refusal> {
+        if let Some(doc) = lock(&self.open).get(file).cloned() {
+            return Ok(doc);
+        }
+        let doc = Doc::load(self.shared.clone(), file.to_path_buf())?;
+        lock(&self.open).insert(file.to_path_buf(), doc.clone());
+        Ok(doc)
+    }
+
+    /// After a rename (`world`'s move made): changes the links of `notes`
+    /// (their paths before it) and of every open document, each as an
+    /// update of its document from the client `links` (journaled, sent to
+    /// its pages, rebased under their typing, then saved), and records
+    /// the rename in the history with each note's text before and after.
+    fn change_links(
+        &self,
+        world: &links::World,
+        notes: impl Iterator<Item = String>,
+    ) -> LinksChanged {
+        let mv = &world.mv;
+        let back = mv.back();
+        let mut paths: Vec<String> = notes.collect();
+        // an open document's typing since the scan is read too
+        let open: Vec<Arc<Doc>> = lock(&self.open).values().cloned().collect();
+        for doc in open {
+            let key = doc.key();
+            paths.push(back.map(&key).unwrap_or(key));
+        }
+        paths.sort();
+        paths.dedup();
+        let mut changed = LinksChanged::default();
+        let mut kept = Vec::new();
+        let mut done = Vec::new();
+        for old in paths {
+            let now = mv.map(&old).unwrap_or_else(|| old.clone());
+            let doc = self
+                .vault()
+                .resolve_markdown(&now)
+                .map_err(|e| (e.code(), e.to_string()))
+                .and_then(|file| self.loaded(&file));
+            let Ok(doc) = doc else {
+                changed.skipped += 1;
+                continue;
+            };
+            let mut s = lock(&doc.state);
+            if s.trashed {
+                continue;
+            }
+            let before = s.doc.text();
+            let edits = links::edits(&before, &old, world);
+            if edits.is_empty() {
+                continue;
+            }
+            let update = Update {
+                client: LINKS_CLIENT.to_string(),
+                changes: links::change_set(&before, &edits),
+            };
+            let version = s.doc.version();
+            if !matches!(doc.change(&mut s, version, vec![update], None), Ok(true)) {
+                changed.skipped += 1;
+                continue;
+            }
+            let n = u32::try_from(edits.len()).unwrap_or(u32::MAX);
+            changed.notes += 1;
+            changed.links += n;
+            kept.push(LinkedNote {
+                path: now,
+                links: n,
+                before: before.into_bytes(),
+                after: s.doc.text().into_bytes(),
+            });
+            drop(s);
+            done.push(doc);
+        }
+        changed.n = self.shared.db(|h| h.record_rename(&mv.from, &mv.to, &kept));
+        // saved now, not after the pause: the vault holds the rename whole
+        for doc in done {
+            let _ = doc.sync(true);
+        }
+        changed
+    }
+
+    /// `renames`: the renames that changed links and are not undone.
+    pub fn renames(&self) -> Result<Vec<RenameInfo>, Refusal> {
+        self.shared.db(|h| h.renames()).ok_or_else(db_failed)
+    }
+
+    /// `undo-rename`: the rename `n` undone. The item goes back to its old
+    /// path (refused as any rename is when it cannot: something is there
+    /// now, or the item is not where the rename put it), then each note
+    /// whose links it changed has its text before merged in, as a change
+    /// from outside is (rule 6): the lines changed since keep their newer
+    /// text. Every such change is an update of its document, as any edit.
+    pub fn undo_rename(&self, n: i64) -> Result<Renamed, Refusal> {
+        let _one = lock(&self.loading);
+        let entry = self
+            .shared
+            .db(|h| h.rename_entry(n))
+            .ok_or_else(db_failed)?
+            .ok_or((
+                ErrorCode::NotFound,
+                "that rename is undone already, or unknown".to_string(),
+            ))?;
+        let path = self.rename_locked(&entry.to, &entry.from)?;
+        let back = links::Move::new(entry.to.clone(), entry.from.clone());
+        let mut changed = LinksChanged::default();
+        let mut done = Vec::new();
+        for note in &entry.notes {
+            let now = back.map(&note.path).unwrap_or_else(|| note.path.clone());
+            let doc = self
+                .vault()
+                .resolve_markdown(&now)
+                .map_err(|e| (e.code(), e.to_string()))
+                .and_then(|file| self.loaded(&file));
+            let (Ok(doc), Ok(before), Ok(after)) = (
+                doc,
+                std::str::from_utf8(&note.before),
+                std::str::from_utf8(&note.after),
+            ) else {
+                changed.skipped += 1;
+                continue;
+            };
+            let mut s = lock(&doc.state);
+            if s.trashed {
+                changed.skipped += 1;
+                continue;
+            }
+            let m = merge::merge3(after, &s.doc.text(), before);
+            if m.conflict {
+                changed.kept += 1;
+            }
+            let version = s.doc.version();
+            if let Some(u) = s.doc.update_to(&m.text, LINKS_CLIENT)
+                && matches!(doc.change(&mut s, version, vec![u], None), Ok(true))
+            {
+                changed.notes += 1;
+                changed.links += note.links;
+                drop(s);
+                done.push(doc);
+            }
+        }
+        self.shared.db(|h| h.rename_undone(n));
+        for doc in done {
+            let _ = doc.sync(true);
+        }
+        Ok(Renamed {
+            path,
+            links: None,
+            changed: Some(changed),
+        })
+    }
+
+    /// The move itself (`loading` held by the caller): a note or a folder
+    /// to `to`; its new path. Every open document there is saved first,
+    /// then follows, open in every page under its new path with its text,
+    /// its versions and its followers; its history and its journal follow
+    /// too.
+    fn rename_locked(&self, from: &str, to: &str) -> Result<String, Refusal> {
         let vault = self.vault();
         let item = vault.item(from).map_err(refusal)?;
         // a note stays a note
