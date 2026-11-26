@@ -33,3 +33,10 @@
   --text: #111111;
   --seal: #b3261e;
 }
+
+/* Says that this file has loaded: the page checks it in the preview's
+   frame, where a sheet that failed to load is not asked for again by
+   itself (preview.ts). */
+:root {
+  --grounds-loaded: 1;
+}

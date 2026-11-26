@@ -150,8 +150,12 @@ export class Connection {
     const ws = new WebSocket(this.url);
     this.ws = ws;
     ws.onopen = async () => {
+      // A hello never answered (a network gone deaf as the socket opened)
+      // would wait for ever: the check below needs an open connection.
+      const unanswered = setTimeout(() => this.lost(ws, this.delay), QUIET_MS);
       try {
         const hello = await this.request({ t: "hello", protocol: 0, client: this.client });
+        clearTimeout(unanswered);
         const vaultId = hello["vault-id"] ?? "";
         if (this.vaultId !== null && vaultId !== this.vaultId) {
           this.lost(ws, OTHER_VAULT_MS);
@@ -163,6 +167,7 @@ export class Connection {
         this.setStatus("open");
         for (const f of this.ready) f(hello);
       } catch {
+        clearTimeout(unanswered);
         ws.close();
       }
     };

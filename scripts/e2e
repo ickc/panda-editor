@@ -11,6 +11,10 @@
 #     scripts/e2e                         # all, in the three engines
 #     scripts/e2e --project webkit        # one engine
 #     scripts/e2e tests/hostile.spec.ts   # one file
+#
+# The soak (e2e/tests/soak.spec.ts) reads SOAK_SEED, SOAK_SECONDS,
+# SOAK_ENGINES (where it runs, WebKit by default: a server is started for
+# each) and SOAK_WITHOUT; scripts/soak sets them.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repo=$(pwd)
@@ -23,16 +27,20 @@ cargo build --release --quiet -p panda-server
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/panda-e2e.XXXXXX")
 server=""
-supervisor=""
+# the supervised servers (below), as PID:DIR
+supervised=()
 cleanup() {
-    if [ -n "$supervisor" ]; then
-        touch "$work/control/stop"
-        kill "$supervisor" 2>/dev/null || true
-        wait "$supervisor" 2>/dev/null || true
-        if [ -f "$work/control/pid" ]; then
-            kill -KILL "$(cat "$work/control/pid")" 2>/dev/null || true
+    local s pid dir
+    for s in "${supervised[@]}"; do
+        pid=${s%%:*}
+        dir=${s#*:}
+        touch "$dir/control/stop"
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        if [ -f "$dir/control/pid" ]; then
+            kill -KILL "$(cat "$dir/control/pid")" 2>/dev/null || true
         fi
-    fi
+    done
     if [ -n "$server" ]; then
         kill "$server" 2>/dev/null || true
         wait "$server" 2>/dev/null || true
@@ -68,25 +76,32 @@ if [ -z "$url" ]; then
 fi
 echo "== server at $url, vault $work/vault"
 
-# A second server, for the test that kills the server while a page types
-# (e2e/tests/restart.spec.ts): this loop starts it again, on the same port,
-# whenever it ends, and kills it (SIGKILL) when the file control/kill
-# appears.
-mkdir "$work/rvault" "$work/rdata" "$work/control"
-restarting() {
-    local port=0
-    : >"$work/restart.log"
-    while [ ! -e "$work/control/stop" ]; do
-        target/release/panda serve "$work/rvault" --data "$work/rdata" --port "$port" --ui ui/dist \
-            --settings "$work/config/restart-settings.json" >>"$work/restart.log" 2>&1 &
+# Servers that a loop on the host kills and starts again, on the same
+# port: `supervise DIR` serves DIR/vault (or DIR/other while the file
+# DIR/control/folder says `other`: another folder at the same address)
+# with the data folder DIR/data, starts it again whenever it ends, and
+# kills it (SIGKILL) when the file DIR/control/kill appears; it writes
+# its address to DIR/url and its process's number to DIR/control/pid.
+supervise() {
+    local dir=$1 port=0 vault
+    : >"$dir/log"
+    while [ ! -e "$dir/control/stop" ]; do
+        vault=$dir/vault
+        if [ "$(cat "$dir/control/folder" 2>/dev/null || true)" = other ]; then
+            vault=$dir/other
+        fi
+        target/release/panda serve "$vault" --data "$dir/data" --port "$port" --ui ui/dist \
+            --settings "$work/config/$(basename "$dir")-settings.json" >>"$dir/log" 2>&1 &
         local pid=$!
-        echo "$pid" >|"$work/control/pid"
+        echo "$pid" >|"$dir/control/pid"
         if [ "$port" = 0 ]; then
-            port=$(address_in "$work/restart.log" | sed 's/.*://')
+            address_in "$dir/log" >|"$dir/url.part"
+            mv "$dir/url.part" "$dir/url"
+            port=$(sed 's/.*://' "$dir/url")
         fi
         while kill -0 "$pid" 2>/dev/null; do
-            if [ -e "$work/control/kill" ]; then
-                rm -f "$work/control/kill"
+            if [ -e "$dir/control/kill" ]; then
+                rm -f "$dir/control/kill"
                 kill -KILL "$pid" 2>/dev/null || true
             fi
             sleep 0.02
@@ -96,22 +111,48 @@ restarting() {
         sleep 0.3
     done
 }
-restarting &
-supervisor=$!
-rurl=$(address_in "$work/restart.log")
-if [ -z "$rurl" ]; then
-    echo "the restarting server did not start:" >&2
-    cat "$work/restart.log" >&2
-    exit 1
-fi
-echo "== restarting server at $rurl, vault $work/rvault"
+# Starts `supervise DIR` (DIR/vault already made) and waits for its address.
+start_supervised() {
+    mkdir -p "$1/other" "$1/data" "$1/control"
+    # (its stderr, where the shell says a server was killed, to its log)
+    supervise "$1" 2>>"$1/log" &
+    supervised+=("$!:$1")
+    for _ in $(seq 100); do
+        [ -s "$1/url" ] && break
+        sleep 0.1
+    done
+    if [ ! -s "$1/url" ]; then
+        echo "the server of $1 did not start:" >&2
+        cat "$1/log" >&2
+        exit 1
+    fi
+}
+
+# The test that kills the server while a page types
+# (e2e/tests/restart.spec.ts).
+mkdir -p "$work/restart/vault"
+start_supervised "$work/restart"
+rurl=$(cat "$work/restart/url")
+echo "== restarting server at $rurl, vault $work/restart/vault"
+
+# The soak (e2e/tests/soak.spec.ts): a server of its own for each engine
+# it runs in (SOAK_ENGINES, WebKit by default), with a second folder to
+# serve at its address now and then.
+soak_engines=${SOAK_ENGINES:-webkit}
+mkdir "$work/soak"
+for engine in $(echo "$soak_engines" | tr ',' ' '); do
+    mkdir -p "$work/soak/$engine/vault"
+    start_supervised "$work/soak/$engine"
+    echo "== soak server for $engine at $(cat "$work/soak/$engine/url")"
+done
 
 status=0
 podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -v "$repo:/work" -v "$work/vault:$work/vault" -w /work/e2e \
-    -v "$work/rvault:$work/rvault" -v "$work/control:$work/control" -v "$work/config:$work/config" \
+    -v "$work/restart:$work/restart" -v "$work/soak:$work/soak" -v "$work/config:$work/config" \
     -e PANDA_URL="$url" -e PANDA_VAULT="$work/vault" -e CI=1 -e PANDA_SETTINGS="$work/config/settings.json" \
-    -e PANDA_RESTART_URL="$rurl" -e PANDA_RESTART_VAULT="$work/rvault" -e PANDA_CONTROL="$work/control" \
+    -e PANDA_RESTART_URL="$rurl" -e PANDA_RESTART_VAULT="$work/restart/vault" -e PANDA_CONTROL="$work/restart/control" \
+    -e PANDA_SOAK="$work/soak" -e SOAK_ENGINES="$soak_engines" -e SOAK_SEED="${SOAK_SEED:-}" -e SOAK_SECONDS="${SOAK_SECONDS:-}" -e SOAK_WITHOUT="${SOAK_WITHOUT:-}" \
     "$image" npx playwright test "$@" || status=$?
 
 if [ -f e2e/test-results/results.json ]; then
@@ -121,6 +162,10 @@ if [ "$status" -ne 0 ]; then
     echo "== the server's log:" >&2
     cat "$work/server.log" >&2
     echo "== the restarting server's log:" >&2
-    cat "$work/restart.log" >&2
+    cat "$work/restart/log" >&2
+    for engine in $(echo "$soak_engines" | tr ',' ' '); do
+        echo "== the soak server's log ($engine), its end:" >&2
+        tail -n 100 "$work/soak/$engine/log" >&2
+    done
 fi
 exit "$status"

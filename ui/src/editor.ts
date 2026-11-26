@@ -28,6 +28,58 @@ import { type HelloAnswer, type OpenAnswer, ProtocolError, type Style, type Upda
 import type { SpanTable } from "./spans";
 import { hideMarkup, showSpans, styling } from "./styling";
 
+/** What a page could not send, kept for the page loaded after it (the
+ * tab's storage: main.ts): the version it had reached, the text at that
+ * version and at its last save, and its unconfirmed updates, by its
+ * client. */
+export interface Kept {
+  path: string;
+  instance: string;
+  version: number;
+  confirmed: string;
+  saved: string;
+  client: string;
+  updates: unknown[];
+}
+
+/** Sends what a page loaded before this one typed in a note this page has
+ * not opened (`Session.adopt` takes it over when it does): its text,
+ * merged by the core from the text it had confirmed (rule 6's merge; what
+ * cannot be merged is kept in a second file, whose path is returned).
+ * Nothing is sent when the core's text is that already. */
+export async function sendKept(
+  conn: Connection,
+  kept: Kept,
+  /** Whether the page opened the note meanwhile (then it stays open). */
+  opened: () => boolean,
+): Promise<{ clean: boolean; copy: string | null }> {
+  let doc = Text.of(kept.confirmed.split("\n"));
+  for (const changes of kept.updates) doc = ChangeSet.fromJSON(changes).apply(doc);
+  const text = doc.toString();
+  const now = await conn.request({ t: "open", path: kept.path });
+  try {
+    if (now.text === text) return { clean: true, copy: null };
+    // When all the core has after that version is that page's own (the
+    // first of its updates, which it never heard confirmed), the rest is
+    // pushed after them: nothing doubled, nothing to merge.
+    try {
+      const after = await conn.request({ t: "pull", path: kept.path, version: kept.version });
+      if (after.updates.length <= kept.updates.length && after.updates.every((u) => u.client === kept.client)) {
+        const rest = kept.updates.slice(after.updates.length).map((changes) => ({ client: conn.client, changes }));
+        const pushed = await conn.request({ t: "push", path: kept.path, version: kept.version + after.updates.length, updates: rest as UpdateJSON[] });
+        if (pushed.accepted) return { clean: true, copy: null };
+      }
+    } catch (e) {
+      // (a version the core no longer has: merged below)
+      if (!(e instanceof ProtocolError && e.code === "bad-version")) throw e;
+    }
+    const a = await conn.request({ t: "merge", path: kept.path, base: kept.confirmed, text });
+    return { clean: a.clean, copy: a.copy };
+  } finally {
+    if (!opened()) conn.request({ t: "close", path: kept.path }).catch(() => {});
+  }
+}
+
 export class Session {
   readonly view: EditorView;
   /** The text at the synced version: the core's, as far as this page
@@ -46,6 +98,9 @@ export class Session {
   /** Texts to merge that could not be sent yet: sent at the next
    * connection. */
   private unmerged: { base: string; text: string }[] = [];
+  /** The clients whose updates are this page's own: a page loaded before
+   * it, whose unsent typing it took over (`adopt`). */
+  private readonly own = new Set<string>();
   private readonly unwatch: () => void;
   /** The text's label, which names the file (a rename changes it). */
   private readonly label = new Compartment();
@@ -178,6 +233,42 @@ export class Session {
     return sendableUpdates(this.view.state).length > 0 ? this.view.state.doc.toString() : null;
   }
 
+  /** What this page could not send, for the page loaded after it; null
+   * when the core has it all. */
+  kept(): Kept | null {
+    const updates = sendableUpdates(this.view.state);
+    if (updates.length === 0) return null;
+    return {
+      path: this.path,
+      instance: this.instance,
+      version: getSyncedVersion(this.view.state),
+      confirmed: this.confirmed.toString(),
+      saved: this.savedText.toString(),
+      client: this.conn.client,
+      updates: updates.map((u) => u.changes.toJSON()),
+    };
+  }
+
+  /** Takes over what a page loaded before this one could not send (this
+   * session just opened its note): its text at the version it had
+   * reached, its updates after it typed again, as this page's own, and
+   * then caught up as after a reconnection. Updates of that page the core
+   * did get come back from it as this page's, and confirm as many of
+   * these; a core that cannot go back to that version merges the text. */
+  async adopt(kept: Kept, hello: HelloAnswer): Promise<void> {
+    let state = this.makeState(kept.confirmed, kept.version);
+    for (const changes of kept.updates) state = state.update({ changes: ChangeSet.fromJSON(changes) }).state;
+    this.own.add(kept.client);
+    this.confirmed = Text.of(kept.confirmed.split("\n"));
+    this.savedText = Text.of(kept.saved.split("\n"));
+    this.afterSaved = [];
+    this.unshown = null;
+    this.instance = kept.instance;
+    this.view.setState(state);
+    this.changed();
+    await this.resume(hello);
+  }
+
   /** Whether everything typed is on disk. */
   isSaved(): boolean {
     const state = this.view.state;
@@ -241,7 +332,7 @@ export class Session {
     }
     const fresh: Update[] = updates.slice(synced - from).map((u) => ({
       changes: ChangeSet.fromJSON(u.changes),
-      clientID: u.client,
+      clientID: this.own.has(u.client) ? this.conn.client : u.client,
     }));
     if (fresh.length === 0) return;
     fresh.forEach((u, i) => {

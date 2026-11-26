@@ -7,7 +7,7 @@ import "./style.css";
 import "./drawn.css";
 
 import { Connection } from "./connection";
-import { Session } from "./editor";
+import { type Kept, Session, sendKept } from "./editor";
 import { type EditorLink, followLinks, linkAtPos, noteCompletion } from "./editorlinks";
 import { FileActions, nearest } from "./fileops";
 import { Filter, QuickOpen } from "./finder";
@@ -20,7 +20,7 @@ import { DEFAULT_LOOK, Look } from "./look";
 import { recall, remember } from "./memory";
 import { hrefOf, type LinkTarget, placeOfHash, resolveLink, resolveWikilink } from "./paths";
 import { type LinkClick, Preview } from "./preview";
-import { ConnectionLost, type FileEntry, ProtocolError, type SearchHit, type Settings, type Style } from "./protocol";
+import { ConnectionLost, type FileEntry, type HelloAnswer, ProtocolError, type SearchHit, type Settings, type Style } from "./protocol";
 import { Renderings } from "./rendering";
 import { Stylings, tableOf } from "./spans";
 import { StatusLine } from "./status";
@@ -162,6 +162,85 @@ document.documentElement.dataset["keyboard"] = apple ? "apple" : "other";
 let keys: Keys = resolve(defaults(apple), apple, app);
 let instance = "";
 let vault = "";
+/** The vault's id and the last `hello`: what kept typing is matched
+ * against, and resumed with. */
+let vaultId = "";
+let lastHello: HelloAnswer | null = null;
+
+// Typing this tab's page had not sent when it was left (a reload, a
+// phone's browser that drops a page in the background and loads it again
+// when shown): kept in the tab's own storage when the page is hidden or
+// left, taken back when this page opens the note (DESIGN, "A page loaded
+// again"). Storage refused, it is lost with the page, as before.
+const KEPT = "panda:kept";
+let kept: (Kept & { vault: string; name: string })[] = (() => {
+  try {
+    const s = sessionStorage.getItem(KEPT);
+    sessionStorage.removeItem(KEPT);
+    return s === null ? [] : (JSON.parse(s) as (Kept & { vault: string; name: string })[]);
+  } catch {
+    return [];
+  }
+})();
+function keepUnsentTyping(): void {
+  const mine = session?.kept() ?? null;
+  const all = kept.filter((k) => !(mine !== null && k.vault === vaultId && k.path === mine.path));
+  if (mine !== null) all.push({ ...mine, vault: vaultId, name: vault });
+  try {
+    if (all.length > 0) sessionStorage.setItem(KEPT, JSON.stringify(all));
+    else sessionStorage.removeItem(KEPT);
+  } catch {
+    // not kept: lost if the page is
+  }
+}
+/** Sends what was kept for notes of this vault other than the one the
+ * address names (that one takes it over as it opens: `adopt`), so that it
+ * does not wait for the person to open them. Lost with the connection, it
+ * is sent at the next. */
+function sendKeptElsewhere(): void {
+  const here = placeOfHash(location.hash).path;
+  // typing of another folder: kept, and said (it is sent when that folder
+  // is served here again: this page, holding nothing of its own unsent,
+  // then loads itself again as a page of it)
+  const away = kept.filter((x) => x.vault !== vaultId);
+  if (away.length > 0) {
+    const where = [...new Set(away.map((x) => `${x.path} (in the folder ${x.name})`))].join(", ");
+    status.tell(
+      `This tab holds typing that never reached its server, in ${where}: another folder than the one served here now. Keep this tab: it is sent when that folder is served here again.`,
+    );
+    keepNotice = session === null;
+  }
+  for (const k of kept.filter((x) => x.vault === vaultId && x.path !== here && x.path !== session?.path)) {
+    kept = kept.filter((x) => x !== k);
+    sendKept(conn, k, () => session?.path === k.path)
+      .then((a) => {
+        if (a.copy !== null) {
+          status.tell(
+            `${k.path} changed while this page could not reach the server, and some of your typing changed the same lines: your text is kept whole in ${a.copy}.`,
+          );
+        } else if (!a.clean) status.tell(`${k.path}: some of your typing could not be merged or kept beside it; the server's log says why.`);
+      })
+      .catch((e) => {
+        if (e instanceof ConnectionLost) kept.push(k);
+        else status.tell(`What you typed in ${k.path} before this page was loaded again could not be sent: ${e instanceof Error ? e.message : String(e)}.`);
+      });
+  }
+}
+window.addEventListener("pagehide", keepUnsentTyping);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") keepUnsentTyping();
+  else {
+    // (alive: kept again when hidden or left; a tab duplicated meanwhile
+    // does not take it as well)
+    try {
+      if (kept.length > 0) sessionStorage.setItem(KEPT, JSON.stringify(kept));
+      else sessionStorage.removeItem(KEPT);
+    } catch {
+      // nothing was kept
+    }
+  }
+});
+
 /** The styles of the text, as the core numbers them. */
 let styles: Style[] = [];
 /** The vault's Markdown files, as last listed, and its folders. */
@@ -421,6 +500,14 @@ async function openFromHash(): Promise<void> {
       editorKeys(keys, app, apple),
       [followLinks(follow, apple), noteCompletion(() => files, () => session?.path ?? path)],
     );
+    // what this tab's page before had typed in it and not sent
+    const k = kept.find((x) => x.vault === vaultId && x.path === path);
+    if (k !== undefined && lastHello !== null) {
+      kept = kept.filter((x) => x !== k);
+      const s = session;
+      // (lost again with the connection: sent as after any drop)
+      s.adopt(k, lastHello).catch(() => {});
+    }
     following.attach(session.view);
     session.onUpdate = (u) => following.editorUpdated(u);
     if (focusNext === path) session.view.focus();
@@ -530,6 +617,8 @@ conn.onReady((hello) => {
     status.fail("");
   }
   vault = hello.vault;
+  vaultId = hello["vault-id"] ?? "";
+  lastHello = hello;
   vaultName.title = `The vault: ${hello.vault}`;
   const unknown = applySettings(hello.settings);
   instance = hello.instance;
@@ -540,8 +629,13 @@ conn.onReady((hello) => {
     // (the note that opens now does not take the notice away)
     keepNotice = session === null;
   }
+  // (a list lost with the connection says nothing: it is asked for again
+  // at the next connection, here, and the status line already says the
+  // connection is away; so does a lost `render`, since `open` again, in
+  // `resume`, sends the whole rendering)
   refreshList().catch(() => {});
   retryMath();
+  sendKeptElsewhere();
   if (session !== null) {
     const s = session;
     s.resume(hello)

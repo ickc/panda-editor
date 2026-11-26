@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# The soak by hand (DESIGN, "Testing and the loop"; e2e/tests/soak.spec.ts):
+# words typed through the real page while failures are drawn from a seed,
+# then every word looked for on disk. Through scripts/e2e, in its container.
+#
+#     scripts/soak                      # 10 minutes, a new seed, WebKit
+#     scripts/soak 300 42               # 5 minutes, seed 42
+#     scripts/soak 300 42 firefox       # in Firefox
+#     scripts/soak 300 42 all           # in WebKit, Chromium and Firefox at once
+#
+# The seed is printed; the same seed draws the same events in the same
+# order, at other moments (so what they interrupt differs). SOAK_WITHOUT
+# (`reload,swap`, say) leaves kinds of events out, to tell findings apart.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+seconds=${1:-600}
+seed=${2:-$(( $(date +%s) % 100000 ))}
+shift $(( $# > 2 ? 2 : $# ))
+engines=("$@")
+[ ${#engines[@]} -eq 0 ] && engines=(webkit)
+[ "${engines[0]}" = all ] && engines=(webkit chromium firefox)
+
+projects=()
+for e in "${engines[@]}"; do
+    projects+=(--project "$e")
+done
+list=$(IFS=,; echo "${engines[*]}")
+echo "== soak: $seconds s, seed $seed, in $list"
+SOAK_SECONDS=$seconds SOAK_SEED=$seed SOAK_ENGINES=$list exec scripts/e2e tests/soak.spec.ts "${projects[@]}"

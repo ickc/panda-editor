@@ -32,6 +32,16 @@ export interface LinkClick {
 
 const XLINK = "http://www.w3.org/1999/xlink";
 
+/** Whether both style sheets of the frame's page have loaded: each sets a
+ * property that says so. (A sheet that failed to load still has a
+ * `sheet`, empty, in the three engines, and is not asked for again by
+ * itself; and a failed load of the page can leave a document at its
+ * address without them, which the page took for its own.) */
+function styled(doc: Document): boolean {
+  const root = doc.defaultView?.getComputedStyle(doc.documentElement);
+  return root?.getPropertyValue("--grounds-loaded").trim() === "1" && root.getPropertyValue("--preview-loaded").trim() === "1";
+}
+
 export class Preview {
   private html = "";
   private path = "";
@@ -76,15 +86,49 @@ export class Preview {
         this.changed();
       },
     );
-    // Whatever takes the frame elsewhere (nothing should), come back.
-    frame.addEventListener("load", () => {
-      const doc = this.document();
-      if (doc === null) frame.src = "/preview.html";
-      else {
-        this.root(doc.documentElement);
-        this.fill();
-      }
-    });
+    // Whatever takes the frame elsewhere (nothing should), or a load that
+    // failed (the network away: the browser's error page, the first empty
+    // document left, or a style sheet missing), come back: after a pause
+    // that grows, so that a network that stays away is not asked again
+    // and again. A failed load does not always end in a `load` event
+    // (WebKit, Firefox), and the first can end before this script runs:
+    // so the frame is also looked at after each pause until its page is
+    // there.
+    frame.addEventListener("load", () => this.loaded());
+    this.watch();
+  }
+
+  /** The pause before the frame is looked at again, and its timer. */
+  private retry = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** The frame loaded, or is looked at: its page is filled, or it is
+   * watched again. Whether its page is there, styled. */
+  private loaded(): boolean {
+    const doc = this.document();
+    if (doc !== null) {
+      this.root(doc.documentElement);
+      this.fill();
+    }
+    if (doc === null || !styled(doc)) {
+      this.watch();
+      return false;
+    }
+    this.retry = 0;
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    return true;
+  }
+
+  /** After a pause (longer each time, at most 5 s), the frame's page is
+   * loaded again unless it is there by then. */
+  private watch(): void {
+    if (this.retryTimer !== null) return;
+    this.retry = Math.min(Math.max(this.retry * 2, 250), 5000);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      if (!this.loaded()) this.frame.src = "/preview.html";
+    }, this.retry);
   }
 
   /** How the frame's root element is to look, now and after every load. */

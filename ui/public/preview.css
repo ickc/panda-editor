@@ -302,3 +302,8 @@ span.math-error {
     -0.4rem 0 0 0 var(--ground),
     -0.6rem 0 0 0 var(--muted);
 }
+
+/* Says that this file has loaded (preview.ts checks it). */
+:root {
+  --preview-loaded: 1;
+}

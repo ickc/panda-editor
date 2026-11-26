@@ -15,9 +15,13 @@
 //   kept): the page starts again on it, unless it holds typing the
 //   first folder never had, which then goes nowhere but stays to be copied.
 
-import { expect, type Page, type WebSocketRoute } from "@playwright/test";
+import * as fs from "node:fs";
+import * as path from "node:path";
 
-import { editorText, hrefOf, openDoc, preview, readDoc, test, toEnd, writeDoc } from "./helpers";
+import { expect, type Page } from "@playwright/test";
+
+import { editorText, hrefOf, openDoc, preview, readDoc, test, toEnd, vault, writeDoc } from "./helpers";
+import { relay } from "./relay";
 
 const NARROW = { width: 600, height: 800 };
 
@@ -116,49 +120,59 @@ test("the formulas' code is fetched again at once when the browser is back onlin
   await expect(notice(page)).toBeHidden();
 });
 
-/** Passes the page's WebSocket through, and keeps a handle on each
- * connection: `kill()` closes them as a network would, `block` refuses new
- * ones, `deafen()` makes the current ones pass nothing on from then on (in
- * either way) without closing, `dropOpens` closes a connection that is
- * sent an `open` request instead of passing it on, `otherVault` makes the
- * server name another vault in its `hello` (another folder served at the
- * address). */
-async function relay(page: Page) {
-  const state = { block: false, dropOpens: false, otherVault: false, connections: 0 };
-  const live: { ws: WebSocketRoute; deaf: boolean }[] = [];
-  await page.routeWebSocket(/\/ws$/, (ws) => {
-    state.connections++;
-    if (state.block) {
-      void ws.close();
-      return;
-    }
-    const server = ws.connectToServer();
-    const c = { ws, deaf: false };
-    ws.onMessage((m) => {
-      if (c.deaf) return;
-      if (state.dropOpens && typeof m === "string" && m.includes('"t":"open"')) {
-        void ws.close();
-        return;
-      }
-      server.send(m);
-    });
-    server.onMessage((m) => {
-      if (c.deaf) return;
-      const other = state.otherVault && typeof m === "string" && m.includes('"vault-id":"');
-      ws.send(other ? m.replace(/"vault-id":"[^"]*"/, '"vault-id":"another"') : m);
-    });
-    live.push(c);
+/** Whether the preview's frame holds its own page with both its style
+ * sheets loaded (each sets a property that says so). */
+const frameStyled = (page: Page) =>
+  page.evaluate(() => {
+    const doc = (document.getElementById("preview") as HTMLIFrameElement).contentDocument;
+    if (doc?.defaultView == null || doc.documentElement === null || !doc.URL.endsWith("/preview.html")) return false;
+    const root = doc.defaultView.getComputedStyle(doc.documentElement);
+    return root.getPropertyValue("--grounds-loaded").trim() === "1" && root.getPropertyValue("--preview-loaded").trim() === "1";
   });
-  return {
-    state,
-    kill: async () => {
-      for (const c of live.splice(0)) await c.ws.close();
-    },
-    deafen: () => {
-      for (const c of live) c.deaf = true;
-    },
-  };
-}
+
+test.describe("the preview's frame on a network that comes and goes", () => {
+  test.beforeEach(({}, info) => {
+    test.skip(!["webkit", "chromium", "firefox"].includes(info.project.name), "the desktop engines");
+  });
+
+  test("its own page that failed to load is asked for again, after a pause that grows", async ({ page }, info) => {
+    let requests = 0;
+    let allow = false;
+    await page.route("**/preview.html", async (route) => {
+      requests++;
+      if (allow) await route.continue();
+      else await route.abort("internetdisconnected");
+    });
+    const name = `t/${info.project.name}-net-frame.md`;
+    writeDoc(name, "# In the frame\n");
+    await page.goto(hrefOf(name));
+    await expect.poll(() => editorText(page)).toContain("In the frame");
+    await page.waitForTimeout(3000);
+    // (with no pause, hundreds in these 3 s)
+    expect(requests).toBeLessThanOrEqual(6);
+    allow = true;
+    await expect(preview(page).locator("h1")).toHaveText("In the frame", { timeout: 15_000 });
+    expect(await frameStyled(page)).toBe(true);
+  });
+
+  test("its style sheets that failed to load are asked for again", async ({ page }, info) => {
+    let failures = 0;
+    // (the page links grounds.css too: only the frame's requests fail)
+    await page.route(/\/(preview|grounds)\.css$/, async (route) => {
+      if (failures < 2 && route.request().frame() !== page.mainFrame()) {
+        failures++;
+        await route.abort("internetdisconnected");
+      } else await route.continue();
+    });
+    const name = `t/${info.project.name}-net-sheets.md`;
+    writeDoc(name, "# Styled\n");
+    await page.goto(hrefOf(name));
+    await expect(preview(page).locator("h1")).toHaveText("Styled");
+    expect(failures).toBe(2);
+    await expect.poll(() => frameStyled(page), { timeout: 15_000 }).toBe(true);
+    await expect(preview(page).locator("h1")).toHaveText("Styled");
+  });
+});
 
 async function twoNotes(page: Page, project: string, stem: string): Promise<{ first: string; second: string }> {
   const dir = `t/${project}-${stem}`;
@@ -217,6 +231,37 @@ test.describe("the connection on a narrow window, reading", () => {
     await expect(preview(page).locator("h1")).toHaveText("Second note", { timeout: 20_000 });
   });
 
+  test("a connection whose hello is never answered is given up, and the typing sent on the next", async ({ page }, info) => {
+    test.setTimeout(60_000);
+    const net = await relay(page);
+    const { first } = await twoNotes(page, info.project.name, "net-hello");
+    await openDoc(page, first, "# First note\n");
+    // the network goes deaf to the server's messages just as a new
+    // connection opens: its hello is never answered
+    net.state.deaf = "down";
+    await net.kill();
+    await expect(page.locator("#status")).toHaveAttribute("data-state", /reconnecting|offline/);
+    await expect.poll(() => net.state.connections).toBeGreaterThan(1);
+    await toEnd(page);
+    await page.keyboard.type("typed meanwhile");
+    net.state.deaf = "none";
+    await expect.poll(() => readDoc(first).toString(), { timeout: 30_000 }).toBe("# First note\ntyped meanwhile");
+  });
+
+  test("the list of files whose request was lost with the connection comes when it is back", async ({ page }, info) => {
+    const net = await relay(page);
+    const { first } = await twoNotes(page, info.project.name, "net-list");
+    net.state.drop = "list";
+    await page.goto(hrefOf(first));
+    await expect.poll(() => net.state.connections).toBeGreaterThan(1);
+    net.state.drop = "";
+    // (the note first: its opening closes the drawer)
+    await expect(preview(page).locator("h1")).toHaveText("First note", { timeout: 20_000 });
+    await page.locator("#files-toggle").click();
+    await page.getByRole("combobox", { name: "Filter files by path" }).fill(first.replace(/\//g, " ").replace(".md", ""));
+    await expect(page.locator("#matches [role=option]").first()).toHaveAttribute("data-path", first, { timeout: 20_000 });
+  });
+
   for (const how of ["shown again", "a request that waits"] as const) {
     test(`a socket open but dead is given up and a new one made (${how})`, async ({ page }, info) => {
       test.setTimeout(60_000);
@@ -241,6 +286,129 @@ test.describe("the connection on a narrow window, reading", () => {
       expect(net.state.connections).toBe(2);
     });
   }
+});
+
+// Found by the soak (soak.spec.ts, seed 7): typing a page had not sent was
+// lost with the page when it was loaded again (a reload; a phone's browser
+// that drops a page in the background and loads it again when shown).
+test.describe("a page loaded again with typing it had not sent", () => {
+  test.beforeEach(({}, info) => {
+    test.skip(!["webkit", "chromium", "firefox"].includes(info.project.name), "the desktop engines");
+  });
+
+  test("the page loaded after it sends it", async ({ page }, info) => {
+    test.setTimeout(60_000);
+    const net = await relay(page);
+    const name = `t/${info.project.name}-reload-unsent.md`;
+    writeDoc(name, "# Kept\n\n");
+    await openDoc(page, name, "# Kept\n\n");
+    net.state.block = true;
+    await net.kill();
+    await expect(page.locator("#status")).toHaveAttribute("data-state", /reconnecting|offline/);
+    await toEnd(page);
+    await page.keyboard.type("typed offline, then the page loaded again");
+    await page.reload();
+    net.state.block = false;
+    await expect.poll(() => readDoc(name).toString(), { timeout: 20_000 }).toBe("# Kept\n\ntyped offline, then the page loaded again");
+    await expect(page.locator("#status")).toHaveAttribute("data-state", "saved");
+    expect(await editorText(page)).toBe("# Kept\n\ntyped offline, then the page loaded again");
+  });
+
+  test("typing in a note the page loaded again does not open is sent too", async ({ page }, info) => {
+    test.setTimeout(60_000);
+    const net = await relay(page);
+    const typed = `t/${info.project.name}-reload-elsewhere/typed.md`;
+    const other = `t/${info.project.name}-reload-elsewhere/other.md`;
+    writeDoc(typed, "# Typed\n\n");
+    writeDoc(other, "# Other\n");
+    await openDoc(page, typed, "# Typed\n\n");
+    net.state.block = true;
+    await net.kill();
+    await expect(page.locator("#status")).toHaveAttribute("data-state", /reconnecting|offline/);
+    await toEnd(page);
+    await page.keyboard.type("typed before another note was asked for");
+    // (offline, the other note waits for the connection; the page is
+    // loaded again on its address)
+    await page.evaluate((h) => (location.hash = h), hrefOf(other).slice(1));
+    await page.reload();
+    net.state.block = false;
+    await expect.poll(() => editorText(page)).toBe("# Other\n");
+    await expect.poll(() => readDoc(typed).toString(), { timeout: 20_000 }).toBe("# Typed\n\ntyped before another note was asked for");
+  });
+
+  test("in a note it does not open, what the server had of it is not doubled, and no copy made", async ({ page }, info) => {
+    // (soak, seed 202 in Chromium: such typing was merged by its text, and
+    // the line the server had in part became a conflict copy)
+    test.setTimeout(60_000);
+    const net = await relay(page);
+    const dir = `t/${info.project.name}-reload-heard-elsewhere`;
+    const typed = `${dir}/typed.md`;
+    const other = `${dir}/other.md`;
+    writeDoc(typed, "# Typed\n\n");
+    writeDoc(other, "# Other\n");
+    await openDoc(page, typed, "# Typed\n\n");
+    net.deafen("down");
+    await toEnd(page);
+    await page.keyboard.type("first words");
+    await expect.poll(() => readDoc(typed).toString()).toMatch(/^# Typed\n\nf/);
+    net.deafen("up");
+    await page.keyboard.type(" and more");
+    net.state.block = true;
+    await net.kill();
+    await page.evaluate((h) => (location.hash = h), hrefOf(other).slice(1));
+    await page.reload();
+    net.state.block = false;
+    await expect.poll(() => editorText(page)).toBe("# Other\n");
+    await expect.poll(() => readDoc(typed).toString(), { timeout: 20_000 }).toBe("# Typed\n\nfirst words and more");
+    expect(fs.readdirSync(path.join(vault, dir)).sort()).toEqual(["other.md", "typed.md"]);
+  });
+
+  test("loaded again on another folder, it says so, and sends it when the first is back", async ({ page }, info) => {
+    // (soak, seed 303 in Firefox: kept, and said nothing)
+    test.setTimeout(60_000);
+    const net = await relay(page);
+    const name = `t/${info.project.name}-reload-other-folder.md`;
+    writeDoc(name, "# First folder\n\n");
+    await openDoc(page, name, "# First folder\n\n");
+    net.state.block = true;
+    await net.kill();
+    await expect(page.locator("#status")).toHaveAttribute("data-state", /reconnecting|offline/);
+    await toEnd(page);
+    await page.keyboard.type("typed for the first folder");
+    // loaded again while another folder is served at the address: from
+    // then on a page of that folder
+    net.state.otherVault = true;
+    await page.reload();
+    net.state.block = false;
+    await expect(notice(page)).toContainText("This tab holds typing that never reached its server", { timeout: 20_000 });
+    await expect(notice(page)).toContainText(name);
+    expect(readDoc(name).toString()).toBe("# First folder\n\n");
+    // the first folder served again: the page goes back to it and sends it
+    net.state.otherVault = false;
+    await net.kill();
+    await expect.poll(() => readDoc(name).toString(), { timeout: 30_000 }).toBe("# First folder\n\ntyped for the first folder");
+  });
+
+  test("what the server had of it is not doubled", async ({ page }, info) => {
+    test.setTimeout(60_000);
+    const net = await relay(page);
+    const name = `t/${info.project.name}-reload-heard.md`;
+    writeDoc(name, "# Once\n\n");
+    await openDoc(page, name, "# Once\n\n");
+    // the server's answers lost: it has the typing, the page does not know
+    net.deafen("down");
+    await toEnd(page);
+    await page.keyboard.type("first words");
+    // (its first push only: the page waits for the answer to push again)
+    await expect.poll(() => readDoc(name).toString()).toMatch(/^# Once\n\nf/);
+    // and then the page's messages lost too: the rest it never has
+    net.deafen("up");
+    await page.keyboard.type(" and more");
+    await page.reload();
+    await expect.poll(() => readDoc(name).toString(), { timeout: 20_000 }).toBe("# Once\n\nfirst words and more");
+    await expect(page.locator("#status")).toHaveAttribute("data-state", "saved");
+    expect(await editorText(page)).toBe("# Once\n\nfirst words and more");
+  });
 });
 
 test.describe("an address that begins to serve another folder", () => {
