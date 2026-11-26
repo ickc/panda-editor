@@ -388,6 +388,15 @@ impl Docs {
                 tx.send(&Message::Removed {
                     path: path.to_string(),
                 });
+            } else if !s.doc.unsaved() {
+                // what is on disk: a page whose `saved` was lost with its
+                // connection would say Saving… until the next save (found
+                // by the soak, seed 303)
+                tx.send(&Message::Saved {
+                    path: path.to_string(),
+                    version: s.doc.saved_version(),
+                    endings: None,
+                });
             }
             if s.rendered.as_ref().map(|r| r.0) != Some(s.doc.version()) {
                 doc.render.notify_one();

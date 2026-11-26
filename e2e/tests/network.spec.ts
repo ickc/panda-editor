@@ -288,6 +288,127 @@ test.describe("the connection on a narrow window, reading", () => {
   }
 });
 
+// The soak, seed 303 in Firefox: typed while the network was blocked (the
+// socket looks open), then another note asked for: the note was closed at
+// once, and the typing it held unsent went with its editor. Closed, the
+// other note waits for the connection and the typing is resumed first;
+// stalled (held, then delivered: a slow connection), the keys typed while
+// a push waits for its answer were lost the same way.
+test.describe("another note asked for while typing waits to be sent", () => {
+  test.beforeEach(({}, info) => {
+    test.skip(!["webkit", "chromium", "firefox"].includes(info.project.name), "the desktop engines");
+  });
+
+  for (const how of ["closed", "blocked", "stalled"] as const) {
+    test(`the typing reaches its note (the connection ${how})`, async ({ page }, info) => {
+      test.setTimeout(60_000);
+      const net = await relay(page);
+      const dir = `t/${info.project.name}-switch-unsent-${how}-${info.repeatEachIndex}`;
+      const typed = `${dir}/typed.md`;
+      const other = `${dir}/other.md`;
+      writeDoc(typed, "# Typed\n\n");
+      writeDoc(other, "# Other\n");
+      await openDoc(page, typed, "# Typed\n\n");
+      if (how === "blocked") {
+        // nothing passes, the socket stays open: a push is lost on it
+        net.state.deaf = "both";
+        net.deafen("both");
+      } else if (how === "stalled") {
+        net.stall();
+      } else {
+        net.state.block = true;
+        await net.kill();
+      }
+      await toEnd(page);
+      await page.keyboard.type("typed while away");
+      await page.evaluate((h) => (location.hash = h), hrefOf(other).slice(1));
+      await page.waitForTimeout(500);
+      if (how === "stalled") {
+        // delivered: the slow connection catches up
+        net.unstall();
+      } else {
+        // the network back (a dead socket closed by it)
+        net.state.deaf = "none";
+        net.state.block = false;
+        await net.kill();
+      }
+      await expect.poll(() => editorText(page), { timeout: 20_000 }).toBe("# Other\n");
+      await expect.poll(() => readDoc(typed).toString(), { timeout: 20_000 }).toBe("# Typed\n\ntyped while away");
+    });
+  }
+});
+
+// The soak, seed 303 in Firefox, after the loss above was fixed: the page
+// said Saving… for good with everything on disk. A push accepted, then
+// the connection lost before the save it causes (300 ms later): its
+// `saved` went to no one, and the page, back, had nothing to send.
+test("a save announced while the connection was away is known when it is back", async ({ page }, info) => {
+  test.skip(!["webkit", "chromium", "firefox"].includes(info.project.name), "the desktop engines");
+  test.setTimeout(60_000);
+  const net = await relay(page);
+  const name = `t/${info.project.name}-saved-unheard-${info.repeatEachIndex}.md`;
+  writeDoc(name, "# Saved\n\n");
+  await openDoc(page, name, "# Saved\n\n");
+  await toEnd(page);
+  // the answer and the updates heard, the `saved` 300 ms later not
+  await page.keyboard.type("x");
+  await expect(page.locator("#status")).toHaveAttribute("data-state", "saving");
+  await page.waitForTimeout(100);
+  net.state.block = true;
+  await net.kill();
+  await expect.poll(() => readDoc(name).toString()).toBe("# Saved\n\nx");
+  net.state.block = false;
+  await expect(page.locator("#status")).toHaveAttribute("data-state", "saved", { timeout: 20_000 });
+});
+
+// The same seed, then: the page loaded again took back typing the core
+// had all of; the pull's answer confirmed it, changing no text, and the
+// status was never looked at again: Saving… for good.
+test("typing taken back that the core had all of is Saved", async ({ page }, info) => {
+  test.skip(!["webkit", "chromium", "firefox"].includes(info.project.name), "the desktop engines");
+  test.setTimeout(60_000);
+  const net = await relay(page);
+  const name = `t/${info.project.name}-adopt-all-heard-${info.repeatEachIndex}.md`;
+  writeDoc(name, "# All\n\n");
+  await openDoc(page, name, "# All\n\n");
+  // the server's messages lost: it has the key, the page never hears so
+  net.deafen("down");
+  await toEnd(page);
+  await page.keyboard.type("w");
+  await expect.poll(() => readDoc(name).toString()).toBe("# All\n\nw");
+  await expect(page.locator("#status")).toHaveAttribute("data-state", "saving");
+  await page.reload();
+  await expect.poll(() => editorText(page)).toBe("# All\n\nw");
+  await expect(page.locator("#status")).toHaveAttribute("data-state", "saved", { timeout: 20_000 });
+  expect(readDoc(name).toString()).toBe("# All\n\nw");
+});
+
+test("typing kept for its folder, taken back when the page loads itself again on it, is Saved", async ({ page }, info) => {
+  test.skip(!["webkit", "chromium", "firefox"].includes(info.project.name), "the desktop engines");
+  test.setTimeout(60_000);
+  const net = await relay(page);
+  const name = `t/${info.project.name}-adopt-other-folder-${info.repeatEachIndex}.md`;
+  writeDoc(name, "# Kept\n\n");
+  await openDoc(page, name, "# Kept\n\n");
+  // the core has it all, the page hears none of it
+  net.deafen("down");
+  await toEnd(page);
+  await page.keyboard.type("w");
+  await expect.poll(() => readDoc(name).toString()).toBe("# Kept\n\nw");
+  // loaded again while another folder is served here
+  net.state.otherVault = true;
+  await page.reload();
+  await expect(notice(page)).toContainText("This tab holds typing that never reached its server", { timeout: 20_000 });
+  // the first folder back: the page loads itself again on it
+  net.state.otherVault = false;
+  const loaded = page.waitForEvent("load");
+  await net.kill();
+  await loaded;
+  await expect.poll(() => editorText(page), { timeout: 20_000 }).toBe("# Kept\n\nw");
+  await expect(page.locator("#status")).toHaveAttribute("data-state", "saved", { timeout: 20_000 });
+  expect(readDoc(name).toString()).toBe("# Kept\n\nw");
+});
+
 // Found by the soak (soak.spec.ts, seed 7): typing a page had not sent was
 // lost with the page when it was loaded again (a reload; a phone's browser
 // that drops a page in the background and loads it again when shown).

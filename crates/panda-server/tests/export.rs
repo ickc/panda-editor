@@ -515,7 +515,7 @@ async fn the_export_changes_neither_the_vault_nor_the_data_folder() {
         "updates": [{"client": "c", "changes": insert(2, 2, "b")}]}),
     )
     .await;
-    c.event("saved").await;
+    c.saved_after(open["version"].as_u64().unwrap()).await;
     // killed: its last commits are in the WAL file, which the export
     // reads without checkpointing it
     child.kill();

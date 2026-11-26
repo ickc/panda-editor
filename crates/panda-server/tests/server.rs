@@ -68,7 +68,7 @@ async fn each_message_of_protocol_0() {
     assert_eq!(u["updates"][0]["changes"], changes);
     let r = c.wait(|m| m["t"] == "rendered" && m["version"] == 1).await;
     assert!(r["html"].as_str().unwrap().contains("More. Some text."));
-    let saved = c.event("saved").await;
+    let saved = c.saved_after(0).await;
     assert_eq!(saved["version"], 1);
     assert!(saved.get("endings").is_none());
     assert_eq!(
@@ -119,7 +119,7 @@ async fn crlf_file_keeps_its_endings_on_disk() {
     // the lengths are UTF-16 code units: the emoji is two
     let units = r["html"].as_str().unwrap().encode_utf16().count() as u64;
     assert_eq!(blocks.iter().step_by(3).sum::<u64>(), units);
-    c.wait(|m| m["t"] == "saved").await;
+    c.saved_after(0).await;
     assert_eq!(
         std::fs::read(s.file("crlf.md")).unwrap(),
         "one\r\ntwo\r\nthrée 😀\r\n".as_bytes()

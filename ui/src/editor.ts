@@ -64,8 +64,11 @@ export async function sendKept(
     // pushed after them: nothing doubled, nothing to merge.
     try {
       const after = await conn.request({ t: "pull", path: kept.path, version: kept.version });
-      if (after.updates.length <= kept.updates.length && after.updates.every((u) => u.client === kept.client)) {
-        const rest = kept.updates.slice(after.updates.length).map((changes) => ({ client: conn.client, changes }));
+      if (after.updates.length <= kept.updates.length && after.updates.every((u) => u.client === kept.client || u.client === `${kept.client}-kept`)) {
+        // (under a client of their own: a session of this page on the note
+        // would take its own client's updates for confirmations of its
+        // own typing, and leave them out of its text)
+        const rest = kept.updates.slice(after.updates.length).map((changes) => ({ client: `${kept.client}-kept`, changes }));
         const pushed = await conn.request({ t: "push", path: kept.path, version: kept.version + after.updates.length, updates: rest as UpdateJSON[] });
         if (pushed.accepted) return { clean: true, copy: null };
       }
@@ -347,6 +350,11 @@ export class Session {
       this.unsettled = true;
       this.showLater();
     } else this.show();
+    // (updates of this page's own confirm its typing and change no text:
+    // whether all is saved is looked at again all the same; a pull's
+    // answer is no event, after which the page would look; found by the
+    // soak, seed 303)
+    if (!tr.docChanged) this.changed();
     this.push();
   }
 

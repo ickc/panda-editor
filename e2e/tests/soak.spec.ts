@@ -455,6 +455,12 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
         .evaluate(() => ({
           status: document.getElementById("status")?.dataset["state"],
           title: document.title,
+          editors: document.querySelectorAll(".cm-editor").length,
+          // (looked at again: whether only the showing was stale)
+          again: (() => {
+            window.dispatchEvent(new Event("online"));
+            return document.getElementById("status")?.dataset["state"];
+          })(),
           // (CodeMirror's view, found through its content's tile, and the
           // collaboration's version and unconfirmed updates in its state:
           // CodeMirror's internals, for this diagnosis only)
@@ -491,7 +497,30 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
           return [f, { words: n.length, first: n.slice(0, 40) }];
         }),
       );
-      log("not settled yet", `${JSON.stringify(state).slice(0, 3000)} on disk, ${NOTES[0]}: ${JSON.stringify(onDisk)}`);
+      // the core's own view of the note shown: another page asks it
+      const note = typeof state === "object" ? state.title.replace(/ · Panda$/, "") : NOTES[0]!;
+      const probe = await page.context().newPage();
+      const core = await probe
+        .goto(new URL("/healthz", url).href)
+        .then(() =>
+          probe.evaluate(async (note) => {
+            const ws = new WebSocket(`ws://${location.host}/ws`);
+            const heard: string[] = [];
+            ws.onmessage = (m) => {
+              const s = String(m.data);
+              if (!/"t":"(rendered|styled|files)"/.test(s)) heard.push(s.slice(0, 200));
+            };
+            await new Promise((r) => (ws.onopen = r));
+            ws.send(JSON.stringify({ t: "hello", id: 1, protocol: 0, client: "probe" }));
+            ws.send(JSON.stringify({ t: "open", id: 2, path: note }));
+            await new Promise((r) => setTimeout(r, 1500));
+            ws.close();
+            return heard.filter((h) => !h.includes('"id":1')).map((h) => h.replace(/"text":"[^"]*"/, '"text":…'));
+          }, note),
+        )
+        .catch((e) => [String(e)]);
+      await probe.close();
+      log("not settled yet", `${JSON.stringify(state).slice(0, 3000)} on disk, ${NOTES[0]}: ${JSON.stringify(onDisk)}; the core: ${core.join(" ")}`);
       return false;
     };
     let calm = await settled(60);

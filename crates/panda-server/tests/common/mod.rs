@@ -235,6 +235,17 @@ impl Client {
     pub async fn event(&mut self, t: &str) -> Value {
         self.wait(|m| m["t"] == t && m.get("id").is_none()).await
     }
+
+    /// The `saved` of a version after `version` (an `open` is followed by
+    /// a `saved` of what is on disk already, when nothing is unsaved).
+    pub async fn saved_after(&mut self, version: u64) -> Value {
+        self.wait(|m| {
+            m["t"] == "saved"
+                && m.get("id").is_none()
+                && m["version"].as_u64().unwrap_or(0) > version
+        })
+        .await
+    }
 }
 
 pub fn insert(len: usize, at: usize, text: &str) -> Value {

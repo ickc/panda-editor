@@ -201,7 +201,7 @@ async fn the_database_goes_in_the_data_folder_by_the_vaults_identifier() {
     c.request(json!({"t": "push", "path": "a.md", "version": 0,
         "updates": [{"client": "c", "changes": insert(20, 0, "x")}]}))
         .await;
-    c.event("saved").await;
+    c.saved_after(0).await;
     let settings = std::fs::read_to_string(s.file(".panda/vault.toml")).unwrap();
     let id = settings
         .lines()
@@ -264,7 +264,7 @@ async fn edit(addr: std::net::SocketAddr, word: &str) -> Value {
         )
         .await;
     assert_eq!(a["accepted"], true);
-    c.event("saved").await;
+    c.saved_after(open["version"].as_u64().unwrap()).await;
     hello
 }
 

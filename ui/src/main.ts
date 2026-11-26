@@ -471,8 +471,16 @@ async function openFromHash(): Promise<void> {
     goToPlace(path);
     return;
   }
+  // What the note left holds unsent (a push waiting for its answer, or a
+  // connection that looks open and carries nothing) is not dropped with
+  // its editor: sent as kept typing is (found by the soak, seed 303).
+  const left = session?.kept() ?? null;
   session?.close();
   session = null;
+  if (left !== null) {
+    kept.push({ ...left, vault: vaultId, name: vault });
+    sendKeptElsewhere();
+  }
   historyButton.disabled = true;
   editorBox.replaceChildren();
   preview.clear();
