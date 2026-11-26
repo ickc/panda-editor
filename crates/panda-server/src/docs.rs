@@ -574,6 +574,31 @@ impl Docs {
         Ok(rel)
     }
 
+    /// `POST /attach`: an image pasted or dropped into the note `note`,
+    /// saved beside it (`Vault::attach_image` decides its name and checks
+    /// it); its path. Its bytes are a version of its history (`saved`), so
+    /// that the Git export carries them.
+    pub fn attach(
+        &self,
+        note: &str,
+        suggested: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<String, Refusal> {
+        let _one = lock(&self.loading);
+        let rel = self
+            .vault()
+            .attach_image(note, suggested, bytes)
+            .map_err(refusal)?;
+        if let Ok(key) = self.vault().key_of(&rel) {
+            self.shared.db(|h| {
+                // (a journal of an earlier file of that name is not this one's)
+                h.forget(&key)?;
+                h.record(&key, bytes, Origin::Saved)
+            });
+        }
+        Ok(rel)
+    }
+
     /// `create-folder`: a folder where nothing is; its path.
     pub fn create_folder(&self, path: &str) -> Result<String, Refusal> {
         let _one = lock(&self.loading);

@@ -54,6 +54,12 @@ pub fn check(name: &str) -> Result<(), String> {
     Err(why)
 }
 
+/// Whether the rules refuse `c` anywhere in a name: a control character,
+/// a slash, or one Windows refuses.
+pub fn refused_char(c: char) -> bool {
+    c.is_control() || c == '/' || c == '\\' || WINDOWS_FORBIDS.contains(&c)
+}
+
 /// Whether `name` is one Windows reserves: the part before the first full
 /// stop, without the spaces after it, is a device's name.
 fn reserved(name: &str) -> bool {

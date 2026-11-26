@@ -11,18 +11,21 @@ mod user;
 mod watch;
 mod ws;
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::{Path as UrlPath, Request, State, WebSocketUpgrade};
+use axum::extract::{Path as UrlPath, Query, Request, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use panda_core::history::History;
+use panda_core::images::{self, IMAGE_MAX};
+use panda_core::protocol::ErrorCode;
 use panda_core::settings::{self, DataDirError, SETTINGS_FILE};
 use panda_core::{PathError, Vault, render, save, vault};
 
@@ -30,6 +33,13 @@ use crate::docs::Docs;
 
 /// The size of the pieces a file of the vault is sent in.
 const CHUNK: usize = 64 << 10;
+
+/// How many images are received at once (`POST /attach`).
+pub const UPLOADS_AT_ONCE: usize = 2;
+
+/// How long an image's bytes may take to arrive (`POST /attach`) while it
+/// holds one of those places: 20 MB at about 1 Mbit/s.
+pub const UPLOAD_TIME: Duration = Duration::from_secs(180);
 
 /// How long after the last change a document is saved.
 pub const DEBOUNCE: Duration = Duration::from_millis(300);
@@ -83,6 +93,10 @@ pub struct AppState {
     notes: Vec<String>,
     /// This vault's folder in the data folder, if it could be used.
     pub data_dir: Option<PathBuf>,
+    /// The images being received at once (`POST /attach`), whichever pages
+    /// send them: the others wait, so that what is held in memory is
+    /// bounded.
+    uploads: tokio::sync::Semaphore,
     ui_files: ui::Cache,
     /// The person's settings file.
     user: Arc<user::UserFile>,
@@ -232,6 +246,7 @@ impl AppState {
             vault_id: settings.id.clone(),
             notes,
             data_dir,
+            uploads: tokio::sync::Semaphore::new(UPLOADS_AT_ONCE),
             ui_files: ui::Cache::default(),
             user,
             _user_watcher: user_watcher,
@@ -258,6 +273,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/healthz", get(|| async { "ok\n" }))
         .route("/ws", get(websocket))
         .route("/vault/{*path}", get(vault_file))
+        .route("/attach", post(attach))
         .fallback(ui_file)
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state);
@@ -428,22 +444,103 @@ async fn websocket(
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
+    if !same_origin(&headers) {
+        return (StatusCode::FORBIDDEN, "cross-origin WebSocket refused\n").into_response();
+    }
+    upgrade.on_upgrade(move |socket| ws::serve(socket, state))
+}
+
+/// Whether a request comes from the page this server served: its
+/// `Origin`'s host and port are the `Host`. (A browser sends `Origin` with
+/// every WebSocket and every `POST`, so another site's page, or a form of
+/// it, is refused.)
+fn same_origin(headers: &HeaderMap) -> bool {
     let text = |name| {
         headers
             .get(name)
             .and_then(|v: &HeaderValue| v.to_str().ok())
     };
-    let same = match (text(header::ORIGIN), text(header::HOST)) {
+    match (text(header::ORIGIN), text(header::HOST)) {
         (Some(origin), Some(host)) => origin
             .strip_prefix("http://")
             .or_else(|| origin.strip_prefix("https://"))
             .is_some_and(|o| o.eq_ignore_ascii_case(host)),
         _ => false,
-    };
-    if !same {
-        return (StatusCode::FORBIDDEN, "cross-origin WebSocket refused\n").into_response();
     }
-    upgrade.on_upgrade(move |socket| ws::serve(socket, state))
+}
+
+/// An answer of `POST /attach`: `{"path": …}`, or `{"code": …, "message":
+/// …}` with a status that says the kind of refusal.
+fn attach_answer(result: Result<String, (ErrorCode, String)>) -> Response {
+    match result {
+        Ok(path) => axum::Json(serde_json::json!({ "path": path })).into_response(),
+        Err((code, message)) => {
+            let status = match code {
+                ErrorCode::NotFound => StatusCode::NOT_FOUND,
+                ErrorCode::Exists => StatusCode::CONFLICT,
+                ErrorCode::OutsideVault => StatusCode::FORBIDDEN,
+                ErrorCode::Io => StatusCode::INTERNAL_SERVER_ERROR,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            let body = serde_json::json!({ "code": code, "message": message });
+            (status, axum::Json(body)).into_response()
+        }
+    }
+}
+
+/// `POST /attach?note=PATH&name=NAME`: an image pasted or dropped into the
+/// note `PATH`, its bytes the request's body; `NAME`, optional, the page's
+/// suggestion (a dropped file's name). The core decides where it goes and
+/// its name (DESIGN, "Images pasted or dropped"). Its own request, not a
+/// message of the WebSocket: the bytes travel as they are, and typing and
+/// the socket's checks never wait behind a large image.
+async fn attach(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    body: axum::body::Body,
+) -> Response {
+    if !same_origin(&headers) {
+        return (StatusCode::FORBIDDEN, "cross-origin request refused\n").into_response();
+    }
+    let Some(note) = query.get("note").cloned() else {
+        return attach_answer(Err((ErrorCode::BadRequest, "which note?".to_string())));
+    };
+    let name = query.get("name").cloned().filter(|n| !n.is_empty());
+    let too_large = || {
+        let body =
+            serde_json::json!({ "code": ErrorCode::BadRequest, "message": images::too_large() });
+        (StatusCode::PAYLOAD_TOO_LARGE, axum::Json(body)).into_response()
+    };
+    let said = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if said.is_some_and(|n| n > IMAGE_MAX as u64) {
+        return too_large();
+    }
+    // (a place among the uploads before the bytes are read)
+    let Ok(_place) = state.uploads.acquire().await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    // (and a bound on how long a place is held: a sender that stalls
+    // must not keep the others waiting for ever)
+    let Ok(read) = tokio::time::timeout(UPLOAD_TIME, axum::body::to_bytes(body, IMAGE_MAX)).await
+    else {
+        let body = serde_json::json!({
+            "code": ErrorCode::BadRequest,
+            "message": "the image took too long to arrive",
+        });
+        return (StatusCode::REQUEST_TIMEOUT, axum::Json(body)).into_response();
+    };
+    let Ok(bytes) = read else {
+        return too_large();
+    };
+    let docs = state.docs.clone();
+    let made = tokio::task::spawn_blocking(move || docs.attach(&note, name.as_deref(), &bytes))
+        .await
+        .unwrap_or_else(|_| Err((ErrorCode::Io, "the request stopped".to_string())));
+    attach_answer(made)
 }
 
 fn content_type(path: &Path) -> &'static str {

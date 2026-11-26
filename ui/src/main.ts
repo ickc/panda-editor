@@ -13,6 +13,7 @@ import { FileActions, nearest } from "./fileops";
 import { Filter, QuickOpen } from "./finder";
 import { Follow } from "./follow";
 import { History } from "./history";
+import { images, keepPageOnDrop } from "./images";
 import { type AppCommands, defaults, editorKeys, isApple, type Keys, listenForKeys, resolve } from "./keymap";
 import { Layout } from "./layout";
 import { onMathLoading, retryMath } from "./mathload";
@@ -526,7 +527,7 @@ async function openFromHash(): Promise<void> {
       styles,
       hidesMarkup,
       editorKeys(keys, app, apple),
-      [followLinks(follow, apple), noteCompletion(() => files, () => session?.path ?? path)],
+      [followLinks(follow, apple), noteCompletion(() => files, () => session?.path ?? path), images(imageHooks)],
     );
     // what this tab's page before had typed in it and not sent
     const k = kept.find((x) => x.vault === vaultId && x.path === path);
@@ -691,6 +692,17 @@ conn.onReady((hello) => {
   }
   else void openFromHash();
 });
+
+/** What images pasted or dropped into the text need (images.ts). */
+const imageHooks = {
+  note: () => session?.path ?? "",
+  current: (view: unknown) => session?.view === view,
+  tell: (text: string) => status.tell(text),
+  clear: (text: string) => {
+    if ((element("notice").querySelector("p")?.textContent ?? "") === text) status.tell("");
+  },
+};
+keepPageOnDrop();
 
 // The formulas' code (mathload.ts): when it failed to arrive, the person
 // is told, once, until it does; it is tried again when the network may be
