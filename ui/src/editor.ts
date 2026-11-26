@@ -21,7 +21,7 @@ import { search } from "@codemirror/search";
 import { type ChangeDesc, ChangeSet, Compartment, EditorState, type Extension, Text } from "@codemirror/state";
 import { drawSelection, EditorView, highlightSpecialChars, tooltips, type ViewUpdate } from "@codemirror/view";
 
-import { closePairs, wrapSelection } from "./commands";
+import { closePairs, killBuffer, wrapSelection } from "./commands";
 import type { Connection } from "./connection";
 import { imageBase } from "./drawing";
 import { type HelloAnswer, type OpenAnswer, ProtocolError, type Style, type UpdateJSON } from "./protocol";
@@ -171,6 +171,7 @@ export class Session {
         search({ top: true }),
         wrapSelection,
         closePairs,
+        killBuffer,
         this.keys.of(this.keymap),
         this.extra,
         // a tooltip (a formula being typed, the notes `[[` offers, the

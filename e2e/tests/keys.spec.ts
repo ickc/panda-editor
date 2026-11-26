@@ -356,3 +356,32 @@ test("an Apple keyboard: Command for the commands, and Ctrl with a letter stays 
   await expect(page.getByRole("dialog", { name: "Search the notes’ text" })).toBeVisible();
   await context.close();
 });
+
+test("an Apple keyboard: what Ctrl-K and the other kills took, Ctrl-Y puts back; kills in a row make one", async ({ browser }, info) => {
+  const name = docName(info, "keys-yank");
+  const text = "one two\nthree four";
+  writeDoc(name, text);
+  const context = await newContext(browser);
+  await context.addInitScript(() => Object.defineProperty(navigator, "platform", { get: () => "MacIntel" }));
+  const page = await context.newPage();
+  await openDoc(page, name, text);
+  await expect(page.locator("html")).toHaveAttribute("data-keyboard", "apple");
+  await page.locator(".cm-content .cm-line").nth(0).click();
+  // Ctrl-K twice from the line's start: the line and its break, one kill
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Control+k");
+  await page.keyboard.press("Control+k");
+  await expectOnDisk(name, "three four");
+  await page.keyboard.press("Control+e");
+  await page.keyboard.press("Control+y");
+  await expectOnDisk(name, "three fourone two\n");
+  // a word back with Option, twice: one kill, in the order of the text
+  await page.keyboard.press("Control+p");
+  await page.keyboard.press("Control+e");
+  await page.keyboard.press("Alt+Backspace");
+  await page.keyboard.press("Alt+Backspace");
+  await expectOnDisk(name, "three \n");
+  await page.keyboard.press("Control+y");
+  await expectOnDisk(name, "three fourone two\n");
+  await context.close();
+});

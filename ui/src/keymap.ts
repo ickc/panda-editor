@@ -8,7 +8,7 @@
 // What guided the defaults:
 // - a key the system's text boxes give a meaning keeps that meaning (on
 //   an Apple keyboard: the arrows with Option and Command, and Ctrl with
-//   a, e, b, f, n, p, d, h, k, o, t, v);
+//   a, e, b, f, n, p, d, h, k, o, t, v, y);
 // - no bare Option-letter is bound on an Apple keyboard (they type
 //   characters), nor a Ctrl-letter beyond those the system has;
 // - the rest is VS Code's where it has a key for the thing (quick open,
@@ -143,6 +143,7 @@ const APPLE: Block[] = [
       "ctrl-alt-h": "delete.word_left",
       "ctrl-o": "edit.split_line",
       "ctrl-t": "edit.transpose",
+      "ctrl-y": "edit.yank",
     },
   },
 ];

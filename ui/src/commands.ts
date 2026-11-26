@@ -354,6 +354,60 @@ export const wrapSelection: Extension = EditorView.inputHandler.of((view, from, 
   return true;
 });
 
+/** The kill buffer of macOS's text keys: Ctrl-K, and a word or to the
+ * line's edge deleted, are kills; Ctrl-Y (`edit.yank`) puts back the
+ * last. The system keeps one for every text box, but the editor does
+ * these deletions itself, so the system's never sees them: the editor
+ * keeps its own, as the system does (kills one after another, with
+ * nothing between, make one; a kill backwards goes in front). */
+let killed = "";
+/** While a kill runs: what it has deleted so far. */
+let killing: string | null = null;
+/** The state a kill left: a kill from its text and cursor adds to the last. */
+let afterKill: EditorState | null = null;
+
+/** `del` as a kill: what it deletes goes in the kill buffer. */
+function kill(del: (view: EditorView) => boolean, backward: boolean): (view: EditorView) => boolean {
+  return (view) => {
+    const before = view.state;
+    killing = "";
+    let text = "";
+    let done = false;
+    try {
+      done = del(view);
+    } finally {
+      text = killing;
+      killing = null;
+    }
+    if (text === "") return done;
+    // (other transactions come between, the reader's among them: what
+    // counts is that the text and the cursor were left alone)
+    const onFromLast = afterKill !== null && before.doc === afterKill.doc && before.selection.eq(afterKill.selection);
+    killed = onFromLast ? (backward ? text + killed : killed + text) : text;
+    afterKill = view.state;
+    return done;
+  };
+}
+
+/** What a kill deletes (CodeMirror's command dispatches it: read here). */
+export const killBuffer: Extension = EditorView.updateListener.of((update) => {
+  if (killing === null || !update.docChanged) return;
+  for (const tr of update.transactions) {
+    tr.changes.iterChanges((fromA, toA) => {
+      killing += tr.startState.doc.sliceString(fromA, toA);
+    });
+  }
+});
+
+/** Ctrl-Y: the last kill typed at the cursor. With nothing killed in the
+ * editor, the key is the system's (its buffer has what other text boxes
+ * of the page killed). */
+function yank(view: EditorView): boolean {
+  if (killed === "" || view.state.readOnly) return false;
+  view.dispatch(view.state.replaceSelection(killed), { scrollIntoView: true, userEvent: "input.paste" });
+  return true;
+}
+
 /** The editor's commands by name. */
 export const EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = {
   // the cursor
@@ -394,11 +448,11 @@ export const EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = {
   // deleting
   "delete.left": { run: (v) => deleteBracketPair(v) || cm.deleteCharBackward(v), prevent: true },
   "delete.right": { run: cm.deleteCharForward, prevent: true },
-  "delete.word_left": { run: cm.deleteGroupBackward, prevent: true },
-  "delete.word_right": { run: cm.deleteGroupForward, prevent: true },
-  "delete.to_line_start": { run: cm.deleteLineBoundaryBackward, prevent: true },
-  "delete.to_line_end": { run: cm.deleteLineBoundaryForward, prevent: true },
-  "delete.to_logical_line_end": { run: cm.deleteToLineEnd },
+  "delete.word_left": { run: kill(cm.deleteGroupBackward, true), prevent: true },
+  "delete.word_right": { run: kill(cm.deleteGroupForward, false), prevent: true },
+  "delete.to_line_start": { run: kill(cm.deleteLineBoundaryBackward, true), prevent: true },
+  "delete.to_line_end": { run: kill(cm.deleteLineBoundaryForward, false), prevent: true },
+  "delete.to_logical_line_end": { run: kill(cm.deleteToLineEnd, false) },
   "delete.line": { run: cm.deleteLine },
   // changes
   "edit.undo": { run: cm.undo, prevent: true },
@@ -407,6 +461,7 @@ export const EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = {
   "edit.redo_selection": { run: cm.redoSelection, prevent: true },
   "edit.split_line": { run: cm.splitLine },
   "edit.transpose": { run: cm.transposeChars },
+  "edit.yank": { run: yank },
   // lines
   "line.new": { run: newLine },
   "line.new_plain": { run: cm.insertNewlineAndIndent },
