@@ -55,7 +55,7 @@ output or to FILE. It only reads, and may run while a server has the vault
 open. --author is the commits' author and committer (default: Panda
 <panda@panda.invalid>). For example:
 
-    git init history && panda export-git FOLDER | git -C history fast-import
+    git init history && panda export-git FOLDER | git -C history -c core.ignorecase=false fast-import
     git -C history checkout main";
 
 struct ServeArgs {

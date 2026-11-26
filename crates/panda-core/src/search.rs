@@ -68,7 +68,7 @@ pub fn search(
     let mut seen = HashSet::new();
     for entry in vault.list()?.files {
         // confined again: the list was made a moment ago
-        let Ok(file) = vault.resolve_markdown(&entry.path) else {
+        let Ok(file) = vault.resolve_listed_markdown(&entry.path) else {
             continue;
         };
         if !seen.insert(file.clone()) {

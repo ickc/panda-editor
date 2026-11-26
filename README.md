@@ -105,11 +105,13 @@ stream, to standard output or to a file with `-o FILE`:
 
 ```sh
 git init history
-target/release/panda export-git path/to/folder | git -C history fast-import
+target/release/panda export-git path/to/folder | git -C history -c core.ignorecase=false fast-import
 git -C history checkout main
 ```
 
-Each version is one commit on the branch `main`, oldest first, holding
+(`-c core.ignorecase=false` matters on a Mac: there `git init` sets it,
+and with it fast-import would keep a rename that changes only the case
+under the old name.) Each version is one commit on the branch `main`, oldest first, holding
 the file's bytes exactly, at the time it was recorded; a note removed or
 renamed in Panda is deleted or renamed in its commit. `--data DIR` is
 the data folder, as for `serve`; `--author "Name <address>"` names the

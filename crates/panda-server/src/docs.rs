@@ -480,7 +480,9 @@ impl Docs {
                 let _ = doc.sync(false);
             }
             let rel = parts.join("/");
-            if path.exists() {
+            // there by its exact name: after another program renames `a.md`
+            // to `A.md`, `a.md` is gone, though macOS still answers for it
+            if vault::confine(&root, &rel).is_ok() {
                 let l = self.vault().list_under(&rel);
                 present.extend(l.files);
                 folders.extend(l.folders);
@@ -735,7 +737,7 @@ impl Docs {
         let root = self.vault().root();
         Ok(all
             .into_iter()
-            .filter(|r| fs::symlink_metadata(root.join(&r.path)).is_err())
+            .filter(|r| vault::confine(root, &r.path).is_err())
             .collect())
     }
 
@@ -1189,11 +1191,12 @@ impl Doc {
             return self.saved(&mut s, &file, snapshot, Err(why));
         }
         let on_disk = s.disk.clone();
+        let gone = s.gone;
         drop(s);
         // recorded before the file is written: after a crash between the
         // two, the journal knows the file holds this or what it held
         self.record_save(&snapshot, &on_disk);
-        let written = self.write(&file, &snapshot.bytes);
+        let written = self.write(&file, &snapshot.bytes, gone);
         let mut s = lock(&self.state);
         self.saved(&mut s, &file, snapshot, written)
     }
@@ -1230,7 +1233,7 @@ impl Doc {
         if let Some(snapshot) = self.to_write(&mut s) {
             let on_disk = s.disk.clone();
             self.record_save(&snapshot, &on_disk);
-            let written = self.write(&file, &snapshot.bytes);
+            let written = self.write(&file, &snapshot.bytes, s.gone);
             self.saved(&mut s, &file, snapshot, written).map_err(|e| {
                 (
                     ErrorCode::Io,
@@ -1249,6 +1252,13 @@ impl Doc {
         if let Err(e) = self.shared.vault.still_inside(file) {
             let read = Err(io::Error::other(e.to_string()));
             return (read, Some(e));
+        }
+        if !self.shared.vault.named_exactly(file) {
+            // renamed to another case or normalization by another program:
+            // gone from this path, as on Linux (a file system that ignores
+            // case would read the renamed file through it)
+            let gone = io::Error::new(io::ErrorKind::NotFound, "not there by this name");
+            return (Err(gone), None);
         }
         let read = vault::read_capped(file);
         let refused = write_refused(&read);
@@ -1342,8 +1352,11 @@ impl Doc {
     }
 
     /// Writes the file atomically (rule 2), making its folder again if
-    /// something removed it.
-    fn write(&self, file: &Path, bytes: &[u8]) -> io::Result<()> {
+    /// something removed it. A file that was `gone` is made again only
+    /// where nothing is: on a file system that ignores case, its old name
+    /// may now answer for the file another program renamed it to, which a
+    /// replacing write would overwrite.
+    fn write(&self, file: &Path, bytes: &[u8], gone: bool) -> io::Result<()> {
         // (rule 7: confined again, just before)
         self.shared.vault.still_inside(file)?;
         if let Some(dir) = file.parent()
@@ -1351,7 +1364,20 @@ impl Doc {
         {
             self.shared.vault.make_folder(dir)?;
         }
-        save::write_atomic(file, bytes)
+        if !gone {
+            return save::write_atomic(file, bytes);
+        }
+        save::write_new(file, bytes).map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                io::Error::new(
+                    e.kind(),
+                    "another file answers to this name now (renamed by another program to another \
+                     case or normalization?): it is not written over; the text stays here",
+                )
+            } else {
+                e
+            }
+        })
     }
 
     /// The file holds `bytes`, which the core did not write (rule 6). The

@@ -123,12 +123,15 @@ fn origins_of(c: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Names that the stream must quote, and bytes that must pass exactly.
-const AWKWARD: [(&str, &[u8]); 5] = [
+/// Names that the stream must quote, and bytes that must pass exactly. (A
+/// name decomposed, NFD, as an older Mac wrote it: the history and the
+/// stream keep the name as the disk lists it.)
+const AWKWARD: [(&str, &[u8]); 6] = [
     ("with space.md", b"one\r\ntwo\r\n"),
     ("say \"hi\".md", b"\xef\xbb\xbfbom and no final break"),
     ("line\nbreak.md", b"lone\rreturns\r"),
     ("caf\u{e9}/\u{1f600} tab\there.md", "é ü\n".as_bytes()),
+    ("nai\u{308}ve.md", b"decomposed\n"),
     ("plain.md", b""),
 ];
 
@@ -303,7 +306,10 @@ fn git(dir: &Path, args: &[&str]) -> Output {
 
 fn git_with(dir: &Path, args: &[&str], stdin: Option<&Path>) -> Output {
     let mut cmd = Command::new("git");
+    // (macOS's Git composes the names given on its command line, NFC, by
+    // default: the decomposed name would not be found)
     cmd.current_dir(dir)
+        .args(["-c", "core.precomposeunicode=false"])
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -354,9 +360,18 @@ async fn imported_by_git_every_commit_is_its_version_exactly() {
     let repo = work.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
     git(&repo, &["init", "--quiet"]);
+    // as DESIGN.md's command imports it: `git init` on a file system that
+    // ignores case (macOS's) sets `core.ignorecase`, with which fast-import
+    // puts `M Café/...` into the tree's `café/` it was renaming from
     git_with(
         &repo,
-        &["fast-import", "--quiet", "--export-marks=../marks"],
+        &[
+            "-c",
+            "core.ignorecase=false",
+            "fast-import",
+            "--quiet",
+            "--export-marks=../marks",
+        ],
         Some(&file),
     );
     let marks: BTreeMap<i64, String> = std::fs::read_to_string(work.path().join("marks"))

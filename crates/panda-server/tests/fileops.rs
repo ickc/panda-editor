@@ -362,6 +362,135 @@ async fn a_rename_that_changes_only_the_case() {
     );
 }
 
+/// A path in a request is the name on disk exactly, byte for byte: another
+/// case or Unicode normalization of an existing name is not found, on
+/// every system. (Linux's file systems tell the names apart by
+/// themselves; macOS's and Windows' answer for either spelling, so it is
+/// there that this test fails without the rule.)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_path_is_the_name_on_disk_exactly() {
+    let s = start().await;
+    // é composed (NFC) in one name, ï decomposed (NFD) in the other
+    std::fs::write(s.file("caf\u{e9}.md"), "nfc\n").unwrap();
+    std::fs::write(s.file("nai\u{308}ve.md"), "nfd\n").unwrap();
+    let mut c = Client::connect(&s).await;
+    let l = c.request(json!({"t": "list"})).await;
+    let listed: Vec<&str> = l["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert!(listed.contains(&"caf\u{e9}.md"), "{listed:?}");
+    assert!(listed.contains(&"nai\u{308}ve.md"), "{listed:?}");
+    // a history for a.md, under its own name only
+    append(&mut c, "a.md").await;
+    for path in ["a.md", "caf\u{e9}.md", "nai\u{308}ve.md", "sub/b.md"] {
+        let o = c.request(json!({"t": "open", "path": path})).await;
+        assert_eq!(o["t"], "ok", "{path}: {o}");
+    }
+    for path in [
+        "A.md",
+        "a.MD",
+        "SUB/b.md",
+        "sub/B.md",
+        "cafe\u{301}.md",
+        "CAF\u{c9}.md",
+        "na\u{ef}ve.md",
+    ] {
+        for r in [
+            json!({"t": "open", "path": path}),
+            json!({"t": "rename", "from": path, "to": "elsewhere.md"}),
+            json!({"t": "remove", "path": path}),
+        ] {
+            refused(&mut c, r, "not-found", "").await;
+        }
+        // not a.md's history
+        let v = c.request(json!({"t": "versions", "path": path})).await;
+        assert_eq!(v["versions"], json!([]), "{path}: {v}");
+    }
+    for r in [
+        json!({"t": "rename", "from": "SUB", "to": "other"}),
+        json!({"t": "remove", "path": "Sub"}),
+    ] {
+        refused(&mut c, r, "not-found", "").await;
+    }
+    // a new name in a folder by another case is a new folder's name,
+    // which differs from sub's only by case
+    for r in [
+        json!({"t": "create", "path": "SUB/x"}),
+        json!({"t": "create-folder", "path": "Sub/y"}),
+        json!({"t": "rename", "from": "a.md", "to": "SUB/a.md"}),
+    ] {
+        refused(&mut c, r, "bad-name", "only by case").await;
+    }
+    for (path, status) in [
+        ("/vault/img.svg", 200),
+        ("/vault/IMG.svg", 404),
+        ("/vault/SUB/b.md", 404),
+    ] {
+        assert_eq!(http_get(s.addr, path, &[]).await.0, status, "{path}");
+    }
+    // nothing moved, nothing made
+    assert!(s.file("a.md").is_file() && s.file("sub/b.md").is_file());
+    let names: Vec<String> = files_under(s.vault.path())
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|p| !p.starts_with('.'))
+        .collect();
+    assert!(
+        !names
+            .iter()
+            .any(|n| n.contains("elsewhere") || n.to_lowercase().starts_with("sub/x")),
+        "{names:?}"
+    );
+}
+
+/// Types a line at the end of `path` and waits for its save.
+async fn append(c: &mut Client, path: &str) {
+    let o = c.request(json!({"t": "open", "path": path})).await;
+    let at = utf16_len(o["text"].as_str().unwrap());
+    let r = c
+        .request(json!({"t": "push", "path": path, "version": o["version"],
+            "updates": [{"client": "c", "changes": insert(at, at, "more")}]}))
+        .await;
+    assert_eq!(r["accepted"], true, "{r}");
+    c.wait(|m| m["t"] == "saved" && m["path"] == path).await;
+}
+
+/// Another program renames an open note to another case. Its document is
+/// gone from its old name, as on Linux, though macOS still answers for it;
+/// the note opens under its new name, and an edit of the old document
+/// never writes over it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rename_to_another_case_by_another_program() {
+    let s = start().await;
+    let mut c = Client::connect(&s).await;
+    let o = c.request(json!({"t": "open", "path": "a.md"})).await;
+    let text = o["text"].as_str().unwrap().to_string();
+    std::fs::rename(s.file("a.md"), s.file("A.md")).unwrap();
+    c.wait(|m| m["t"] == "removed" && m["path"] == "a.md").await;
+    c.wait(|m| present(m, "A.md")).await;
+    let l = c.request(json!({"t": "list"})).await;
+    assert!(!l.to_string().contains("\"a.md\""), "{l}");
+    let o = c.request(json!({"t": "open", "path": "A.md"})).await;
+    assert_eq!(o["text"], text, "{o}");
+    // typing in the old document: on Linux it makes a.md again; where
+    // a.md answers for A.md it is refused; never written over A.md
+    let at = utf16_len(&text);
+    let r = c
+        .request(json!({"t": "push", "path": "a.md", "version": 0,
+            "updates": [{"client": "c", "changes": insert(at, at, "old")}]}))
+        .await;
+    assert_eq!(r["accepted"], true, "{r}");
+    c.wait(|m| {
+        (m["t"] == "saved" && m["path"] == "a.md")
+            || (m["t"] == "error" && m["message"].as_str().unwrap().contains("not saved"))
+    })
+    .await;
+    assert_eq!(std::fs::read_to_string(s.file("A.md")).unwrap(), text);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_removal_saves_first_and_moves_everything_to_the_trash() {
     let s = start_with(Duration::from_secs(60), None).await;

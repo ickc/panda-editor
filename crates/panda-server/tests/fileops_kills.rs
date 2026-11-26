@@ -63,6 +63,19 @@ struct Model {
     next: u64,
     /// Operations acknowledged, by kind.
     done: BTreeMap<&'static str, u64>,
+    /// Operations refused, by kind and code.
+    refused: BTreeMap<(&'static str, String), u64>,
+}
+
+impl Op {
+    fn kind(&self) -> &'static str {
+        match self {
+            Op::Move { from, to } if from.to_lowercase() == to.to_lowercase() => "case",
+            Op::Move { .. } => "move",
+            Op::Remove { .. } => "remove",
+            Op::Create { .. } => "create",
+        }
+    }
 }
 
 /// `path` is `prefix` or under it.
@@ -95,13 +108,7 @@ impl Model {
     }
 
     fn apply(&mut self, op: &Op, answer: &Value) {
-        let kind = match op {
-            Op::Move { from, to } if from.to_lowercase() == to.to_lowercase() => "case",
-            Op::Move { .. } => "move",
-            Op::Remove { .. } => "remove",
-            Op::Create { .. } => "create",
-        };
-        *self.done.entry(kind).or_default() += 1;
+        *self.done.entry(op.kind()).or_default() += 1;
         match op {
             Op::Create { bytes, .. } => {
                 let path = answer["path"].as_str().unwrap();
@@ -264,10 +271,12 @@ async fn work(addr: std::net::SocketAddr, model: Arc<Mutex<Model>>, seed: u64) {
             m.apply(&op, &a);
         } else {
             // a refusal (a name taken, a folder into itself): nothing moved
+            let code = a["code"].as_str().unwrap();
             assert!(
-                ["exists", "bad-name", "bad-request"].contains(&a["code"].as_str().unwrap()),
+                ["exists", "bad-name", "bad-request"].contains(&code),
                 "{op:?}: {a}"
             );
+            *m.refused.entry((op.kind(), code.to_string())).or_default() += 1;
         }
     }
 }
@@ -392,8 +401,19 @@ async fn kills_during_operations_leave_every_file_where_it_was_or_was_going() {
     let port = free_port();
     let model = Arc::new(Mutex::new(model));
     let mut rng = Rng(11);
-    let rounds = 30;
-    for round in 0..rounds {
+    // At least 30 kills, and more until each kind of operation has been
+    // acknowledged more than 30 times and the typing more than 90 keys: a
+    // machine where an operation takes longer (macOS, whose `sync_all` is
+    // `F_FULLFSYNC`, about 8 ms a file against well under one on Linux)
+    // does fewer between two kills. At most four times as many.
+    let least = 30;
+    let enough = |m: &Model| {
+        m.done.len() == 4 && m.done.values().all(|n| *n > least) && m.typed.len() as u64 > least * 3
+    };
+    let mut rounds = 0;
+    while rounds < least || (rounds < least * 4 && !enough(&model.lock().unwrap())) {
+        let round = rounds;
+        rounds += 1;
         let (mut child, addr) = spawn_server(vault.path(), data.path(), port);
         // (no worker runs meanwhile: the model is taken out to check)
         let mut m = std::mem::take(&mut *model.lock().unwrap());
@@ -412,17 +432,13 @@ async fn kills_during_operations_leave_every_file_where_it_was_or_was_going() {
             .filter(|p| p.starts_with(".panda/trash/"))
             .count();
     println!(
-        "{rounds} kills; operations acknowledged: {:?}; {} files followed, {trashed} of them \
-         in the trash; {} keys acknowledged",
+        "{rounds} kills; operations acknowledged: {:?}; refused: {:?}; {} files followed, \
+         {trashed} of them in the trash; {} keys acknowledged",
         m.done,
+        m.refused,
         m.at.len(),
         m.typed.len()
     );
-    assert!(m.done.values().all(|n| *n > rounds), "{:?}", m.done);
-    assert!(
-        m.typed.len() > rounds as usize * 3,
-        "only {} keys",
-        m.typed.len()
-    );
+    assert!(enough(&m), "{:?}, {} keys", m.done, m.typed.len());
     child.kill();
 }

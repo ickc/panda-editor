@@ -69,8 +69,27 @@ impl std::error::Error for PathError {}
 /// The canonical path of the existing file or folder `rel` under `root`
 /// (which must be canonical), if it stays there. `rel` is a path with `/`:
 /// not absolute, no empty part, no `.` or `..`, no `\`; after symbolic
-/// links are followed it must still be under `root`.
+/// links are followed it must still be under `root`. Every part must be a
+/// name its folder lists exactly, byte for byte ([`lists`]): on a file
+/// system that ignores case or Unicode normalization (macOS's, Windows'),
+/// `A.md` or a decomposed `café.md` would reach `a.md` or a composed
+/// `café.md` there, and not on Linux; refused as not found everywhere, so
+/// that a file has one name in the core whatever the system.
 pub fn confine(root: &Path, rel: &str) -> Result<PathBuf, PathError> {
+    let path = confine_listed(root, rel)?;
+    let mut dir = root.to_path_buf();
+    for part in rel.split('/') {
+        if !lists(&dir, part) {
+            return Err(PathError::NotFound);
+        }
+        dir.push(part);
+    }
+    Ok(path)
+}
+
+/// As [`confine`], for a path whose names come from a listing of the
+/// folders (exact already): its parts are not looked for again.
+fn confine_listed(root: &Path, rel: &str) -> Result<PathBuf, PathError> {
     if !is_plain(rel) {
         return Err(PathError::Outside);
     }
@@ -83,6 +102,15 @@ pub fn confine(root: &Path, rel: &str) -> Result<PathBuf, PathError> {
     } else {
         Err(PathError::Outside)
     }
+}
+
+/// Whether the folder `dir` lists an entry named exactly `name`, byte for
+/// byte. Asking the file system for `dir/name` is not enough: one that
+/// ignores case or Unicode normalization answers for another spelling too.
+pub fn lists(dir: &Path, name: &str) -> bool {
+    fs::read_dir(dir).is_ok_and(|mut entries| {
+        entries.any(|e| e.is_ok_and(|e| e.file_name() == std::ffi::OsStr::new(name)))
+    })
 }
 
 /// Whether `rel` is a path with `/` whose every part is one plain name, as
@@ -168,7 +196,16 @@ impl Vault {
     /// The canonical path of a file of the vault (rule 7), not hidden: no
     /// part of `rel`, nor of the path it leads to, begins with `.` (what
     /// the list hides is neither opened nor served: `.panda`, `.git`).
+    /// Every part is the name on disk exactly ([`confine`]).
     pub fn resolve(&self, rel: &str) -> Result<PathBuf, PathError> {
+        self.resolve_with(rel, confine)
+    }
+
+    fn resolve_with(
+        &self,
+        rel: &str,
+        confine: fn(&Path, &str) -> Result<PathBuf, PathError>,
+    ) -> Result<PathBuf, PathError> {
         if is_plain(rel) && rel.split('/').any(is_hidden) {
             return Err(PathError::Hidden);
         }
@@ -186,7 +223,17 @@ impl Vault {
     /// As [`Vault::resolve`], for a Markdown file to edit: the name as
     /// given and the file it leads to must both be Markdown.
     pub fn resolve_markdown(&self, rel: &str) -> Result<PathBuf, PathError> {
-        let path = self.resolve(rel)?;
+        Self::markdown(rel, self.resolve(rel)?)
+    }
+
+    /// As [`Vault::resolve_markdown`], for a path just found by
+    /// [`Vault::list`] (its names are the disk's): confined again (rule
+    /// 7), its names not looked for again.
+    pub fn resolve_listed_markdown(&self, rel: &str) -> Result<PathBuf, PathError> {
+        Self::markdown(rel, self.resolve_with(rel, confine_listed)?)
+    }
+
+    fn markdown(rel: &str, path: PathBuf) -> Result<PathBuf, PathError> {
         let target = path.file_name().map(|n| n.to_string_lossy());
         if is_markdown(rel) && target.is_some_and(|n| is_markdown(&n)) {
             Ok(path)
@@ -267,6 +314,25 @@ impl Vault {
         }
     }
 
+    /// Whether `file` (a path of the vault, kept since it was resolved) is
+    /// still there under its own name: every part below the root listed
+    /// exactly by its folder ([`lists`]). An open document's file renamed
+    /// by another program to another case or normalization (`a.md` to
+    /// `A.md`) is gone from its path, as it is on Linux, although a file
+    /// system that ignores case still answers for the old one.
+    pub fn named_exactly(&self, file: &Path) -> bool {
+        let Ok(rel) = file.strip_prefix(&self.root) else {
+            return false;
+        };
+        let mut dir = self.root.clone();
+        rel.components().all(|c| {
+            let name = c.as_os_str();
+            let listed = name.to_str().is_some_and(|n| lists(&dir, n));
+            dir.push(name);
+            listed
+        })
+    }
+
     /// Makes the folder `dir` again (a document's, removed with its file by
     /// something else, so that the next edit can write the file), after
     /// checking that the part of it that exists is inside the vault.
@@ -312,13 +378,14 @@ impl Vault {
         l
     }
 
-    /// The list's entry for `rel`, if it is a Markdown file of the vault.
+    /// The list's entry for `rel`, if it is a Markdown file of the vault
+    /// (its names exact: listed, or checked by [`Vault::list_under`]).
     fn entry(&self, rel: &str) -> Option<FileEntry> {
         let name = rel.rsplit('/').next()?;
         if !is_markdown(name) {
             return None;
         }
-        let path = self.resolve_markdown(rel).ok()?;
+        let path = self.resolve_listed_markdown(rel).ok()?;
         let meta = fs::metadata(&path).ok()?;
         let modified = meta
             .modified()

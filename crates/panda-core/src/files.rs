@@ -20,7 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::names;
 use crate::protocol::ErrorCode;
 use crate::save;
-use crate::vault::{Vault, confine, is_markdown};
+use crate::vault::{Vault, confine, is_markdown, lists};
 
 /// The trash, relative to the vault's root. (Hidden: the list skips it.)
 pub const TRASH: &str = ".panda/trash";
@@ -126,7 +126,8 @@ fn forbidden_part(part: &str) -> Option<OpError> {
 
 impl Vault {
     /// The existing note or folder at `rel` (rule 7: its folder must be
-    /// inside the vault, symbolic links followed).
+    /// inside the vault, symbolic links followed), every part of it the
+    /// name on disk exactly (`vault::lists`).
     pub fn item(&self, rel: &str) -> Result<Item, OpError> {
         if rel.contains(['\\', '\0']) {
             return Err(OpError::new(
@@ -145,7 +146,7 @@ impl Vault {
         };
         let path = folder.join(name);
         match fs::symlink_metadata(&path) {
-            Ok(meta) if folder.is_dir() => Ok(Item {
+            Ok(meta) if folder.is_dir() && lists(&folder, name) => Ok(Item {
                 rel: rel.to_string(),
                 path,
                 folder: meta.is_dir(),
@@ -173,8 +174,11 @@ impl Vault {
             }
             let next = at.join(part);
             let last = i + 1 == parts.len();
-            if !last && make.is_empty() && fs::symlink_metadata(&next).is_ok() {
-                // an existing folder (a link to one inside the vault is one)
+            if !last && make.is_empty() && lists(&at, part) {
+                // an existing folder (a link to one inside the vault is
+                // one), by its exact name: `SUB` beside `sub` is a new name,
+                // which `clash` refuses, even where the file system would
+                // answer for `sub`
                 let real = next.canonicalize().map_err(|e| OpError::io(rel, &e))?;
                 if !real.starts_with(self.root()) {
                     return Err(OpError::new(
