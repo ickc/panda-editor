@@ -266,6 +266,9 @@ export type Drawn =
   | { kind: "bullet"; from: number; to: number; blank: boolean }
   /** a task's box (`[ ]`, `[x]`) */
   | { kind: "task"; from: number; to: number }
+  /** a TaskPaper task's `- ` (DESIGN, "TaskPaper"): a box, ticked when the
+   * task carries its own `@done` */
+  | { kind: "outline-box"; from: number; to: number; done: boolean }
   /** a thematic break */
   | { kind: "rule"; from: number; to: number }
   /** a block quote's `>`: not drawn, its room kept */
@@ -304,6 +307,9 @@ export function drawnOf(t: SpanTable, names: readonly string[], i: number): Draw
     }
     case "task-marker":
       return { kind: "task", from, to };
+    case "tp-task-marker":
+    case "tp-task-marker-done":
+      return { kind: "outline-box", from, to, done: name(i) === "tp-task-marker-done" };
     case "thematic-break":
       return { kind: "rule", from, to };
     case "quote-marker":

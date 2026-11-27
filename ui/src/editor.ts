@@ -26,6 +26,8 @@ import { codeColours } from "./codeblocks";
 import { closePairs, killBuffer, wrapSelection } from "./commands";
 import type { Connection } from "./connection";
 import { imageBase } from "./drawing";
+import { isApple } from "./keymap";
+import { type OutlineHost, outlineMode } from "./outline";
 import { ConnectionLost, type HelloAnswer, type Kind, type OpenAnswer, ProtocolError, type Style, type UpdateJSON } from "./protocol";
 import type { SpanTable } from "./spans";
 import { hideMarkup, showSpans, styling } from "./styling";
@@ -175,7 +177,7 @@ export class Session {
     this.savedText = this.confirmed;
     this.saved = opened.version;
     this.kind = opened.kind ?? "markdown";
-    this.text = this.kind === "markdown" ? null : new TextMode(path);
+    this.text = this.kind === "text" ? new TextMode(path) : null;
     this.view = new EditorView({ parent, state: this.makeState(opened.text, opened.version) });
     this.unwatch = conn.onStatus((s) => {
       if (s !== "open") this.following = false;
@@ -186,16 +188,24 @@ export class Session {
     // What only a note has: the core's styling, markup hidden, code
     // blocks coloured, tables, a selection wrapped in `*` or `_`. A file
     // of text has its language and its line numbers instead.
+    // A TaskPaper outline has the core's styling and markup hidden as a
+    // note has, and an outliner's keys, box and filter (outline.ts).
     const kindOwn: Extension =
-      this.text === null
-        ? [
-            wrapSelection,
-            tableHelpers,
-            tableHost.of(this.tables()),
-            this.look.of([styling(this.styles), codeColours()]),
-            this.hiding.of(hideMarkup.of(this.hidesMarkup)),
-          ]
-        : this.text.extension();
+      this.text !== null
+        ? this.text.extension()
+        : this.kind === "taskpaper"
+          ? [
+              this.look.of([styling(this.styles), codeColours()]),
+              this.hiding.of(hideMarkup.of(this.hidesMarkup)),
+              outlineMode(this.outline(), isApple()),
+            ]
+          : [
+              wrapSelection,
+              tableHelpers,
+              tableHost.of(this.tables()),
+              this.look.of([styling(this.styles), codeColours()]),
+              this.hiding.of(hideMarkup.of(this.hidesMarkup)),
+            ];
     return EditorState.create({
       doc,
       extensions: [
@@ -232,28 +242,44 @@ export class Session {
     });
   }
 
+  /** Resolves when everything typed is confirmed by the core. */
+  private synced(): Promise<void> {
+    if (sendableUpdates(this.view.state).length === 0) return Promise.resolve();
+    if (!this.following || this.conn.status !== "open") return Promise.reject(new ConnectionLost());
+    return new Promise((resolve, reject) => {
+      // (a push that is not confirmed soon: the server is away)
+      const late = setTimeout(() => {
+        this.syncWaiters = this.syncWaiters.filter((f) => f !== done);
+        reject(new ConnectionLost());
+      }, 5000);
+      const done = () => {
+        clearTimeout(late);
+        resolve();
+      };
+      this.syncWaiters.push(done);
+    });
+  }
+
   /** What the tables' helpers ask of the page (tables.ts): the core's
    * edits of a table, and whether all typed is confirmed. */
   private tables(): TableHost {
     return {
       view: () => this.view ?? null,
       ask: (version, at, op, flags) => this.conn.request({ t: "table", path: this.path, version, at, op, ...flags }),
-      synced: () => {
-        if (sendableUpdates(this.view.state).length === 0) return Promise.resolve();
-        if (!this.following || this.conn.status !== "open") return Promise.reject(new ConnectionLost());
-        return new Promise((resolve, reject) => {
-          // (a push that is not confirmed soon: the server is away)
-          const late = setTimeout(() => {
-            this.syncWaiters = this.syncWaiters.filter((f) => f !== done);
-            reject(new ConnectionLost());
-          }, 5000);
-          const done = () => {
-            clearTimeout(late);
-            resolve();
-          };
-          this.syncWaiters.push(done);
-        });
-      },
+      synced: () => this.synced(),
+      say: (text) => this.notice(text, "answer"),
+    };
+  }
+
+  /** What an outline asks of the page (outline.ts): the core's edits, its
+   * filter's rows. */
+  private outline(): OutlineHost {
+    return {
+      ask: (version, op, at, today) =>
+        this.conn.request({ t: "taskpaper", path: this.path, version, op, at, ...(today === undefined ? {} : { today }) }),
+      query: (version, query, now, keep) =>
+        this.conn.request({ t: "taskpaper-query", path: this.path, version, query, now, ...(keep.length === 0 ? {} : { keep }) }),
+      synced: () => this.synced(),
       say: (text) => this.notice(text, "answer"),
     };
   }

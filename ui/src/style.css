@@ -867,6 +867,77 @@ body[data-kind="text"] #editor {
 #editor .ps-subscript {
   vertical-align: sub;
 }
+/* A TaskPaper outline (outline.ts; DESIGN, "TaskPaper"): no hue, as the
+   text's look. A project heavier; a note quieter than a task; tags muted,
+   a tag's value slanted apart from its name; an item done or cancelled,
+   and everything under it, faded and its text struck through (not its
+   tags: its own `@done` stays legible); the ancestors a filter shows for
+   context faded. */
+#editor .ps-tp-project {
+  font-weight: 700;
+}
+#editor .ps-tp-note,
+#editor .ps-tp-tag,
+#editor .ps-tp-finished,
+#editor .tp-context {
+  color: var(--muted);
+}
+#editor .ps-tp-tag-value {
+  font-style: italic;
+}
+#editor .ps-tp-finished .ps-tp-body {
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+/* the filter's field, above the text, as the find panel's */
+#editor .tp-filter {
+  padding: 0.4rem 0.75rem 0.4rem var(--pad-left);
+}
+#editor .tp-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.6rem;
+}
+#editor .tp-filter label {
+  display: inline-flex;
+  flex: 1 1 14rem;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--muted);
+}
+#editor .tp-filter input {
+  flex: 1;
+  min-width: 0;
+  min-height: 2rem;
+  padding: 0 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 16px;
+  color: var(--text);
+  background: var(--ground);
+}
+#editor .tp-filter button {
+  min-height: 2rem;
+  padding: 0 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 14px;
+  color: var(--text);
+  background: var(--ground);
+}
+#editor .tp-filter-count {
+  font-size: 13px;
+  color: var(--muted);
+}
+#editor .tp-filter-error {
+  margin: 0.35rem 0 0;
+  font-size: 13px;
+  color: var(--text);
+}
+#editor .tp-filter-error[hidden] {
+  display: none;
+}
 /* a quote's lines: a bar at their left, which moves no character */
 #editor .ps-block-quote {
   box-shadow: inset 3px 0 0 var(--line);
@@ -1261,21 +1332,6 @@ body[data-right="closed"] #editor .cm-content {
   height: 100%;
   border: 0;
 }
-/* A file of code or plain text has no preview: a sentence in its place,
-   not a blank frame. */
-#no-preview {
-  display: none;
-  margin: 0;
-  padding: 1.25rem 1rem;
-  color: var(--muted);
-}
-body[data-kind="text"] #preview {
-  display: none;
-}
-body[data-kind="text"] #no-preview {
-  display: block;
-}
-
 /* ---- the dialogs, on the writing side's ground ---- */
 dialog {
   color: var(--text);

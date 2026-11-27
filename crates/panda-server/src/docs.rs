@@ -41,7 +41,7 @@ use panda_core::protocol::{
 };
 use panda_core::render::{self, Extensions};
 use panda_core::{Document, Kind, Vault, encoding, merge, save, vault};
-use panda_core::{links, search, style, table};
+use panda_core::{links, outline, search, style, table};
 use tokio::sync::{Notify, mpsc};
 
 use crate::Lone;
@@ -1325,6 +1325,45 @@ impl Doc {
         }
     }
 
+    /// Refuses the styled spans and the preview for a document that has
+    /// none (a file of text).
+    fn styled_kind(&self) -> Result<(), Refusal> {
+        match self.kind() {
+            Kind::Markdown | Kind::TaskPaper => Ok(()),
+            Kind::Text => Err((
+                ErrorCode::NotMarkdown,
+                format!(
+                    "{} is code or plain text: it has no preview or styling",
+                    self.key()
+                ),
+            )),
+        }
+    }
+
+    /// Refuses what only a TaskPaper document has (the outliner's edits,
+    /// its queries) for a document of another kind.
+    fn taskpaper_only(&self) -> Result<(), Refusal> {
+        match self.kind() {
+            Kind::TaskPaper => Ok(()),
+            _ => Err((
+                ErrorCode::TaskPaper,
+                format!("{} is not a TaskPaper outline", self.key()),
+            )),
+        }
+    }
+
+    /// The text at `version`; refused at another version.
+    fn text_at(&self, version: u64) -> Result<String, Refusal> {
+        let s = lock(&self.state);
+        if s.doc.version() != version {
+            return Err((
+                ErrorCode::BadVersion,
+                format!("the document is at version {}", s.doc.version()),
+            ));
+        }
+        Ok(s.doc.text())
+    }
+
     /// The name `conn` follows the document by, if it does.
     pub fn followed_as(&self, conn: ConnId) -> Option<String> {
         lock(&self.state)
@@ -1384,7 +1423,7 @@ impl Doc {
     /// that could not use a patch). With none made yet, the one on its way
     /// is sent whole to everyone.
     pub fn render_whole(&self, id: u64, path: &str, tx: &Outbox) {
-        if let Err((code, message)) = self.markdown_only() {
+        if let Err((code, message)) = self.styled_kind() {
             return tx.send(&Message::error(Some(id), code, message));
         }
         let s = lock(&self.state);
@@ -1399,7 +1438,7 @@ impl Doc {
     /// page that could not use a patch). With none made yet, those on
     /// their way are sent whole to everyone.
     pub fn style_whole(&self, id: u64, path: &str, tx: &Outbox) {
-        if let Err((code, message)) = self.markdown_only() {
+        if let Err((code, message)) = self.styled_kind() {
             return tx.send(&Message::error(Some(id), code, message));
         }
         let s = lock(&self.state);
@@ -1427,6 +1466,40 @@ impl Doc {
             s.doc.text()
         };
         table::answer(&text, self.shared.extensions, request).map_err(|r| (ErrorCode::Table, r.0))
+    }
+
+    /// `taskpaper` (off the async threads): the edits an outliner's
+    /// operation makes on the text at `version` (`panda_core::outline`);
+    /// the document is not changed (the page applies them as its own
+    /// typing). Refused when the document is at another version.
+    pub fn taskpaper(
+        &self,
+        version: u64,
+        request: &outline::Request,
+    ) -> Result<outline::Answer, Refusal> {
+        self.taskpaper_only()?;
+        let text = self.text_at(version)?;
+        outline::answer(&text, request).map_err(|r| (ErrorCode::TaskPaper, r.0))
+    }
+
+    /// `taskpaper-query` (off the async threads): the lines a filter by
+    /// `query` shows of the text at `version`.
+    pub fn taskpaper_query(
+        &self,
+        version: u64,
+        query: &str,
+        now: &str,
+        keep: &[u32],
+    ) -> Result<outline::Shown, Refusal> {
+        self.taskpaper_only()?;
+        let text = self.text_at(version)?;
+        outline::query(&text, query, now, keep).map_err(|r| match r {
+            outline::QueryRefused::BadNow => (
+                ErrorCode::BadRequest,
+                "`now` is not a time (YYYY-MM-DDTHH:MM)".to_string(),
+            ),
+            outline::QueryRefused::Query(m) => (ErrorCode::Query, m),
+        })
     }
 
     /// `pull`: the updates after `version`.
@@ -1953,11 +2026,14 @@ impl Doc {
                 }
                 // a file of text has no styling and no preview: the page
                 // shows its text alone (DESIGN, "Kinds, and files of text")
-                if self.kind() != Kind::Markdown {
+                if self.kind() == Kind::Text {
                     continue;
                 }
                 (s.doc.version(), Arc::new(s.doc.text()))
             };
+            // (a TaskPaper outline is styled and rendered by pandadown's
+            // `taskpaper`: DESIGN, "TaskPaper")
+            let outline = self.kind() == Kind::TaskPaper;
             // Changes that come meanwhile leave a wake-up behind, so the
             // loop renders again, from the newest text: versions between
             // are never rendered.
@@ -1965,8 +2041,9 @@ impl Doc {
             // The styling first: it is what the person typing looks at,
             // and takes less time than the preview.
             let read = text.clone();
-            let styling = match tokio::task::spawn_blocking(move || {
-                style::styling(&read, extensions)
+            let styling = match tokio::task::spawn_blocking(move || match outline {
+                true => style::taskpaper(&read),
+                false => style::styling(&read, extensions),
             })
             .await
             {
@@ -2003,8 +2080,11 @@ impl Doc {
                 });
                 s.styled = Some((version, styling));
             }
-            let r = match tokio::task::spawn_blocking(move || render::render(&text, extensions))
-                .await
+            let r = match tokio::task::spawn_blocking(move || match outline {
+                true => render::render_taskpaper(&text),
+                false => render::render(&text, extensions),
+            })
+            .await
             {
                 Ok(r) => r,
                 // the runtime is ending

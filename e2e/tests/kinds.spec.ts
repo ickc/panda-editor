@@ -1,7 +1,7 @@
 // Kinds of document (DESIGN, "Kinds, and files of text"; textmode.ts,
 // kinds.ts, main.ts): a file of code opens as text, coloured by its
 // language, with line numbers and a code editor's indentation, saved byte
-// for byte; no preview (a sentence in its place), no Markdown commands;
+// for byte; no preview (the right side closed), no Markdown commands;
 // switching between a note and a file of code keeps each as it is; search
 // finds a line of code; a rename (to another kind too) and a removal; a
 // `.qmd` is Markdown with its chunk coloured; a folder of dependencies
@@ -56,9 +56,25 @@ test("a file of code: coloured, typed in, saved byte for byte, no preview", asyn
   expect(gutter).not.toBe(text);
   // nothing of Markdown: no styled span
   await expect(page.locator(".cm-content [class*='ps-']")).toHaveCount(0);
-  // no preview: a sentence instead of a blank frame
-  await expect(page.locator("#no-preview")).toBeVisible();
+  // no preview: the right side closed, and no
+  // Preview in its switch; History still opens it, and closes it again
+  await expect(page.locator("body")).toHaveAttribute("data-right", "closed");
   await expect(page.locator("#preview")).toBeHidden();
+  await expect(page.locator("button[data-panel=preview]")).toBeHidden();
+  await page.keyboard.press("F1");
+  const list = page.getByRole("dialog", { name: "Run a command" });
+  await list.getByRole("combobox").fill("this note’s history");
+  await expect(list.locator("[role=option]")).toHaveCount(1);
+  await page.keyboard.press("Enter");
+  await expect(page.locator("body")).toHaveAttribute("data-right", "history");
+  await page.keyboard.press("F1");
+  await list.getByRole("combobox").fill("the preview on the right");
+  await expect(page.locator("#quick-summary")).toHaveText("No command’s name holds those words.");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("F1");
+  await list.getByRole("combobox").fill("this note’s history");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("body")).toHaveAttribute("data-right", "closed");
   // Enter keeps the indentation (and Python's adds a level after `:`)
   await line(page, "return").click();
   await page.keyboard.press("End");
@@ -114,7 +130,7 @@ test("a note and a file of code, one after the other: each is as it should be", 
     await expect(page.locator("body")).toHaveAttribute("data-kind", "text");
     await expect.poll(() => tokens(line(page, "let s"), "keyword")).toEqual(["let"]);
     await expect(page.locator(".cm-content [class*='ps-']")).toHaveCount(0);
-    await expect(page.locator("#no-preview")).toBeVisible();
+    await expect(page.locator("body")).toHaveAttribute("data-right", "closed");
   }
   // back to the note: its styling and its preview are back
   await page.goBack();
@@ -190,7 +206,7 @@ test("a file of code renamed and removed; a note renamed to code opens again as 
   await field(page).press("Enter");
   await expect(page.locator("#file")).toHaveText(`${dir}/b.sh`);
   await expect(page.locator("body")).toHaveAttribute("data-kind", "text");
-  await expect(page.locator("#no-preview")).toBeVisible();
+  await expect(page.locator("body")).toHaveAttribute("data-right", "closed");
   await expect(page.locator(".cm-content [class*='ps-']")).toHaveCount(0);
   await expect(page.locator("#notice p")).toContainText(`${dir}/b.md was renamed to ${dir}/b.sh`);
   await toEnd(page);

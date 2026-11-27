@@ -14,7 +14,7 @@ export interface UpdateJSON {
 
 /** A document's kind (DESIGN, "Kinds, and files of text"): the core's,
  * by the file's name. Absent from an older core: Markdown. */
-export type Kind = "markdown" | "text";
+export type Kind = "markdown" | "text" | "taskpaper";
 
 export interface FileEntry {
   path: string;
@@ -76,10 +76,41 @@ export type Request =
    * table one where it fits (`keep-pipe`) and has the table read after the
    * edit (`read-after`). */
   | ({ t: "table"; path: string; version: number; at: number; op: TableOp } & TableFlags)
+  /** An outliner's operation on a TaskPaper document's text at `version`
+   * (added 2026-11-27; outline.ts): the edits it makes, for the page to
+   * apply as its own, as `table`; `taskpaper` (in words) when it cannot be
+   * done. `at` is the selection (anchor, head); `today` the person's
+   * date, `YYYY-MM-DD`. */
+  | { t: "taskpaper"; path: string; version: number; op: OutlineOp; at: [number, number]; today?: string }
+  /** The lines a filter by a TaskPaper 3 query shows of the text at
+   * `version` (added 2026-11-27): `query` (in words, with its place) when
+   * it cannot be read or costs too much. `now` is `YYYY-MM-DDTHH:MM`, the
+   * person's clock; `keep` lines (from 1) shown whatever the query, with
+   * their ancestors (lines typed in while filtered). */
+  | { t: "taskpaper-query"; path: string; version: number; query: string; now: string; keep?: number[] }
   /** One value of what the page remembers, kept by the core (added
    * 2026-11-28; memory.ts): only the keys and values the core allows
    * (`bad-request` otherwise). */
   | { t: "remember"; key: string; value: string };
+
+/** An outliner's operation (the core's `outline.rs`). */
+export type OutlineOp = "done" | "cancelled" | "note" | "sort-due" | "archive" | "format" | "indent" | "outdent" | "up" | "down" | "markdown";
+
+/** Its answer: edits of the text asked about (in its order, apart), the
+ * selection after them when they do not carry it (an item moved), or the
+ * text as Markdown. */
+export interface OutlineAnswer {
+  edits: { from: number; to: number; insert: string }[];
+  selection?: [number, number];
+  markdown?: string;
+}
+
+/** The lines a filter shows (from 1): the matches, and their ancestors
+ * shown for context. */
+export interface QueryAnswer {
+  matches: number[];
+  context: number[];
+}
 
 /** What the table editor asks besides an operation (the core's
  * `table::Request`). */
@@ -329,6 +360,8 @@ export interface Answers {
   removals: RemovalsAnswer;
   search: SearchAnswer;
   table: TableAnswer;
+  taskpaper: OutlineAnswer;
+  "taskpaper-query": QueryAnswer;
   remember: Record<string, never>;
 }
 

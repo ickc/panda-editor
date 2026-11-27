@@ -4,8 +4,8 @@
 //! answer. A kind decides what is listed and how the text is shown, never
 //! how it is kept: every integrity rule holds alike for every kind.
 //!
-//! A new kind (TaskPaper, notebooks: later steps) is one more variant here
-//! and its names in [`kind_of`].
+//! A new kind (notebooks: a later step) is one more variant here and its
+//! names in [`kind_of`].
 
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -22,6 +22,10 @@ pub enum Kind {
     /// Code and plain text: the text alone, coloured by the page when it
     /// knows the language; no preview.
     Text,
+    /// A TaskPaper outline (DESIGN, "TaskPaper"): styled by pandadown's
+    /// `taskpaper` spans, the outline as its preview, an outliner's keys.
+    #[serde(rename = "taskpaper")]
+    TaskPaper,
 }
 
 impl Kind {
@@ -30,6 +34,7 @@ impl Kind {
         match self {
             Kind::Markdown => "markdown",
             Kind::Text => "text",
+            Kind::TaskPaper => "taskpaper",
         }
     }
 }
@@ -37,6 +42,9 @@ impl Kind {
 /// Markdown's extensions (without the dot, in lower case): pandoc's
 /// Markdown, Quarto's (`.qmd`) and R Markdown (`.Rmd`) alike.
 pub const MARKDOWN_EXTENSIONS: &[&str] = &["md", "markdown", "qmd", "rmd"];
+
+/// TaskPaper's extension.
+pub const TASKPAPER_EXTENSIONS: &[&str] = &["taskpaper"];
 
 /// Folders of what a build makes or a package manager fetches: under a
 /// folder of one of these names, files of text are not listed (Markdown
@@ -100,6 +108,7 @@ pub fn kind_of(name: &str) -> Option<Kind> {
     let name = name.rsplit('/').next().unwrap_or(name);
     match extension(name) {
         Some(ext) if MARKDOWN_EXTENSIONS.contains(&ext.as_str()) => Some(Kind::Markdown),
+        Some(ext) if TASKPAPER_EXTENSIONS.contains(&ext.as_str()) => Some(Kind::TaskPaper),
         Some(ext) if text_files().extensions.contains(&ext) => Some(Kind::Text),
         _ if text_files().names.contains(&name.to_ascii_lowercase()) => Some(Kind::Text),
         _ => None,
@@ -111,7 +120,9 @@ pub fn kind_of(name: &str) -> Option<Kind> {
 pub fn has_known_extension(name: &str) -> bool {
     let name = name.rsplit('/').next().unwrap_or(name);
     extension(name).is_some_and(|ext| {
-        MARKDOWN_EXTENSIONS.contains(&ext.as_str()) || text_files().extensions.contains(&ext)
+        MARKDOWN_EXTENSIONS.contains(&ext.as_str())
+            || TASKPAPER_EXTENSIONS.contains(&ext.as_str())
+            || text_files().extensions.contains(&ext)
     })
 }
 
@@ -146,6 +157,14 @@ pub fn all_names() -> Vec<KindNames> {
             extensions: sorted(&text_files().extensions),
             names: sorted(&text_files().names),
         },
+        KindNames {
+            kind: Kind::TaskPaper,
+            extensions: TASKPAPER_EXTENSIONS
+                .iter()
+                .map(|e| (*e).to_string())
+                .collect(),
+            names: vec![],
+        },
     ]
 }
 
@@ -176,7 +195,6 @@ mod tests {
             "a.toml",
             "paper.tex",
             "refs.bib",
-            "todo.taskpaper",
             "Makefile",
             "makefile",
             "Dockerfile",
@@ -188,6 +206,14 @@ mod tests {
         ] {
             assert_eq!(kind_of(name), Some(Kind::Text), "{name}");
         }
+        for name in ["todo.taskpaper", "d/Plans.TaskPaper", "x.TASKPAPER"] {
+            assert_eq!(kind_of(name), Some(Kind::TaskPaper), "{name}");
+        }
+        assert_eq!(Kind::TaskPaper.name(), "taskpaper");
+        assert_eq!(
+            serde_json::to_string(&Kind::TaskPaper).unwrap(),
+            r#""taskpaper""#
+        );
         for name in [
             "img.png",
             "a.pdf",
@@ -213,6 +239,7 @@ mod tests {
         assert!(has_known_extension("a.py"));
         assert!(has_known_extension("a.md"));
         assert!(has_known_extension("x/a.Rmd"));
+        assert!(has_known_extension("todo.taskpaper"));
         assert!(!has_known_extension("v1.2"));
         assert!(!has_known_extension("idea"));
         // a name, not an extension: a new note "Makefile" is a note
@@ -233,5 +260,6 @@ mod tests {
             assert!(!t.extensions.contains(*e), "{e} is Markdown's");
         }
         assert!(!t.extensions.contains("ipynb"));
+        assert!(!t.extensions.contains("taskpaper"));
     }
 }

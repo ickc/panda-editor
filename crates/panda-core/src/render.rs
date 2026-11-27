@@ -118,7 +118,21 @@ pub fn patch(old: &Rendered, new: &Rendered) -> Option<Patch> {
 }
 
 pub fn render(text: &str, extensions: Extensions) -> Rendered {
-    let pieces = pandadown::markdown_to_html_blocks(text, &Options::new(extensions));
+    of_pieces(&pandadown::markdown_to_html_blocks(
+        text,
+        &Options::new(extensions),
+    ))
+}
+
+/// A TaskPaper outline's preview (DESIGN, "TaskPaper"): pandadown's
+/// `taskpaper::to_html_blocks`, a piece for each top-level project and
+/// note (with all under it) and for each run of top-level tasks, with
+/// their lines, so that the preview follows the text as a note's does.
+pub fn render_taskpaper(text: &str) -> Rendered {
+    of_pieces(&pandadown::taskpaper::to_html_blocks(text))
+}
+
+fn of_pieces(pieces: &[pandadown::HtmlBlock]) -> Rendered {
     let mut out = Rendered {
         html: String::with_capacity(pieces.iter().map(|p| p.html.len()).sum()),
         blocks: Vec::with_capacity(3 * pieces.len()),
@@ -130,7 +144,7 @@ pub fn render(text: &str, extensions: Extensions) -> Rendered {
     // (pandadown's lines are in order and do not overlap: each piece's
     // first line is past the last one's)
     let mut last_line = 0;
-    for p in &pieces {
+    for p in pieces {
         out.html.push_str(&p.html);
         let (gap, span) = match p.lines {
             Some((first, last)) => {
@@ -182,6 +196,30 @@ mod tests {
         );
         assert!(html.contains(r#"<div class="note">"#), "{html}");
         assert!(html.contains("footnotes"), "{html}");
+    }
+
+    #[test]
+    fn a_taskpaper_outline() {
+        let text = "Home: @weekend\n\t- buy milk @done\n\t- <b>water</b>\n\nNotes:\n\tsee below\n- loose\n";
+        let r = render_taskpaper(text);
+        assert!(
+            r.html.contains(r#"<section class="project">"#),
+            "{}",
+            r.html
+        );
+        assert!(r.html.contains(r#"class="tag""#), "{}", r.html);
+        // the text is text, never HTML
+        assert!(r.html.contains("&lt;b&gt;water"), "{}", r.html);
+        assert!(!r.html.contains("<b>"), "{}", r.html);
+        // a piece for each project and for the run of tasks, with lines
+        assert_eq!(
+            pieces(&r.blocks).iter().map(|p| p.1).collect::<Vec<_>>(),
+            [Some((1, 3)), Some((5, 6)), Some((7, 7)), None]
+        );
+        assert_eq!(
+            r.blocks.chunks(3).map(|b| b[0]).sum::<u32>() as usize,
+            r.html.encode_utf16().count()
+        );
     }
 
     #[test]

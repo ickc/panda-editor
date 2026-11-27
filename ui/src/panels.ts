@@ -35,6 +35,11 @@ export class RightSide {
   private last: Panel;
   /** Called after the side changed (layout.ts and look.ts follow). */
   onChange: () => void = () => {};
+  /** The panels the open document has none of (a file of text has no
+   * preview: DESIGN, "Kinds, and files of text"). While there are some,
+   * what the side does is not remembered: the page's memory stays the
+   * notes'. */
+  private absent = new Set<string>();
 
   constructor(
     private readonly body: HTMLElement,
@@ -54,16 +59,41 @@ export class RightSide {
       b.addEventListener("click", (e) => this.show(p.name, e.detail === 0));
       head.append(b);
     }
-    const start = (v: string | null) => {
-      if (v === "closed") this.close(false);
-      else this.show(v !== null && this.find(v) !== null ? v : this.last.name, false, false);
-    };
-    start(recall(KEY));
-    watch(KEY, (v) => start(v));
+    this.start(recall(KEY));
+    watch(KEY, (v) => {
+      if (this.absent.size === 0) this.start(v);
+    });
+  }
+
+  /** The side as the page remembers it (the notes'). */
+  private start(v: string | null): void {
+    if (v === "closed") this.close(false);
+    else this.show(v !== null && this.find(v) !== null ? v : this.last.name, false, false);
+  }
+
+  /** The panels the open document has none of (`[]`: all). Their
+   * buttons go; the side closes rather than show one of them;
+   * with none absent again,
+   * the side is as the page remembers it. */
+  setAbsent(names: readonly string[]): void {
+    const before = this.absent.size;
+    this.absent = new Set(names);
+    for (const b of this.head.querySelectorAll<HTMLElement>("button[data-panel]")) {
+      b.hidden = this.absent.has(b.dataset["panel"] ?? "");
+    }
+    if (this.absent.size > 0) {
+      if (this.shown !== null && this.absent.has(this.shown.name)) this.close(false);
+      else this.update();
+    } else if (before > 0) this.start(recall(KEY));
   }
 
   private find(name: string): Panel | null {
     return this.panels.find((p) => p.name === name) ?? null;
+  }
+
+  /** Whether the open document has no panel `name` (`setAbsent`). */
+  isAbsent(name: string): boolean {
+    return this.absent.has(name);
   }
 
   /** The panel shown, or null when the side is closed. */
@@ -73,18 +103,23 @@ export class RightSide {
 
   /** The panel the side shows when it opens. */
   get next(): Panel {
-    return this.shown ?? this.last;
+    if (this.shown !== null) return this.shown;
+    if (!this.absent.has(this.last.name)) return this.last;
+    return this.panels.find((p) => !this.absent.has(p.name)) ?? this.last;
   }
 
   /** Shows the panel `name`. */
   show(name: string, focus = false, keep = true): void {
     const p = this.find(name);
-    if (p === null) return;
+    if (p === null || this.absent.has(name)) return;
+    keep &&= this.absent.size === 0;
     if (this.shown !== p) {
       this.shown?.unmount();
       if (this.shown !== null) this.shown.element.hidden = true;
       this.shown = p;
-      this.last = p;
+      // (the side's panel for the notes is not changed by a document
+      // that has fewer)
+      if (this.absent.size === 0) this.last = p;
       p.element.hidden = false;
       p.mount(focus);
     } else if (focus) p.mount(true);
@@ -96,6 +131,7 @@ export class RightSide {
 
   /** Closes the side (the editor takes the room). */
   close(keep = true): void {
+    keep &&= this.absent.size === 0;
     if (this.shown !== null) {
       this.shown.unmount();
       this.shown.element.hidden = true;
@@ -108,7 +144,7 @@ export class RightSide {
 
   /** Opens the side with its last panel, or closes it. */
   toggle(focus = false): void {
-    if (this.shown === null) this.show(this.last.name, focus);
+    if (this.shown === null) this.show(this.next.name, focus);
     else this.close();
   }
 

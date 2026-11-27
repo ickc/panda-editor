@@ -397,6 +397,7 @@ pub fn save_filter(name: &str) -> Option<(&'static str, String)> {
     let what = match panda_core::kind_of(name)? {
         panda_core::Kind::Markdown => "Markdown",
         panda_core::Kind::Text => "Text",
+        panda_core::Kind::TaskPaper => "TaskPaper",
     };
     Some((what, ext.to_string()))
 }

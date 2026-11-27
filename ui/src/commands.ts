@@ -17,6 +17,7 @@ import { countColumn, EditorSelection, EditorState, type Extension, type Line } 
 import { EditorView } from "@codemirror/view";
 
 import { entered, type Lead, leadOf, shift } from "./lists";
+import { closeFilter, filterByTag, newLine as outlineNewLine, openFilter, outlineOp } from "./outline";
 import type { Kind } from "./protocol";
 import { lineInCell, newTable, tableCommand, toGrid } from "./tables";
 import { spansIn } from "./spans";
@@ -559,9 +560,51 @@ const TEXT_COMMANDS: Readonly<Record<string, EditorCommand>> = (() => {
   );
 })();
 
+/** Whether the command `name` is one only a TaskPaper outline has. */
+export function outlineOnly(name: string): boolean {
+  return name.startsWith("outline.");
+}
+
+/** Whether the command `name` is there for a document of `kind`: a
+ * note's Markdown commands for a note, the outliner's for an outline
+ * (and following what is at the cursor for both: a link, a tag). */
+export function availableIn(name: string, kind: Kind): boolean {
+  if (outlineOnly(name)) return kind === "taskpaper";
+  if (name === "link.follow" || name === "view.preview") return kind !== "text";
+  return kind === "markdown" || !markdownOnly(name);
+}
+
+/** The commands of a TaskPaper outline (DESIGN, "TaskPaper"): a file of
+ * text's, with an outliner's Enter, Tab and Shift-Tab and moves (an item
+ * with everything under it), and its own: done, cancelled, a task made a
+ * note, sorting by `@due`, archiving, formatting, the filter. */
+const OUTLINE_COMMANDS: Readonly<Record<string, EditorCommand>> = {
+  ...TEXT_COMMANDS,
+  "line.new": { run: outlineNewLine },
+  "line.move_up": { run: outlineOp("up") },
+  "line.move_down": { run: outlineOp("down") },
+  "line.indent": { run: outlineOp("indent", "input.indent") },
+  "line.outdent": { run: outlineOp("outdent", "delete.dedent") },
+  "edit.indent": { run: outlineOp("indent", "input.indent"), prevent: true },
+  "edit.outdent": { run: outlineOp("outdent", "delete.dedent"), prevent: true },
+  "editor.escape": { run: (v) => closeSearchPanel(v) || closeFilter(v) || cm.simplifySelection(v), inFind: true },
+  "link.follow": { run: (v) => filterByTag(v) },
+  "outline.toggle_done": { run: outlineOp("done"), prevent: true },
+  "outline.toggle_cancelled": { run: outlineOp("cancelled"), prevent: true },
+  "outline.toggle_note": { run: outlineOp("note"), prevent: true },
+  "outline.sort_by_due": { run: outlineOp("sort-due"), prevent: true },
+  "outline.archive": { run: outlineOp("archive"), prevent: true },
+  "outline.format": { run: outlineOp("format"), prevent: true },
+  "outline.filter": { run: (v) => openFilter(v), prevent: true },
+  "outline.filter_tag": { run: (v) => filterByTag(v) },
+};
+
+/** Every command of the text, of every kind: what a keymap may name. */
+export const ALL_EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = { ...OUTLINE_COMMANDS, ...EDITOR_COMMANDS };
+
 /** The editor's commands for a document of `kind`. */
 export function commandsOf(kind: Kind): Readonly<Record<string, EditorCommand>> {
-  return kind === "markdown" ? EDITOR_COMMANDS : TEXT_COMMANDS;
+  return kind === "markdown" ? EDITOR_COMMANDS : kind === "taskpaper" ? OUTLINE_COMMANDS : TEXT_COMMANDS;
 }
 
 /** Every command's name for people, as the command list shows it (DESIGN,
@@ -666,7 +709,16 @@ export const TITLES: Readonly<Record<string, string>> = {
   "note.quick_open": "Open a file by name",
   "note.search": "Search the text of every note",
   "note.save": "Save (typing is saved as it is typed)",
-  "link.follow": "Follow the link at the cursor",
+  "link.follow": "Follow the link at the cursor (in an outline: filter by the tag)",
+  "outline.toggle_done": "Outline: mark done, or not done",
+  "outline.toggle_cancelled": "Outline: mark cancelled, or not",
+  "outline.toggle_note": "Outline: a task made a note, or a note a task",
+  "outline.sort_by_due": "Outline: sort the project’s items by @due",
+  "outline.archive": "Outline: archive what is done or cancelled",
+  "outline.format": "Outline: format the file",
+  "outline.filter": "Outline: filter by a query…",
+  "outline.filter_tag": "Outline: filter by the tag at the cursor",
+  "outline.copy_markdown": "Outline: save a copy as Markdown",
   "commands.show": "Show every command",
   "debug.record": "Turn the event record on or off",
   "debug.report": "Save a report (for an issue)",

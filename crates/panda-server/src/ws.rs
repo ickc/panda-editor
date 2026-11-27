@@ -220,6 +220,31 @@ impl Conn {
                     self.answer(id, done, |answer| Answer::Table { answer });
                 }
             }
+            Request::TaskPaper {
+                id,
+                path,
+                version,
+                request,
+            } => {
+                if let Some(doc) = self.followed(id, &path) {
+                    let done = blocking(move || doc.taskpaper(version, &request)).await;
+                    self.answer(id, done, |answer| Answer::TaskPaper { answer });
+                }
+            }
+            Request::TaskPaperQuery {
+                id,
+                path,
+                version,
+                query,
+                now,
+                keep,
+            } => {
+                if let Some(doc) = self.followed(id, &path) {
+                    let done =
+                        blocking(move || doc.taskpaper_query(version, &query, &now, &keep)).await;
+                    self.answer(id, done, |shown| Answer::TaskPaperQuery { shown });
+                }
+            }
             Request::Pull { id, path, version } => {
                 if let Some(doc) = self.followed(id, &path) {
                     doc.pull(id, version, &self.tx);

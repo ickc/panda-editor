@@ -18,6 +18,7 @@ pub mod links;
 pub mod memory;
 pub mod merge;
 pub mod names;
+pub mod outline;
 pub mod protocol;
 pub mod render;
 pub mod save;

@@ -3,8 +3,10 @@
 Panda: a Markdown editor on pandoc's own reading of Markdown
 ([pandadown](https://github.com/ickc/pandadown)), meant for every platform.
 At its beginning: today a server that edits a folder of
-Markdown files in a browser, and the folder's files of code and plain
-text beside them (coloured by their language, with no preview).
+Markdown files in a browser, the folder's files of code and plain text
+beside them (coloured by their language, with no preview), and its
+TaskPaper outlines (an outliner's keys, a filter by TaskPaper's queries,
+the outline as the preview).
 
 - [DESIGN.md](DESIGN.md): the decisions and the architecture.
 
@@ -35,7 +37,13 @@ text beside them (coloured by their language, with no preview).
   `Makefile`…) opens in the same editor as text, without Markdown:
   coloured by its language, with line numbers (DESIGN.md, "Kinds, and
   files of text"; files of text under `node_modules`, `target`, `dist`,
-  `build` and the like are not listed).
+  `build` and the like are not listed); a TaskPaper outline
+  (`.taskpaper`) opens styled by the core (projects heavier, notes
+  quieter, what is done struck through with everything under it), its
+  tasks' dashes drawn as boxes that mark them `@done`, with an
+  outliner's Enter, Tab and moves (an item with its subtree), Command-D
+  for done, a filter by TaskPaper 3's queries (`secondary-alt-f`) and
+  "Save a copy as Markdown" (DESIGN.md, "TaskPaper").
   DESIGN.md's "Architecture" lists its modules.
 - `e2e/`: the end-to-end tests (Playwright) and their small vault of
   invented text; `global-setup.ts` adds 3000 generated files to the

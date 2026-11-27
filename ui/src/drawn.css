@@ -48,6 +48,10 @@
   border-width: 0 0.13em 0.13em 0;
   transform: rotate(45deg);
 }
+/* a TaskPaper task's box: in the place of its `- `, two characters */
+#editor .pd-outline-box {
+  width: 2ch;
+}
 /* a thematic break: a rule across the line, in the line's own height */
 #editor .pd-rule {
   display: inline-block;

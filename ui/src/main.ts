@@ -3,14 +3,18 @@
 // `#path` (with `#fragment` after it for a place in it), so that reload,
 // back and forward work and an address can be opened on another device.
 
+import type { EditorView } from "@codemirror/view";
+
 import { serverAddress } from "./address";
 import "./style.css";
 import "./drawn.css";
 
-import { commandsOf, markdownOnly, TITLES } from "./commands";
+import { availableIn, commandsOf, outlineOnly, TITLES } from "./commands";
 import { Connection } from "./connection";
 import { type Kept, keptIn, keptText, Session, sendKept } from "./editor";
 import { type EditorLink, followLinks, linkAtPos, noteCompletion } from "./editorlinks";
+import { askOutline } from "./outline";
+import { markdownNames } from "./outlinetext";
 import { FileActions, nearest } from "./fileops";
 import { Filter, QuickOpen } from "./finder";
 import { followFocus } from "./focus";
@@ -222,7 +226,7 @@ function keyOf(name: string): string {
 function pandaMenu(): MenuItems {
   const open = rightSide.current?.name ?? "closed";
   return [
-    ...rightSide.panels.map((p) => ({
+    ...rightSide.panels.filter((p) => !rightSide.isAbsent(p.name)).map((p) => ({
       label: p.title,
       keys: keyOf(`view.${p.name}`),
       checked: open === p.name,
@@ -325,6 +329,13 @@ const app: AppCommands = {
     follow(at.link);
     return true;
   },
+  // a TaskPaper outline's copy as Markdown, beside it (DESIGN, "TaskPaper")
+  "outline.copy_markdown": () => {
+    const s = session;
+    if (s === null || s.kind !== "taskpaper") return false;
+    void copyAsMarkdown(s.view, s.path);
+    return true;
+  },
   // the event record (record.ts): off until turned on here
   "debug.record": () => {
     setRecording(!recording());
@@ -376,13 +387,35 @@ const app: AppCommands = {
     ]),
   ),
 };
+/** "Save a copy as Markdown": the outline's text as the core writes it in
+ * Markdown (pandadown's `taskpaper::to_markdown`), in a new note beside
+ * it (`name.md`, else `name 2.md`…: never over a file, `create` refuses
+ * one), which is then opened. */
+async function copyAsMarkdown(view: EditorView, path: string): Promise<void> {
+  const a = await askOutline(view, "markdown");
+  if (a === null || a.markdown === undefined) return;
+  for (const name of markdownNames(path)) {
+    try {
+      const made = await conn.request({ t: "create", path: name, text: a.markdown });
+      status.say(`A copy of ${path} as Markdown: ${made.path}.`);
+      go(made.path);
+      return;
+    } catch (e) {
+      if (e instanceof ProtocolError && e.code === "exists") continue;
+      status.say(e instanceof ProtocolError ? e.message : "The copy could not be made: the server is not reachable.");
+      return;
+    }
+  }
+  status.say(`No free name for a copy of ${path} as Markdown beside it.`);
+}
+
 /** Every command for the command list: the text's, then the page's, each
  * by its name for people with its keys beside it. */
 function listedCommands(): { name: string; title: string; keys: string }[] {
   const bound = keysOf(keys);
   // (a file of text: without the commands only a note has)
   const kind = session?.kind ?? "markdown";
-  const names = [...Object.keys(commandsOf(kind)), ...Object.keys(app)].filter((n) => kind === "markdown" || !markdownOnly(n));
+  const names = [...new Set([...Object.keys(commandsOf(kind)), ...Object.keys(app)])].filter((n) => availableIn(n, kind));
   return names.map((name) => ({
     name,
     title: TITLES[name] ?? name,
@@ -398,8 +431,12 @@ function runCommand(name: string): void {
     if (tableEditor.isOpen() && tableEditor.run(name)) return true;
     const title = TITLES[name] ?? name;
     const kind = session?.kind ?? "markdown";
-    if (kind !== "markdown" && markdownOnly(name)) {
-      status.say(`“${title}” is a note’s: this file is code or plain text.`);
+    if (!availableIn(name, kind)) {
+      status.say(
+        outlineOnly(name)
+          ? `“${title}” is a TaskPaper outline’s: this file is not one.`
+          : `“${title}” is a note’s: this file is ${kind === "taskpaper" ? "a TaskPaper outline" : "code or plain text"}.`,
+      );
       return false;
     }
     const ours = commandsOf(kind)[name];
@@ -770,6 +807,9 @@ function markRemoved(removed: boolean): void {
  * no preview, and the right side says so instead of a blank frame. */
 function showKind(kind: Kind): void {
   document.body.dataset["kind"] = kind;
+  // a file of text has no preview: the side is closed rather than show
+  // a panel with nothing in it; History still opens
+  rightSide.setAbsent(kind === "text" ? ["preview"] : []);
 }
 
 /** Opens the file the address names, if it is not open (or, `again`, even
@@ -1127,7 +1167,7 @@ conn.onEvent((e) => {
         session.rename(e.to);
         window.history.replaceState(null, "", hrefOf(e.to));
         record("note", { renamed: alias(e.path), to: alias(e.to) });
-        const said = `${e.path} was renamed to ${e.to}, and opened again as ${e.kind === "markdown" ? "a note" : "a file of code or plain text"}.`;
+        const said = `${e.path} was renamed to ${e.to}, and opened again as ${e.kind === "markdown" ? "a note" : e.kind === "taskpaper" ? "a TaskPaper outline" : "a file of code or plain text"}.`;
         void openFromHash(true).then(() => status.say(said));
         break;
       }

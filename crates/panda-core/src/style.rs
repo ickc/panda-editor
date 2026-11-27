@@ -123,6 +123,20 @@ styles! {
     DefinitionMarker "definition-marker" Marker,
     LineBlockMarker "line-block-marker" Marker,
     HtmlTag "html-tag" Marker,
+    // TaskPaper's (DESIGN, "TaskPaper"; added 2026-11-27): its lines, an
+    // item finished (its own `@done` or `@cancelled`, or an ancestor's),
+    // and their pieces
+    TpProject "tp-project" Line,
+    TpTask "tp-task" Line,
+    TpNote "tp-note" Line,
+    TpFinished "tp-finished" Line,
+    TpBody "tp-body" Text,
+    TpTaskMarker "tp-task-marker" Marker,
+    TpTaskMarkerDone "tp-task-marker-done" Marker,
+    TpColon "tp-colon" Marker,
+    TpTag "tp-tag" Text,
+    TpTagName "tp-tag-name" Text,
+    TpTagValue "tp-tag-value" Text,
 }
 
 /// The style of a kind of span; `None` for the kinds that nothing is
@@ -368,6 +382,101 @@ pub fn styling(text: &str, extensions: Extensions) -> Styling {
     }
 }
 
+/// The tokens of a TaskPaper outline (DESIGN, "TaskPaper"), from
+/// pandadown's `taskpaper::spans`: each item's line (`tp-project`,
+/// `tp-task`, `tp-note`), the same line again as `tp-finished` when the
+/// item or an ancestor is done or cancelled, and inside it its pieces: a
+/// task's `- ` (`tp-task-marker`, or `tp-task-marker-done` when the task
+/// carries its own `@done` and no `@cancelled`: the box the page draws is
+/// ticked), its text (`tp-body`), a project's colon, and each tag with its
+/// name and its value. Indentation has no style. No languages.
+pub fn taskpaper(text: &str) -> Styling {
+    use pandadown::taskpaper::{SpanKind as T, State};
+    let spans = pandadown::taskpaper::spans(text);
+    // each line's own `@done` and `@cancelled` (the spans' state is the
+    // item's with its ancestors'): its tag names, which follow its line
+    let mut own_done = vec![false; spans.len()];
+    let mut line = 0;
+    let mut tags = (false, false);
+    let close = |own_done: &mut Vec<bool>, line: usize, tags: (bool, bool)| {
+        if let Some(d) = own_done.get_mut(line) {
+            *d = tags.0 && !tags.1;
+        }
+    };
+    for (i, s) in spans.iter().enumerate() {
+        if s.kind.is_line() {
+            close(&mut own_done, line, tags);
+            line = i;
+            tags = (false, false);
+        } else if s.kind == T::TagName {
+            match text.get(s.range.clone()) {
+                Some("@done") => tags.0 = true,
+                Some("@cancelled") => tags.1 = true,
+                _ => {}
+            }
+        }
+    }
+    close(&mut own_done, line, tags);
+    let mut out = Vec::with_capacity(4 * spans.len());
+    let mut units = Units {
+        text,
+        byte: 0,
+        units: 0,
+    };
+    let mut last = 0;
+    let mut token = |byte: usize, what: u32| {
+        let at = units.at(byte);
+        out.extend([at - last, what]);
+        last = at;
+    };
+    let mut open: Vec<usize> = Vec::new();
+    let mut push = |start: usize, end: usize, id: Id, token: &mut dyn FnMut(usize, u32)| {
+        while let Some(&e) = open.last()
+            && e <= start
+        {
+            token(e, 0);
+            open.pop();
+        }
+        let end = open.last().map_or(end, |&e| e.min(end));
+        if end <= start {
+            return;
+        }
+        token(start, id as u32 + 1);
+        open.push(end);
+    };
+    let mut line = 0;
+    for (i, s) in spans.iter().enumerate() {
+        let (a, b) = (s.range.start, s.range.end);
+        let id = match s.kind {
+            T::Project => Id::TpProject,
+            T::Task => Id::TpTask,
+            T::Note => Id::TpNote,
+            T::Indent => continue,
+            T::TaskMarker if own_done[line] => Id::TpTaskMarkerDone,
+            T::TaskMarker => Id::TpTaskMarker,
+            T::Body => Id::TpBody,
+            T::Colon => Id::TpColon,
+            T::Tag => Id::TpTag,
+            T::TagName => Id::TpTagName,
+            T::TagValue => Id::TpTagValue,
+        };
+        if s.kind.is_line() {
+            line = i;
+        }
+        push(a, b, id, &mut token);
+        if s.kind.is_line() && s.state != State::Open {
+            push(a, b, Id::TpFinished, &mut token);
+        }
+    }
+    while let Some(end) = open.pop() {
+        token(end, 0);
+    }
+    Styling {
+        tokens: out,
+        languages: Vec::new(),
+    }
+}
+
 /// What turns one text's tokens into the next's: the tokens between those
 /// kept at the start and at the end.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -440,7 +549,7 @@ mod tests {
         assert_eq!(STYLES[Id::Heading1 as usize].name, "heading-1");
         assert_eq!(STYLES[Id::Emphasis as usize].name, "emphasis");
         assert_eq!(STYLES[Id::HtmlTag as usize].name, "html-tag");
-        assert_eq!(STYLES.len(), Id::HtmlTag as usize + 1);
+        assert_eq!(STYLES.len(), Id::TpTagValue as usize + 1);
         // a name is a class of the page's style sheet, and names one style
         for (i, s) in STYLES.iter().enumerate() {
             assert!(
@@ -663,6 +772,107 @@ mod tests {
                     class,
                     "{text:?}: {html:?}"
                 );
+            }
+        }
+    }
+
+    fn outline(text: &str) -> Vec<(u32, u32, &'static str)> {
+        spans(&taskpaper(text).tokens)
+    }
+
+    #[test]
+    fn a_taskpaper_outlines_tokens() {
+        let text = "Home: @weekend\n\t- buy milk @done(2026-11-01)\n\t\tskimmed\n\t- 中 @due(2026-12-01)\n";
+        let got = outline(text);
+        let names: Vec<&str> = got.iter().map(|s| s.2).collect();
+        assert_eq!(
+            names,
+            [
+                "tp-project",
+                "tp-body",
+                "tp-colon",
+                "tp-tag",
+                "tp-tag-name",
+                "tp-task",
+                "tp-finished",
+                "tp-task-marker-done",
+                "tp-body",
+                "tp-tag",
+                "tp-tag-name",
+                "tp-tag-value",
+                "tp-note",
+                "tp-finished",
+                "tp-body",
+                "tp-task",
+                "tp-task-marker",
+                "tp-body",
+                "tp-tag",
+                "tp-tag-name",
+                "tp-tag-value",
+            ]
+        );
+        let at = |name: &str, n: usize| got.iter().filter(|s| s.2 == name).nth(n).unwrap();
+        let u = |s: &str| s.encode_utf16().count() as u32;
+        let text_of = |s: &(u32, u32, &str)| {
+            let v: Vec<u16> = text.encode_utf16().collect();
+            String::from_utf16(&v[s.0 as usize..s.1 as usize]).unwrap()
+        };
+        assert_eq!(text_of(at("tp-project", 0)), "Home: @weekend");
+        assert_eq!(text_of(at("tp-colon", 0)), ":");
+        assert_eq!(text_of(at("tp-task-marker-done", 0)), "- ");
+        assert_eq!(text_of(at("tp-tag-name", 1)), "@done");
+        assert_eq!(text_of(at("tp-tag-value", 0)), "2026-11-01");
+        // the note under the done task is finished too; the last task not
+        assert_eq!(text_of(at("tp-finished", 1)), "\t\tskimmed");
+        assert_eq!(got.iter().filter(|s| s.2 == "tp-finished").count(), 2);
+        // UTF-16 places after the CJK character
+        assert_eq!(text_of(at("tp-tag-value", 1)), "2026-12-01");
+        assert_eq!(at("tp-task", 1).1, u(text) - 1);
+        // a task under a cancelled one, and one that is done and cancelled:
+        // not ticked
+        let got = outline("- a @cancelled\n\t- b @done\n- c @done @cancelled\n");
+        let markers: Vec<&str> = got
+            .iter()
+            .map(|s| s.2)
+            .filter(|n| n.starts_with("tp-task-marker"))
+            .collect();
+        assert_eq!(
+            markers,
+            ["tp-task-marker", "tp-task-marker-done", "tp-task-marker"]
+        );
+        assert!(taskpaper("").tokens.is_empty());
+        assert!(taskpaper("\n\n").tokens.is_empty());
+        // a byte order mark is no text
+        assert_eq!(outline("\u{feff}A:\n")[0], (1, 3, "tp-project"));
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(1000))]
+        /// Every token of an outline is in the text, paired, and a patch
+        /// between two outlines makes the new tokens.
+        #[test]
+        fn an_outlines_tokens_pair(
+            lines in proptest::collection::vec((0usize..4, 0usize..10), 0..14),
+            more in proptest::collection::vec((0usize..4, 0usize..10), 0..3),
+        ) {
+            const PARTS: [&str; 10] = [
+                "- task", "Project:", "a note", "- done @done", "- x @due(2026-01-02) @a", "Re: plan: @b(c)",
+                "-", "𝑥 中 @é", "- cancelled @cancelled(why)", "",
+            ];
+            let text = |ls: &[(usize, usize)]| ls.iter().map(|&(d, p)| format!("{}{}\n", "\t".repeat(d), PARTS[p])).collect::<String>();
+            let old = text(&lines);
+            let mut next = lines.clone();
+            next.extend(more);
+            let new = text(&next);
+            for t in [&old, &new] {
+                let units = t.encode_utf16().count() as u32;
+                for s in outline(t) {
+                    proptest::prop_assert!(s.0 < s.1 && s.1 <= units, "{s:?} in {t:?}");
+                }
+            }
+            let (a, b) = (taskpaper(&old).tokens, taskpaper(&new).tokens);
+            if let Some(p) = patch(&a, &b) {
+                proptest::prop_assert_eq!(apply(&a, &p), b);
             }
         }
     }

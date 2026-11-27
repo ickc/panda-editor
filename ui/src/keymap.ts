@@ -21,7 +21,7 @@ import { type Extension, Prec } from "@codemirror/state";
 import { EditorView, type KeyBinding, keymap } from "@codemirror/view";
 import { base, keyName } from "w3c-keyname";
 
-import { commandsOf, EDITOR_COMMANDS, markdownOnly } from "./commands";
+import { ALL_EDITOR_COMMANDS, availableIn, commandsOf, outlineOnly } from "./commands";
 import type { Kind } from "./protocol";
 import { inTurn } from "./tables";
 import { canonical, canonicalKeys, nameOfKey, parseKeys, type Stroke, toCodeMirror } from "./keys";
@@ -106,6 +106,11 @@ const COMMON: Block[] = [
       f12: "link.follow",
       "alt-enter": "link.follow",
       escape: "editor.escape",
+      // a TaskPaper outline's (DESIGN, "TaskPaper"): TaskPaper's own key
+      // for done (Command-D), and a filter by a query; elsewhere the keys
+      // are not taken (the browser's)
+      "secondary-d": "outline.toggle_done",
+      "secondary-alt-f": "outline.filter",
     },
   },
 ];
@@ -220,7 +225,7 @@ export function resolve(blocks: readonly Block[], apple: boolean, app: AppComman
         keys.problems.push(`The keymap's key ${strokes}.`);
         continue;
       }
-      if (command !== null && !(command in EDITOR_COMMANDS) && !(command in app)) {
+      if (command !== null && !(command in ALL_EDITOR_COMMANDS) && !(command in app)) {
         keys.problems.push(`The keymap binds ${text} to "${command}", which is no command.`);
         continue;
       }
@@ -273,8 +278,10 @@ export function editorKeys(keys: Keys, app: AppCommands, apple: boolean, kind: K
   for (const [name, { strokes, command }] of keys.editor) {
     if (command === null) continue;
     // a command only a note has, in a file of text: the key does nothing
-    // (no message: the command is not there)
-    const absent = kind !== "markdown" && markdownOnly(command);
+    // (no message: the command is not there); an outline's elsewhere: the
+    // key is not taken
+    const absent = !availableIn(command, kind);
+    if (absent && outlineOnly(command)) continue;
     const ours = absent ? { run: () => true, prevent: true } : commands[command];
     const appRun = absent ? undefined : app[command];
     const own = ours?.run ?? (appRun === undefined ? undefined : () => appRun());
@@ -383,9 +390,10 @@ export function listenForKeys(
       const command = keys.page.get(name);
       if (command === undefined) continue;
       if (command === null) return;
-      if (kind() !== "markdown" && markdownOnly(command)) {
-        // (absent for a file of text: the key does nothing)
-        e.preventDefault();
+      if (!availableIn(command, kind())) {
+        // (absent for this kind: the key does nothing; an outline's key
+        // is the browser's elsewhere)
+        if (!outlineOnly(command)) e.preventDefault();
         return;
       }
       const ours = commandsOf(kind())[command];

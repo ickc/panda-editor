@@ -165,6 +165,33 @@ pub enum Request {
         #[serde(flatten)]
         request: crate::table::Request,
     },
+    /// An outliner's operation on a followed TaskPaper document's text at
+    /// `version` (added 2026-11-27, `outline.rs`): the edits it makes, for
+    /// the page to apply as its own, as `table`; the document is not
+    /// changed. Refused (`bad-version`) at another version.
+    #[serde(rename = "taskpaper")]
+    TaskPaper {
+        id: u64,
+        path: String,
+        version: u64,
+        #[serde(flatten)]
+        request: crate::outline::Request,
+    },
+    /// The rows a filter by a TaskPaper 3 query shows of a followed
+    /// TaskPaper document's text at `version` (added 2026-11-27): `now` is
+    /// the page's (`YYYY-MM-DDTHH:MM`, the person's clock and zone).
+    #[serde(rename = "taskpaper-query")]
+    TaskPaperQuery {
+        id: u64,
+        path: String,
+        version: u64,
+        query: String,
+        now: String,
+        /// Lines (from 1) shown whatever the query, with their ancestors:
+        /// those typed in while filtered.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keep: Vec<u32>,
+    },
     /// Keeps one value of what the page remembers (`memory.rs`; added
     /// 2026-11-28): only the keys and values it allows.
     Remember {
@@ -198,6 +225,8 @@ impl Request {
             | Request::UndoRename { id, .. }
             | Request::Search { id, .. }
             | Request::Table { id, .. }
+            | Request::TaskPaper { id, .. }
+            | Request::TaskPaperQuery { id, .. }
             | Request::Remember { id, .. } => *id,
         }
     }
@@ -489,6 +518,18 @@ pub enum Answer {
         #[serde(flatten)]
         answer: crate::table::Answer,
     },
+    /// `taskpaper`: the edits, and the selection after them when they do
+    /// not carry it; or the text as Markdown.
+    TaskPaper {
+        #[serde(flatten)]
+        answer: crate::outline::Answer,
+    },
+    /// `taskpaper-query`: the lines shown (from 1), the matches and their
+    /// ancestors.
+    TaskPaperQuery {
+        #[serde(flatten)]
+        shown: crate::outline::Shown,
+    },
     /// `close`, `restore`: nothing more to say.
     Done {},
 }
@@ -655,6 +696,13 @@ pub enum ErrorCode {
     /// A table's operation that could not be done (added 2026-11-27): the
     /// message says why, in words for the person.
     Table,
+    /// A TaskPaper operation that could not be done (added 2026-11-27):
+    /// the message says why, in words for the person.
+    #[serde(rename = "taskpaper")]
+    TaskPaper,
+    /// A TaskPaper query that could not be read, or that would cost too
+    /// much (added 2026-11-27): the message says where and what.
+    Query,
     /// A file opened alone, with no folder (added 2026-11-28): only that
     /// file is written, so making, renaming, moving or removing anything,
     /// or keeping an image beside it, is refused; the message says so and
@@ -743,6 +791,8 @@ mod tests {
             r#"{"t":"undo-rename","id":19,"n":7}"#,
             r#"{"t":"table","id":20,"path":"a/b.md","version":7,"at":12,"op":{"do":"realign"}}"#,
             r#"{"t":"remember","id":21,"key":"left","value":"hidden"}"#,
+            r#"{"t":"taskpaper","id":22,"path":"a/b.taskpaper","version":7,"op":"done","at":[3,3],"today":"2026-11-27"}"#,
+            r#"{"t":"taskpaper-query","id":23,"path":"a/b.taskpaper","version":7,"query":"@due < today","now":"2026-11-27T09:30"}"#,
         ];
         for (i, c) in cases.iter().enumerate() {
             let r = parse_request(c).unwrap();
@@ -968,6 +1018,39 @@ mod tests {
                 copy: "a (conflict 2026-11-28 10-00-00).md".into(),
                 folder: Some("Drafts".into()),
             },
+            Message::ok(
+                17,
+                Answer::TaskPaper {
+                    answer: crate::outline::Answer {
+                        edits: vec![crate::outline::Edit {
+                            from: 3,
+                            to: 3,
+                            insert: " @done(2026-11-27)".into(),
+                        }],
+                        selection: Some([4, 4]),
+                        markdown: None,
+                    },
+                },
+            ),
+            Message::ok(
+                17,
+                Answer::TaskPaper {
+                    answer: crate::outline::Answer {
+                        edits: vec![],
+                        selection: None,
+                        markdown: Some("# A\n".into()),
+                    },
+                },
+            ),
+            Message::ok(
+                18,
+                Answer::TaskPaperQuery {
+                    shown: crate::outline::Shown {
+                        matches: vec![2, 5],
+                        context: vec![1],
+                    },
+                },
+            ),
             Message::ok(
                 16,
                 Answer::Search {

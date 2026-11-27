@@ -291,24 +291,38 @@ class BulletWidget extends WidgetType {
   }
 }
 
+/** What a click on a TaskPaper task's box does (outline.ts gives it: the
+ * core marks the task done with today's date, or takes that off). */
+export const outlineBox = Facet.define<(view: EditorView, at: number) => void, ((view: EditorView, at: number) => void) | null>({
+  combine: (values) => values[0] ?? null,
+});
+
 /** A task's box: a click on it changes its `[ ]` to `[x]` or back, which
- * is typing (sent and saved as any key is). */
+ * is typing (sent and saved as any key is); a TaskPaper task's (`outline`)
+ * is marked `@done(today)` or not. */
 class TaskWidget extends WidgetType {
-  constructor(private readonly checked: boolean) {
+  constructor(
+    private readonly checked: boolean,
+    private readonly outline = false,
+  ) {
     super();
   }
   override eq(other: TaskWidget): boolean {
-    return other.checked === this.checked;
+    return other.checked === this.checked && other.outline === this.outline;
   }
   override toDOM(view: EditorView): HTMLElement {
     const dom = document.createElement("span");
-    dom.className = "pd-task";
+    dom.className = this.outline ? "pd-task pd-outline-box" : "pd-task";
     dom.setAttribute("role", "checkbox");
     dom.setAttribute("aria-checked", String(this.checked));
     dom.setAttribute("aria-label", this.checked ? "Done: mark as to do" : "To do: mark as done");
     const toggle = (e: Event) => {
       e.preventDefault();
       const at = view.posAtDOM(dom);
+      if (this.outline) {
+        view.state.facet(outlineBox)?.(view, at);
+        return;
+      }
       const box = view.state.doc.sliceString(at, at + 3);
       if (!/^\[[ xX]\]$/.test(box)) return;
       view.dispatch({
@@ -481,6 +495,8 @@ export function drawInline(d: Drawn, x: Drawing): Range<Decoration> | null {
       return /^\[[ xX]\]$/.test(text)
         ? Decoration.replace({ widget: new TaskWidget(text[1] !== " ") }).range(from, to)
         : null;
+    case "outline-box":
+      return /^-[ \t]?$/.test(text) ? Decoration.replace({ widget: new TaskWidget(d.done, true) }).range(from, to) : null;
     case "rule":
       return Decoration.replace({ widget: new RuleWidget() }).range(from, to);
     case "quote":
