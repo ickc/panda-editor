@@ -120,6 +120,9 @@ export interface TableAnswer {
   "became-grid"?: string;
   /** Then the cells whose text may read otherwise in a grid table. */
   misfits?: [number, number][];
+  /** With the table: where the lines of the answer's cell are in the text
+   * (after the edit), when its text is exactly theirs. */
+  "cell-lines"?: [number, number][];
 }
 
 /** A style of the text: its name (the class `ps-` and the name, in the

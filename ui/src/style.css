@@ -964,6 +964,38 @@ body[data-sidebar="hidden"] #work {
   overflow: hidden;
   white-space: pre;
 }
+/* the formula at the caret of the cell being edited, drawn under the cell
+   (grid.ts), as the text draws one being typed (drawn.css) */
+#table-editor .te-scroll {
+  position: relative;
+}
+#table-editor .pd-math-tip {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  max-width: min(36rem, calc(100vw - 2rem));
+  min-width: 2.5em;
+  min-height: 1.6em;
+  padding: 0.45em 0.7em;
+  overflow-x: auto;
+  text-align: center;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--raised);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.25);
+}
+#table-editor .pd-stale {
+  opacity: 0.4;
+}
+#table-editor .pd-why {
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 0.8em;
+  color: var(--muted);
+}
+#table-editor .pd-why:empty {
+  display: none;
+}
 /* the button at a table's top right corner in the text */
 #editor .pd-table-open {
   min-height: 0;

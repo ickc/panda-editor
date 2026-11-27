@@ -14,12 +14,19 @@
 // system's; Enter ends the edit, Option-Enter (Alt-Enter) is a line. On a
 // phone a tap selects a cell, a second tap edits it, and the toolbar's
 // "Extend" makes taps grow the selection.
+//
+// Escape is heard on the whole page while the editor is open (macOS's
+// WebKit gives a clicked button no focus, so the focus is often nowhere),
+// and the focus goes back to the active cell after every button. Undo and
+// redo stop at the state the editor opened on.
 
-import { redo, undo } from "@codemirror/commands";
+import { redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
 import { type EditorState, type Extension, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, type ViewUpdate, WidgetType } from "@codemirror/view";
 
+import { type Formula, formulasOf, liveMath, math } from "./drawing";
 import type { TableAnswer, TableModel, TableOp } from "./protocol";
+import { syntaxOf } from "./styling";
 import { ask, readTable, tableAt } from "./tables";
 
 /** What the table editor needs of the page. */
@@ -136,6 +143,16 @@ export class TableEditor {
   /** Where the caret was in the cell's text area when it lost the focus
    * (to the toolbar's "Line" button). */
   private caret: [number, number] = [0, 0];
+  /** The text's undo and redo steps that are not the editor's (made
+   * before it opened): undo and redo stop at them. */
+  private undoBase = 0;
+  private redoBase = 0;
+  /** Where the lines of the cell being edited are in the text (the core's
+   * answer), and the cell's text they hold: the formula at the caret is
+   * found in the text's spans by them. */
+  private lines: { cell: Point; text: string; at: [number, number][] } | null = null;
+  /** The formula at the caret of the cell being edited, drawn under it. */
+  private readonly drawn = liveMath();
 
   private readonly tools: HTMLElement;
   private readonly scroll: HTMLElement;
@@ -151,10 +168,18 @@ export class TableEditor {
     private readonly host: GridHost,
   ) {
     panel.replaceChildren();
+    // (a click on its empty space gives it the focus, where its keys are
+    // heard, rather than to nothing)
+    panel.tabIndex = -1;
     this.tools = el("div", { className: "te-tools" }, { role: "toolbar", "aria-label": "The table's commands" });
+    // after a button (done or refused), the focus is the active cell's:
+    // macOS's WebKit gives a clicked button none, which left it nowhere
     const button = (name: string, text: string, label: string, run: () => void) => {
       const b = el("button", { type: "button", textContent: text }, { "aria-label": label, title: label, "data-command": name });
-      b.addEventListener("click", run);
+      b.addEventListener("click", () => {
+        run();
+        this.refocus();
+      });
       this.buttons.set(name, b);
       return b;
     };
@@ -179,7 +204,10 @@ export class TableEditor {
     ] as const) {
       this.alignChoice.append(el("option", { value: v, textContent: t }));
     }
-    this.alignChoice.addEventListener("change", () => this.run(`table.align_${this.alignChoice.value}`));
+    this.alignChoice.addEventListener("change", () => {
+      this.run(`table.align_${this.alignChoice.value}`);
+      this.refocus();
+    });
     this.partChoice = el("select", {}, { "aria-label": "The row is in the table's", title: "The row is in the table's head, body or foot" });
     for (const [v, t] of [
       ["head", "Row: head"],
@@ -188,7 +216,10 @@ export class TableEditor {
     ] as const) {
       this.partChoice.append(el("option", { value: v, textContent: t }));
     }
-    this.partChoice.addEventListener("change", () => this.run(`table.row_${this.partChoice.value}`));
+    this.partChoice.addEventListener("change", () => {
+      this.run(`table.row_${this.partChoice.value}`);
+      this.refocus();
+    });
     this.tools.append(
       group(
         "Rows",
@@ -263,21 +294,18 @@ export class TableEditor {
       this.showSelection();
     });
     window.addEventListener("pointerup", () => (this.dragging = false));
-    // Escape anywhere in the panel (a button, the caption) closes it; the
-    // text's keys for the table's commands (undo, a row moved) act from a
-    // cell or a button, not where something is typed
+    // the text's keys for the table's commands (undo, a row moved) act from
+    // a cell, a button or the panel, not where something is typed (Escape
+    // is the page's while the editor is open: `escape`)
     panel.addEventListener("keydown", (e) => {
       if (e.defaultPrevented || e.isComposing) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        void this.close();
-        return;
-      }
       const at = e.target instanceof HTMLElement ? e.target : null;
       if (at !== null && /^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName)) return;
       const name = this.host.commandOf(e);
       if (name !== null && this.run(name)) e.preventDefault();
     });
+    // (the renderer of formulas arrived: the one at the caret drawn)
+    math.listen(() => this.showMath());
   }
 
   isOpen(): boolean {
@@ -285,18 +313,22 @@ export class TableEditor {
   }
 
   /** Opens the table at the editor's cursor (a pipe table or a grid
-   * table), the cell the cursor is in selected. */
+   * table), the cell the cursor is in selected; outside a table, a new
+   * one is made after the block the cursor is in (one step of undo), and
+   * opened on its first cell. */
   async open(view: EditorView): Promise<boolean> {
     if (this.view === view) {
       this.focusActive();
       return true;
     }
     if (this.view !== null) this.dismiss();
-    const head = view.state.selection.main.head;
-    if (tableAt(view.state, head) === null) {
-      this.host.say("The cursor is not in a table: put it in one to open the table editor.");
-      return false;
+    if (tableAt(view.state, view.state.selection.main.head) === null) {
+      if (view.state.readOnly) return false;
+      // (the core says why where it cannot make one: in code)
+      const made = await ask(view, view.state.selection.main.head, { do: "new" });
+      if (made === null || typeof made !== "object") return false;
     }
+    const head = view.state.selection.main.head;
     const a = await readTable(view, head);
     if (a === "offline") {
       this.host.say("The table editor needs the server, which is not reachable.");
@@ -317,11 +349,57 @@ export class TableEditor {
     this.warnedUnwritten = false;
     this.extending = false;
     this.extendButton.setAttribute("aria-pressed", "false");
+    this.undoBase = undoDepth(view.state);
+    this.redoBase = redoDepth(view.state);
+    this.lines = null;
     this.panel.hidden = false;
     document.body.dataset["tableEditor"] = "";
+    document.addEventListener("keydown", this.escape, true);
+    window.addEventListener("blur", this.left);
+    document.addEventListener("focusout", this.left, true);
+    document.addEventListener("focusin", this.left, true);
     this.render();
     this.focusActive();
     return true;
+  }
+
+  /** Escape, wherever the focus is while the editor is open (on nothing,
+   * the panel, a button, the text beneath), closes it; a text being typed
+   * in (a cell's, the caption's) and a dialog over the page (the command
+   * list) take it first. */
+  private readonly escape = (e: KeyboardEvent): void => {
+    if (e.key !== "Escape" || e.isComposing || e.defaultPrevented || this.view === null) return;
+    const t = e.target instanceof Element ? e.target : null;
+    if (t !== null && (t === this.captionField || t === this.editing?.area)) return;
+    if (document.querySelector("dialog[open]") !== null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    void this.close();
+  };
+
+  /** The focus moved: if into the preview's frame (a click there), it
+   * comes back to the active cell, since a key pressed in the frame is
+   * not heard here (WebKit runs none of this page's listeners in a
+   * document whose scripts are off); if into the text under the panel (a
+   * click in the preview moves the text's cursor there), too: what is
+   * typed would go where it cannot be seen. */
+  private readonly left = (): void => {
+    setTimeout(() => {
+      const view = this.view;
+      const a = document.activeElement;
+      if (view !== null && (a instanceof HTMLIFrameElement || view.dom.contains(a))) this.focusActive();
+    }, 0);
+  };
+
+  /** The focus back on the active cell (or the text being edited) after
+   * an action, unless the person put it somewhere of their own meanwhile
+   * (the caption, outside the panel). */
+  private refocus(): void {
+    if (this.view === null) return;
+    const a = document.activeElement;
+    const lost = a === null || a === document.body || a === this.panel || a instanceof HTMLIFrameElement;
+    const ours = a instanceof HTMLElement && this.panel.contains(a) && a !== this.captionField && !(a instanceof HTMLTextAreaElement);
+    if (lost || ours) this.focusActive();
   }
 
   /** Closes it (Escape, Close): back to the text, the cursor at the end
@@ -355,24 +433,44 @@ export class TableEditor {
     view.dispatch({ selection: { anchor: pos }, scrollIntoView: true });
   }
 
-  /** Closes it at once, without going back to the text (another note). */
-  dismiss(): void {
+  /** Closes it at once, without going back to the text (another note);
+   * `why`, said, when it was open and the person did not close it.
+   * Whether it was open. */
+  dismiss(why?: string): boolean {
+    const was = this.view !== null;
     this.view = null;
     this.model = null;
     this.editing = null;
     this.caption = null;
+    this.lines = null;
     this.unwritten.clear();
     this.panel.hidden = true;
     delete document.body.dataset["tableEditor"];
+    document.removeEventListener("keydown", this.escape, true);
+    window.removeEventListener("blur", this.left);
+    document.removeEventListener("focusout", this.left, true);
+    document.removeEventListener("focusin", this.left, true);
+    this.drawn.dom.remove();
     this.table.replaceChildren();
+    if (was && why !== undefined) this.host.say(`The table editor closed: ${why}.`);
+    return was;
   }
 
   /** The editor's text changed: the place followed; a change that is not
-   * this editor's own reads the table again. */
+   * this editor's own reads the table again. The steps of undo that are
+   * not the editor's are fewer when the text's history lost some (others'
+   * changes map them away; a new change empties the redo). */
   editorUpdated(u: ViewUpdate): void {
-    if (this.view === null || u.view !== this.view || !u.docChanged) return;
-    this.at = u.changes.mapPos(this.at, 1);
-    if (this.busy === 0) this.readAgain();
+    if (this.view === null || u.view !== this.view) return;
+    this.undoBase = Math.min(this.undoBase, undoDepth(u.state));
+    this.redoBase = Math.min(this.redoBase, redoDepth(u.state));
+    if (u.docChanged) {
+      this.at = u.changes.mapPos(this.at, 1);
+      if (this.lines !== null) this.lines.at = this.lines.at.map(([a, b]) => [u.changes.mapPos(a, -1), u.changes.mapPos(b, 1)]);
+      if (this.busy === 0) this.readAgain();
+    }
+    // (the spans of a formula typed come after the text)
+    if (this.editing !== null) this.showMath();
   }
 
   /** Runs a command of the keymap or of the command list on the grid;
@@ -388,7 +486,15 @@ export class TableEditor {
       this.endEdit();
       // (after what is being written: the step it makes is undone too)
       void this.enqueue(async () => {
-        (name === "edit.undo" ? undo : redo)(view);
+        if (this.view !== view) return;
+        const back = name === "edit.undo";
+        // only the editor's own steps: the text's before it opened are the
+        // text's (undoing the table's making would close it)
+        const left = back ? undoDepth(view.state) - this.undoBase : redoDepth(view.state) - this.redoBase;
+        if (left > 0) (back ? undo : redo)(view);
+        else if (back) this.host.say("Nothing more to undo in the table editor: the table is as it was when the editor opened. Close it (Escape) to undo in the text.");
+        else this.host.say("Nothing more to redo in the table editor.");
+        this.refocus();
       });
       return true;
     }
@@ -445,11 +551,13 @@ export class TableEditor {
       } finally {
         this.busy--;
       }
-      if (r === null || typeof r !== "object" || this.view !== view) return;
-      this.took(r.answer, r.moved);
-      if (r.answer.cell !== undefined) this.anchor = this.focus = r.answer.cell;
-      this.render();
-      this.focusActive();
+      if (this.view !== view) return;
+      if (r !== null && typeof r === "object") {
+        this.took(r.answer, r.moved);
+        if (r.answer.cell !== undefined) this.anchor = this.focus = r.answer.cell;
+        this.render();
+        this.focusActive();
+      } else this.refocus();
     });
   }
 
@@ -474,7 +582,21 @@ export class TableEditor {
     if (a.table !== undefined && !moved) {
       this.model = a.table;
       this.at = a.table.from;
+      this.tookLines(a);
     } else this.readAgain();
+  }
+
+  /** Where the lines of the cell being edited are, from an answer of the
+   * core that has them, and the formula at the caret drawn again. */
+  private tookLines(a: TableAnswer): void {
+    const e = this.editing;
+    const c = a.cell;
+    const at = a["cell-lines"];
+    if (e === null || c === undefined || at === undefined || !same(e.cell, c)) return;
+    const text = a.table?.cells.find((x) => x.row === c[0] && x.col === c[1])?.text;
+    if (text === undefined) return;
+    this.lines = { cell: c, text, at };
+    this.showMath();
   }
 
   /** Reads the table again (the text changed by other means: undo,
@@ -496,8 +618,7 @@ export class TableEditor {
       if (this.view !== view) return;
       if (a === "offline" || a === null) return;
       if (a === "refused" || a.table === undefined) {
-        this.dismiss();
-        this.host.say("The table is not in the note any more (it changed elsewhere, or was undone): the table editor closed.");
+        this.dismiss("the table is not in the note any more (it was changed or removed elsewhere)");
         if (!this.host.narrow()) view.focus();
         return;
       }
@@ -802,7 +923,10 @@ export class TableEditor {
       } finally {
         this.busy--;
       }
-      if (r === null || typeof r !== "object") return;
+      if (r === null || typeof r !== "object") {
+        this.refocus();
+        return;
+      }
       this.took(r.answer, r.moved);
       this.anchor = this.focus = [below, 0];
       this.render();
@@ -835,15 +959,77 @@ export class TableEditor {
     area.addEventListener("input", () => {
       fit();
       this.typed(typing, area.value);
+      this.showMath();
     });
     area.addEventListener("keydown", (e) => this.areaKey(e));
+    // (the caret moved: the formula at it)
+    for (const name of ["keyup", "pointerup", "select"]) area.addEventListener(name, () => this.showMath());
     area.addEventListener("blur", () => {
       this.caret = [area.selectionStart, area.selectionEnd];
     });
     area.focus();
     area.setSelectionRange(area.value.length, area.value.length);
     this.refreshTools();
+    this.lines = null;
     if (replace) this.typed(typing, area.value);
+    else this.readLines(p);
+  }
+
+  /** Where the lines of the cell being edited are (the core's `read` of
+   * it), for the formula at its caret, until its first edit says anew. */
+  private readLines(p: Point): void {
+    const view = this.view;
+    if (view === null) return;
+    void this.enqueue(async () => {
+      if (this.view !== view || this.editing === null || !same(this.editing.cell, p)) return;
+      const a = await readTable(view, () => Math.min(this.at, view.state.doc.length), p);
+      if (a !== null && typeof a === "object" && this.view === view) this.tookLines(a);
+    });
+  }
+
+  /** The formula at the caret of the cell being edited, drawn under the
+   * cell as the text draws one being typed (drawing.ts); its place and
+   * its definitions are the text's spans' (the core's), found by where
+   * the cell's lines are. While the cell's text is ahead of the text's,
+   * the drawing stays as it was. */
+  private showMath(): void {
+    const e = this.editing;
+    const view = this.view;
+    const l = this.lines;
+    if (e === null || view === null) {
+      this.drawn.dom.remove();
+      return;
+    }
+    if (l === null || !same(l.cell, e.cell) || l.text !== e.area.value) return;
+    const f = this.formulaAt(view, l.at, e.area);
+    const td = this.tdOf(e.cell);
+    if (f === null || td === null) {
+      this.drawn.dom.remove();
+      return;
+    }
+    this.drawn.show(f);
+    if (this.drawn.dom.parentElement !== this.scroll) this.scroll.append(this.drawn.dom);
+    // under the cell, in the grid's scrolled box
+    const box = this.scroll.getBoundingClientRect();
+    const r = td.getBoundingClientRect();
+    this.drawn.dom.style.left = `${r.left - box.left + this.scroll.scrollLeft}px`;
+    this.drawn.dom.style.top = `${r.bottom - box.top + this.scroll.scrollTop + 2}px`;
+  }
+
+  /** The formula of the text that holds the caret of `area`, by where its
+   * lines are in the text (`at`). */
+  private formulaAt(view: EditorView, at: [number, number][], area: HTMLTextAreaElement): Formula | null {
+    const syn = syntaxOf(view.state);
+    if (syn === null) return null;
+    const lines = area.value.slice(0, area.selectionEnd).split("\n");
+    const line = at[lines.length - 1];
+    if (line === undefined) return null;
+    const pos = line[0] + lines[lines.length - 1]!.length;
+    for (const f of formulasOf(view.state.doc, syn.table, syn.names, syn).values()) {
+      // (inside it, its delimiters included; on the cell's one line)
+      if (f.from <= pos && pos <= f.to && f.from >= line[0] && f.to <= line[1]) return f;
+    }
+    return null;
   }
 
   /** A line in the cell being edited, at its caret (the toolbar's "Line",
@@ -866,6 +1052,8 @@ export class TableEditor {
     // drawn again: shown as the core read it)
     const typing = e.typing;
     this.editing = null;
+    this.lines = null;
+    this.drawn.dom.remove();
     const td = this.tdOf(e.cell);
     const shown = el("span", { className: "te-text", textContent: e.area.value });
     if (td !== null) {
@@ -929,7 +1117,6 @@ export class TableEditor {
       if (p !== null) this.moveTo(p, e.shiftKey);
     } else if ((e.key === "Enter" || e.key === "F2") && plain && !e.shiftKey) this.edit(false);
     else if (e.key === "Tab" && plain) this.step(!e.shiftKey);
-    else if (e.key === "Escape") void this.close();
     else if ((e.key === "Backspace" || e.key === "Delete") && plain) {
       // the cell's text emptied (the active cell's)
       this.edit(true);

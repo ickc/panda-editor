@@ -568,7 +568,8 @@ async function openFromHash(): Promise<void> {
   // connection that looks open and carries nothing) is not dropped with
   // its editor: sent as kept typing is (found by the soak, seed 303).
   const left = session?.kept() ?? null;
-  tableEditor.dismiss();
+  // (its words kept: not cleared below)
+  if (tableEditor.dismiss("another note opened (what was done in the table is in its note)")) keepNotice = true;
   session?.close();
   session = null;
   if (left !== null) {

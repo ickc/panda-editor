@@ -8,7 +8,28 @@
 
 import { expect, type Page, type TestInfo } from "@playwright/test";
 
-import { docName, editorText, expectOnDisk, newContext, openDoc, readDoc, summary, tableRead, type TableRead, test, writeDoc, hrefOf } from "./helpers";
+import { docName, editorText, expectOnDisk, newContext, openDoc, preview, readDoc, summary, tableRead, type TableRead, test, writeDoc, hrefOf } from "./helpers";
+
+/** macOS's focus rule, in every engine here: on a Mac, WebKit gives a
+ * clicked button (or choice) no focus, and what had it loses it, so the
+ * focus is on nothing. Linux's WebKit, Chromium and Firefox focus the
+ * button, which hid that Escape was heard only inside the panel. */
+function macFocus(): void {
+  document.addEventListener(
+    "mousedown",
+    (e) => {
+      const t = e.target instanceof Element ? e.target : null;
+      if (t?.closest("button, select") == null) return;
+      e.preventDefault();
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    },
+    true,
+  );
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(macFocus);
+});
 
 function nameOf(info: TestInfo, stem: string): string {
   return docName(info, `${stem}${info.repeatEachIndex > 0 ? `-${info.repeatEachIndex}` : ""}`);
@@ -121,12 +142,9 @@ test("opens by its key and by its button, from a pipe table and from a grid tabl
   await tool(page, "Close the table editor (Escape)").click();
   await expect(panel(page)).toBeHidden();
   expect(await lineAtCursor(page)).toBe("| a | b@ |");
-  // outside a table: no button, and the key says so
+  // outside a table: no button
   await cursorAt(page, "Before");
   await expect(button).toHaveCount(0);
-  await page.keyboard.press(`${await secondary(page)}+Alt+Enter`);
-  await expect(page.locator("#notice")).toContainText("not in a table");
-  await expect(panel(page)).toBeHidden();
 });
 
 test("a cell edited is written to the document at once; a pipe table stays one, aligned; a merge makes it a grid table, said once", async ({ page }, info) => {
@@ -322,7 +340,7 @@ test("the document changed from a second page while the grid is open: the grid f
     await two.keyboard.press("Backspace");
     await expect.poll(() => editorText(two)).not.toContain("| a");
     await expect(panel(page)).toBeHidden();
-    await expect(page.locator("#notice")).toContainText("The table is not in the note any more");
+    await expect(page.locator("#notice")).toContainText("The table editor closed: the table is not in the note any more");
   } finally {
     await other.close();
   }
@@ -517,4 +535,161 @@ test("on a phone: a tap selects a cell, a second tap edits it, Extend and taps s
   await expectTable(page, name, (t) => expect(spans(t)).toContain("1,0 1x2"));
   await tool(page, "Close the table editor (Escape)").tap();
   await expect(panel(page)).toBeHidden();
+});
+
+test("Escape closes the editor wherever the focus is: after a button, a refusal, a click on its empty space or in the preview", async ({ page }, info) => {
+  desktop(info);
+  const name = nameOf(info, "te-escape");
+  writeDoc(name, PIPE);
+  await openDoc(page, name, PIPE);
+  const s = await secondary(page);
+  const actions: [string, () => Promise<unknown>][] = [
+    ["a row below", () => tool(page, "Insert a row below").click()],
+    ["Extend", () => tool(page, "Extend the selection: taps add cells to it").click()],
+    ["an alignment", () => panel(page).getByRole("combobox", { name: "The column's alignment" }).selectOption("right")],
+    // (nothing of the editor's to undo or redo: refused, in words)
+    ["Undo refused", () => tool(page, "Undo").click()],
+    ["Redo refused", () => tool(page, "Redo").click()],
+    ["the panel's empty space", () => panel(page).locator(".te-scroll").click({ position: { x: 5, y: 5 } })],
+    ["the preview", () => page.locator("#preview").click({ position: { x: 40, y: 40 } })],
+  ];
+  for (const [what, act] of actions) {
+    await cursorAt(page, "| c");
+    await openByKey(page);
+    await act();
+    // (the table's keys still act: the focus is the grid's)
+    if (what === "a row below") {
+      await expectTable(page, name, (t) => expect(t.rows).toBe(4));
+      await page.keyboard.press(`${s}+z`);
+      await expectTable(page, name, (t) => expect(t.rows).toBe(3));
+    }
+    // a click in the preview: the focus comes back from its frame, and not
+    // to the text under the panel (where the click moved its cursor)
+    if (what === "the preview") await expect(cell(page, 1, 0)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(panel(page), `closed by Escape after ${what}`).toBeHidden();
+  }
+});
+
+test("undo and redo in the grid stop at the table as the editor opened it, in words; the key outside a table makes one, one step of undo", async ({ page }, info) => {
+  desktop(info);
+  const name = nameOf(info, "te-bounded");
+  const text = "A paragraph\nof two lines.\n\nAfter.\n";
+  writeDoc(name, text);
+  await openDoc(page, name, text);
+  const s = await secondary(page);
+  // the key outside a table: a new table after the paragraph (not inside
+  // it), the grid on its first cell
+  await cursorAt(page, "A para");
+  await openByKey(page);
+  await expect(cell(page, 0, 0)).toBeFocused();
+  await expect.poll(() => editorText(page)).toMatch(/^A paragraph\nof two lines\.\n\n\+-----\+-----\+\n/);
+  await page.keyboard.type("x");
+  await page.keyboard.press("Enter");
+  await expectTable(page, name, (t) => expect(texts(t)[0]).toBe("x"));
+  // undo: the cell's text; again: nothing more, said, the editor open
+  await tool(page, "Undo").click();
+  await expectTable(page, name, (t) => expect(texts(t)[0]).toBe(""));
+  await tool(page, "Undo").click();
+  await expect(page.locator("#notice")).toContainText("Nothing more to undo in the table editor");
+  await page.keyboard.press(`${s}+z`);
+  await expect(panel(page)).toBeVisible();
+  await expectTable(page, name, (t) => expect(t.cells.length).toBe(4));
+  // redo: the text back; again: nothing more
+  await tool(page, "Redo").click();
+  await expectTable(page, name, (t) => expect(texts(t)[0]).toBe("x"));
+  await tool(page, "Redo").click();
+  await expect(page.locator("#notice")).toContainText("Nothing more to redo in the table editor");
+  await expect(panel(page)).toBeVisible();
+  // closed, the text's undo: the cell's text, then the table, one step
+  await page.keyboard.press("Escape");
+  await expect(panel(page)).toBeHidden();
+  await expect(page.locator("body")).not.toHaveAttribute("data-table-editor-closing", "");
+  await page.keyboard.press(`${s}+z`);
+  await page.keyboard.press(`${s}+z`);
+  await expect.poll(() => editorText(page)).toBe(text);
+});
+
+test("the key in code refuses in words; a new table by the command list goes after the paragraph; another note opening says why the editor closed", async ({ page }, info) => {
+  desktop(info);
+  const name = nameOf(info, "te-new");
+  const other = nameOf(info, "te-new-other");
+  const text = "```\ncode\n```\n\nOne line\nand another.\n";
+  writeDoc(name, text);
+  writeDoc(other, "Another note.\n");
+  await openDoc(page, name, text);
+  const s = await secondary(page);
+  await cursorAt(page, "cod");
+  await page.keyboard.press(`${s}+Alt+Enter`);
+  await expect(page.locator("#notice")).toContainText("A table cannot be made in code");
+  await expect(panel(page)).toBeHidden();
+  // the command list's "insert a new table", the cursor on the
+  // paragraph's first line: after its second
+  await cursorAt(page, "One");
+  await page.keyboard.press(`${s}+Shift+P`);
+  await page.keyboard.type("insert a new table");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => editorText(page)).toContain("One line\nand another.\n\n+-----+-----+");
+  // the grid open, another note opened (as a link in the preview would)
+  await openByKey(page);
+  await page.evaluate((h) => (location.hash = h.slice(1)), hrefOf(other));
+  await expect.poll(() => editorText(page)).toBe("Another note.\n");
+  await expect(panel(page)).toBeHidden();
+  await expect(page.locator("#notice")).toContainText("The table editor closed: another note opened");
+});
+
+test("the preview: the caption below the table, the foot under a double rule", async ({ page }, info) => {
+  desktop(info);
+  const name = nameOf(info, "te-look");
+  const text = "+---+---+\n| a | b |\n+===+===+\n| c | d |\n+===+===+\n| f | g |\n+===+===+\n\nTable: The caption\n";
+  writeDoc(name, text);
+  await openDoc(page, name, text);
+  const table = preview(page).locator("table");
+  await expect(table.locator("tfoot td").first()).toHaveText("f");
+  const look = await table.evaluate((t) => {
+    const cap = t.querySelector("caption")!;
+    const foot = t.querySelector("tfoot td")!;
+    return {
+      side: getComputedStyle(cap).captionSide,
+      below: cap.getBoundingClientRect().top >= t.querySelector("tfoot")!.getBoundingClientRect().bottom - 1,
+      rule: getComputedStyle(foot).borderTopStyle,
+      body: getComputedStyle(t.querySelector("tbody td")!).borderTopStyle,
+    };
+  });
+  expect(look).toEqual({ side: "bottom", below: true, rule: "double", body: "solid" });
+});
+
+test("a formula in a cell being edited is drawn under the cell while the caret is in it", async ({ page }, info) => {
+  desktop(info);
+  const name = nameOf(info, "te-math");
+  const text = "+-----------+---+\n| a         | b |\n+===========+===+\n| $x^2$ and | d |\n+-----------+---+\n";
+  writeDoc(name, text);
+  await openDoc(page, name, text);
+  await cursorAt(page, "| $x");
+  await openByKey(page);
+  const drawn = panel(page).locator(".pd-math-tip");
+  await page.keyboard.press("Enter");
+  await expect(panel(page).locator("textarea")).toBeFocused();
+  // the caret at the text's end, past the formula: nothing drawn
+  await expect(drawn).toHaveCount(0);
+  // into the formula (before its closing `$`): drawn, under the cell
+  for (let i = 0; i < 5; i++) await page.keyboard.press("ArrowLeft");
+  await expect(drawn.locator("svg").first()).toBeVisible();
+  const [tip, td] = [await drawn.boundingBox(), await cell(page, 1, 0).boundingBox()];
+  expect(tip!.y).toBeGreaterThanOrEqual(td!.y + td!.height - 1);
+  // typed in: drawn again as the text has it
+  await page.keyboard.type("+1");
+  await expectTable(page, name, (t) => expect(texts(t)[2]).toBe("$x^2+1$ and"));
+  await expect(drawn.locator("svg").first()).toBeVisible();
+  // out of it: gone; and when the edit ends
+  await page.keyboard.press("End");
+  await expect(drawn).toHaveCount(0);
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await expect(drawn).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(drawn).toHaveCount(0);
 });

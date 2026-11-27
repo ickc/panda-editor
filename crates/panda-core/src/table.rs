@@ -264,6 +264,12 @@ pub struct Answer {
     /// that begins a block).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub misfits: Vec<[usize; 2]>,
+    /// With the table (`read`, `read-after`): where the lines of the
+    /// answer's cell are in the text (after the edit), when its text is
+    /// exactly theirs joined by line breaks: the table editor finds the
+    /// formula at a cell's caret in the text's spans by them.
+    #[serde(default, rename = "cell-lines", skip_serializing_if = "Vec::is_empty")]
+    pub cell_lines: Vec<[u32; 2]>,
 }
 
 /// Why nothing was done, in words for the person (the status line).
@@ -297,9 +303,17 @@ pub fn answer(text: &str, ext: Extensions, req: &Request) -> Result<Answer, Refu
         table: done.table,
         became_grid: done.became_grid,
         misfits: done.misfits,
+        cell_lines: Vec::new(),
+    };
+    let lines = |t: &str| {
+        done.cell_lines
+            .iter()
+            .map(|r| [units_of(t, r.start), units_of(t, r.end)])
+            .collect()
     };
     if let Some((range, insert)) = done.edit {
         let after = format!("{}{}{}", &text[..range.start], insert, &text[range.end..]);
+        out.cell_lines = lines(&after);
         // (a cursor asked for inside the text typed: back from its end by
         // what follows it there, as the cell is given it)
         let back = match &req.op {
@@ -323,6 +337,7 @@ pub fn answer(text: &str, ext: Extensions, req: &Request) -> Result<Answer, Refu
         out.cursor = done
             .cursor
             .map(|[a, h]| [units_of(text, a), units_of(text, h)]);
+        out.cell_lines = lines(text);
     }
     Ok(out)
 }
@@ -345,6 +360,8 @@ pub struct Done {
     pub table: Option<Model>,
     pub became_grid: Option<String>,
     pub misfits: Vec<[usize; 2]>,
+    /// [`Answer::cell_lines`], in bytes.
+    pub cell_lines: Vec<Range<usize>>,
 }
 
 /// The byte of a UTF-16 place, if it is one of the text's (not inside a
@@ -435,6 +452,7 @@ pub fn apply_with(
             table: Some(model(text, &t)),
             cell: k.map(|k| [t.cells[k].row, t.cells[k].col]),
             cursor: Some([cursor, cursor]),
+            cell_lines: k.map_or_else(Vec::new, |k| lines_of(text, &t, k)),
             ..Done::default()
         });
     }
@@ -1226,6 +1244,10 @@ fn write(
         cursor: Some([cursor, cursor]),
         cell: Some([c.row, c.col]),
         table: want.flags.read_after.then(|| model(&after, &t2)),
+        cell_lines: match want.flags.read_after {
+            true => lines_of(&after, &t2, k),
+            false => Vec::new(),
+        },
         became_grid: became.then(|| why.unwrap_or_else(|| "what this change made".into())),
         misfits: match became {
             true => old
@@ -1247,6 +1269,21 @@ fn same_cells(a: &Table, b: &Table) -> bool {
             (x.row, x.col, x.row_span, x.col_span) == (y.row, y.col, y.row_span, y.col_span)
                 && x.text.trim() == y.text.trim()
         })
+}
+
+/// Where cell `k`'s lines are in `text`, when its text as a page gets it
+/// ([`model`]) is exactly theirs joined by line breaks; else none.
+fn lines_of(text: &str, t: &Table, k: usize) -> Vec<Range<usize>> {
+    let c = &t.cells[k];
+    let shown = match t.kind {
+        TableKind::Grid => source_text(text, c),
+        TableKind::Pipe => c.text.clone(),
+    };
+    let joined: Vec<&str> = c.lines.iter().map(|r| &text[r.clone()]).collect();
+    match joined.join("\n") == shown {
+        true => c.lines.clone(),
+        false => Vec::new(),
+    }
 }
 
 /// The end of cell `k`'s text: where the table editor leaves the cursor.
@@ -1377,7 +1414,87 @@ fn model(text: &str, t: &Table) -> Model {
 /// The text of a new table (two columns, a head row and a body row).
 const NEW: &str = "+-----+-----+\n|     |     |\n+=====+=====+\n|     |     |\n+-----+-----+";
 
-/// A new table at byte `at`: on its own lines, a blank line before and
+/// Whether a line is blank (a line of a container's prefix only, spaces
+/// and `>`, is).
+fn is_blank(l: &str) -> bool {
+    l.trim().trim_start_matches('>').trim().is_empty()
+}
+
+/// The end of the block whose line ends at `le` (the cursor's line, not
+/// blank, at `at`): its last line's end, where a new table goes after it.
+/// A leaf block that pandadown marks (a heading, a line block…) ends where
+/// its span does; a paragraph, which it does not mark, goes on down to a
+/// blank line or a line where another block begins (an item, a quote, a
+/// fenced div's fence…), so lazy lines are the paragraph's. Code (a code
+/// block, raw HTML or a raw block, the metadata) is refused: a table there
+/// would be text.
+fn block_end(text: &str, opts: &Options, at: usize, le: usize) -> Result<usize, Refused> {
+    use pandadown::SpanKind as K;
+    let spans = pandadown::source_spans(text, opts);
+    let line_end = |b: usize| text[b..].find('\n').map_or(text.len(), |i| b + i);
+    for s in &spans {
+        let r = &s.range;
+        match s.kind {
+            K::CodeBlock | K::RawBlock | K::HtmlBlock | K::MetadataBlock | K::TitleBlock
+                if r.start <= at && at < r.end =>
+            {
+                return refuse(
+                    "A table cannot be made in code (a code block, raw HTML, the metadata): put the cursor outside it.",
+                );
+            }
+            K::Heading(_)
+            | K::ThematicBreak
+            | K::LinkDefinition
+            | K::LineBlock
+            | K::DefinitionTerm
+                if r.start <= at && at <= r.end && r.end > r.start =>
+            {
+                return Ok(line_end(r.end - 1).max(le));
+            }
+            _ => {}
+        }
+    }
+    // where a block begins: the lines after the cursor's that end the
+    // paragraph
+    let begins = |from: usize, to: usize| {
+        spans.iter().any(|s| {
+            !s.continued
+                && from <= s.range.start
+                && s.range.start < to.max(from + 1)
+                && matches!(
+                    s.kind,
+                    K::Heading(_)
+                        | K::ThematicBreak
+                        | K::CodeBlock
+                        | K::RawBlock
+                        | K::HtmlBlock
+                        | K::BlockQuote
+                        | K::ListItem
+                        | K::Div
+                        | K::DivMarker
+                        | K::FootnoteDefinition
+                        | K::LinkDefinition
+                        | K::Table
+                        | K::DefinitionTerm
+                        | K::Definition
+                        | K::LineBlock
+                )
+        })
+    };
+    let mut end = le;
+    while end < text.len() {
+        let next = end + 1;
+        let next_end = line_end(next);
+        if is_blank(&text[next..next_end]) || begins(next, next_end) {
+            break;
+        }
+        end = next_end;
+    }
+    Ok(end)
+}
+
+/// A new table at byte `at`: on its own lines after the block the cursor
+/// is in (on the cursor's line when it is blank), a blank line before and
 /// after it where the text around is not blank; the later lines begin as
 /// the cursor's line does (a list item's indentation, a quote's `>`).
 fn new_table(text: &str, opts: &Options, at: usize) -> Result<Done, Refused> {
@@ -1387,6 +1504,10 @@ fn new_table(text: &str, opts: &Options, at: usize) -> Result<Done, Refused> {
     let ls = text[..at].rfind('\n').map_or(0, |i| i + 1);
     let le = text[at..].find('\n').map_or(text.len(), |i| at + i);
     let line = &text[ls..le];
+    let blank = is_blank(line);
+    // (the block's end; also refuses in code, a blank line of it too)
+    let end = block_end(text, opts, at, le)?;
+    let le = if blank { le } else { end };
     // the prefix: a quote's markers and the indentation, a list item's
     // marker as spaces
     let lead: String = {
@@ -1418,14 +1539,11 @@ fn new_table(text: &str, opts: &Options, at: usize) -> Result<Done, Refused> {
         }
         p
     };
-    // (a line of the prefix only is blank)
-    let is_blank = |l: &str| l.trim().trim_start_matches('>').trim().is_empty();
-    let blank = is_blank(line);
     let prev_blank = ls == 0 || is_blank(text[..ls - 1].rsplit('\n').next().unwrap_or(""));
     let next = (le < text.len()).then(|| text[le + 1..].split('\n').next().unwrap_or(""));
     let next_blank = next.is_none_or(is_blank);
     // on a blank line, the table is that line (after its prefix); else
-    // after the cursor's line; a blank line before and after it
+    // after the cursor's block; a blank line before and after it
     let (from, to, before) = match blank {
         true => {
             let from = ls + lead.len().min(line.len());

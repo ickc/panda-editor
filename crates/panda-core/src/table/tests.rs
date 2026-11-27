@@ -330,6 +330,52 @@ fn a_new_table() {
     );
 }
 
+#[test]
+fn a_new_table_goes_after_the_block_the_cursor_is_in() {
+    // a paragraph of two lines, the cursor on its first: not split
+    let out = run("A para‸graph\nof two lines.\n\nAfter.\n", op(Op::New)).unwrap();
+    assert!(
+        out.starts_with("A paragraph\nof two lines.\n\n+-----+-----+\n| ‸    |"),
+        "{out}"
+    );
+    assert!(out.ends_with("+-----+-----+\n\nAfter.\n"), "{out}");
+    // at the text's end, no line after
+    let out = run("One‸\ntwo", op(Op::New)).unwrap();
+    assert!(out.starts_with("One\ntwo\n\n+-----+"), "{out}");
+    // a paragraph in a list item, its lazy line too, before the next item
+    let out = run("- an ‸item\n  goes on\n- next\n", op(Op::New)).unwrap();
+    assert!(
+        out.starts_with("- an item\n  goes on\n  \n  +-----+-----+\n  | ‸    |"),
+        "{out}"
+    );
+    assert!(out.ends_with("+-----+-----+\n  \n- next\n"), "{out}");
+    let t = table::tables(
+        &out.replace(CURSOR, ""),
+        &Options::new(default_extensions()),
+    )
+    .remove(0);
+    assert_eq!(t.prefix, "  ");
+    // in a quote of two lines
+    let out = run("> said‸\n> more\n", op(Op::New)).unwrap();
+    assert!(out.starts_with("> said\n> more\n> \n> +-----+"), "{out}");
+    assert_eq!(cells(&out).len(), 4);
+    // a setext heading: after its underline
+    let out = run("Ti‸tle\n=====\nText.\n", op(Op::New)).unwrap();
+    assert!(out.starts_with("Title\n=====\n\n+-----+"), "{out}");
+    // a paragraph before a fenced div's closing fence: inside the div
+    let out = run("::: note\nIn ‸it.\n:::\n", op(Op::New)).unwrap();
+    assert!(out.starts_with("::: note\nIn it.\n\n+-----+"), "{out}");
+    assert!(out.ends_with("+-----+-----+\n\n:::\n"), "{out}");
+    // in code: refused, in words, a blank line of it too
+    let code = "```\nco‸de\n\nmore\n```\n";
+    assert!(run(code, op(Op::New)).unwrap_err().contains("in code"));
+    let code = "```\ncode\n‸\nmore\n```\n";
+    assert!(run(code, op(Op::New)).unwrap_err().contains("in code"));
+    // after a code block, on its closing fence's end: after it
+    let out = run("```\ncode\n```‸\n", op(Op::New)).unwrap();
+    assert!(out.starts_with("```\ncode\n```\n\n+-----+"), "{out}");
+}
+
 const IN_LIST: &str = "\
 - an item
 
@@ -961,6 +1007,56 @@ fn the_editors_request_in_json() {
     };
     let json = serde_json::to_string(&answer(PIPE, default_extensions(), &merge).unwrap()).unwrap();
     assert!(json.contains(r#""became-grid":"merged cells""#), "{json}");
+}
+
+#[test]
+fn the_answer_gives_where_the_cells_lines_are() {
+    // (UTF-16: 𝑥 is two units)
+    let text = "𝑥\n\n+--------+---+\n| $a$ +  | b |\n| $c$    |   |\n+--------+---+\n";
+    let ask = |t: &str, op: Op, read_after: bool| {
+        let req = Request {
+            at: units_of(t, t.find('+').unwrap()),
+            cell: Some([0, 0]),
+            keep_pipe: true,
+            read_after,
+            op,
+        };
+        answer(t, default_extensions(), &req).unwrap()
+    };
+    // a read: each line of the cell's text, in the text as it is
+    let a = ask(text, Op::Read, false);
+    let at = |s: &str| units_of(text, text.find(s).unwrap());
+    assert_eq!(
+        a.cell_lines,
+        [[at("$a$"), at("$a$") + 5], [at("$c$"), at("$c$") + 3]]
+    );
+    // a cell's text set, the table read after: in the text after the edit
+    let a = ask(
+        text,
+        Op::SetText {
+            text: "$x^2$\nyy".into(),
+        },
+        true,
+    );
+    let e = a.edit.unwrap();
+    let after = format!(
+        "{}{}{}",
+        &text[..byte_of(text, e.from).unwrap()],
+        e.insert,
+        &text[byte_of(text, e.to).unwrap()..]
+    );
+    let lines: Vec<&str> = a
+        .cell_lines
+        .iter()
+        .map(|&[f, t]| &after[byte_of(&after, f).unwrap()..byte_of(&after, t).unwrap()])
+        .collect();
+    assert_eq!(lines, ["$x^2$", "yy"]);
+    // the table not asked for: none
+    let a = ask(text, Op::SetText { text: "q".into() }, false);
+    assert!(a.cell_lines.is_empty());
+    // a cell whose text is not its source's (a tab): none
+    let tabbed = "+-------+---+\n| a\tb | c |\n+-------+---+\n";
+    assert!(ask(tabbed, Op::Read, false).cell_lines.is_empty());
 }
 
 proptest::proptest! {
