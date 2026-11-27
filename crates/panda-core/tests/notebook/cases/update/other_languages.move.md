@@ -1,0 +1,29 @@
+---
+jupyter:
+  jupytext:
+    text_representation:
+      extension: .md
+      format_name: markdown
+      format_version: '1.3'
+      jupytext_version: 1.19.7
+  kernelspec:
+    display_name: Python 3
+    language: python
+    name: python3
+---
+
+```javascript
+console.log(1)
+```
+
+```sql
+SELECT 1
+```
+
+```latex
+$x$
+```
+
+```R
+x <- 1
+```

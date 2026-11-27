@@ -1,0 +1,334 @@
+[
+ {
+  "text": "python",
+  "allow_title": false,
+  "language": "python",
+  "metadata": {}
+ },
+ {
+  "text": " python",
+  "allow_title": false,
+  "language": "python",
+  "metadata": {}
+ },
+ {
+  "text": "python tags=[\"a\", \"b\"]",
+  "allow_title": false,
+  "language": "python",
+  "metadata": {
+   "tags": [
+    "a",
+    "b"
+   ]
+  }
+ },
+ {
+  "text": "python  tags=[\"parameters\"]  ",
+  "allow_title": false,
+  "language": "python",
+  "metadata": {
+   "tags": [
+    "parameters"
+   ]
+  }
+ },
+ {
+  "text": "python active=\"ipynb\" hidden",
+  "allow_title": false,
+  "language": "python",
+  "metadata": {
+   "active": "ipynb",
+   "hidden": null
+  }
+ },
+ {
+  "text": "python key=value",
+  "allow_title": false,
+  "language": "python",
+  "metadata": {
+   "incorrectly_encoded_metadata": "key=value"
+  }
+ },
+ {
+  "text": "python key=\"unterminated",
+  "allow_title": false,
+  "language": "python",
+  "metadata": {
+   "incorrectly_encoded_metadata": "key=\"unterminated"
+  }
+ },
+ {
+  "text": "python a=1 b=2.5 c=true d=null e={\"x\": [1, 2]}",
+  "allow_title": false,
+  "language": "python",
+  "metadata": {
+   "a": 1,
+   "b": 2.5,
+   "c": true,
+   "d": null,
+   "e": {
+    "x": [
+     1,
+     2
+    ]
+   }
+  }
+ },
+ {
+  "text": "python a=1e-05 big=12345678901234567890",
+  "allow_title": false,
+  "language": "python",
+  "metadata": {
+   "a": 1e-05,
+   "big": 12345678901234567890
+  }
+ },
+ {
+  "text": "python tags=['single', 'quotes'] flag=True none=None",
+  "allow_title": false,
+  "language": "python",
+  "metadata": {
+   "tags": [
+    "single",
+    "quotes"
+   ],
+   "flag": true,
+   "none": null
+  }
+ },
+ {
+  "text": "python {\"tags\": [\"json\"]}",
+  "allow_title": false,
+  "language": "python",
+  "metadata": {
+   "tags": [
+    "json"
+   ]
+  }
+ },
+ {
+  "text": "python {not json}",
+  "allow_title": false,
+  "language": "python",
+  "metadata": {
+   "incorrectly_encoded_metadata": "{not json}"
+  }
+ },
+ {
+  "text": "R x=1",
+  "allow_title": false,
+  "language": "R",
+  "metadata": {
+   "x": 1
+  }
+ },
+ {
+  "text": "r x=1",
+  "allow_title": false,
+  "language": "r",
+  "metadata": {
+   "x": 1
+  }
+ },
+ {
+  "text": "wolfram language",
+  "allow_title": false,
+  "language": "wolfram language",
+  "metadata": {}
+ },
+ {
+  "text": "wolfram language x=1",
+  "allow_title": false,
+  "language": "",
+  "metadata": {
+   "wolfram": null,
+   "language": null,
+   "x": 1
+  }
+ },
+ {
+  "text": "text",
+  "allow_title": false,
+  "language": "",
+  "metadata": {
+   "text": null
+  }
+ },
+ {
+  "text": "k=1k=1k=1",
+  "allow_title": false,
+  "language": "",
+  "metadata": {
+   "incorrectly_encoded_metadata": "k=1k=1k=1"
+  }
+ },
+ {
+  "text": "a = 1",
+  "allow_title": false,
+  "language": "",
+  "metadata": {
+   "a": 1
+  }
+ },
+ {
+  "text": "--flag=1",
+  "allow_title": false,
+  "language": "",
+  "metadata": {
+   "--flag": 1
+  }
+ },
+ {
+  "text": "python .noeval",
+  "allow_title": false,
+  "language": "python",
+  "metadata": {
+   ".noeval": null
+  }
+ },
+ {
+  "text": "python .class key=\"v\"",
+  "allow_title": false,
+  "language": "python",
+  "metadata": {
+   ".class": null,
+   "key": "v"
+  }
+ },
+ {
+  "text": "python bad key=1",
+  "allow_title": false,
+  "language": "python",
+  "metadata": {
+   "bad": null,
+   "key": 1
+  }
+ },
+ {
+  "text": "python a.b=1 @c=2 d/e=3 f-g=4",
+  "allow_title": false,
+  "language": "python",
+  "metadata": {
+   "a.b": 1,
+   "@c": 2,
+   "d/e": 3,
+   "f-g": 4
+  }
+ },
+ {
+  "text": "python é=1",
+  "allow_title": false,
+  "language": "python",
+  "metadata": {
+   "incorrectly_encoded_metadata": "é=1"
+  }
+ },
+ {
+  "text": "python x=\"é ü\"",
+  "allow_title": false,
+  "language": "python",
+  "metadata": {
+   "x": "é ü"
+  }
+ },
+ {
+  "text": "",
+  "allow_title": true,
+  "language": "",
+  "metadata": {}
+ },
+ {
+  "text": " ",
+  "allow_title": true,
+  "language": "",
+  "metadata": {}
+ },
+ {
+  "text": " tags=[\"a\"]",
+  "allow_title": true,
+  "language": "",
+  "metadata": {
+   "tags": [
+    "a"
+   ]
+  }
+ },
+ {
+  "text": " A title",
+  "allow_title": true,
+  "language": "A title",
+  "metadata": {}
+ },
+ {
+  "text": " A title .class key=\"v\"",
+  "allow_title": true,
+  "language": "A title",
+  "metadata": {
+   ".class": null,
+   "key": "v"
+  }
+ },
+ {
+  "text": " A title key=\"v\" other=1",
+  "allow_title": true,
+  "language": "A title",
+  "metadata": {
+   "key": "v",
+   "other": 1
+  }
+ },
+ {
+  "text": " title=\"x\"",
+  "allow_title": true,
+  "language": "",
+  "metadata": {
+   "title": "x"
+  }
+ },
+ {
+  "text": " {\"tags\": [\"j\"]}",
+  "allow_title": true,
+  "language": "",
+  "metadata": {
+   "tags": [
+    "j"
+   ]
+  }
+ },
+ {
+  "text": " Title {\"a\": 1}",
+  "allow_title": true,
+  "language": "Title",
+  "metadata": {
+   "a": 1
+  }
+ },
+ {
+  "text": " hidden",
+  "allow_title": true,
+  "language": "hidden",
+  "metadata": {}
+ },
+ {
+  "text": " a b c",
+  "allow_title": true,
+  "language": "a b c",
+  "metadata": {}
+ },
+ {
+  "text": " key=",
+  "allow_title": true,
+  "language": "",
+  "metadata": {
+   "incorrectly_encoded_metadata": "key="
+  }
+ },
+ {
+  "text": " =1",
+  "allow_title": true,
+  "language": "",
+  "metadata": {
+   "incorrectly_encoded_metadata": "=1"
+  }
+ }
+]

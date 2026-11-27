@@ -728,6 +728,7 @@ dependencies = [
  "ropey",
  "rusqlite",
  "rustix",
+ "saphyr-parser",
  "serde",
  "serde_json",
  "sha2",

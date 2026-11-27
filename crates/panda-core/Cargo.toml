@@ -20,6 +20,9 @@ toml.workspace = true
 sha2.workspace = true
 getrandom.workspace = true
 unicode-normalization.workspace = true
+# a text notebook's YAML header (DESIGN, "Notebooks: the text and the
+# file"); already in the tree through pandadown
+saphyr-parser = "0.3"
 
 # a rename that never replaces what is at the target (save::rename_new)
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
