@@ -56,6 +56,34 @@
 				<string>public.log</string>
 			</array>
 		</dict>
+		<!-- By extension: these have no content type of the system's own
+		     (a dict with LSItemContentTypes ignores extensions, so each
+		     is a dict of its own). -->
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>TaskPaper outline</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>taskpaper</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Quarto and R Markdown</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>qmd</string>
+				<string>rmd</string>
+			</array>
+		</dict>
 	</array>
 </dict>
 </plist>
