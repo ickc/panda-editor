@@ -6,12 +6,13 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use crate::kind::{DEPENDENCY_FOLDERS, Kind, kind_of};
 use crate::protocol::{ErrorCode, FileEntry};
 
 /// What [`Vault::list`] finds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Listing {
-    /// The Markdown files.
+    /// The files Panda opens (each with its kind).
     pub files: Vec<FileEntry>,
     /// The folders, with `/`: every folder the list walks, so that one
     /// with no note in it is shown too.
@@ -34,7 +35,11 @@ pub enum PathError {
     /// Not a plain relative path, or it leaves the root (rule 7).
     Outside,
     NotFound,
+    /// Not a Markdown file, where only Markdown will do.
     NotMarkdown,
+    /// A file of no kind (an image, a binary): not opened for editing.
+    /// (Its code in the protocol is `not-markdown`, as before kinds.)
+    NotADocument,
     /// A part of it, as given or once links are followed, begins with
     /// `.`: `.panda` (the settings, the trash), `.git`, what the list
     /// hides. Not Panda's to open or serve.
@@ -47,7 +52,7 @@ impl PathError {
         match self {
             PathError::Outside => ErrorCode::OutsideVault,
             PathError::NotFound => ErrorCode::NotFound,
-            PathError::NotMarkdown => ErrorCode::NotMarkdown,
+            PathError::NotMarkdown | PathError::NotADocument => ErrorCode::NotMarkdown,
             PathError::Hidden => ErrorCode::OutsideVault,
             PathError::Io(_) => ErrorCode::Io,
         }
@@ -59,7 +64,12 @@ impl std::fmt::Display for PathError {
         match self {
             PathError::Outside => f.write_str("the path is not inside the vault"),
             PathError::NotFound => f.write_str("no such file"),
-            PathError::NotMarkdown => f.write_str("not a Markdown file (.md, .markdown)"),
+            PathError::NotMarkdown => {
+                f.write_str("not a Markdown file (.md, .markdown, .qmd, .Rmd)")
+            }
+            PathError::NotADocument => f.write_str(
+                "not a file Panda edits (Markdown, or code and plain text by their extension)",
+            ),
             PathError::Hidden => {
                 f.write_str("a hidden name (one that begins with .) is not opened or served")
             }
@@ -162,9 +172,22 @@ fn is_hidden(part: &str) -> bool {
     part.starts_with('.') && part != "." && part != ".."
 }
 
+/// Whether a folder named `name` holds what a build made or a package
+/// manager fetched ([`DEPENDENCY_FOLDERS`]): its files of text are not
+/// listed.
+fn is_dependencies(name: &str) -> bool {
+    DEPENDENCY_FOLDERS.contains(&name)
+}
+
+/// Whether the folder `dir` (a path of the vault, `""` for the root) is,
+/// or is under, a folder of dependencies.
+pub fn under_dependencies(dir: &str) -> bool {
+    !dir.is_empty() && dir.split('/').any(is_dependencies)
+}
+
+/// Whether `name` is a Markdown file's (`kind::kind_of`).
 pub fn is_markdown(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.ends_with(".md") || lower.ends_with(".markdown")
+    kind_of(name) == Some(Kind::Markdown)
 }
 
 impl Vault {
@@ -176,14 +199,14 @@ impl Vault {
         Ok(Vault { root, lone: None })
     }
 
-    /// A vault of one Markdown file opened alone, with no folder around it
+    /// A vault of one file opened alone, with no folder around it
     /// (DESIGN, "A file opened alone"): in macOS's sandbox, a file given
     /// by the system lets its own path be read and written, and nothing
     /// else in its folder, not even the list. Its root is the file's
     /// folder; its list is that file, by its own metadata; no other name
     /// is resolved; its folder is never listed. A hidden name, or one that
-    /// is not UTF-8 or not Markdown, is refused, as a vault's list would
-    /// not show it.
+    /// is not UTF-8 or of no kind (`kind::kind_of`), is refused, as a
+    /// vault's list would not show it.
     pub fn open_lone(file: impl AsRef<Path>) -> io::Result<Vault> {
         let file = file.as_ref().canonicalize()?;
         if !file.is_file() {
@@ -199,8 +222,8 @@ impl Vault {
                 "a hidden name (one that begins with .) is not opened",
             ));
         }
-        if !is_markdown(name) {
-            return Err(refused("not a Markdown file (.md, .markdown)"));
+        if kind_of(name).is_none() {
+            return Err(refused(&PathError::NotADocument.to_string()));
         }
         let root = file
             .parent()
@@ -330,22 +353,42 @@ impl Vault {
     /// As [`Vault::resolve`], for a Markdown file to edit: the name as
     /// given and the file it leads to must both be Markdown.
     pub fn resolve_markdown(&self, rel: &str) -> Result<PathBuf, PathError> {
-        Self::markdown(rel, self.resolve(rel)?)
+        match self.resolve_document(rel) {
+            Ok((path, Kind::Markdown)) => Ok(path),
+            Ok(_) | Err(PathError::NotADocument) => Err(PathError::NotMarkdown),
+            Err(e) => Err(e),
+        }
     }
 
     /// As [`Vault::resolve_markdown`], for a path just found by
     /// [`Vault::list`] (its names are the disk's): confined again (rule
     /// 7), its names not looked for again.
     pub fn resolve_listed_markdown(&self, rel: &str) -> Result<PathBuf, PathError> {
-        Self::markdown(rel, self.resolve_with(rel, confine_listed)?)
+        match self.resolve_listed_document(rel) {
+            Ok((path, Kind::Markdown)) => Ok(path),
+            Ok(_) | Err(PathError::NotADocument) => Err(PathError::NotMarkdown),
+            Err(e) => Err(e),
+        }
     }
 
-    fn markdown(rel: &str, path: PathBuf) -> Result<PathBuf, PathError> {
-        let target = path.file_name().map(|n| n.to_string_lossy());
-        if is_markdown(rel) && target.is_some_and(|n| is_markdown(&n)) {
-            Ok(path)
-        } else {
-            Err(PathError::NotMarkdown)
+    /// As [`Vault::resolve`], for a file to edit, of any kind: the name as
+    /// given and the file it leads to (a symbolic link's target) must be
+    /// of the same kind, which is returned.
+    pub fn resolve_document(&self, rel: &str) -> Result<(PathBuf, Kind), PathError> {
+        Self::document(rel, self.resolve(rel)?)
+    }
+
+    /// As [`Vault::resolve_document`], for a path just found by
+    /// [`Vault::list`].
+    pub fn resolve_listed_document(&self, rel: &str) -> Result<(PathBuf, Kind), PathError> {
+        Self::document(rel, self.resolve_with(rel, confine_listed)?)
+    }
+
+    fn document(rel: &str, path: PathBuf) -> Result<(PathBuf, Kind), PathError> {
+        let target = path.file_name().and_then(|n| kind_of(&n.to_string_lossy()));
+        match kind_of(rel) {
+            Some(kind) if target == Some(kind) => Ok((path, kind)),
+            _ => Err(PathError::NotADocument),
         }
     }
 
@@ -474,7 +517,8 @@ impl Vault {
         Ok(())
     }
 
-    /// The Markdown files and the folders, sorted by path. Names that
+    /// The files Panda opens (`kind::kind_of`) and the folders, sorted by
+    /// path. Names that
     /// begin with `.` are skipped (`.git`, `.obsidian`, the temporary files of a save). A
     /// symbolic link to a file inside the vault is listed; a link that
     /// leaves the vault is not, and links to folders are not followed (no
@@ -485,46 +529,51 @@ impl Vault {
     pub fn list(&self) -> io::Result<Listing> {
         let mut l = Listing::default();
         if let Some(name) = &self.lone {
-            l.files.extend(self.entry(name));
+            l.files.extend(self.entry(name, false));
             return Ok(l);
         }
-        self.walk(&self.root, "", &mut l)?;
+        self.walk(&self.root, "", false, &mut l)?;
         l.files.sort_by(|a, b| a.path.cmp(&b.path));
         l.folders.sort();
         Ok(l)
     }
 
-    /// The Markdown files and the folders at or under `rel` (a file or a
+    /// The files and the folders at or under `rel` (a file or a
     /// folder of the vault, which is a folder of the listing too), as
     /// [`Vault::list`] gives them; none if it is not there.
     pub fn list_under(&self, rel: &str) -> Listing {
         let mut l = Listing::default();
         if let Some(name) = &self.lone {
             if rel == name {
-                l.files.extend(self.entry(name));
+                l.files.extend(self.entry(name, false));
             }
             return l;
         }
         let Ok(path) = confine(&self.root, rel) else {
             return l;
         };
+        let (dir, _) = rel.rsplit_once('/').unwrap_or(("", rel));
+        let deps = under_dependencies(dir);
         if path.is_dir() {
             l.folders.push(rel.to_string());
-            let _ = self.walk(&path, &format!("{rel}/"), &mut l);
-        } else if let Some(entry) = self.entry(rel) {
+            let deps = deps || is_dependencies(rel.rsplit('/').next().unwrap_or(rel));
+            let _ = self.walk(&path, &format!("{rel}/"), deps, &mut l);
+        } else if let Some(entry) = self.entry(rel, deps) {
             l.files.push(entry);
         }
         l
     }
 
-    /// The list's entry for `rel`, if it is a Markdown file of the vault
-    /// (its names exact: listed, or checked by [`Vault::list_under`]).
-    fn entry(&self, rel: &str) -> Option<FileEntry> {
-        let name = rel.rsplit('/').next()?;
-        if !is_markdown(name) {
+    /// The list's entry for `rel`, if it is a file of the vault that
+    /// Panda opens (its names exact: listed, or checked by
+    /// [`Vault::list_under`]). `deps`: it is under a folder of
+    /// dependencies ([`DEPENDENCY_FOLDERS`]), where only Markdown is
+    /// listed.
+    fn entry(&self, rel: &str, deps: bool) -> Option<FileEntry> {
+        if kind_of(rel)? != Kind::Markdown && deps {
             return None;
         }
-        let path = self.resolve_listed_markdown(rel).ok()?;
+        let (path, kind) = self.resolve_listed_document(rel).ok()?;
         let meta = fs::metadata(&path).ok()?;
         let modified = meta
             .modified()
@@ -535,13 +584,14 @@ impl Vault {
             path: rel.to_string(),
             size: meta.len(),
             modified,
+            kind,
         })
     }
 
     /// The root's folder must be readable; below it, a folder or an entry
     /// that cannot be read is skipped (a folder of mode 000, one removed
     /// meanwhile), so that one does not empty the whole list.
-    fn walk(&self, dir: &Path, prefix: &str, l: &mut Listing) -> io::Result<()> {
+    fn walk(&self, dir: &Path, prefix: &str, deps: bool, l: &mut Listing) -> io::Result<()> {
         for entry in fs::read_dir(dir)? {
             let Ok(entry) = entry else {
                 continue;
@@ -558,9 +608,10 @@ impl Vault {
             };
             if kind.is_dir() {
                 // (unreadable: listed, with nothing in it)
-                let _ = self.walk(&entry.path(), &format!("{rel}/"), l);
+                let deps = deps || is_dependencies(&name);
+                let _ = self.walk(&entry.path(), &format!("{rel}/"), deps, l);
                 l.folders.push(rel);
-            } else if let Some(e) = self.entry(&rel) {
+            } else if let Some(e) = self.entry(&rel, deps) {
                 l.files.push(e);
             }
         }
@@ -644,9 +695,16 @@ mod tests {
     #[test]
     fn what_is_not_opened_alone() {
         let d = tempfile::tempdir().unwrap();
-        for name in [".hidden.md", "a.txt"] {
+        for name in [".hidden.md", ".hidden.py", "a.png", "a.ipynb", "noext"] {
             fs::write(d.path().join(name), "x").unwrap();
             assert!(Vault::open_lone(d.path().join(name)).is_err(), "{name}");
+        }
+        // a file of text is opened alone as a note is
+        for name in ["a.txt", "b.py", "Makefile", "c.qmd"] {
+            fs::write(d.path().join(name), "x").unwrap();
+            let v = Vault::open_lone(d.path().join(name)).unwrap();
+            assert_eq!(v.list().unwrap().files[0].path, name);
+            assert!(v.resolve_document(name).is_ok(), "{name}");
         }
         assert!(Vault::open_lone(d.path()).is_err());
         assert!(Vault::open_lone(d.path().join("none.md")).is_err());

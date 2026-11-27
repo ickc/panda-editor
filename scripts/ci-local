@@ -41,6 +41,7 @@ ui_() {
     node --experimental-strip-types --test ui/tests/record.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/memory.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/code.test.mjs >/dev/null
+    node --experimental-strip-types --test ui/tests/kinds.test.mjs >/dev/null
     # the two grounds' contrast, read from ui/public/grounds.css
     node --test ui/tests/grounds.test.mjs >/dev/null
     npm_ready e2e

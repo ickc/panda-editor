@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::Path;
 
-use panda_core::files::{OpError, TRASH, markdown_files};
+use panda_core::files::{OpError, TRASH, document_files};
 use panda_core::{ErrorCode, Vault};
 
 fn vault() -> (tempfile::TempDir, Vault) {
@@ -240,6 +240,10 @@ fn the_trash_holds_every_byte_of_what_was_removed() {
     fs::write(dir.join("plan.md"), "\u{feff}plan\r\n").unwrap();
     fs::write(dir.join("img/dot.png"), [0u8, 159, 146, 150, 255]).unwrap();
     fs::write(dir.join(".hidden"), "h").unwrap();
+    fs::write(dir.join("run.py"), "print(1)\n").unwrap();
+    fs::create_dir_all(dir.join("node_modules/x")).unwrap();
+    fs::write(dir.join("node_modules/x/index.js"), "x\n").unwrap();
+    fs::write(dir.join("node_modules/x/README.md"), "x\n").unwrap();
     fs::create_dir(dir.join("empty")).unwrap();
     let before = tree(&dir);
     let item = v.item("project").unwrap();
@@ -252,10 +256,13 @@ fn the_trash_holds_every_byte_of_what_was_removed() {
     assert!(!dir.exists());
     assert_eq!(tree(&at), before);
     assert!(at.join("empty").is_dir());
-    // Markdown files under it, for the history
-    let md = markdown_files(&at);
-    assert_eq!(md.len(), 1);
-    assert_eq!(md[0].0, "plan.md");
+    // the documents under it, for the history: as the list has them (no
+    // file of text under a folder of dependencies)
+    let docs: Vec<String> = document_files(&at, "project")
+        .into_iter()
+        .map(|(rel, _)| rel)
+        .collect();
+    assert_eq!(docs, ["node_modules/x/README.md", "plan.md", "run.py"]);
     // a note, twice in the same moment: two folders, nothing replaced
     let a = v.item("a.md").unwrap();
     let (t1, _) = v.trash(&a).unwrap();
@@ -270,7 +277,7 @@ fn the_trash_holds_every_byte_of_what_was_removed() {
     assert!(l.files.iter().all(|f| !f.path.starts_with('.')));
     assert!(l.folders.iter().all(|f| !f.starts_with('.')));
     assert_eq!(
-        markdown_files(&d.path().join("notes/b.md")),
+        document_files(&d.path().join("notes/b.md"), "notes/b.md"),
         [("".into(), d.path().join("notes/b.md"))]
     );
 }

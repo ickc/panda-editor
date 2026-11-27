@@ -40,7 +40,7 @@ use panda_core::protocol::{
     Update, VersionInfo,
 };
 use panda_core::render::{self, Extensions};
-use panda_core::{Document, Vault, encoding, merge, save, vault};
+use panda_core::{Document, Kind, Vault, encoding, merge, save, vault};
 use panda_core::{links, search, style, table};
 use tokio::sync::{Notify, mpsc};
 
@@ -312,6 +312,8 @@ struct Place {
     /// The history's name for the file: its path in the vault, symbolic
     /// links followed.
     key: String,
+    /// Its kind, by its name (a rename may change it).
+    kind: Kind,
 }
 
 /// A file's size and time, for the cheap check when a page opens it.
@@ -415,9 +417,9 @@ impl Docs {
         path: &str,
         tx: &Outbox,
     ) -> Result<Arc<Doc>, Refusal> {
-        let file = self
+        let (file, _) = self
             .vault()
-            .resolve_markdown(path)
+            .resolve_document(path)
             .map_err(|e| (e.code(), e.to_string()))?;
         let existing = lock(&self.open).get(&file).cloned();
         let doc = match existing {
@@ -451,6 +453,7 @@ impl Docs {
                 path: path.to_string(),
                 version: s.doc.version(),
                 text: s.doc.text(),
+                kind: doc.kind(),
             };
             tx.send(&Message::ok(id, answer));
             if let Some((version, tokens)) = &s.styled {
@@ -705,10 +708,10 @@ impl Docs {
         let _pass = self.searches.enter();
         let vault = self.vault();
         let item = vault.item(from).map_err(refusal)?;
-        let to = if !item.folder && panda_core::vault::is_markdown(from) {
-            files::note_path(to)
-        } else {
+        let to = if item.folder {
             to.to_string()
+        } else {
+            files::document_path(from, to)
         };
         // (refused here as the move would refuse it, before the scan)
         let target = vault.target(&to, Some(&item)).map_err(refusal)?;
@@ -782,9 +785,10 @@ impl Docs {
         let mv = &world.mv;
         let back = mv.back();
         let mut paths: Vec<String> = notes.collect();
-        // an open document's typing since the scan is read too
+        // an open note's typing since the scan is read too (only a note
+        // has links)
         let open: Vec<Arc<Doc>> = lock(&self.open).values().cloned().collect();
-        for doc in open {
+        for doc in open.into_iter().filter(|d| d.kind() == Kind::Markdown) {
             let key = doc.key();
             paths.push(back.map(&key).unwrap_or(key));
         }
@@ -921,12 +925,12 @@ impl Docs {
     fn rename_locked(&self, from: &str, to: &str) -> Result<String, Refusal> {
         let vault = self.vault();
         let item = vault.item(from).map_err(refusal)?;
-        // a note stays a note
-        let note = !item.folder && panda_core::vault::is_markdown(from);
-        let to = if note {
-            files::note_path(to)
-        } else {
+        // a document stays a document (a name that says another kind
+        // changes its kind: `files::document_path`)
+        let to = if item.folder {
             to.to_string()
+        } else {
+            files::document_path(from, to)
         };
         let target = vault.target(&to, Some(&item)).map_err(refusal)?;
         self.not_open_at(&target.path, &target.rel)?;
@@ -950,9 +954,15 @@ impl Docs {
                 target.path.join(rest)
             };
             let key = vault.key(&file).unwrap_or_default();
+            let kind = panda_core::kind_of(&key).unwrap_or(doc.kind());
+            if kind != doc.kind() {
+                // another kind: styled and rendered from nothing, or not
+                s.styled = None;
+            }
             *lock(&doc.place) = Place {
                 file: file.clone(),
                 key: key.clone(),
+                kind,
             };
             s.stamp = stamp(&file);
             // rendered again under the new path: the page resolves the
@@ -963,6 +973,7 @@ impl Docs {
                 f.tx.send(&Message::Renamed {
                     path: std::mem::replace(&mut f.path, key.clone()),
                     to: key.clone(),
+                    kind: Some(kind),
                 });
             }
             let mut open = lock(&self.open);
@@ -972,7 +983,7 @@ impl Docs {
         // the history: each Markdown file moved, with what it holds
         // (a file over the cap is moved, not copied into the history)
         let mut large = 0;
-        let moved = files::markdown_files(&target.path)
+        let moved = files::document_files(&target.path, &to_key)
             .into_iter()
             .map(|(rest, path)| {
                 let bytes = history_copy(&path, &mut large);
@@ -1008,7 +1019,7 @@ impl Docs {
         let key = vault.key(&item.path).unwrap_or_else(|| item.rel.clone());
         // (a file over the cap goes to the trash, not into the history)
         let mut large = 0;
-        let removed = files::markdown_files(&at)
+        let removed = files::document_files(&at, &key)
             .into_iter()
             .filter_map(|(rest, path)| {
                 Some((files::join(&key, &rest), history_copy(&path, &mut large)?))
@@ -1112,13 +1123,18 @@ impl Docs {
 }
 
 /// A free name beside `file` for the text a merge could not take:
-/// `name (conflict 2026-11-22 13-05-07).md`.
+/// `name (conflict 2026-11-22 13-05-07).md`, with the file's own
+/// extension, or `.txt` for a name with none (`Makefile`), so that it is
+/// listed and opened as the file is.
 fn conflict_path(file: &Path) -> PathBuf {
     let name = file
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let (stem, ext) = name.rsplit_once('.').unwrap_or((&name, "md"));
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, ext),
+        _ => (name.as_str(), "txt"),
+    };
     let when = files::utc(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1185,6 +1201,13 @@ impl Doc {
     /// otherwise its file, which the history then records as opened. The
     /// file is then compared with what the journal says it holds (rule 6).
     fn load(shared: Arc<Shared>, file: PathBuf) -> Result<Arc<Doc>, Refusal> {
+        let kind = file
+            .file_name()
+            .and_then(|n| panda_core::kind_of(&n.to_string_lossy()))
+            .ok_or((
+                ErrorCode::NotMarkdown,
+                vault::PathError::NotADocument.to_string(),
+            ))?;
         let io_error = |e: io::Error| (ErrorCode::Io, e.to_string());
         let not_utf8 = || {
             (
@@ -1246,7 +1269,7 @@ impl Doc {
         let unsaved = doc.unsaved();
         let doc = Arc::new(Doc {
             shared,
-            place: Mutex::new(Place { file, key }),
+            place: Mutex::new(Place { file, key, kind }),
             state: Mutex::new(State {
                 doc,
                 followers: HashMap::new(),
@@ -1280,6 +1303,26 @@ impl Doc {
 
     fn key(&self) -> String {
         lock(&self.place).key.clone()
+    }
+
+    /// Its kind (a rename may change it).
+    pub fn kind(&self) -> Kind {
+        lock(&self.place).kind
+    }
+
+    /// Refuses what only a note has (the preview, the styled spans, a
+    /// table) for a document of another kind.
+    fn markdown_only(&self) -> Result<(), Refusal> {
+        match self.kind() {
+            Kind::Markdown => Ok(()),
+            _ => Err((
+                ErrorCode::NotMarkdown,
+                format!(
+                    "{} is not Markdown: it has no preview, styling or tables",
+                    self.key()
+                ),
+            )),
+        }
     }
 
     /// The name `conn` follows the document by, if it does.
@@ -1341,6 +1384,9 @@ impl Doc {
     /// that could not use a patch). With none made yet, the one on its way
     /// is sent whole to everyone.
     pub fn render_whole(&self, id: u64, path: &str, tx: &Outbox) {
+        if let Err((code, message)) = self.markdown_only() {
+            return tx.send(&Message::error(Some(id), code, message));
+        }
         let s = lock(&self.state);
         tx.send(&Message::ok(id, Answer::Done {}));
         match &s.rendered {
@@ -1353,6 +1399,9 @@ impl Doc {
     /// page that could not use a patch). With none made yet, those on
     /// their way are sent whole to everyone.
     pub fn style_whole(&self, id: u64, path: &str, tx: &Outbox) {
+        if let Err((code, message)) = self.markdown_only() {
+            return tx.send(&Message::error(Some(id), code, message));
+        }
         let s = lock(&self.state);
         tx.send(&Message::ok(id, Answer::Done {}));
         match &s.styled {
@@ -1366,6 +1415,7 @@ impl Doc {
     /// is not changed (the page applies the edit as its own typing).
     /// Refused when the document is at another version.
     pub fn table(&self, version: u64, request: &table::Request) -> Result<table::Answer, Refusal> {
+        self.markdown_only()?;
         let text = {
             let s = lock(&self.state);
             if s.doc.version() != version {
@@ -1899,6 +1949,11 @@ impl Doc {
                     return;
                 }
                 if s.rendered.as_ref().map(|r| r.0) == Some(s.doc.version()) {
+                    continue;
+                }
+                // a file of text has no styling and no preview: the page
+                // shows its text alone (DESIGN, "Kinds, and files of text")
+                if self.kind() != Kind::Markdown {
                     continue;
                 }
                 (s.doc.version(), Arc::new(s.doc.text()))

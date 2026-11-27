@@ -7,7 +7,7 @@ import { serverAddress } from "./address";
 import "./style.css";
 import "./drawn.css";
 
-import { EDITOR_COMMANDS, TITLES } from "./commands";
+import { commandsOf, markdownOnly, TITLES } from "./commands";
 import { Connection } from "./connection";
 import { type Kept, keptIn, keptText, Session, sendKept } from "./editor";
 import { type EditorLink, followLinks, linkAtPos, noteCompletion } from "./editorlinks";
@@ -41,7 +41,8 @@ import { type Panel, RightSide } from "./panels";
 import { hrefOf, type LinkTarget, placeOfHash, resolveLink, resolveWikilink } from "./paths";
 import { closeMenu, type MenuItems, showMenu } from "./menu";
 import { type LinkClick, Preview } from "./preview";
-import { ConnectionLost, type FileEntry, type HelloAnswer, ProtocolError, type SearchHit, type Settings, type Style } from "./protocol";
+import { ConnectionLost, type FileEntry, type HelloAnswer, type Kind, ProtocolError, type SearchHit, type Settings, type Style } from "./protocol";
+import { besideName, setKindNames } from "./kinds";
 import { alias, record, recording, report, setRecording, whenRecording } from "./record";
 import { Renderings } from "./rendering";
 import { ReportDialog } from "./report";
@@ -379,7 +380,10 @@ const app: AppCommands = {
  * by its name for people with its keys beside it. */
 function listedCommands(): { name: string; title: string; keys: string }[] {
   const bound = keysOf(keys);
-  return [...Object.keys(EDITOR_COMMANDS), ...Object.keys(app)].map((name) => ({
+  // (a file of text: without the commands only a note has)
+  const kind = session?.kind ?? "markdown";
+  const names = [...Object.keys(commandsOf(kind)), ...Object.keys(app)].filter((n) => kind === "markdown" || !markdownOnly(n));
+  return names.map((name) => ({
     name,
     title: TITLES[name] ?? name,
     keys: (bound.get(name) ?? []).map((k) => shownKeys(k, apple)).join(", "),
@@ -393,7 +397,12 @@ function runCommand(name: string): void {
   runCommandNamed(name, () => {
     if (tableEditor.isOpen() && tableEditor.run(name)) return true;
     const title = TITLES[name] ?? name;
-    const ours = EDITOR_COMMANDS[name];
+    const kind = session?.kind ?? "markdown";
+    if (kind !== "markdown" && markdownOnly(name)) {
+      status.say(`“${title}” is a note’s: this file is code or plain text.`);
+      return false;
+    }
+    const ours = commandsOf(kind)[name];
     if (ours !== undefined) {
       const view = session?.view;
       if (view === undefined) {
@@ -502,11 +511,11 @@ function sendKeptElsewhere(): void {
  * When that cannot be made either, it stays in this tab, sent again at
  * the next connection. */
 async function keepBeside(k: Kept & { vault: string; name: string }, why: string): Promise<void> {
-  const stem = k.path.replace(/\.[^./]*$/, "");
   const text = keptText(k);
   for (const n of ["", " 2", " 3", " 4", " 5"]) {
     try {
-      const made = await conn.request({ t: "create", path: `${stem} (kept typing${n}).md`, text });
+      // (of the file's own kind: a file of code's text stays code)
+      const made = await conn.request({ t: "create", path: besideName(k.path, `kept typing${n}`), text });
       status.clear(`unsent:${k.path}`);
       status.event(`What you typed in ${k.path} could not be sent to it (${why}): its text is kept whole in ${made.path}.`);
       return;
@@ -538,10 +547,14 @@ document.addEventListener("visibilitychange", () => {
 
 /** The styles of the text, as the core numbers them. */
 let styles: Style[] = [];
-/** The vault's Markdown files, as last listed, and its folders. */
+/** The vault's files, as last listed (every kind), its notes (Markdown's:
+ * what `[[` offers), and its folders. */
 let files: string[] = [];
 let fileSet = new Set<string>();
+let notes: string[] = [];
 let folders = new Set<string>();
+/** Each file's kind, as the core said it (the list, `files`). */
+const kindOf = new Map<string, Kind>();
 /** A note just made, to give the editor the focus when it opens. */
 let focusNext = "";
 /** Whether a note has opened in this page yet: the first, if it is empty
@@ -597,6 +610,7 @@ function goToPlace(path: string): void {
 function setFiles(paths: string[]): void {
   files = paths;
   fileSet = new Set(files);
+  notes = files.filter((p) => (kindOf.get(p) ?? "markdown") === "markdown");
   tree.setFiles(files, [...folders]);
   filter.setFiles(files);
   quickOpen.setFiles(files);
@@ -605,6 +619,8 @@ function setFiles(paths: string[]): void {
 async function refreshList(): Promise<void> {
   const list = await conn.request({ t: "list" });
   folders = new Set(list.folders);
+  kindOf.clear();
+  for (const f of list.files) kindOf.set(f.path, f.kind ?? "markdown");
   setFiles(list.files.map((f) => f.path));
   openNearest();
 }
@@ -620,7 +636,10 @@ function filesChanged(present: FileEntry[], gone: string[], made: string[]): voi
     for (const d of [...folders]) if (under(d, g)) folders.delete(d);
   }
   for (const d of made) folders.add(d);
-  for (const p of present) next.add(p.path);
+  for (const p of present) {
+    next.add(p.path);
+    kindOf.set(p.path, p.kind ?? "markdown");
+  }
   const same = next.size === fileSet.size && [...next].every((f) => fileSet.has(f));
   if (same && folders.size === before && made.length === 0 && gone.length === 0) return;
   setFiles([...next].sort());
@@ -688,9 +707,8 @@ function closeRemoved(path: string, trash: string): void {
 
 /** Writes `text` to a new note beside `path`; its path, or null. */
 async function keepUnsent(path: string, text: string): Promise<string | null> {
-  const stem = path.replace(/\.md$/i, "");
   for (let i = 1; i <= 9; i++) {
-    const name = `${stem} (typed after its removal${i > 1 ? ` ${i}` : ""}).md`;
+    const name = besideName(path, `typed after its removal${i > 1 ? ` ${i}` : ""}`);
     try {
       return (await conn.request({ t: "create", path: name, text })).path;
     } catch (e) {
@@ -748,9 +766,16 @@ function markRemoved(removed: boolean): void {
   } else status.clear("removed-on-disk");
 }
 
-/** Opens the file the address names, if it is not open; with no file
- * named, the one this browser had open last. */
-async function openFromHash(): Promise<void> {
+/** What the page shows for the open document's kind: a file of text has
+ * no preview, and the right side says so instead of a blank frame. */
+function showKind(kind: Kind): void {
+  document.body.dataset["kind"] = kind;
+}
+
+/** Opens the file the address names, if it is not open (or, `again`, even
+ * if it is: its kind changed with a rename); with no file named, the one
+ * this browser had open last. */
+async function openFromHash(again = false): Promise<void> {
   const { path, fragment } = placeOfHash(location.hash);
   if (conn.status !== "open") {
     // (it opens when the connection is back: `onReady`)
@@ -768,7 +793,7 @@ async function openFromHash(): Promise<void> {
   }
   // (a file chosen in the drawer: it closes)
   layout.closeMenu();
-  if (path === session?.path) {
+  if (path === session?.path && !again) {
     if (fragment && !preview.scrollTo(fragment)) preview.scrollLater(fragment);
     goToPlace(path);
     return;
@@ -801,6 +826,8 @@ async function openFromHash(): Promise<void> {
       conn.request({ t: "close", path }).catch(() => {});
       return;
     }
+    const kind = opened.kind ?? "markdown";
+    showKind(kind);
     session = new Session(
       editorBox,
       conn,
@@ -811,16 +838,19 @@ async function openFromHash(): Promise<void> {
       (t, kind) => (kind === "event" ? status.event(t) : status.say(t)),
       styles,
       hidesMarkup,
-      editorKeys(keys, app, apple),
-      [
-        followLinks(follow, apple),
-        noteCompletion(() => files, () => session?.path ?? path),
-        images(imageHooks),
-        tableButton(
-          (view) => void tableEditor.open(view),
-          () => (keysOf(keys).get("table.open_editor") ?? []).map((k) => shownKeys(k, apple)).join(", "),
-        ),
-      ],
+      editorKeys(keys, app, apple, kind),
+      // links, `[[`, images and tables are a note's
+      kind === "markdown"
+        ? [
+            followLinks(follow, apple),
+            noteCompletion(() => notes, () => session?.path ?? path),
+            images(imageHooks),
+            tableButton(
+              (view) => void tableEditor.open(view),
+              () => (keysOf(keys).get("table.open_editor") ?? []).map((k) => shownKeys(k, apple)).join(", "),
+            ),
+          ]
+        : [],
     );
     // what this tab's page before had typed in it and not sent
     const k = kept.find((x) => x.vault === vaultId && x.path === path);
@@ -906,7 +936,7 @@ function openTab(url: string): void {
 function applySettings(settings: Settings | undefined): string[] {
   look.set(settings ?? DEFAULT_LOOK);
   keys = resolve([...defaults(apple), ...(settings?.keymap ?? [])], apple, app);
-  session?.setKeys(editorKeys(keys, app, apple));
+  session?.setKeys(editorKeys(keys, app, apple, session.kind));
   settingsPath = settings?.file ?? "";
   const rightKey = keyOf("view.right");
   rightToggle.title = `Show or close the right side${rightKey === "" ? "" : ` (${rightKey})`}`;
@@ -997,6 +1027,7 @@ conn.onReady((hello) => {
   if (hello.instance !== instance) status.clear("server");
   instance = hello.instance;
   styles = hello.styles ?? [];
+  setKindNames(hello.kinds);
   status.raise("vault", (hello.notes ?? []).join(" "));
   status.raise("settings", [...(hello["settings-notes"] ?? []), ...unknown].join(" "));
   // (a list lost with the connection says nothing: it is asked for again
@@ -1089,6 +1120,17 @@ conn.onEvent((e) => {
   if (session === null || e.path !== session.path) return;
   switch (e.t) {
     case "renamed":
+      if (e.kind !== undefined && e.kind !== session.kind) {
+        // a name of another kind (a note renamed `x.py`): opened again as
+        // that kind, its typing not yet confirmed carried over as when
+        // another note opens (DESIGN, "Kinds, and files of text")
+        session.rename(e.to);
+        window.history.replaceState(null, "", hrefOf(e.to));
+        record("note", { renamed: alias(e.path), to: alias(e.to) });
+        const said = `${e.path} was renamed to ${e.to}, and opened again as ${e.kind === "markdown" ? "a note" : "a file of code or plain text"}.`;
+        void openFromHash(true).then(() => status.say(said));
+        break;
+      }
       // the same document, under its new name: nothing is reloaded
       session.rename(e.to);
       showName(e.to);
@@ -1145,7 +1187,7 @@ window.addEventListener("hashchange", () => void openFromHash());
 
 // The page's keys (keymap.ts): wherever the focus is in this page (in the
 // preview's frame the browser's own keys apply: it runs no script).
-listenForKeys(window, () => keys, app, () => session?.view ?? null);
+listenForKeys(window, () => keys, app, () => session?.view ?? null, () => session?.kind ?? "markdown");
 fileName.addEventListener("click", () => quickOpen.show("names"));
 // the open note chosen again in the drawer: no address changes, but the
 // drawer closes as for any note chosen

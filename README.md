@@ -3,7 +3,8 @@
 Panda: a Markdown editor on pandoc's own reading of Markdown
 ([pandadown](https://github.com/ickc/pandadown)), meant for every platform.
 At its beginning: today a server that edits a folder of
-Markdown files in a browser.
+Markdown files in a browser, and the folder's files of code and plain
+text beside them (coloured by their language, with no preview).
 
 - [DESIGN.md](DESIGN.md): the decisions and the architecture.
 
@@ -30,7 +31,11 @@ Markdown files in a browser.
   preview), the preview in
   a sandboxed frame, the status line, one pane at a time on a phone with
   the menu a drawer; the look is "ink and paper" (two grounds, no hue;
-  code alone has a palette).
+  code alone has a palette); a file of code or plain text (`.py`, `.csv`,
+  `Makefile`…) opens in the same editor as text, without Markdown:
+  coloured by its language, with line numbers (DESIGN.md, "Kinds, and
+  files of text"; files of text under `node_modules`, `target`, `dist`,
+  `build` and the like are not listed).
   DESIGN.md's "Architecture" lists its modules.
 - `e2e/`: the end-to-end tests (Playwright) and their small vault of
   invented text; `global-setup.ts` adds 3000 generated files to the
@@ -156,7 +161,9 @@ the renames that changed links, to undo one). A name is typed
 in place, in the tree; the quick-open (Ctrl-P) makes the note typed when
 no file matches. A removal moves the note or folder, with everything in
 it, to the vault's trash, `.panda/trash/` (nothing is deleted; emptying
-the trash is not built), and its notes' versions stay in the history. A
+the trash is not built), and its notes' versions stay in the history.
+A name typed with an extension that says a kind (`tool.py`) makes that
+file; any other name makes a note (`.md` added). A
 rename keeps an open note open, in every page, with its typing and its
 history. When links in other notes lead to what is renamed or moved (or
 a note moved has relative links), the rename first lists those notes

@@ -161,6 +161,7 @@ impl Conn {
                     styles: style::STYLES.to_vec(),
                     settings: Some(Box::new(settings)),
                     memory,
+                    kinds: panda_core::kind::all_names(),
                 };
                 self.send(Message::ok(id, answer));
             }

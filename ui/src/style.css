@@ -601,6 +601,20 @@ body[data-sidebar="hidden"] #work {
 #editor .cm-line {
   padding: 0 var(--pad-right) 0 var(--pad-left);
 }
+/* A file of code or plain text (textmode.ts): line numbers in a muted
+   gutter, the text nearer to them. */
+#editor .cm-gutters {
+  color: var(--muted);
+  background: var(--ground);
+  border-right: 1px solid var(--line);
+  font-size: 0.85em;
+}
+#editor .cm-lineNumbers .cm-gutterElement {
+  padding: 0 0.5em 0 0.75em;
+}
+body[data-kind="text"] #editor {
+  --pad-left: 0.75rem;
+}
 #editor .cm-focused {
   outline: none;
 }
@@ -1246,6 +1260,20 @@ body[data-right="closed"] #editor .cm-content {
   width: 100%;
   height: 100%;
   border: 0;
+}
+/* A file of code or plain text has no preview: a sentence in its place,
+   not a blank frame. */
+#no-preview {
+  display: none;
+  margin: 0;
+  padding: 1.25rem 1rem;
+  color: var(--muted);
+}
+body[data-kind="text"] #preview {
+  display: none;
+}
+body[data-kind="text"] #no-preview {
+  display: block;
 }
 
 /* ---- the dialogs, on the writing side's ground ---- */

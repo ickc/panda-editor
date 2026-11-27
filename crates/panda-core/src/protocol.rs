@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::changes::ChangeSet;
 use crate::keymap::KeyBlock;
+pub use crate::kind::Kind;
 use crate::style::Style;
 use crate::user::UserSettings;
 
@@ -295,7 +296,16 @@ pub enum Message {
     /// A page renamed or moved an open document's file (or a folder above
     /// it): the document is now `to`, with its text, its versions and its
     /// typing not yet saved; messages about it use `to`.
-    Renamed { path: String, to: String },
+    ///
+    /// `kind` (added 2026-11-27): the document's kind under its new name,
+    /// which a name of another kind changes (the page opens it again as
+    /// that kind).
+    Renamed {
+        path: String,
+        to: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<Kind>,
+    },
     /// A page removed an open document's file (or a folder above it): its
     /// text was saved first and the file moved to `trash` (a path of the
     /// vault); the document is closed for every page. Its versions stay in
@@ -393,6 +403,11 @@ pub enum Answer {
         /// it in the browser.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         memory: Option<BTreeMap<String, String>>,
+        /// The names of each kind of document (added 2026-11-27): the page
+        /// says what a name typed would make. The core decides the kind of
+        /// every file (`list`, `open`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        kinds: Vec<crate::kind::KindNames>,
     },
     List {
         files: Vec<FileEntry>,
@@ -405,6 +420,9 @@ pub enum Answer {
         path: String,
         version: u64,
         text: String,
+        /// The document's kind (added 2026-11-27).
+        #[serde(default)]
+        kind: Kind,
     },
     Push {
         accepted: bool,
@@ -583,7 +601,7 @@ pub enum LinksMode {
     Ask,
 }
 
-/// A Markdown file of the vault, as `list` gives it.
+/// A file of the vault that Panda opens, as `list` gives it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileEntry {
     /// Relative to the vault's root, with `/`.
@@ -592,6 +610,9 @@ pub struct FileEntry {
     pub size: u64,
     /// Seconds since 1970 (0 when the system does not say).
     pub modified: u64,
+    /// Its kind (added 2026-11-27; `markdown` when absent).
+    #[serde(default)]
+    pub kind: Kind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -606,7 +627,9 @@ pub enum ErrorCode {
     /// symbolic link (integrity rule 7).
     OutsideVault,
     NotFound,
-    /// Only Markdown files (`.md`, `.markdown`) are opened.
+    /// A file of no kind is not opened (its name says no kind Panda
+    /// edits); a request only Markdown has (a table, an image pasted, the
+    /// preview) on a file of another kind.
     NotMarkdown,
     /// Integrity rule 5.
     NotUtf8,
@@ -741,6 +764,7 @@ mod tests {
                 styles: vec![],
                 settings: None,
                 memory: None,
+                kinds: vec![],
             },
         );
         assert_eq!(
@@ -805,6 +829,16 @@ mod tests {
                     path: "a.md".into(),
                     version: 0,
                     text: "x".into(),
+                    kind: Kind::Markdown,
+                },
+            ),
+            Message::ok(
+                3,
+                Answer::Open {
+                    path: "a.py".into(),
+                    version: 0,
+                    text: "x".into(),
+                    kind: Kind::Text,
                 },
             ),
             Message::ok(
@@ -850,6 +884,12 @@ mod tests {
             Message::Renamed {
                 path: "a.md".into(),
                 to: "b/a.md".into(),
+                kind: Some(Kind::Markdown),
+            },
+            Message::Renamed {
+                path: "a.md".into(),
+                to: "b/a.py".into(),
+                kind: Some(Kind::Text),
             },
             Message::Trashed {
                 path: "a.md".into(),
@@ -988,6 +1028,7 @@ mod tests {
                         }],
                     })),
                     memory: Some([("left".to_string(), "hidden".to_string())].into()),
+                    kinds: crate::kind::all_names(),
                 },
             ),
             Message::Settings {

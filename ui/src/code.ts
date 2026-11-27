@@ -3,7 +3,7 @@
 // parser loaded the first time it is met, and the colours of a text in
 // it (CodeMirror's highlighter: a class `tok-` and the token's kind, which
 // grounds.css colours). Nothing here knows Markdown: the editor's code
-// blocks, the preview's and, later, code files use it alike.
+// blocks, the preview's and files of code (textmode.ts) use it alike.
 //
 // Each language's parser is a file of its own, fetched when first wanted.
 // A phone whose network comes and goes can lose that one request: it is
@@ -15,7 +15,7 @@
 // Only erasable TypeScript, so that Node can run the tests on this file
 // as it is.
 
-import { LanguageDescription } from "@codemirror/language";
+import { LanguageDescription, type LanguageSupport } from "@codemirror/language";
 import { type Parser, type Tree, TreeFragment } from "@lezer/common";
 import { classHighlighter, highlightTree } from "@lezer/highlight";
 
@@ -99,6 +99,33 @@ export function parserFor(cls: string): Parser | null | undefined {
   // (`load` asks for the module again after a failure: CodeMirror forgets
   // a failed load, and the browsers fetch a module again when the same
   // `import()` is repeated after a failure, mathload.ts)
+  fetchCode(l, () => l.load());
+  return undefined;
+}
+
+/** The language of a file by its name, as `LanguageDescription.matchFilename`
+ * finds it (a name CodeMirror knows whole, as `Dockerfile` or
+ * `CMakeLists.txt`, then its extension), the extension also in lower
+ * case (`X.PY`); null for none, and for plain text (`.txt`, `.text`,
+ * whose extension LaTeX lists). */
+export function fileLanguage(languages: readonly LanguageDescription[], name: string): LanguageDescription | null {
+  const base = name.slice(name.lastIndexOf("/") + 1);
+  const whole = languages.find((l) => l.filename?.test(base));
+  if (whole !== undefined) return whole;
+  const ext = /\.([^.]+)$/.exec(base)?.[1] ?? "";
+  if (ext === "" || PLAIN.has(ext.toLowerCase())) return null;
+  return languages.find((l) => l.extensions.includes(ext)) ?? languages.find((l) => l.extensions.includes(ext.toLowerCase())) ?? null;
+}
+
+/** The language support of the file `name`: null when there is none (the
+ * text stays plain), undefined while code is on its way (it is asked
+ * for, and `onCodeArrived` says when it is here). */
+export function supportForFile(name: string): LanguageSupport | null | undefined {
+  const all = languages();
+  if (all === null) return undefined;
+  const l = fileLanguage(all, name);
+  if (l === null) return null;
+  if (l.support !== undefined) return l.support;
   fetchCode(l, () => l.load());
   return undefined;
 }

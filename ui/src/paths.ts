@@ -27,8 +27,10 @@ function decode(s: string): string {
   }
 }
 
+/** Whether a path is a Markdown file's, as the core decides it (kind.rs:
+ * pandoc's Markdown, Quarto's `.qmd`, R Markdown's `.Rmd`). */
 export function isMarkdown(path: string): boolean {
-  return /\.(md|markdown)$/i.test(path);
+  return /\.(md|markdown|qmd|rmd)$/i.test(path);
 }
 
 export function dirOf(path: string): string {
@@ -44,7 +46,8 @@ export function baseName(path: string): string {
 export type LinkTarget =
   /** a place in the document shown */
   | { kind: "fragment"; fragment: string }
-  /** a Markdown file of the vault, opened in the editor */
+  /** a file of the vault Panda edits (a note, a file of code or plain
+   * text), opened in the editor */
   | { kind: "file"; path: string; fragment: string }
   /** another file of the vault, shown on its own in a new tab */
   | { kind: "asset"; path: string }
@@ -56,7 +59,7 @@ export type LinkTarget =
 const EXTERNAL = new Set(["http:", "https:", "mailto:"]);
 
 /** Where a link (its `href` as the document wrote it) in the document at
- * `from` goes. `files` are the vault's Markdown files. */
+ * `from` goes. `files` are the files the vault lists (every kind). */
 export function resolveLink(href: string, from: string, files: ReadonlySet<string>): LinkTarget {
   const h = href.trim();
   if (h === "") return { kind: "none", why: "the link has no address" };
@@ -91,9 +94,9 @@ export function resolveLink(href: string, from: string, files: ReadonlySet<strin
     return { kind: "none", why: `outside the vault: ${h}` };
   }
   if (path === from) return fragment ? { kind: "fragment", fragment } : { kind: "file", path, fragment };
-  if (isMarkdown(path)) {
-    return files.has(path) ? { kind: "file", path, fragment } : { kind: "none", why: `no such file: ${path}` };
-  }
+  // a file the list has opens in the editor, whatever its kind
+  if (files.has(path)) return { kind: "file", path, fragment };
+  if (isMarkdown(path)) return { kind: "none", why: `no such file: ${path}` };
   return { kind: "asset", path };
 }
 

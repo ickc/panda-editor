@@ -21,7 +21,8 @@ import { type Extension, Prec } from "@codemirror/state";
 import { EditorView, type KeyBinding, keymap } from "@codemirror/view";
 import { base, keyName } from "w3c-keyname";
 
-import { EDITOR_COMMANDS } from "./commands";
+import { commandsOf, EDITOR_COMMANDS, markdownOnly } from "./commands";
+import type { Kind } from "./protocol";
 import { inTurn } from "./tables";
 import { canonical, canonicalKeys, nameOfKey, parseKeys, type Stroke, toCodeMirror } from "./keys";
 import type { KeyBlock } from "./protocol";
@@ -265,13 +266,17 @@ export function runCommandNamed(name: string, run: () => boolean): boolean {
  * character (Option-b is `∫`), and CodeMirror reads such a key by what it
  * types. A keymap means the key: those bindings are matched here, by the
  * key pressed, before CodeMirror's. */
-export function editorKeys(keys: Keys, app: AppCommands, apple: boolean): Extension {
+export function editorKeys(keys: Keys, app: AppCommands, apple: boolean, kind: Kind = "markdown"): Extension {
   const bindings: KeyBinding[] = [];
   const byKey = new Map<string, { run: (view: EditorView) => boolean; prevent: boolean }>();
+  const commands = commandsOf(kind);
   for (const [name, { strokes, command }] of keys.editor) {
     if (command === null) continue;
-    const ours = EDITOR_COMMANDS[command];
-    const appRun = app[command];
+    // a command only a note has, in a file of text: the key does nothing
+    // (no message: the command is not there)
+    const absent = kind !== "markdown" && markdownOnly(command);
+    const ours = absent ? { run: () => true, prevent: true } : commands[command];
+    const appRun = absent ? undefined : app[command];
     const own = ours?.run ?? (appRun === undefined ? undefined : () => appRun());
     if (own === undefined) continue;
     // (while the table's helpers wait for the core, keys wait in order)
@@ -352,12 +357,15 @@ export function keysOf(keys: Keys): Map<string, Stroke[][]> {
 /** The page's keys: listens on `target` for the keys bound with no
  * context (after the text's own keys had theirs: a key the text is bound
  * to, even to nothing, is not the page's while the text has the focus).
- * `current` gives the keymap, and `editor` the text's view, if any. */
+ * `current` gives the keymap, `editor` the text's view, if any, and
+ * `kind` the open document's kind (a command only a note has does
+ * nothing in a file of text). */
 export function listenForKeys(
   target: Window,
   current: () => Keys,
   app: AppCommands,
   editor: () => EditorView | null,
+  kind: () => Kind = () => "markdown",
 ): void {
   target.addEventListener("keydown", (e) => {
     if (e.defaultPrevented || e.isComposing) return;
@@ -375,7 +383,12 @@ export function listenForKeys(
       const command = keys.page.get(name);
       if (command === undefined) continue;
       if (command === null) return;
-      const ours = EDITOR_COMMANDS[command];
+      if (kind() !== "markdown" && markdownOnly(command)) {
+        // (absent for a file of text: the key does nothing)
+        e.preventDefault();
+        return;
+      }
+      const ours = commandsOf(kind())[command];
       // (a command of the text's, with no text open: the key is not taken)
       if (ours !== undefined && view === null) return;
       const done = around(command, () => (ours !== undefined && view !== null ? ours.run(view) : (app[command]?.() ?? false)));

@@ -26,8 +26,10 @@ fn vault() -> (tempfile::TempDir, Vault) {
     // CRLF, a byte order mark: lines as the editor counts them
     fs::write(root.join("sub/b.md"), "\u{feff}one\r\ntwo\r\nkalman\r\n").unwrap();
     fs::write(root.join("sub/old.md"), "x\ry\rKALMAN\r").unwrap();
-    // not notes, or hidden: never searched
+    // a file of text: searched as a note is
     fs::write(root.join("notes.txt"), "kalman\n").unwrap();
+    // of no kind, or hidden: never searched
+    fs::write(root.join("img.png"), "kalman\n").unwrap();
     fs::create_dir(root.join(".hidden")).unwrap();
     fs::write(root.join(".hidden/h.md"), "kalman\n").unwrap();
     fs::write(root.join(".dot.md"), "kalman\n").unwrap();
@@ -43,6 +45,7 @@ fn the_notes_the_list_shows_and_no_other() {
         places(&f),
         [
             ("a.md".into(), 3),
+            ("notes.txt".into(), 1),
             ("sub/b.md".into(), 3),
             ("sub/old.md".into(), 3)
         ]
@@ -68,12 +71,12 @@ fn links_out_of_the_vault_are_not_followed() {
     symlink(outside.path().join("dir"), d.path().join("outdir")).unwrap();
     // a link to a note inside: the note is searched once
     symlink(d.path().join("a.md"), d.path().join("again.md")).unwrap();
-    // a link to a file that is no note
+    // a note's name for a file of another kind: not listed
     symlink(d.path().join("notes.txt"), d.path().join("txt.md")).unwrap();
     let f = found(&v, "kalman");
     assert!(f.hits.iter().all(|h| !h.text.contains("secret")));
     let paths: Vec<&str> = f.hits.iter().map(|h| h.path.as_str()).collect();
-    assert_eq!(paths, ["a.md", "sub/b.md", "sub/old.md"]);
+    assert_eq!(paths, ["a.md", "notes.txt", "sub/b.md", "sub/old.md"]);
 }
 
 #[test]
@@ -88,8 +91,11 @@ fn files_that_are_not_text_or_too_large_are_counted_and_left() {
     let f = found(&v, "kalman");
     assert_eq!(f.skipped, 3);
     let paths: Vec<&str> = f.hits.iter().map(|h| h.path.as_str()).collect();
-    assert_eq!(paths, ["a.md", "nul.md", "sub/b.md", "sub/old.md"]);
-    assert_eq!(f.hits[1].text, "a\0b kalman\0");
+    assert_eq!(
+        paths,
+        ["a.md", "notes.txt", "nul.md", "sub/b.md", "sub/old.md"]
+    );
+    assert_eq!(f.hits[2].text, "a\0b kalman\0");
 }
 
 #[test]
@@ -128,7 +134,7 @@ fn an_unreadable_folder_is_skipped() {
     let listed = listed.unwrap();
     assert!(listed.folders.contains(&"locked".to_string()));
     assert!(listed.files.iter().any(|e| e.path == "a.md"));
-    assert_eq!(places(&f.unwrap()).len(), 3);
+    assert_eq!(places(&f.unwrap()).len(), 4);
     // the root itself still errs
     let root = tempfile::tempdir().unwrap();
     let rv = Vault::open(root.path()).unwrap();

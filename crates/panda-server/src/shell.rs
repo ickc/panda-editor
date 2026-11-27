@@ -211,7 +211,7 @@ impl Running {
             return false;
         };
         state.docs.flush_all();
-        let Ok(file) = state.docs.vault().resolve_markdown(rel) else {
+        let Ok((file, _)) = state.docs.vault().resolve_document(rel) else {
             return false;
         };
         let empty = std::fs::metadata(&file).is_ok_and(|m| m.len() == 0);
@@ -229,9 +229,9 @@ impl Running {
         let file = state
             .docs
             .vault()
-            .resolve_markdown(rel)
+            .resolve_document(rel)
             .map_err(|e| io::Error::other(e.to_string()))?;
-        panda_core::vault::read_capped(&file)
+        panda_core::vault::read_capped(&file.0)
     }
 
     /// Removes the note `rel` as the page's Remove does (the trash, its
@@ -365,6 +365,40 @@ pub fn note_in(root: &Path, file: &Path) -> Option<String> {
     let parts: Option<Vec<&str>> = rel.components().map(|c| c.as_os_str().to_str()).collect();
     let parts = parts?;
     (!parts.is_empty() && parts.iter().all(|p| !p.starts_with('.'))).then(|| parts.join("/"))
+}
+
+/// Whether the file named `name` may be opened alone (the Dock, the
+/// Finder, File > Open…): a document of any kind (`kind::kind_of`), as a
+/// folder's list would show it. Not a hidden name.
+pub fn opens_alone(name: &str) -> bool {
+    !name.starts_with('.') && panda_core::kind_of(name).is_some()
+}
+
+/// Why a file is not opened alone, for the person.
+pub const NOT_OPENED_ALONE: &str = "only a Markdown file, a file of code or plain text Panda knows by its extension, or a \
+     folder is opened";
+
+/// The extensions File > Open… offers: every kind's.
+pub fn open_extensions() -> Vec<String> {
+    panda_core::kind::all_names()
+        .into_iter()
+        .flat_map(|k| k.extensions)
+        .collect()
+}
+
+/// The save panel's filter for Save As of the document `name`: its kind's
+/// name and its own extension, so that the panel keeps it (`None` for a
+/// name with no extension, as `Makefile`: no filter).
+pub fn save_filter(name: &str) -> Option<(&'static str, String)> {
+    let (stem, ext) = name.rsplit_once('.')?;
+    if stem.is_empty() || ext.is_empty() {
+        return None;
+    }
+    let what = match panda_core::kind_of(name)? {
+        panda_core::Kind::Markdown => "Markdown",
+        panda_core::Kind::Text => "Text",
+    };
+    Some((what, ext.to_string()))
 }
 
 /// Whether a download the page of the server at `base` starts may be
@@ -644,6 +678,25 @@ mod tests {
         assert_eq!(note_of(&format!("{BASE}#%zz.md")), None);
         assert_eq!(note_of(&format!("{BASE}#%ff.md")), None);
         assert_eq!(note_of(&format!("{BASE}#a%2")), None);
+    }
+
+    #[test]
+    fn what_opens_alone() {
+        for name in ["a.md", "b.qmd", "c.py", "Makefile", "d.csv"] {
+            assert!(opens_alone(name), "{name}");
+        }
+        for name in [".a.md", "x.png", "x.ipynb", "noext", ".py"] {
+            assert!(!opens_alone(name), "{name}");
+        }
+        let exts = open_extensions();
+        for e in ["md", "markdown", "qmd", "rmd", "py", "txt", "json"] {
+            assert!(exts.iter().any(|x| x == e), "{e}");
+        }
+        assert_eq!(save_filter("a.md"), Some(("Markdown", "md".into())));
+        assert_eq!(save_filter("x/a.Rmd"), Some(("Markdown", "Rmd".into())));
+        assert_eq!(save_filter("a.py"), Some(("Text", "py".into())));
+        assert_eq!(save_filter("Makefile"), None);
+        assert_eq!(save_filter("a.png"), None);
     }
 
     #[test]

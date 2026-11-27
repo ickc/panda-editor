@@ -15,6 +15,7 @@
 // the list narrowed by the words typed, Enter running the one chosen.
 
 import { here } from "./focus";
+import { kindOfName, madeName } from "./kinds";
 import { filterPaths, rankPaths } from "./match";
 import { dirOf } from "./paths";
 import type { SearchAnswer, SearchHit } from "./protocol";
@@ -435,8 +436,10 @@ export class QuickOpen {
     const ranked = q.trim() === "" ? this.files : rankPaths(this.files, q, this.files.length);
     const name = q.trim();
     if (ranked.length === 0 && name !== "") {
-      const note = /\.(md|markdown)$/i.test(name) ? name : `${name}.md`;
-      this.box.showOffer({ text: `Make the note ${note}`, run: () => void this.makeNote(name) }, name);
+      // (a name whose extension says a kind is made as it is: `x.py`)
+      const made = madeName(name);
+      const what = kindOfName(made) === "markdown" ? "note" : "file";
+      this.box.showOffer({ text: `Make the ${what} ${made}`, run: () => void this.makeNote(name) }, name);
       return;
     }
     this.box.show(ranked, this.files.length, name);

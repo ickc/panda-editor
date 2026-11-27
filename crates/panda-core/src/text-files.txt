@@ -1,0 +1,34 @@
+# The files Panda opens as text (DESIGN, "Kinds, and files of text"): a
+# word that begins with "." is an extension, any other a whole name (a
+# file with no extension). Both are compared ignoring case. "#" begins a
+# comment. Read by `kind.rs` and checked by `ui/tests/kinds.test.mjs`
+# against the languages CodeMirror knows (`@codemirror/language-data`),
+# whose every extension is here or in that test's list of those left out.
+# Markdown's own (.md, .markdown, .qmd, .rmd) are in `kind.rs`.
+
+# The languages CodeMirror knows, by their extensions
+.4th .apl .asn .asn1 .b .bash .bf .bzl .c .c++ .cc .cfg .cjs .cl .clj .cljc
+.cljs .cljx .cmake .cob .coffee .cpp .cpy .cql .cr .cs .css .cts .cxx .cyp
+.cypher .d .dart .diff .dtd .dyalog .dyl .dylan .e .ecl .edn .el .elm .erl
+.f .f77 .f90 .f95 .factor .feature .for .forth .fs .fth .fun .go .gradle
+.groovy .gss .h .h++ .handlebars .hbs .hh .hpp .hs .htm .html .hx .hxml
+.hxx .in .ini .ino .intr .j2 .jade .java .jinja .jinja2 .jl .js .json
+.jsonld .jsx .ksh .kt .kts .less .liquid .lisp .ls .ltx .lua .m .mbox .mjs
+.ml .mli .mll .mly .mm .mo .mps .mrc .msc .mscgen .mscin .msgenny .mts .nb
+.nq .nsh .nsi .nt .nut .oz .p .pas .patch .php .php3 .php4 .php5 .php7
+.phtml .pig .pl .pls .pm .pp .pro .properties .proto .ps1 .psd1 .psm1 .pug
+.pxd .pxi .py .pyw .pyx .q .r .rb .rq .rs .s .sas .sass .scala .scm .scss
+.sh .sieve .siv .smackspec .sml .sparql .spec .sql .ss .st .styl .sv .svh
+.swift .tcl .tex .text .textile .toml .ts .tsx .ttcn .ttcn3 .ttcnpp .ttl
+.v .vb .vbs .vhd .vhdl .vtl .vue .wast .wat .webidl .wl .wls .xml .xq .xqm
+.xquery .xqy .xsd .xsl .xu .xy .yaml .yml .ys .z80
+
+# Plain text, and code CodeMirror colours by none of its languages
+.txt .csv .tsv .log .conf .cfg .ini .toml .bib .bst .sty .cls .dtx .ins
+.rst .adoc .org .jsonc .json5 .jsonl .ndjson .mk .bat .cmd .zsh .fish .nix
+.tf .hcl .typ .srt .vtt .taskpaper
+
+# Names with no extension
+Makefile GNUmakefile Dockerfile Containerfile Jenkinsfile Gemfile Rakefile
+Vagrantfile Procfile Justfile BUCK BUILD PKGBUILD
+LICENSE LICENCE COPYING README AUTHORS CHANGELOG NEWS TODO CODEOWNERS

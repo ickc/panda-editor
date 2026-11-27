@@ -345,11 +345,13 @@ fn tell(app: &AppHandle, text: String) {
 /// opened (in its folder's window when that folder is open, else alone).
 fn choose_file(app: &AppHandle) {
     let app = app.clone();
+    let extensions = shell::open_extensions();
+    let extensions: Vec<&str> = extensions.iter().map(String::as_str).collect();
     app.clone()
         .dialog()
         .file()
-        .set_title("Open a note")
-        .add_filter("Markdown", &["md", "markdown"])
+        .set_title("Open a note or a file of text")
+        .add_filter("Markdown, code and text", &extensions)
         .pick_file(move |picked| {
             let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
                 return;
@@ -397,12 +399,8 @@ fn server_for(
         let name = file
             .file_name()
             .and_then(|n| n.to_str())
-            .filter(|n| panda_core::vault::is_markdown(n))
-            .ok_or_else(|| {
-                StartError::Folder(std::io::Error::other(
-                    "only a Markdown file (.md, .markdown) or a folder is opened",
-                ))
-            })?
+            .filter(|n| shell::opens_alone(n))
+            .ok_or_else(|| StartError::Folder(std::io::Error::other(shell::NOT_OPENED_ALONE)))?
             .to_string();
         let within = lock(&shell.servers).iter().find_map(|(root, s)| {
             (s.kind != Kind::Lone)
@@ -900,18 +898,22 @@ fn save_as(app: &AppHandle, label: &str) {
     };
     let name = note.rsplit('/').next().unwrap_or(&note).to_string();
     let (app2, label) = (app.clone(), label.to_string());
-    app.dialog()
+    let mut dialog = app
+        .dialog()
         .file()
         .set_title("Save the note")
-        .set_file_name(&name)
-        .add_filter("Markdown", &["md", "markdown"])
-        .save_file(move |chosen| {
-            let Some(to) = chosen.and_then(|p| p.into_path().ok()) else {
-                return;
-            };
-            let main = app2.clone();
-            let _ = main.run_on_main_thread(move || saved_as(&app2, &label, &root, &note, &to));
-        });
+        .set_file_name(&name);
+    // its own extension kept (a note's, a file of code's)
+    if let Some((what, ext)) = shell::save_filter(&name) {
+        dialog = dialog.add_filter(what, &[ext.as_str()]);
+    }
+    dialog.save_file(move |chosen| {
+        let Some(to) = chosen.and_then(|p| p.into_path().ok()) else {
+            return;
+        };
+        let main = app2.clone();
+        let _ = main.run_on_main_thread(move || saved_as(&app2, &label, &root, &note, &to));
+    });
 }
 
 /// The note `note` of the server of `root`, shown in the window `label`,

@@ -265,7 +265,7 @@ async fn a_rename_keeps_the_document_open_in_every_page_with_its_typing() {
         let m = c.event("renamed").await;
         assert_eq!(
             m,
-            json!({"t": "renamed", "path": "sub/b.md", "to": "moved/sub2/b.md"})
+            json!({"t": "renamed", "path": "sub/b.md", "to": "moved/sub2/b.md", "kind": "markdown"})
         );
     }
     // the preview again, under the new name (its folder is another)

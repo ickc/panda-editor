@@ -393,7 +393,14 @@ impl World {
     /// The vault as listed now, before `mv`.
     pub fn new(vault: &Vault, extensions: Extensions, mv: Move) -> io::Result<World> {
         let listing = vault.list()?;
-        let before = Names::new(listing.files.iter().map(|f| f.path.as_str()));
+        // (a wikilink names a note: only Markdown files)
+        let before = Names::new(
+            listing
+                .files
+                .iter()
+                .filter(|f| f.kind == crate::kind::Kind::Markdown)
+                .map(|f| f.path.as_str()),
+        );
         let after = before.moved(&mv);
         let mut listed: HashSet<String> = listing.files.into_iter().map(|f| f.path).collect();
         listed.extend(listing.folders);

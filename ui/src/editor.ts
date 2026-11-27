@@ -26,10 +26,11 @@ import { codeColours } from "./codeblocks";
 import { closePairs, killBuffer, wrapSelection } from "./commands";
 import type { Connection } from "./connection";
 import { imageBase } from "./drawing";
-import { ConnectionLost, type HelloAnswer, type OpenAnswer, ProtocolError, type Style, type UpdateJSON } from "./protocol";
+import { ConnectionLost, type HelloAnswer, type Kind, type OpenAnswer, ProtocolError, type Style, type UpdateJSON } from "./protocol";
 import type { SpanTable } from "./spans";
 import { hideMarkup, showSpans, styling } from "./styling";
 import { type TableHost, tableHelpers, tableHost } from "./tables";
+import { TextMode } from "./textmode";
 
 /** What a page could not send, kept for the page loaded after it (the
  * tab's storage: main.ts): the version it had reached, the text at that
@@ -142,6 +143,11 @@ export class Session {
   /** Who waits for everything typed to be confirmed (the tables'
    * helpers: `synced`). */
   private syncWaiters: (() => void)[] = [];
+  /** The document's kind (the core's, in `open`'s answer): a note, or a
+   * file of code or plain text, which has no Markdown (textmode.ts). */
+  readonly kind: Kind;
+  /** A file of text's language and gutter. */
+  private readonly text: TextMode | null;
 
   constructor(
     parent: HTMLElement,
@@ -168,6 +174,8 @@ export class Session {
     this.confirmed = Text.of(opened.text.split("\n"));
     this.savedText = this.confirmed;
     this.saved = opened.version;
+    this.kind = opened.kind ?? "markdown";
+    this.text = this.kind === "markdown" ? null : new TextMode(path);
     this.view = new EditorView({ parent, state: this.makeState(opened.text, opened.version) });
     this.unwatch = conn.onStatus((s) => {
       if (s !== "open") this.following = false;
@@ -175,6 +183,19 @@ export class Session {
   }
 
   private makeState(doc: string, version: number): EditorState {
+    // What only a note has: the core's styling, markup hidden, code
+    // blocks coloured, tables, a selection wrapped in `*` or `_`. A file
+    // of text has its language and its line numbers instead.
+    const kindOwn: Extension =
+      this.text === null
+        ? [
+            wrapSelection,
+            tableHelpers,
+            tableHost.of(this.tables()),
+            this.look.of([styling(this.styles), codeColours()]),
+            this.hiding.of(hideMarkup.of(this.hidesMarkup)),
+          ]
+        : this.text.extension();
     return EditorState.create({
       doc,
       extensions: [
@@ -183,7 +204,7 @@ export class Session {
         history(),
         drawSelection(),
         search({ top: true }),
-        wrapSelection,
+        kindOwn,
         closePairs,
         killBuffer,
         this.keys.of(this.keymap),
@@ -194,10 +215,6 @@ export class Session {
         EditorView.lineWrapping,
         this.label.of(this.named(this.path)),
         collab({ startVersion: version, clientID: this.conn.client }),
-        tableHelpers,
-        tableHost.of(this.tables()),
-        this.look.of([styling(this.styles), codeColours()]),
-        this.hiding.of(hideMarkup.of(this.hidesMarkup)),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) this.push();
           if (this.syncWaiters.length > 0 && sendableUpdates(u.state).length === 0) {
@@ -254,6 +271,7 @@ export class Session {
   /** Hides markup away from the cursor, or shows all of it (the switch). */
   hideMarkup(on: boolean): void {
     this.hidesMarkup = on;
+    if (this.text !== null) return;
     this.view.dispatch({ effects: this.hiding.reconfigure(hideMarkup.of(on)) });
   }
 
@@ -338,6 +356,8 @@ export class Session {
   rename(path: string): void {
     this.path = path;
     this.view.dispatch({ effects: this.label.reconfigure(this.named(path)) });
+    // (its language is the new name's)
+    this.text?.renamed(this.view, path);
     this.push();
   }
 
@@ -418,6 +438,7 @@ export class Session {
    * reached wait for it; those of one it cannot move from are left, since
    * newer ones follow. */
   style(version: number, table: SpanTable): void {
+    if (this.text !== null) return;
     this.unshown = { version, table };
     if (this.unsettled) this.showLater();
     else this.show();
@@ -483,7 +504,7 @@ export class Session {
   async resume(hello: HelloAnswer): Promise<void> {
     // (a server started again may be a newer one, with other styles)
     const styles = hello.styles ?? [];
-    if (JSON.stringify(styles) !== JSON.stringify(this.styles)) {
+    if (this.text === null && JSON.stringify(styles) !== JSON.stringify(this.styles)) {
       this.styles = styles;
       this.view.dispatch({ effects: this.look.reconfigure([styling(styles), codeColours()]) });
     }

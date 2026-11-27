@@ -17,10 +17,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::kind::{Kind, kind_of};
 use crate::names;
 use crate::protocol::ErrorCode;
 use crate::save;
-use crate::vault::{Vault, confine, is_markdown, lists};
+use crate::vault::{Vault, confine, lists, under_dependencies};
 
 /// The trash, relative to the vault's root. (Hidden: the list skips it.)
 pub const TRASH: &str = ".panda/trash";
@@ -85,8 +86,8 @@ pub fn split(rel: &str) -> (&str, &str) {
     rel.rsplit_once('/').unwrap_or(("", rel))
 }
 
-/// A note's path: `rel` with `.md` added to its name when it has no
-/// Markdown extension.
+/// A new file's path: `rel` with `.md` added to its name when it has no
+/// extension that says a kind (`names::note`).
 pub fn note_path(rel: &str) -> String {
     match rel.rsplit_once('/') {
         Some((dir, name)) => format!("{dir}/{}", names::note(name)),
@@ -94,8 +95,28 @@ pub fn note_path(rel: &str) -> String {
     }
 }
 
+/// Where the document `from` renamed to `to` goes, so that it stays a
+/// document: a note as a new note is named ([`note_path`]: `.md` added
+/// to a name with no extension that says a kind); a file of text keeps
+/// `to` when its name says a kind, and otherwise gets `from`'s extension
+/// (`.txt` when `from` has none, as `Makefile`). A name that says another
+/// kind changes the document's kind.
+pub fn document_path(from: &str, to: &str) -> String {
+    match kind_of(from) {
+        Some(Kind::Markdown) => note_path(to),
+        Some(Kind::Text) if kind_of(to).is_none() => {
+            let (_, name) = split(from);
+            match name.rsplit_once('.') {
+                Some((stem, ext)) if !stem.is_empty() => format!("{to}.{ext}"),
+                _ => format!("{to}.txt"),
+            }
+        }
+        _ => to.to_string(),
+    }
+}
+
 /// `dir/name`, or `name` when `dir` is empty (the vault's root), or `dir`
-/// when `name` is (the item itself, in [`markdown_files`]).
+/// when `name` is (the item itself, in [`document_files`]).
 pub fn join(dir: &str, name: &str) -> String {
     if name.is_empty() {
         return dir.to_string();
@@ -222,8 +243,9 @@ impl Vault {
         Err(OpError::new(ErrorCode::BadName, "a name cannot be empty"))
     }
 
-    /// Makes a note at `rel` holding `text` (`.md` added to its name when
-    /// it has no Markdown extension; its folders made). Returns its path.
+    /// Makes a file at `rel` holding `text` (`.md` added to its name when
+    /// it has no extension that says a kind: [`note_path`]; its folders
+    /// made). Returns its path.
     pub fn create_note(&self, rel: &str, text: &str) -> Result<String, OpError> {
         self.create_file(&note_path(rel), text.as_bytes())
     }
@@ -408,11 +430,22 @@ fn sync_parent(path: &Path) {
     }
 }
 
-/// The Markdown files at `path` (a file) or under it (a folder), each as
-/// its path relative to `path` (`""` for `path` itself) and on disk.
-/// Regular files only: a symbolic link is moved as a link and not read.
-/// Hidden names are skipped, as the list skips them.
-pub fn markdown_files(path: &Path) -> Vec<(String, PathBuf)> {
+/// The documents at `path` (a file) or under it (a folder), as the list
+/// has them (`kind::kind_of`; no file of text under a folder of
+/// dependencies), each as its path relative to `path` (`""` for `path`
+/// itself) and on disk. `rel` is `path`'s path in the vault (or in the
+/// trash: what follows `.panda/trash/TIME/`). Regular files only: a
+/// symbolic link is moved as a link and not read. Hidden names are
+/// skipped, as the list skips them.
+pub fn document_files(path: &Path, rel: &str) -> Vec<(String, PathBuf)> {
+    let listed = |inner: &str| {
+        let whole = join(rel, inner);
+        match kind_of(&whole) {
+            Some(Kind::Markdown) => true,
+            Some(_) => !under_dependencies(split(&whole).0),
+            None => false,
+        }
+    };
     let mut out = Vec::new();
     let Ok(meta) = fs::symlink_metadata(path) else {
         return out;
@@ -421,7 +454,7 @@ pub fn markdown_files(path: &Path) -> Vec<(String, PathBuf)> {
         return out;
     }
     if meta.is_file() {
-        if is_markdown(&name_of(path)) {
+        if listed("") {
             out.push((String::new(), path.to_path_buf()));
         }
         return out;
@@ -444,7 +477,7 @@ pub fn markdown_files(path: &Path) -> Vec<(String, PathBuf)> {
             let rel = join(&prefix, &name);
             if kind.is_dir() {
                 folders.push((rel, entry.path()));
-            } else if kind.is_file() && is_markdown(&name) {
+            } else if kind.is_file() && listed(&rel) {
                 out.push((rel, entry.path()));
             }
         }

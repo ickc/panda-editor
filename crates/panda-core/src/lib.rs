@@ -13,6 +13,7 @@ pub mod git_export;
 pub mod history;
 pub mod images;
 pub mod keymap;
+pub mod kind;
 pub mod links;
 pub mod memory;
 pub mod merge;
@@ -29,6 +30,7 @@ pub mod vault;
 
 pub use changes::{ChangeError, ChangeSet};
 pub use document::{Document, ResumeError};
+pub use kind::{Kind, kind_of};
 pub use protocol::{
     Answer, ErrorCode, FileEntry, LineEnding, Message, PROTOCOL, Removal, Request, Update,
     VersionInfo,

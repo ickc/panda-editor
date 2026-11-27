@@ -12,10 +12,23 @@ export interface UpdateJSON {
   changes: ChangesJSON;
 }
 
+/** A document's kind (DESIGN, "Kinds, and files of text"): the core's,
+ * by the file's name. Absent from an older core: Markdown. */
+export type Kind = "markdown" | "text";
+
 export interface FileEntry {
   path: string;
   size: number;
   modified: number;
+  kind?: Kind;
+}
+
+/** The names of a kind (`hello`'s `kinds`): extensions and whole names,
+ * in lower case. */
+export interface KindNames {
+  kind: Kind;
+  extensions: string[];
+  names?: string[];
 }
 
 export type Request =
@@ -35,12 +48,12 @@ export type Request =
   | { t: "fetch"; path: string; n: number }
   | { t: "restore"; path: string; n: number }
   | { t: "merge"; path: string; base: string; text: string }
-  /** A note where nothing is (`.md` added when it has no Markdown
-   * extension; its folders made). */
+  /** A file where nothing is (`.md` added, a note, when its name has no
+   * extension that says a kind; its folders made). */
   | { t: "create"; path: string; text?: string }
   | { t: "create-folder"; path: string }
-  /** A note or a folder renamed or moved (a note keeps a Markdown
-   * extension). `links`: what becomes of the links to what moves (and the
+  /** A file or a folder renamed or moved (a note keeps a Markdown
+   * extension, a file of text its own unless the name says a kind). `links`: what becomes of the links to what moves (and the
    * relative links of the notes it moves): left (`keep`, as when not
    * given), changed, or, with `ask`, the rename made only when no link
    * would change, and otherwise the notes that would change listed. */
@@ -158,6 +171,8 @@ export interface HelloAnswer {
   /** What the page remembers on this device and for this vault (added
    * 2026-11-28; memory.ts); not there when the server keeps none. */
   memory?: Record<string, string>;
+  /** The names of each kind of document (added 2026-11-27). */
+  kinds?: KindNames[];
 }
 
 /** The person's settings (DESIGN, "The person's settings file"): the
@@ -183,6 +198,8 @@ export interface OpenAnswer {
   path: string;
   version: number;
   text: string;
+  /** Added 2026-11-27; absent from an older core: Markdown. */
+  kind?: Kind;
 }
 export interface PushAnswer {
   accepted: boolean;
@@ -357,7 +374,7 @@ export type ServerEvent =
    * under them; `folders`: folders there now, an empty one too). */
   | { t: "files"; present: FileEntry[]; gone: string[]; folders?: string[] }
   /** A page renamed or moved an open document's file: it is now `to`. */
-  | { t: "renamed"; path: string; to: string }
+  | { t: "renamed"; path: string; to: string; kind?: Kind }
   /** A page removed an open document's file: it went to `trash`, and the
    * document is closed. */
   | { t: "trashed"; path: string; trash: string }

@@ -80,11 +80,13 @@ pub fn key(name: &str) -> String {
         .collect()
 }
 
-/// A note's name: `name` with `.md` added when it has no Markdown
-/// extension.
+/// A new file's name: `name` with `.md` added (a note) when it has no
+/// extension that says a kind (`.md`, `.py`: `kind::has_known_extension`).
+/// A name the list of text files has whole (`Makefile`, `TODO`) gets it
+/// too: typed for a note, it is a note.
 pub fn note(name: &str) -> String {
     // (an empty name stays empty, and is refused as one)
-    if name.is_empty() || crate::vault::is_markdown(name) {
+    if name.is_empty() || crate::kind::has_known_extension(name) {
         name.to_string()
     } else {
         format!("{name}.md")
@@ -177,5 +179,11 @@ mod tests {
         assert_eq!(note("idea.markdown"), "idea.markdown");
         assert_eq!(note("v1.2"), "v1.2.md");
         assert_eq!(note(""), "");
+        // a name that says another kind is that kind's
+        assert_eq!(note("plan.qmd"), "plan.qmd");
+        assert_eq!(note("script.py"), "script.py");
+        assert_eq!(note("data.CSV"), "data.CSV");
+        assert_eq!(note("TODO"), "TODO.md");
+        assert_eq!(note("photo.png"), "photo.png.md");
     }
 }

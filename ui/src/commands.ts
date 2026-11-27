@@ -17,6 +17,7 @@ import { countColumn, EditorSelection, EditorState, type Extension, type Line } 
 import { EditorView } from "@codemirror/view";
 
 import { entered, type Lead, leadOf, shift } from "./lists";
+import type { Kind } from "./protocol";
 import { lineInCell, newTable, tableCommand, toGrid } from "./tables";
 import { spansIn } from "./spans";
 import { stepIntoDrawing, type Syntax, syntaxOf } from "./styling";
@@ -524,6 +525,44 @@ export const EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = {
   // Tab moves the focus instead of what it is bound to, and back
   "editor.toggle_tab_focus": { run: cm.toggleTabFocusMode },
 };
+
+/** Whether the command `name` is one only a note has (Markdown's: a
+ * list's, a format's, a table's, a link followed): absent for a file of
+ * code or plain text, from its command list and its keys (DESIGN, "Kinds,
+ * and files of text"). */
+export function markdownOnly(name: string): boolean {
+  return /^(list|format|table)\./.test(name) || name === "link.follow";
+}
+
+/** The commands of a file of text: a note's, but for Markdown's, and
+ * plain where a note's would look for a list, a table or a drawing (Enter
+ * keeps the line's indentation, Tab and Shift-Tab indent and outdent). */
+const TEXT_COMMANDS: Readonly<Record<string, EditorCommand>> = (() => {
+  const plain: Record<string, EditorCommand> = {
+    "cursor.up": { run: cm.cursorLineUp, prevent: true },
+    "cursor.down": { run: cm.cursorLineDown, prevent: true },
+    "delete.line": { run: cm.deleteLine },
+    "line.new": { run: cm.insertNewlineAndIndent },
+    "line.new_plain": { run: cm.insertNewlineAndIndent },
+    "line.new_below": { run: cm.insertBlankLine },
+    "line.move_up": { run: cm.moveLineUp },
+    "line.move_down": { run: cm.moveLineDown },
+    "line.indent": { run: indentLines },
+    "line.outdent": { run: outdentLines },
+    "edit.indent": { run: insertIndent, prevent: true },
+    "edit.outdent": { run: outdentLines, prevent: true },
+  };
+  return Object.fromEntries(
+    Object.entries(EDITOR_COMMANDS)
+      .filter(([name]) => !markdownOnly(name))
+      .map(([name, c]) => [name, plain[name] ?? c]),
+  );
+})();
+
+/** The editor's commands for a document of `kind`. */
+export function commandsOf(kind: Kind): Readonly<Record<string, EditorCommand>> {
+  return kind === "markdown" ? EDITOR_COMMANDS : TEXT_COMMANDS;
+}
 
 /** Every command's name for people, as the command list shows it (DESIGN,
  * "The command list"): the text's commands above and the page's (main.ts),

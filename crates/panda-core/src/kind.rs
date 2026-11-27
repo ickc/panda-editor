@@ -1,0 +1,237 @@
+//! A document's kind (DESIGN, "Beyond Markdown: kinds of document" and
+//! "Kinds, and files of text"): decided by its file's name alone, here and
+//! nowhere else. The core says it in `list` (each file) and in `open`'s
+//! answer. A kind decides what is listed and how the text is shown, never
+//! how it is kept: every integrity rule holds alike for every kind.
+//!
+//! A new kind (TaskPaper, notebooks: later steps) is one more variant here
+//! and its names in [`kind_of`].
+
+use std::collections::HashSet;
+use std::sync::OnceLock;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Kind {
+    /// pandoc's Markdown: styled by pandadown's spans, a preview, links,
+    /// images, tables.
+    #[default]
+    Markdown,
+    /// Code and plain text: the text alone, coloured by the page when it
+    /// knows the language; no preview.
+    Text,
+}
+
+impl Kind {
+    /// Its name in the protocol.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Markdown => "markdown",
+            Kind::Text => "text",
+        }
+    }
+}
+
+/// Markdown's extensions (without the dot, in lower case): pandoc's
+/// Markdown, Quarto's (`.qmd`) and R Markdown (`.Rmd`) alike.
+pub const MARKDOWN_EXTENSIONS: &[&str] = &["md", "markdown", "qmd", "rmd"];
+
+/// Folders of what a build makes or a package manager fetches: under a
+/// folder of one of these names, files of text are not listed (Markdown
+/// files are). DESIGN, "Kinds, and files of text".
+pub const DEPENDENCY_FOLDERS: &[&str] = &[
+    "node_modules",
+    "bower_components",
+    "target",
+    "dist",
+    "build",
+    "_build",
+    "out",
+    "__pycache__",
+    "venv",
+    "site-packages",
+    "vendor",
+    "Pods",
+    "DerivedData",
+];
+
+/// The files of text (`text-files.txt`): their extensions and their
+/// whole names, in lower case.
+pub struct TextFiles {
+    pub extensions: HashSet<String>,
+    pub names: HashSet<String>,
+}
+
+/// The list of files of text, read once.
+pub fn text_files() -> &'static TextFiles {
+    static LIST: OnceLock<TextFiles> = OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut t = TextFiles {
+            extensions: HashSet::new(),
+            names: HashSet::new(),
+        };
+        for line in include_str!("text-files.txt").lines() {
+            let line = line.split('#').next().unwrap_or("");
+            for word in line.split_whitespace() {
+                let word = word.to_ascii_lowercase();
+                match word.strip_prefix('.') {
+                    Some(ext) => t.extensions.insert(ext.to_string()),
+                    None => t.names.insert(word),
+                };
+            }
+        }
+        t
+    })
+}
+
+/// The extension of `name`, in lower case: after its last `.`, which is
+/// not its first character (`.bashrc` has none).
+fn extension(name: &str) -> Option<String> {
+    let (stem, ext) = name.rsplit_once('.')?;
+    (!stem.is_empty() && !ext.is_empty()).then(|| ext.to_ascii_lowercase())
+}
+
+/// The kind of the file named `name` (its last part, or a whole path), or
+/// `None` for a file Panda does not open (an image, a binary, an unknown
+/// extension). Hidden names are not looked at here: the list skips them.
+pub fn kind_of(name: &str) -> Option<Kind> {
+    let name = name.rsplit('/').next().unwrap_or(name);
+    match extension(name) {
+        Some(ext) if MARKDOWN_EXTENSIONS.contains(&ext.as_str()) => Some(Kind::Markdown),
+        Some(ext) if text_files().extensions.contains(&ext) => Some(Kind::Text),
+        _ if text_files().names.contains(&name.to_ascii_lowercase()) => Some(Kind::Text),
+        _ => None,
+    }
+}
+
+/// Whether `name` has an extension that says a kind (`.md`, `.py`), so
+/// that a new file of that name is made as it is, not as a note.
+pub fn has_known_extension(name: &str) -> bool {
+    let name = name.rsplit('/').next().unwrap_or(name);
+    extension(name).is_some_and(|ext| {
+        MARKDOWN_EXTENSIONS.contains(&ext.as_str()) || text_files().extensions.contains(&ext)
+    })
+}
+
+/// What names a kind has, for the page (`hello`'s `kinds`): its
+/// extensions and its whole names, in lower case, sorted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KindNames {
+    pub kind: Kind,
+    pub extensions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+}
+
+/// Every kind's names, as `hello` sends them.
+pub fn all_names() -> Vec<KindNames> {
+    let sorted = |set: &HashSet<String>| {
+        let mut v: Vec<String> = set.iter().cloned().collect();
+        v.sort();
+        v
+    };
+    vec![
+        KindNames {
+            kind: Kind::Markdown,
+            extensions: MARKDOWN_EXTENSIONS
+                .iter()
+                .map(|e| (*e).to_string())
+                .collect(),
+            names: vec![],
+        },
+        KindNames {
+            kind: Kind::Text,
+            extensions: sorted(&text_files().extensions),
+            names: sorted(&text_files().names),
+        },
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kinds_by_name() {
+        for name in [
+            "a.md",
+            "A.MD",
+            "x.markdown",
+            "r.qmd",
+            "r.Rmd",
+            "r.rmd",
+            "d/e.md",
+        ] {
+            assert_eq!(kind_of(name), Some(Kind::Markdown), "{name}");
+        }
+        for name in [
+            "a.py",
+            "a.PY",
+            "lib.rs",
+            "x.json",
+            "notes.txt",
+            "data.csv",
+            "a.toml",
+            "paper.tex",
+            "refs.bib",
+            "todo.taskpaper",
+            "Makefile",
+            "makefile",
+            "Dockerfile",
+            "LICENSE",
+            "d/Makefile",
+            "a.c++",
+            "x.R",
+            "page.html",
+        ] {
+            assert_eq!(kind_of(name), Some(Kind::Text), "{name}");
+        }
+        for name in [
+            "img.png",
+            "a.pdf",
+            "x.ipynb",
+            "x.svg",
+            "a.zip",
+            "noext",
+            ".md",
+            ".py",
+            "a.",
+            "x.mkd",
+            "a.exe",
+            "x.o",
+            "man.1",
+            "Makefile.bak",
+        ] {
+            assert_eq!(kind_of(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn known_extensions() {
+        assert!(has_known_extension("a.py"));
+        assert!(has_known_extension("a.md"));
+        assert!(has_known_extension("x/a.Rmd"));
+        assert!(!has_known_extension("v1.2"));
+        assert!(!has_known_extension("idea"));
+        // a name, not an extension: a new note "Makefile" is a note
+        assert!(!has_known_extension("Makefile"));
+        assert!(!has_known_extension("a.png"));
+    }
+
+    #[test]
+    fn the_list_is_read() {
+        let t = text_files();
+        assert!(t.extensions.len() > 200, "{}", t.extensions.len());
+        assert!(
+            t.extensions
+                .iter()
+                .all(|e| !e.starts_with('.') && *e == e.to_ascii_lowercase())
+        );
+        for e in MARKDOWN_EXTENSIONS {
+            assert!(!t.extensions.contains(*e), "{e} is Markdown's");
+        }
+        assert!(!t.extensions.contains("ipynb"));
+    }
+}

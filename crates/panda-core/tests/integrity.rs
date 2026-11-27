@@ -296,7 +296,18 @@ fn rule_7_paths_are_confined() {
             vault.resolve_markdown("txt.md"),
             Err(PathError::NotMarkdown)
         ));
+        // a name of one kind for a file of another: not a document (a
+        // file has one kind, whichever name it is reached by)
+        assert!(matches!(
+            vault.resolve_document("txt.md"),
+            Err(PathError::NotADocument)
+        ));
     }
+    // a file of text is a document of its own kind
+    assert_eq!(
+        vault.resolve_document("notes.txt").unwrap(),
+        (root.join("notes.txt"), panda_core::Kind::Text)
+    );
     let listed: Vec<String> = vault
         .list()
         .unwrap()
@@ -305,9 +316,12 @@ fn rule_7_paths_are_confined() {
         .map(|f| f.path)
         .collect();
     #[cfg(unix)]
-    assert_eq!(listed, ["a.md", "in.md", "sub/b.md", "sub/rel.md"]);
+    assert_eq!(
+        listed,
+        ["a.md", "in.md", "notes.txt", "sub/b.md", "sub/rel.md"]
+    );
     #[cfg(not(unix))]
-    assert_eq!(listed, ["a.md", "sub/b.md"]);
+    assert_eq!(listed, ["a.md", "notes.txt", "sub/b.md"]);
     // hidden: neither opened nor served, as given or through a link,
     // and not a history's name either
     for hidden in [".hidden/h.md", ".hidden", "sub/.x.md"] {

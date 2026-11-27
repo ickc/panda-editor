@@ -68,7 +68,8 @@ pub fn search(
     let mut seen = HashSet::new();
     for entry in vault.list()?.files {
         // confined again: the list was made a moment ago
-        let Ok(file) = vault.resolve_listed_markdown(&entry.path) else {
+        // (every kind's: a line of code is found as a note's)
+        let Ok((file, _)) = vault.resolve_listed_document(&entry.path) else {
             continue;
         };
         if !seen.insert(file.clone()) {
