@@ -55,7 +55,52 @@ export type Request =
   /** The notes removed, newest first. */
   | { t: "removals" }
   /** The lines of the notes that hold `query` (one phrase, case ignored). */
-  | { t: "search"; query: string };
+  | { t: "search"; query: string }
+  /** An operation on the table at `at` of the text at `version` (added
+   * 2026-11-27): the edit it makes, for the page to apply as its own;
+   * `bad-version` at another version, `table` (in words) when it cannot
+   * be done. */
+  | { t: "table"; path: string; version: number; at: number; cell?: [number, number]; op: TableOp };
+
+/** An operation on a table (the core's `table.rs`). */
+export type TableOp =
+  | { do: "read" }
+  | { do: "replace"; from: number; to: number; text: string; cursor?: number }
+  | { do: "next" }
+  | { do: "previous" }
+  | { do: "realign" }
+  | { do: "insert-row"; below: boolean }
+  | { do: "delete-row" }
+  | { do: "move-row"; down: boolean }
+  | { do: "insert-column"; right: boolean }
+  | { do: "delete-column" }
+  | { do: "move-column"; right: boolean }
+  | { do: "align"; align: "default" | "left" | "center" | "right" }
+  | { do: "to-grid" }
+  | { do: "set-text"; text: string }
+  | { do: "merge"; rows: number; cols: number }
+  | { do: "split" }
+  | { do: "new" };
+
+/** A table operation's answer: the edit (one range of the text at the
+ * version asked, and what replaces it) and the cursor after it (in the
+ * text after the edit; with no edit, in the text as it is), the cell it
+ * is in; or the table as cells (`read`). */
+export interface TableAnswer {
+  edit?: { from: number; to: number; insert: string };
+  cursor: [number, number] | null;
+  cell?: [number, number];
+  table?: {
+    kind: "grid" | "pipe";
+    columns: { align: string; width: number }[];
+    parts: { kind: "head" | "body" | "foot"; rows: number }[];
+    rows: number;
+    cells: { row: number; col: number; rows: number; cols: number; text: string }[];
+    from: number;
+    to: number;
+    misfit?: string;
+  };
+}
 
 /** A style of the text: its name (the class `ps-` and the name, in the
  * style sheet), and what it is shown on: each line its span has a part of,
@@ -231,6 +276,7 @@ export interface Answers {
   remove: TrashedAnswer;
   removals: RemovalsAnswer;
   search: SearchAnswer;
+  table: TableAnswer;
 }
 
 export type LineEnding = "lf" | "crlf" | "cr";

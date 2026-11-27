@@ -25,9 +25,10 @@ import { serverAddress } from "./address";
 import { closePairs, killBuffer, wrapSelection } from "./commands";
 import type { Connection } from "./connection";
 import { imageBase } from "./drawing";
-import { type HelloAnswer, type OpenAnswer, ProtocolError, type Style, type UpdateJSON } from "./protocol";
+import { ConnectionLost, type HelloAnswer, type OpenAnswer, ProtocolError, type Style, type UpdateJSON } from "./protocol";
 import type { SpanTable } from "./spans";
 import { hideMarkup, showSpans, styling } from "./styling";
+import { type TableHost, tableHelpers, tableHost } from "./tables";
 
 /** What a page could not send, kept for the page loaded after it (the
  * tab's storage: main.ts): the version it had reached, the text at that
@@ -130,6 +131,9 @@ export class Session {
   private readonly keys = new Compartment();
   /** Called after every update of the editor (the preview follows it). */
   onUpdate: (u: ViewUpdate) => void = () => {};
+  /** Who waits for everything typed to be confirmed (the tables'
+   * helpers: `synced`). */
+  private syncWaiters: (() => void)[] = [];
 
   constructor(
     parent: HTMLElement,
@@ -181,10 +185,17 @@ export class Session {
         EditorView.lineWrapping,
         this.label.of(this.named(this.path)),
         collab({ startVersion: version, clientID: this.conn.client }),
+        tableHelpers,
+        tableHost.of(this.tables()),
         this.look.of(styling(this.styles)),
         this.hiding.of(hideMarkup.of(this.hidesMarkup)),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) this.push();
+          if (this.syncWaiters.length > 0 && sendableUpdates(u.state).length === 0) {
+            const waiting = this.syncWaiters;
+            this.syncWaiters = [];
+            for (const f of waiting) f();
+          }
           // (after every transaction, not only a change of the text: one
           // that only confirms this page's updates changes whether all
           // is saved too, and the status must not be left stale)
@@ -193,6 +204,32 @@ export class Session {
         }),
       ],
     });
+  }
+
+  /** What the tables' helpers ask of the page (tables.ts): the core's
+   * edits of a table, and whether all typed is confirmed. */
+  private tables(): TableHost {
+    return {
+      view: () => this.view ?? null,
+      ask: (version, at, op) => this.conn.request({ t: "table", path: this.path, version, at, op }),
+      synced: () => {
+        if (sendableUpdates(this.view.state).length === 0) return Promise.resolve();
+        if (!this.following || this.conn.status !== "open") return Promise.reject(new ConnectionLost());
+        return new Promise((resolve, reject) => {
+          // (a push that is not confirmed soon: the server is away)
+          const late = setTimeout(() => {
+            this.syncWaiters = this.syncWaiters.filter((f) => f !== done);
+            reject(new ConnectionLost());
+          }, 5000);
+          const done = () => {
+            clearTimeout(late);
+            resolve();
+          };
+          this.syncWaiters.push(done);
+        });
+      },
+      say: (text) => this.notice(text),
+    };
   }
 
   /** What depends on the document's name: the editor's label, and where

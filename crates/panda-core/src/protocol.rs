@@ -151,6 +151,17 @@ pub enum Request {
         id: u64,
         query: String,
     },
+    /// An operation on the table at `at` of a followed document's text
+    /// at `version` (added 2026-11-27, `table.rs`): the edit it makes, for
+    /// the page to apply as its own; the document is not changed. Refused
+    /// (`bad-version`) when the document is at another version.
+    Table {
+        id: u64,
+        path: String,
+        version: u64,
+        #[serde(flatten)]
+        request: crate::table::Request,
+    },
 }
 
 impl Request {
@@ -175,7 +186,8 @@ impl Request {
             | Request::Removals { id }
             | Request::Renames { id }
             | Request::UndoRename { id, .. }
-            | Request::Search { id, .. } => *id,
+            | Request::Search { id, .. }
+            | Request::Table { id, .. } => *id,
         }
     }
 }
@@ -409,6 +421,11 @@ pub enum Answer {
         #[serde(default, skip_serializing_if = "is_zero")]
         skipped: u32,
     },
+    /// `table`: the edit and the cursor after it, or the table as cells.
+    Table {
+        #[serde(flatten)]
+        answer: crate::table::Answer,
+    },
     /// `close`, `restore`: nothing more to say.
     Done {},
 }
@@ -567,6 +584,9 @@ pub enum ErrorCode {
     /// the operation is refused rather than forced; the page has the new
     /// text.
     Changed,
+    /// A table's operation that could not be done (added 2026-11-27): the
+    /// message says why, in words for the person.
+    Table,
 }
 
 /// A file's line ending (integrity rule 4).
@@ -648,6 +668,7 @@ mod tests {
             r#"{"t":"rename","id":17,"from":"a/c.md","to":"e/c.md","links":"ask"}"#,
             r#"{"t":"renames","id":18}"#,
             r#"{"t":"undo-rename","id":19,"n":7}"#,
+            r#"{"t":"table","id":20,"path":"a/b.md","version":7,"at":12,"op":{"do":"realign"}}"#,
         ];
         for (i, c) in cases.iter().enumerate() {
             let r = parse_request(c).unwrap();

@@ -63,6 +63,7 @@ styles! {
     HtmlBlock "html-block" Line,
     BlockQuote "block-quote" Line,
     Table "table" Line,
+    GridTable "grid-table" Line,
     Metadata "metadata" Line,
     DefinitionTerm "definition-term" Line,
     ThematicBreak "thematic-break" Text,
@@ -111,6 +112,7 @@ styles! {
     Entity "entity" Marker,
     HardBreak "hard-break" Marker,
     TablePipe "table-pipe" Marker,
+    TableBorder "table-border" Marker,
     TableDelimiterRow "table-delimiter-row" Marker,
     DefinitionMarker "definition-marker" Marker,
     LineBlockMarker "line-block-marker" Marker,
@@ -142,6 +144,9 @@ fn style(kind: SpanKind) -> Option<Id> {
         | K::Div
         | K::FootnoteDefinition
         | K::LinkDefinition
+        | K::TableHead
+        | K::TableBody
+        | K::TableFoot
         | K::TableRow
         | K::TableCell
         | K::Definition
@@ -190,6 +195,7 @@ fn style(kind: SpanKind) -> Option<Id> {
         K::Entity => Id::Entity,
         K::HardBreak => Id::HardBreak,
         K::TablePipe => Id::TablePipe,
+        K::TableBorder => Id::TableBorder,
         K::TableDelimiterRow => Id::TableDelimiterRow,
         K::DefinitionMarker => Id::DefinitionMarker,
         K::LineBlockMarker => Id::LineBlockMarker,
@@ -235,7 +241,19 @@ impl Units<'_> {
 
 /// The tokens of `text`, read in the vault's format.
 pub fn tokens(text: &str, extensions: Extensions) -> Vec<u32> {
-    let spans = pandadown::source_spans(text, &Options::new(extensions));
+    let opts = Options::new(extensions);
+    let spans = pandadown::source_spans(text, &opts);
+    // the grid tables that pandadown's table model reads, which the
+    // editor's helpers act in (`grid-table`, inside the table's span: not
+    // a crooked one, whose cells overlap; DESIGN, "Tables in the text")
+    let grids: Vec<usize> = match spans.iter().any(|s| s.kind == SpanKind::TableBorder) {
+        true => pandadown::table::tables(text, &opts)
+            .iter()
+            .filter(|t| t.kind == pandadown::table::TableKind::Grid)
+            .map(|t| t.table_range.start)
+            .collect(),
+        false => Vec::new(),
+    };
     let mut out = Vec::with_capacity(4 * spans.len());
     let mut units = Units {
         text,
@@ -266,6 +284,10 @@ pub fn tokens(text: &str, extensions: Extensions) -> Vec<u32> {
         }
         token(s.range.start, id as u32 + 1);
         open.push(end);
+        if s.kind == SpanKind::Table && grids.binary_search(&s.range.start).is_ok() {
+            token(s.range.start, Id::GridTable as u32 + 1);
+            open.push(end);
+        }
     }
     while let Some(end) = open.pop() {
         token(end, 0);
@@ -473,6 +495,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_grid_tables_borders_are_markers() {
+        let text = "+---+----+\n| a | *b* |\n+---+----+\n";
+        let got = of(text);
+        assert_eq!(got[0], (0, 33, "table"));
+        assert_eq!(got[1], (0, 33, "grid-table"));
+        assert!(got.contains(&(0, 10, "table-border")));
+        assert!(got.contains(&(11, 12, "table-pipe")));
+        assert!(got.contains(&(17, 20, "emphasis")));
+    }
+
+    #[test]
+    fn a_grid_table_the_model_does_not_read_is_no_grid_table() {
+        // (its cells overlap: found by a search, `table/tests.rs`)
+        let crooked =
+            "+---+---+---+\n| a | b | c 中\n+-------+---+\n| d |中e | f||\n+---+---+---+\n";
+        let names: Vec<&str> = of(crooked).into_iter().map(|s| s.2).collect();
+        assert!(names.contains(&"table") && !names.contains(&"grid-table"));
+        // a pipe table is none either
+        let names: Vec<&str> = of("| a |\n|---|\n| b |\n")
+            .into_iter()
+            .map(|s| s.2)
+            .collect();
+        assert!(names.contains(&"table") && !names.contains(&"grid-table"));
+    }
+
     /// A patch applied as a page applies it.
     fn apply(old: &[u32], p: &Patch) -> Vec<u32> {
         let (head, tail) = (2 * p.keep[0] as usize, 2 * p.keep[1] as usize);
@@ -527,14 +575,15 @@ mod tests {
         /// new tokens of the old.
         #[test]
         fn a_patch_makes_the_new_tokens(
-            blocks in proptest::collection::vec(0usize..14, 0..12),
-            edits in proptest::collection::vec((0usize..14, 0usize..14, 0usize..3), 0..4),
+            blocks in proptest::collection::vec(0usize..15, 0..12),
+            edits in proptest::collection::vec((0usize..15, 0usize..15, 0usize..3), 0..4),
         ) {
-            const PARTS: [&str; 14] = [
+            const PARTS: [&str; 15] = [
                 "# Heading *two*\n", "A paragraph with `code` and [a link](u).\n", "two\nlines\\\nhere\n",
                 "- item\n- [ ] other *x*\n", "> quote\n> **more**\n", "```rust\ncode\n```\n", "a note[^n] and $x^2$\n",
                 "[^n]: the note\n", "$$x^2$$\n", "| a | b |\n|---|---|\n| 1 | *2* |\n", "---\n", "𝑥 é 中 ~~gone~~\n",
                 "::: {.note}\nin *a* div\n:::\n", "Term\n: its definition\n",
+                "+---+-----+\n| a | *b* |\n+===+=====+\n| 1 c     |\n| 2 **d** |\n+---------+\n",
             ];
             let text = |parts: &[usize]| parts.iter().map(|&i| PARTS[i]).collect::<Vec<_>>().join("\n");
             let mut next = blocks.clone();

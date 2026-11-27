@@ -41,7 +41,7 @@ use panda_core::protocol::{
 };
 use panda_core::render::{self, Extensions};
 use panda_core::{Document, Vault, encoding, merge, save, vault};
-use panda_core::{links, search, style};
+use panda_core::{links, search, style, table};
 use tokio::sync::{Notify, mpsc};
 
 /// The client of the updates that change a note's links for a rename
@@ -1312,6 +1312,24 @@ impl Doc {
             Some((version, tokens)) => tx.send(&all_tokens(path, *version, tokens)),
             None => self.render.notify_one(),
         }
+    }
+
+    /// `table` (off the async threads): the edit an operation on a table
+    /// of the text at `version` makes (`panda_core::table`); the document
+    /// is not changed (the page applies the edit as its own typing).
+    /// Refused when the document is at another version.
+    pub fn table(&self, version: u64, request: &table::Request) -> Result<table::Answer, Refusal> {
+        let text = {
+            let s = lock(&self.state);
+            if s.doc.version() != version {
+                return Err((
+                    ErrorCode::BadVersion,
+                    format!("the document is at version {}", s.doc.version()),
+                ));
+            }
+            s.doc.text()
+        };
+        table::answer(&text, self.shared.extensions, request).map_err(|r| (ErrorCode::Table, r.0))
     }
 
     /// `pull`: the updates after `version`.

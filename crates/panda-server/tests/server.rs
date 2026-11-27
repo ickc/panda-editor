@@ -1003,3 +1003,72 @@ async fn searches_wait_for_a_place() {
     release_tx.send(()).unwrap();
     holder.join().unwrap();
 }
+
+/// `table`: an operation on a table of the text at the version the page
+/// names; the edit comes back for the page to push as its own, and the
+/// document is not changed by it. At another version, refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tables_edit_is_of_the_version_asked() {
+    let s = start().await;
+    let mut c = Client::connect(&s).await;
+    let text = "+---+\n| a |\n+---+\n";
+    let made = c
+        .request(json!({"t": "create", "path": "t", "text": text}))
+        .await;
+    assert_eq!(made["path"], "t.md");
+    let opened = c.request(json!({"t": "open", "path": "t.md"})).await;
+    assert_eq!(opened["version"], 0);
+    let typed = json!({"t": "table", "path": "t.md", "version": 0, "at": 9,
+        "op": {"do": "replace", "from": 9, "to": 9, "text": "bc"}});
+    let a = c.request(typed.clone()).await;
+    assert_eq!(a["t"], "ok", "{a}");
+    assert_eq!(a["cell"], json!([0, 0]));
+    let edit = &a["edit"];
+    let (from, to) = (
+        edit["from"].as_u64().unwrap() as usize,
+        edit["to"].as_u64().unwrap() as usize,
+    );
+    let insert = edit["insert"].as_str().unwrap();
+    let after = format!("{}{insert}{}", &text[..from], &text[to..]);
+    assert_eq!(after, "+-----+\n| abc |\n+-----+\n");
+    assert_eq!(a["cursor"], json!([13, 13]));
+    // the page pushes it as its own
+    // (CodeMirror's form: the lines inserted, apart)
+    let mut replace = vec![json!(to - from)];
+    replace.extend(insert.split('\n').map(|l| json!(l)));
+    let changes = json!([from, replace, text.len() - to]);
+    let push = c
+        .request(json!({"t": "push", "path": "t.md", "version": 0,
+            "updates": [{"client": "c1", "changes": changes}]}))
+        .await;
+    assert_eq!(push["accepted"], true);
+    // the same request, of version 0, is refused now
+    let a = c.request(typed).await;
+    assert_eq!(
+        (a["t"].as_str(), a["code"].as_str()),
+        (Some("error"), Some("bad-version"))
+    );
+    // refusals in words; the table as cells
+    let a = c
+        .request(json!({"t": "table", "path": "t.md", "version": 1, "at": 10, "op": {"do": "delete-row"}}))
+        .await;
+    assert_eq!(a["code"], "table");
+    assert_eq!(a["message"], "The table's last row cannot be deleted.");
+    let a = c
+        .request(
+            json!({"t": "table", "path": "t.md", "version": 1, "at": 10, "op": {"do": "read"}}),
+        )
+        .await;
+    assert_eq!(
+        a["table"]["cells"],
+        json!([{"row": 0, "col": 0, "rows": 1, "cols": 1, "text": "abc"}])
+    );
+    // not open: refused
+    let mut other = Client::connect(&s).await;
+    let a = other
+        .request(
+            json!({"t": "table", "path": "t.md", "version": 1, "at": 10, "op": {"do": "read"}}),
+        )
+        .await;
+    assert_eq!(a["code"], "not-open");
+}

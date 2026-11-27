@@ -10,7 +10,7 @@ import * as fs from "node:fs";
 
 import { expect, type Page } from "@playwright/test";
 
-import { docName, editorText, expectOnDisk, hrefOf, newContext, preview, test, writeDoc } from "./helpers";
+import { docName, editorText, expectOnDisk, hrefOf, newContext, preview, tableCells, test, writeDoc } from "./helpers";
 
 test.describe.configure({ mode: "serial" });
 
@@ -201,5 +201,63 @@ test("on an Apple keyboard a keymap's Option-letter is the key, whatever it type
   await page.keyboard.type("Y");
   await expectOnDisk(name, "one twoY Xthree");
   await context.close();
+  keymap([]);
+});
+
+test("a keymap gives the table's commands that have no key one", async ({ page }, info) => {
+  const name = docName(info, "settings-keymap-tables");
+  const text = "Words.\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n";
+  writeDoc(name, text);
+  keymap([
+    {
+      context: "editor",
+      bindings: {
+        f6: "table.insert",
+        f7: "table.to_grid",
+        f8: "table.insert_column_right",
+        "shift-f8": "table.insert_column_left",
+        f9: "table.delete_column",
+        f10: "table.align_center",
+        "shift-f10": "table.align_default",
+        f11: "table.next_cell",
+      },
+    },
+  ]);
+  await page.goto(hrefOf(name));
+  await expect.poll(() => editorText(page)).toBe(text);
+  const select = async (line: number, col: number) => {
+    await page.locator(".cm-content .cm-line").nth(line).click();
+    await page.keyboard.press("Home");
+    for (let i = 0; i < col; i++) await page.keyboard.press("ArrowRight");
+  };
+  const s = (await page.locator("html").getAttribute("data-keyboard")) === "apple" ? "Meta" : "Control";
+  // a new table after the words, the cursor in its first cell
+  await select(0, 6);
+  await page.keyboard.press("F6");
+  await page.keyboard.type("x");
+  await expect.poll(() => tableCells(page, name)).toEqual(["x", "", "", ""]);
+  await page.keyboard.press(`${s}+z`);
+  await page.keyboard.press(`${s}+z`);
+  await expect.poll(() => editorText(page)).toBe(text);
+  // the pipe table converted; then a column in it, out again, centred
+  await select(4, 3);
+  await page.keyboard.press("F7");
+  await expect.poll(() => tableCells(page, name)).toEqual(["a", "b", "1", "2"]);
+  await expect.poll(() => editorText(page)).toContain("+===+==:+");
+  await page.keyboard.press("F8");
+  await expect.poll(() => tableCells(page, name)).toEqual(["a", "", "b", "1", "", "2"]);
+  await page.keyboard.press(`${s}+z`);
+  await page.keyboard.press("Shift+F8");
+  await expect.poll(() => tableCells(page, name)).toEqual(["", "a", "b", "", "1", "2"]);
+  await page.keyboard.press("F9");
+  await expect.poll(() => tableCells(page, name)).toEqual(["a", "b", "1", "2"]);
+  await page.keyboard.press("F10");
+  await expect.poll(() => editorText(page)).toMatch(/\+:=+:\+==:\+/);
+  await page.keyboard.press("Shift+F10");
+  await expect.poll(() => editorText(page)).toMatch(/\+=+\+==:\+/);
+  // the next cell by F11 too
+  await page.keyboard.press("F11");
+  await page.keyboard.type("!");
+  await expect.poll(() => tableCells(page, name)).toEqual(["a", "b", "1", "2!"]);
   keymap([]);
 });

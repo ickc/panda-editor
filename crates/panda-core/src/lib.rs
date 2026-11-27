@@ -22,6 +22,7 @@ pub mod save;
 pub mod search;
 pub mod settings;
 pub mod style;
+pub mod table;
 pub mod user;
 pub mod vault;
 

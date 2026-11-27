@@ -92,6 +92,17 @@ over, `secondary-b`, `-i` and `-k` make strong, emphasis and a link,
 system's meaning. DESIGN.md, "Commands and keys", has the commands and
 the rules.
 
+In a grid table, typing keeps the borders in place (the column widens
+when the text needs it), Tab and Shift-Tab go from cell to cell (a new
+row after the last), Enter is a line in the cell, `secondary-enter` and
+`secondary-shift-enter` add a row below and above, `alt-up` and
+`alt-down` move the row, `secondary-shift-k` deletes it, `secondary-]`
+and `secondary-[` move the column, `shift-alt-f` realigns the table.
+Columns added and deleted, alignments, a pipe table made a grid table
+and a new table are commands without a key (`table.insert_column_right`,
+`table.align_center`, `table.to_grid`, `table.insert`...: bind them in
+`keymap.json`). DESIGN.md, "Tables in the text", has them all.
+
 The vault gets a small settings file, `.panda/vault.toml`: its identifier
 (keep it when the vault is copied or synced: it finds the history) and
 its reading format (`pfm`; for example `pfm+wikilinks_title_after_pipe`

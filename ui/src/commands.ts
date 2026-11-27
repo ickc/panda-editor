@@ -17,6 +17,7 @@ import { countColumn, EditorSelection, EditorState, type Extension, type Line } 
 import { EditorView } from "@codemirror/view";
 
 import { entered, type Lead, leadOf, shift } from "./lists";
+import { lineInCell, newTable, tableCommand, toGrid } from "./tables";
 import { spansIn } from "./spans";
 import { stepIntoDrawing, type Syntax, syntaxOf } from "./styling";
 
@@ -196,7 +197,11 @@ function insertIndent(view: EditorView): boolean {
  * moves the focus out. */
 function tabKey(inward: boolean): (view: EditorView) => boolean {
   const items = shiftItems(inward);
+  const cell = tableCommand({ do: inward ? "next" : "previous" });
   return (view) => {
+    // in a grid table: the next cell, or the one before (DESIGN, "Tables
+    // in the text")
+    if (cell(view)) return true;
     if (view.state.selection.ranges.length === 1 && items(view)) return true;
     return inward ? insertIndent(view) : outdentLines(view);
   };
@@ -408,6 +413,13 @@ function yank(view: EditorView): boolean {
   return true;
 }
 
+/** A command of the table's in a grid table, else `other` (a key's
+ * meaning that would break the table there gives way to the table's). */
+function orTable(op: Parameters<typeof tableCommand>[0], other: (view: EditorView) => boolean): (view: EditorView) => boolean {
+  const table = tableCommand(op);
+  return (view) => table(view) || other(view);
+}
+
 /** The editor's commands by name. */
 export const EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = {
   // the cursor
@@ -453,7 +465,7 @@ export const EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = {
   "delete.to_line_start": { run: kill(cm.deleteLineBoundaryBackward, true), prevent: true },
   "delete.to_line_end": { run: kill(cm.deleteLineBoundaryForward, false), prevent: true },
   "delete.to_logical_line_end": { run: kill(cm.deleteToLineEnd, false) },
-  "delete.line": { run: cm.deleteLine },
+  "delete.line": { run: orTable({ do: "delete-row" }, cm.deleteLine) },
   // changes
   "edit.undo": { run: cm.undo, prevent: true },
   "edit.redo": { run: cm.redo, prevent: true },
@@ -463,15 +475,15 @@ export const EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = {
   "edit.transpose": { run: cm.transposeChars },
   "edit.yank": { run: yank },
   // lines
-  "line.new": { run: newLine },
-  "line.new_plain": { run: cm.insertNewlineAndIndent },
-  "line.new_below": { run: cm.insertBlankLine },
-  "line.move_up": { run: cm.moveLineUp },
-  "line.move_down": { run: cm.moveLineDown },
+  "line.new": { run: (v) => lineInCell(v) || newLine(v) },
+  "line.new_plain": { run: (v) => lineInCell(v) || cm.insertNewlineAndIndent(v) },
+  "line.new_below": { run: orTable({ do: "insert-row", below: true }, cm.insertBlankLine) },
+  "line.move_up": { run: orTable({ do: "move-row", down: false }, cm.moveLineUp) },
+  "line.move_down": { run: orTable({ do: "move-row", down: true }, cm.moveLineDown) },
   "line.copy_up": { run: cm.copyLineUp },
   "line.copy_down": { run: cm.copyLineDown },
-  "line.indent": { run: indentLines },
-  "line.outdent": { run: outdentLines },
+  "line.indent": { run: orTable({ do: "move-column", right: true }, indentLines) },
+  "line.outdent": { run: orTable({ do: "move-column", right: false }, outdentLines) },
   // Tab and Shift-Tab: never out of the text
   "edit.indent": { run: tabKey(true), prevent: true },
   "edit.outdent": { run: tabKey(false), prevent: true },
@@ -482,6 +494,27 @@ export const EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = {
   "format.strong": { run: toggleMark("strong"), prevent: true },
   "format.emphasis": { run: toggleMark("emphasis"), prevent: true },
   "format.link": { run: link, prevent: true },
+  // grid tables (DESIGN, "Tables in the text"): false outside one, but
+  // the conversion of a pipe table and a new table
+  "table.next_cell": { run: tableCommand({ do: "next" }) },
+  "table.previous_cell": { run: tableCommand({ do: "previous" }) },
+  "table.realign": { run: tableCommand({ do: "realign" }) },
+  "table.insert_row_above": { run: tableCommand({ do: "insert-row", below: false }) },
+  "table.insert_row_below": { run: tableCommand({ do: "insert-row", below: true }) },
+  "table.delete_row": { run: tableCommand({ do: "delete-row" }) },
+  "table.move_row_up": { run: tableCommand({ do: "move-row", down: false }) },
+  "table.move_row_down": { run: tableCommand({ do: "move-row", down: true }) },
+  "table.insert_column_left": { run: tableCommand({ do: "insert-column", right: false }) },
+  "table.insert_column_right": { run: tableCommand({ do: "insert-column", right: true }) },
+  "table.delete_column": { run: tableCommand({ do: "delete-column" }) },
+  "table.move_column_left": { run: tableCommand({ do: "move-column", right: false }) },
+  "table.move_column_right": { run: tableCommand({ do: "move-column", right: true }) },
+  "table.align_default": { run: tableCommand({ do: "align", align: "default" }) },
+  "table.align_left": { run: tableCommand({ do: "align", align: "left" }) },
+  "table.align_center": { run: tableCommand({ do: "align", align: "center" }) },
+  "table.align_right": { run: tableCommand({ do: "align", align: "right" }) },
+  "table.to_grid": { run: toGrid, prevent: true },
+  "table.insert": { run: newTable, prevent: true },
   // finding in the note
   "find.open": { run: openSearchPanel, prevent: true, inFind: true },
   "find.next": { run: findNext, prevent: true, inFind: true },

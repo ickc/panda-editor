@@ -22,6 +22,7 @@ import { EditorView, type KeyBinding, keymap } from "@codemirror/view";
 import { base, keyName } from "w3c-keyname";
 
 import { EDITOR_COMMANDS } from "./commands";
+import { inTurn } from "./tables";
 import { canonical, canonicalKeys, nameOfKey, parseKeys, type Stroke, toCodeMirror } from "./keys";
 import type { KeyBlock } from "./protocol";
 
@@ -77,6 +78,8 @@ const COMMON: Block[] = [
       enter: "line.new",
       "shift-enter": "line.new_plain",
       "secondary-enter": "line.new_below",
+      "secondary-shift-enter": "table.insert_row_above",
+      "shift-alt-f": "table.realign",
       "alt-up": "line.move_up",
       "alt-down": "line.move_down",
       "shift-alt-up": "line.copy_up",
@@ -244,8 +247,10 @@ export function editorKeys(keys: Keys, app: AppCommands, apple: boolean): Extens
     if (command === null) continue;
     const ours = EDITOR_COMMANDS[command];
     const appRun = app[command];
-    const run = ours?.run ?? (appRun === undefined ? undefined : () => appRun());
-    if (run === undefined) continue;
+    const own = ours?.run ?? (appRun === undefined ? undefined : () => appRun());
+    if (own === undefined) continue;
+    // (while the table's helpers wait for the core, keys wait in order)
+    const run = (view: EditorView) => inTurn(view, own);
     const prevent = ours === undefined || ours.prevent === true;
     const s = strokes[0]!;
     if (apple && strokes.length === 1 && s.alt && !s.ctrl && !s.cmd && [...s.key].length === 1) {

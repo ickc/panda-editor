@@ -195,6 +195,17 @@ impl Conn {
                     .await;
                 }
             }
+            Request::Table {
+                id,
+                path,
+                version,
+                request,
+            } => {
+                if let Some(doc) = self.followed(id, &path) {
+                    let done = blocking(move || doc.table(version, &request)).await;
+                    self.answer(id, done, |answer| Answer::Table { answer });
+                }
+            }
             Request::Pull { id, path, version } => {
                 if let Some(doc) = self.followed(id, &path) {
                     doc.pull(id, version, &self.tx);
