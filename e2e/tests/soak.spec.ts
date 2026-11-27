@@ -25,9 +25,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
-import { hrefOf } from "./helpers";
+import { hrefOf, pageTest as test } from "./helpers";
 import { type Deaf, relay } from "./relay";
 
 const root = process.env.PANDA_SOAK ?? "";

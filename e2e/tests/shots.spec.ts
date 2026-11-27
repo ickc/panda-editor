@@ -10,9 +10,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { type Browser, type BrowserContextOptions, devices, expect, type Page, test } from "@playwright/test";
+import { type Browser, type BrowserContextOptions, devices, expect, type Page } from "@playwright/test";
 
-import { hrefOf, preview, writeDoc } from "./helpers";
+import { bareContext, hrefOf, pageTest as test, preview, writeDoc } from "./helpers";
 
 const NOTE = `# Ink and paper
 
@@ -48,7 +48,7 @@ async function shot(
   options: BrowserContextOptions,
   then: (page: Page) => Promise<void> = async () => {},
 ): Promise<void> {
-  const context = await browser.newContext(options);
+  const context = await bareContext(browser, options);
   const page = await context.newPage();
   await page.goto(hrefOf("t/look/Ink and paper.md"));
   await expect(page.locator(".cm-content")).toContainText("Ink and paper");

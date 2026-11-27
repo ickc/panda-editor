@@ -1,5 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
+import type { FocusRule } from "./tests/focusrule";
+
 // Run by scripts/e2e, inside the Playwright container, against a
 // `panda serve` it started on the host: PANDA_URL is that server and
 // PANDA_VAULT its (temporary) vault, mounted at the same path.
@@ -10,7 +12,13 @@ if (!process.env.PANDA_URL || !process.env.PANDA_VAULT) {
 /** The tests of the projects that run last (below). */
 const LAST = ["settings.spec.ts", "memory.spec.ts", "shots.spec.ts"];
 
-export default defineConfig({
+/** Safari's focus rule (tests/focusrule.ts) in every WebKit project:
+ * the shells are macOS's and iOS's WebKit, and Linux's focuses a clicked
+ * button where theirs does not. Chromium and Firefox keep their own (they
+ * focus it, on a Mac too). */
+const apple = { focusRule: "apple" as FocusRule };
+
+export default defineConfig<{ focusRule: FocusRule }>({
   testDir: "tests",
   globalSetup: "./global-setup.ts",
   timeout: 30_000,
@@ -29,13 +37,13 @@ export default defineConfig({
   },
   // WebKit first: the first shells are macOS and iOS (DESIGN, decision 5)
   projects: [
-    { name: "webkit", use: { ...devices["Desktop Safari"] }, testIgnore: LAST },
+    { name: "webkit", use: { ...devices["Desktop Safari"], ...apple }, testIgnore: LAST },
     { name: "chromium", use: { ...devices["Desktop Chrome"] }, testIgnore: LAST },
     { name: "firefox", use: { ...devices["Desktop Firefox"] }, testIgnore: LAST },
     // An iPhone and an iPad (Safari, so WebKit): the small screens'
     // tests only. A real on-screen keyboard cannot be tested here.
-    { name: "iphone", use: { ...devices["iPhone 15"] }, testMatch: ["small.spec.ts", "reading.spec.ts", "tableeditor.spec.ts"] },
-    { name: "ipad", use: { ...devices["iPad Pro 11"] }, testMatch: ["small.spec.ts", "reading.spec.ts"] },
+    { name: "iphone", use: { ...devices["iPhone 15"], ...apple }, testMatch: ["small.spec.ts", "reading.spec.ts", "tableeditor.spec.ts"] },
+    { name: "ipad", use: { ...devices["iPad Pro 11"], ...apple }, testMatch: ["small.spec.ts", "reading.spec.ts"] },
     // After all the others, in WebKit alone: the tests that write the
     // person's settings file, which changes the look of every page of the
     // one server (a font size would move the scroll tests' lines), and
@@ -44,11 +52,11 @@ export default defineConfig({
     // while nothing else runs.
     {
       name: "settings",
-      use: { ...devices["Desktop Safari"] },
+      use: { ...devices["Desktop Safari"], ...apple },
       testMatch: ["settings.spec.ts", "memory.spec.ts"],
       dependencies: ["webkit", "chromium", "firefox", "iphone", "ipad"],
     },
     // and after it, when the settings file is gone again
-    { name: "shots", use: { ...devices["Desktop Safari"] }, testMatch: "shots.spec.ts", dependencies: ["settings"] },
+    { name: "shots", use: { ...devices["Desktop Safari"], ...apple }, testMatch: "shots.spec.ts", dependencies: ["settings"] },
   ],
 });

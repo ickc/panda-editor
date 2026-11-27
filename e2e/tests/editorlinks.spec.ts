@@ -10,7 +10,7 @@
 
 import { expect, type Page, type TestInfo } from "@playwright/test";
 
-import { editorText, expectOnDisk, openDoc, test, writeDoc } from "./helpers";
+import { bareContext, editorText, expectOnDisk, openDoc, test, writeDoc } from "./helpers";
 
 /** Records the page's `window.open` calls (as links.spec.ts does). */
 async function recordOpens(page: Page): Promise<void> {
@@ -133,7 +133,7 @@ test("a click with Command or Ctrl follows a link; a plain click places the curs
 
 test("markup hidden: the link's text alone is shown, and a click with the modifier follows it", async ({ browser }, info) => {
   // (a new browser hides markup: helpers.ts)
-  const context = await browser.newContext();
+  const context = await bareContext(browser);
   const page = await context.newPage();
   const { dir, start, p } = notes(info, "hidden");
   const text = `Go to [the target](<../to/Target ${p}.md>) now.\n\nOther line.\n`;

@@ -10,6 +10,7 @@
 // the side is the second pane of the switch Write / Read (layout.ts), and
 // "Read" shows its panel.
 
+import { backIfLost } from "./focus";
 import { type Key, recall, remember, watch } from "./memory";
 
 export interface Panel {
@@ -48,7 +49,9 @@ export class RightSide {
       b.type = "button";
       b.dataset["panel"] = p.name;
       b.textContent = p.title;
-      b.addEventListener("click", () => this.show(p.name, true));
+      // (chosen with the keys, the focus goes into the panel; with the
+      // pointer it stays where the person was: focus.ts)
+      b.addEventListener("click", (e) => this.show(p.name, e.detail === 0));
       head.append(b);
     }
     const start = (v: string | null) => {
@@ -87,6 +90,8 @@ export class RightSide {
     } else if (focus) p.mount(true);
     if (keep) remember(KEY, p.name);
     this.update();
+    // (the panel hidden held the focus)
+    backIfLost();
   }
 
   /** Closes the side (the editor takes the room). */
@@ -98,6 +103,7 @@ export class RightSide {
     }
     if (keep) remember(KEY, "closed");
     this.update();
+    backIfLost();
   }
 
   /** Opens the side with its last panel, or closes it. */

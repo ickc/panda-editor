@@ -12,6 +12,7 @@
 // choosing a rename undoes it.
 
 import type { Connection } from "./connection";
+import { here } from "./focus";
 import { ProtocolError, type Removal, type RenameInfo, type VersionInfo } from "./protocol";
 
 const ORIGINS: Record<VersionInfo["origin"], string> = {
@@ -77,7 +78,7 @@ export class History {
 
   private openDialog(): void {
     if (this.dialog !== null && !this.dialog.open) {
-      this.returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      this.returnTo = here();
       this.dialog.showModal();
     }
   }

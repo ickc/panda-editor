@@ -14,6 +14,7 @@
 // "The command list"): each by its name for people, its keys beside it,
 // the list narrowed by the words typed, Enter running the one chosen.
 
+import { here } from "./focus";
 import { filterPaths, rankPaths } from "./match";
 import { dirOf } from "./paths";
 import type { SearchAnswer, SearchHit } from "./protocol";
@@ -364,7 +365,7 @@ export class QuickOpen {
       if (query !== "") this.fill(query);
       return;
     }
-    this.returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    this.returnTo = here();
     this.input.value = "";
     if (finding === "commands") this.listed = this.actions.commands();
     this.box.clear();

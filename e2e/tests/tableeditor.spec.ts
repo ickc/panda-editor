@@ -10,27 +10,6 @@ import { expect, type Page, type TestInfo } from "@playwright/test";
 
 import { docName, editorText, expectOnDisk, newContext, openDoc, preview, readDoc, summary, tableRead, type TableRead, test, writeDoc, hrefOf } from "./helpers";
 
-/** macOS's focus rule, in every engine here: on a Mac, WebKit gives a
- * clicked button (or choice) no focus, and what had it loses it, so the
- * focus is on nothing. Linux's WebKit, Chromium and Firefox focus the
- * button, which hid that Escape was heard only inside the panel. */
-function macFocus(): void {
-  document.addEventListener(
-    "mousedown",
-    (e) => {
-      const t = e.target instanceof Element ? e.target : null;
-      if (t?.closest("button, select") == null) return;
-      e.preventDefault();
-      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    },
-    true,
-  );
-}
-
-test.beforeEach(async ({ page }) => {
-  await page.addInitScript(macFocus);
-});
-
 function nameOf(info: TestInfo, stem: string): string {
   return docName(info, `${stem}${info.repeatEachIndex > 0 ? `-${info.repeatEachIndex}` : ""}`);
 }

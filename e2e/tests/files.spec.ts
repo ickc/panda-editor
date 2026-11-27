@@ -8,7 +8,7 @@
 import { expect, type Page } from "@playwright/test";
 
 import { MANY } from "../global-setup";
-import { editorText, hrefOf, test, writeDoc } from "./helpers";
+import { bareContext, editorText, hrefOf, test, writeDoc } from "./helpers";
 
 const item = (page: Page, path: string) => page.locator(`#tree [role="treeitem"][data-path="${path}"]`);
 const focusedPath = (page: Page) => page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset["path"] ?? null);
@@ -167,7 +167,7 @@ test("the address names the file; the last one is remembered", async ({ page, br
 
   // storage that throws (a private window, blocked site data): nothing is
   // remembered, everything else works
-  const context = await browser.newContext();
+  const context = await bareContext(browser);
   await context.addInitScript(() => {
     Object.defineProperty(window, "localStorage", {
       get() {

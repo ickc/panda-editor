@@ -10,6 +10,8 @@
 // Home and End go to the ends, Enter and Space choose, Escape closes, a
 // letter goes to the next item that begins with it.
 
+import { focusLost, here } from "./focus";
+
 /** An item of a menu: a command's words, its keys as the keyboard says
  * them ("" for none), and what choosing it does. `checked` makes it one
  * of a group of choices (a column's alignment), true for the one that
@@ -52,11 +54,14 @@ export function closeMenu(): void {
 
 /** Opens a menu of `items` (`label` names it for a screen reader) at
  * `place`, its first item that can be chosen focused. Closed by Escape or
- * Tab, the focus goes back to what had it; by a choice or a press
+ * Tab, the focus goes back to what had it; by a choice, it stays where
+ * the command put it, or goes back if that is nowhere; by a press
  * elsewhere, it stays where that put it. One menu is open at a time. */
 export function showMenu(items: MenuItems, place: MenuPlace, label: string, options: MenuOptions = {}): void {
   closeMenu();
-  const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  // (where the person was: a click on the opener took the focus from
+  // there in Safari, to nothing: focus.ts)
+  const before = here();
   const root = document.createElement("div");
   root.className = "pd-menu";
   root.setAttribute("role", "menu");
@@ -93,6 +98,8 @@ export function showMenu(items: MenuItems, place: MenuPlace, label: string, opti
       if (item.disabled === true) return;
       finish(true, false);
       item.run();
+      // a command that put the focus nowhere: back where the person was
+      if (focusLost() && before?.isConnected) before.focus({ preventScroll: true });
     });
     buttons.push(b);
     root.append(b);

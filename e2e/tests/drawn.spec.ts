@@ -6,9 +6,9 @@
 // which is typing. (Playwright's own `test`: a new browser, which hides
 // markup and so draws.)
 
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
-import { docName, expectOnDisk, expectState, hrefOf, preview, readDoc, server, summary, writeDoc } from "./helpers";
+import { docName, expectOnDisk, expectState, hrefOf, pageTest as test, preview, readDoc, server, summary, writeDoc } from "./helpers";
 
 /** The editor's lines as drawn. */
 function drawn(page: Page): Promise<string[]> {

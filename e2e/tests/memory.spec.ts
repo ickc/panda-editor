@@ -11,7 +11,7 @@ import { expect } from "@playwright/test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { fromMenu, test } from "./helpers";
+import { bareContext, fromMenu, test } from "./helpers";
 
 const base = process.env.PANDA_SECRET_URL ?? "";
 const vault = process.env.PANDA_SECRET_VAULT ?? "";
@@ -23,7 +23,7 @@ test("a browser that forgot everything finds the page as it was left", async ({ 
   fs.writeFileSync(path.join(vault, name), "# Left here\n");
   const wide = { viewport: { width: 1280, height: 800 } };
 
-  const first = await browser.newContext(wide);
+  const first = await bareContext(browser, wide);
   const page = await first.newPage();
   await page.goto(base + "#" + name.split("/").map(encodeURIComponent).join("/"));
   await expect(page.locator("#file")).toHaveText(name);
@@ -53,7 +53,7 @@ test("a browser that forgot everything finds the page as it was left", async ({ 
   await first.close();
 
   // a new browser, its storage empty, at the page's address with no note
-  const next = await browser.newContext(wide);
+  const next = await bareContext(browser, wide);
   const again = await next.newPage();
   await again.goto(base);
   await expect(again.locator(".cm-content")).toContainText("Left here");

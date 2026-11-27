@@ -166,12 +166,14 @@ export class StatusLine {
     ok.title = "Seen: dismiss";
     ok.setAttribute("aria-label", "Dismiss the notice");
     ok.addEventListener("click", () => {
-      // the focus is not lost with the button: to the next one, else the
-      // page's own
+      // the focus, if the button had it (the keyboard's, or an engine
+      // that focuses a clicked button), is not lost with it: to the next
+      // one; else, or with none left, where the person was (focus.ts)
+      const had = document.activeElement === ok;
       const next = m.nextElementSibling ?? m.previousElementSibling;
       m.remove();
       record("message", { kind: "event", acknowledged: true });
-      if (next !== null) next.querySelector("button")?.focus();
+      if (had && next !== null) next.querySelector("button")?.focus();
     });
     m.append(ok);
     if (was !== null) was.replaceWith(m);

@@ -13,6 +13,7 @@ import { type Kept, keptIn, keptText, Session, sendKept } from "./editor";
 import { type EditorLink, followLinks, linkAtPos, noteCompletion } from "./editorlinks";
 import { FileActions, nearest } from "./fileops";
 import { Filter, QuickOpen } from "./finder";
+import { followFocus } from "./focus";
 import { Follow } from "./follow";
 import { TableEditor, tableButton } from "./grid";
 import { History } from "./history";
@@ -53,6 +54,9 @@ function element<T extends HTMLElement>(id: string): T {
   return e as T;
 }
 
+// after a command run from a control, the focus back where the person
+// was (focus.ts)
+followFocus();
 const editorBox = element("editor");
 const vaultName = element("vault");
 const fileName = element("file");

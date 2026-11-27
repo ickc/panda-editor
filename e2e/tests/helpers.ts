@@ -4,7 +4,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { test as base, type Browser, type BrowserContext, expect, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { test as base, type Browser, type BrowserContext, type BrowserContextOptions, expect, type Locator, type Page, type TestInfo } from "@playwright/test";
+
+import { type FocusRule, withFocusRule } from "./focusrule";
 
 /** A new browser hides markup (main.ts), and these tests read the editor's
  * lines as typed: their browsers remember the switch as "shown", as a
@@ -18,17 +20,39 @@ function remembersMarkupShown(): void {
   }
 }
 
-/** Playwright's `test`, in a browser that shows markup. */
-export const test = base.extend({
+/** Playwright's `test`, its browsers moving the focus on a click as the
+ * project's platform does (`focusRule`, focusrule.ts: macOS's rule in the
+ * WebKit projects). For the tests whose subject is the markup switch
+ * (hidden.spec.ts) and those that need no switch (drawn, the soak, the
+ * screenshots); the others use `test`. */
+export const pageTest = base.extend<{ focusRule: FocusRule }>({
+  focusRule: ["native", { option: true }],
+  context: async ({ context, focusRule }, use) => {
+    await withFocusRule(context, focusRule);
+    await use(context);
+  },
+});
+
+/** `pageTest`, in a browser that shows markup. */
+export const test = pageTest.extend({
   context: async ({ context }, use) => {
     await context.addInitScript(remembersMarkupShown);
     await use(context);
   },
 });
 
+/** A browser of the project's platform (`pageTest`), made inside a test:
+ * the focus rule of the project the test runs in. */
+export async function bareContext(browser: Browser, options: BrowserContextOptions = {}): Promise<BrowserContext> {
+  const context = await browser.newContext(options);
+  const rule = (pageTest.info().project.use as { focusRule?: FocusRule }).focusRule ?? "native";
+  await withFocusRule(context, rule);
+  return context;
+}
+
 /** One more browser for a test (another person's), showing markup too. */
-export async function newContext(browser: Browser): Promise<BrowserContext> {
-  const context = await browser.newContext();
+export async function newContext(browser: Browser, options: BrowserContextOptions = {}): Promise<BrowserContext> {
+  const context = await bareContext(browser, options);
   await context.addInitScript(remembersMarkupShown);
   return context;
 }

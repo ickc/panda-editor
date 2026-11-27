@@ -5,7 +5,7 @@
 
 import { expect } from "@playwright/test";
 
-import { docName, editorText, expectOnDisk, expectState, openDoc, preview, test, toEnd, writeDoc } from "./helpers";
+import { docName, editorText, expectOnDisk, expectState, fromMenu, openDoc, preview, test, toEnd, writeDoc } from "./helpers";
 
 test("versions listed, shown and restored", async ({ page }, info) => {
   const name = docName(info, "history");
@@ -28,7 +28,11 @@ test("versions listed, shown and restored", async ({ page }, info) => {
   await expect(versions).toHaveCount(3);
   await expect(versions.nth(0)).toContainText("saved, 18 bytes");
   await expect(versions.nth(2)).toContainText("as first opened, 6 bytes");
-  // by keyboard: the first version is focused; down to the oldest
+  // a click on the switch leaves the focus in the text (focus.ts); asked
+  // for from the menu (or a key), the first version is focused; by
+  // keyboard down to the oldest
+  await expect(page.locator(".cm-content")).toBeFocused();
+  await fromMenu(page, "History");
   await expect(versions.nth(0)).toBeFocused();
   await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");

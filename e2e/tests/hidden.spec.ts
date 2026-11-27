@@ -6,9 +6,9 @@
 // storage. (Playwright's own `test`: a new browser, where the other
 // specs' remembers markup shown.)
 
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
-import { docName, expectOnDisk, expectState, fromMenu, hrefOf, readDoc, writeDoc } from "./helpers";
+import { docName, expectOnDisk, expectState, fromMenu, hrefOf, pageTest as test, readDoc, writeDoc } from "./helpers";
 
 /** The editor's lines as drawn. */
 function drawn(page: Page): Promise<string[]> {
