@@ -145,7 +145,8 @@ impl Conn {
                     vault: self.state.docs.vault().name(),
                     vault_id: self.state.vault_id.clone(),
                     instance: self.state.instance.clone(),
-                    notes: self.state.notes.iter().cloned().chain(about).collect(),
+                    notes: self.state.notes.clone(),
+                    settings_notes: about,
                     styles: style::STYLES.to_vec(),
                     settings: Some(Box::new(settings)),
                 };

@@ -840,8 +840,10 @@ async fn the_persons_settings_reach_every_page() {
         .request(json!({"t": "hello", "protocol": 0, "client": "l"}))
         .await;
     assert_eq!(hello["settings"]["write"]["size"], 20);
+    // (apart from the vault's own notes, since 2026-11-28)
+    assert!(hello.get("notes").is_none(), "{hello}");
     assert!(
-        hello["notes"][0]
+        hello["settings-notes"][0]
             .as_str()
             .unwrap()
             .contains("not valid JSON")

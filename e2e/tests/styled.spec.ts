@@ -9,7 +9,7 @@
 
 import { expect, type Page } from "@playwright/test";
 
-import { docName, expectOnDisk, hrefOf, openDoc, summary, test, toEnd, writeDoc } from "./helpers";
+import { docName, editorText, expectOnDisk, hrefOf, openDoc, preview, summary, test, toEnd, writeDoc } from "./helpers";
 
 /** The texts of the editor's elements of a class, in order. */
 function texts(page: Page, cls: string): Promise<string[]> {
@@ -115,6 +115,45 @@ test("typing is styled, and the core says what it made", async ({ page }, info) 
   await page.keyboard.press("Backspace");
   await expect(page.locator(".cm-content .ps-emphasis")).toHaveCount(0);
   await expectOnDisk(name, "One *twooo three\nand **four** `five`");
+});
+
+test("a half-typed marker does not restyle the line above while the cursor is on it", async ({ page }, info) => {
+  const name = docName(info, "styled-half-typed");
+  writeDoc(name, "- testing");
+  await openDoc(page, name, "- testing");
+  await toEnd(page);
+  // Enter and Tab: `  - `, which the reader takes as `testing`'s underline
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await expect.poll(() => editorText(page)).toMatch(/^- testing\n {2}- ?$/);
+  const heading = page.locator(".cm-line.ps-heading-2");
+  // the cursor leaves the line: drawn as the preview has it
+  await page.keyboard.press("ArrowUp");
+  await expect(heading).toHaveCount(2);
+  await expect(preview(page).locator("h2")).toHaveText("testing");
+  // back on it: not a heading while it is half-typed
+  await page.keyboard.press("ArrowDown");
+  await expect(heading).toHaveCount(0);
+  await expect(page.locator(".cm-content .ps-heading-marker")).toHaveCount(0);
+  // text follows: an item, as the reader says
+  await page.keyboard.press("End");
+  await page.keyboard.type("more");
+  await expect(preview(page).locator("li li")).toHaveText("more");
+  await expect(heading).toHaveCount(0);
+});
+
+test("an underline typed on purpose is a heading as soon as it is two characters", async ({ page }, info) => {
+  const name = docName(info, "styled-underline");
+  writeDoc(name, "Title");
+  await openDoc(page, name, "Title");
+  await toEnd(page);
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("=");
+  // one: held while the cursor is there
+  await expect(preview(page).locator("h1")).toHaveText("Title");
+  await expect(page.locator(".cm-line.ps-heading-1")).toHaveCount(0);
+  await page.keyboard.type("==");
+  await expect(page.locator(".cm-line.ps-heading-1")).toHaveCount(2);
 });
 
 test("places are the editor's: emoji, accents, a tab", async ({ page }, info) => {

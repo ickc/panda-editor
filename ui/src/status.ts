@@ -1,10 +1,26 @@
 // What state the page is in, always visible and never noisy: a short
-// word in the bar (saved, saving, reconnecting, offline), a notice that
-// stays until it is dismissed or replaced (line endings made one, a link
-// that goes nowhere), and an alert that cannot be missed when a save
-// fails.
+// word in the bar (saved, saving, reconnecting, offline), the messages
+// under it, and an alert that cannot be missed when a save fails.
+//
+// Three kinds of message (DESIGN, "Messages"):
+//
+// - an **answer** to a command just given: shown, then gone after a few
+//   seconds or at the next command, whichever is first (not while the
+//   pointer rests on it or the focus is in it); one at a time;
+// - a **state** (the formulas' code missing, a settings file that says
+//   something wrong, typing that waits for its server): raised under a
+//   key, and cleared under that key by the code that knows it ended;
+//   several may show; a person cannot dismiss one that is still true;
+// - an **event about the person's data** (a conflict copy made, typing
+//   kept beside, a removal, line endings changed): stays until it is
+//   acknowledged, and stacks; nothing overwrites or clears it.
+
+import { record } from "./record";
 
 export type State = "connecting" | "idle" | "saved" | "saving" | "reconnecting" | "offline" | "failed";
+
+/** The kinds of message. */
+export type Kind = "answer" | "state" | "event";
 
 const WORDS: Record<State, string> = {
   connecting: "Connecting…",
@@ -26,21 +42,53 @@ const TITLES: Record<State, string> = {
   failed: "The server could not write the file; it tries again. Keep this page open.",
 };
 
+/** How long an answer shows: long enough to read it (about 15 characters
+ * a second after the first four seconds), never more than 15 s. */
+export function answerTime(text: string): number {
+  return Math.min(15_000, 4_000 + 65 * text.length);
+}
+
 export class StatusLine {
   private current: State = "connecting";
+  private readonly states: HTMLElement;
+  private readonly events: HTMLElement;
+  private readonly answers: HTMLElement;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  /** Whether the pointer or the focus is on the answer. */
+  private held = false;
 
   /** The state shown. */
   get state(): State {
     return this.current;
   }
 
-
   constructor(
     private readonly line: HTMLElement,
-    private readonly notice: HTMLElement,
+    notice: HTMLElement,
     private readonly alert: HTMLElement,
   ) {
-    notice.querySelector("button")?.addEventListener("click", () => this.tell(""));
+    const part = (cls: string) => {
+      const p = notice.querySelector<HTMLElement>(`.${cls}`);
+      if (p === null) throw new Error(`#notice .${cls} is missing`);
+      return p;
+    };
+    this.states = part("states");
+    this.events = part("events");
+    this.answers = part("answers");
+    // An answer stays while it is being read: the pointer on it, or the
+    // focus in it (a screen reader's, a keyboard's).
+    const hold = () => {
+      this.held = true;
+      this.stopTimer();
+    };
+    const release = () => {
+      this.held = false;
+      if (this.answer !== "") this.startTimer(2_000);
+    };
+    this.answers.addEventListener("pointerenter", hold);
+    this.answers.addEventListener("pointerleave", release);
+    this.answers.addEventListener("focusin", hold);
+    this.answers.addEventListener("focusout", release);
   }
 
   set(state: State, detail = ""): void {
@@ -52,11 +100,84 @@ export class StatusLine {
     this.line.title = TITLES[state];
   }
 
-  /** A sentence that stays until dismissed or replaced; "" removes it. */
-  tell(text: string): void {
-    const p = this.notice.querySelector("p");
-    if (p !== null) p.textContent = text;
-    this.notice.hidden = text === "";
+  /** An answer to a command just given; "" takes the answer away. */
+  say(text: string): void {
+    this.stopTimer();
+    this.answers.replaceChildren();
+    if (text === "") return;
+    // (a note this page removed while it was open: the event that stays
+    // says it already, whichever of the two came first)
+    if (this.has(this.events, text)) return;
+    this.answers.append(message("answer", text));
+    record("message", { kind: "answer" });
+    if (!this.held) this.startTimer(answerTime(text));
+  }
+
+  /** The answer shown, or "". */
+  get answer(): string {
+    return this.answers.textContent ?? "";
+  }
+
+  /** A command begins: the answer to the one before goes. */
+  commandStarts(): void {
+    this.say("");
+  }
+
+  /** A state, under `key`, shown until the code that knows it ended
+   * clears it (`clear`, or `raise` with ""). Raised again, its text is
+   * replaced. */
+  raise(key: string, text: string): void {
+    if (text === "") return this.clear(key);
+    const was = this.stateOf(key);
+    if (was !== null && was.textContent === text) return;
+    const m = message("state", text);
+    m.dataset["key"] = key;
+    if (was !== null) was.replaceWith(m);
+    else this.states.append(m);
+    record("message", { kind: "state", key: keyName(key) });
+  }
+
+  /** The state under `key` ended. */
+  clear(key: string): void {
+    const was = this.stateOf(key);
+    if (was === null) return;
+    was.remove();
+    record("message", { kind: "state", key: keyName(key), cleared: true });
+  }
+
+  /** Whether a state is raised under `key`. */
+  raised(key: string): boolean {
+    return this.stateOf(key) !== null;
+  }
+
+  /** Something that happened to the person's data: it stays until they
+   * acknowledge it, under the others. `key`, when given, lets the code
+   * that said it say it better (a removal, then where the typing in it
+   * went): an event of that key not yet acknowledged has its text
+   * replaced; nothing else can change or remove one. */
+  event(text: string, key = ""): void {
+    if (text === "") return;
+    const was = key === "" ? null : this.find(this.events, key);
+    const m = message("event", text);
+    if (key !== "") m.dataset["key"] = key;
+    const ok = document.createElement("button");
+    ok.type = "button";
+    ok.textContent = "×";
+    ok.title = "Seen: dismiss";
+    ok.setAttribute("aria-label", "Dismiss the notice");
+    ok.addEventListener("click", () => {
+      // the focus is not lost with the button: to the next one, else the
+      // page's own
+      const next = m.nextElementSibling ?? m.previousElementSibling;
+      m.remove();
+      record("message", { kind: "event", acknowledged: true });
+      if (next !== null) next.querySelector("button")?.focus();
+    });
+    m.append(ok);
+    if (was !== null) was.replaceWith(m);
+    else this.events.append(m);
+    if (this.answer === text) this.say("");
+    record("message", { kind: "event" });
   }
 
   /** The alert of a failed save; "" when the file is saved again. */
@@ -68,4 +189,48 @@ export class StatusLine {
   get failed(): boolean {
     return !this.alert.hidden;
   }
+
+  private stateOf(key: string): HTMLElement | null {
+    return this.find(this.states, key);
+  }
+
+  /** Whether a message of `in_` says `text`. */
+  private has(in_: HTMLElement, text: string): boolean {
+    for (const c of in_.children) if (c.querySelector("p")?.textContent === text) return true;
+    return false;
+  }
+
+  private find(in_: HTMLElement, key: string): HTMLElement | null {
+    for (const c of in_.children) if (c instanceof HTMLElement && c.dataset["key"] === key) return c;
+    return null;
+  }
+
+  private startTimer(ms: number): void {
+    this.stopTimer();
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      if (!this.held) this.say("");
+    }, ms);
+  }
+
+  private stopTimer(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+  }
+}
+
+function message(kind: Kind, text: string): HTMLElement {
+  const m = document.createElement("div");
+  m.className = "message";
+  m.dataset["kind"] = kind;
+  const p = document.createElement("p");
+  p.textContent = text;
+  m.append(p);
+  return m;
+}
+
+/** A state's key as the record has it: its kind, never the path some
+ * keys carry after a colon. */
+function keyName(key: string): string {
+  return key.split(":")[0] ?? key;
 }

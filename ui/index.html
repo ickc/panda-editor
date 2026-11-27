@@ -32,9 +32,14 @@
     </header>
     <div id="read-head" aria-hidden="true">Preview</div>
     <div id="alert" role="alert" hidden></div>
-    <div id="notice" role="status" hidden>
-      <p></p>
-      <button type="button" aria-label="Dismiss the notice">×</button>
+    <!-- The messages (status.ts): what stays true for now, what happened
+         to the notes (each until it is dismissed), and the answer to the
+         command just given (gone in a few seconds). Each a polite live
+         region, always there, so that what is put in it is read out. -->
+    <div id="notice">
+      <div class="states" role="status" aria-label="What is true now"></div>
+      <div class="events" role="log" aria-label="What happened to your notes"></div>
+      <div class="answers" role="status" aria-label="The answer to the last command"></div>
     </div>
     <!-- The menu: a drawer on a narrow screen, the files' column on a wide
          one. -->
@@ -115,6 +120,18 @@
           <button type="submit" value="">Cancel</button>
         </div>
       </form>
+    </dialog>
+    <!-- "Save a report" (report.ts): the report shown, then saved or
+         copied. -->
+    <dialog id="report" aria-labelledby="report-title" aria-describedby="report-summary">
+      <h2 id="report-title">A report for an issue</h2>
+      <p id="report-summary" class="summary">The page's last events, as they will be saved: no note's text, notes by number.</p>
+      <pre aria-label="The report"></pre>
+      <div class="choices">
+        <button type="button" class="save prominent">Save as a file</button>
+        <button type="button" class="copy">Copy</button>
+        <button type="button" class="close">Close</button>
+      </div>
     </dialog>
     <script type="module" src="./src/main.ts"></script>
   </body>

@@ -178,7 +178,7 @@ test("a cell edited is written to the document at once; a pipe table stays one, 
   t = await expectTable(page, name, (t) => expect(spans(t)).toEqual(["0,0 1x1", "0,1 1x1", "1,0 1x2", "2,0 1x1", "2,1 1x1"]));
   expect(t.kind).toBe("grid");
   expect(texts(t)[2]).toBe("cell\n\nd");
-  await expect(page.locator("#notice")).toContainText("The table is a grid table now: a pipe table cannot hold merged cells.");
+  await expect(page.locator('#notice [data-kind="event"]')).toContainText("The table is a grid table now: a pipe table cannot hold merged cells.");
   await expect(cell(page, 1, 0)).toHaveAttribute("colspan", "2");
   // split again: the text in the first, the cells apart
   await tool(page, "Split the merged cell").click();
@@ -340,7 +340,7 @@ test("the document changed from a second page while the grid is open: the grid f
     await two.keyboard.press("Backspace");
     await expect.poll(() => editorText(two)).not.toContain("| a");
     await expect(panel(page)).toBeHidden();
-    await expect(page.locator("#notice")).toContainText("The table editor closed: the table is not in the note any more");
+    await expect(page.locator('#notice [data-kind="event"]')).toContainText("The table editor closed: the table is not in the note any more");
   } finally {
     await other.close();
   }
@@ -591,7 +591,7 @@ test("undo and redo in the grid stop at the table as the editor opened it, in wo
   await tool(page, "Undo").click();
   await expectTable(page, name, (t) => expect(texts(t)[0]).toBe(""));
   await tool(page, "Undo").click();
-  await expect(page.locator("#notice")).toContainText("Nothing more to undo in the table editor");
+  await expect(page.locator('#notice [data-kind="answer"]')).toContainText("Nothing more to undo in the table editor");
   await page.keyboard.press(`${s}+z`);
   await expect(panel(page)).toBeVisible();
   await expectTable(page, name, (t) => expect(t.cells.length).toBe(4));
@@ -635,7 +635,7 @@ test("the key in code refuses in words; a new table by the command list goes aft
   await page.evaluate((h) => (location.hash = h.slice(1)), hrefOf(other));
   await expect.poll(() => editorText(page)).toBe("Another note.\n");
   await expect(panel(page)).toBeHidden();
-  await expect(page.locator("#notice")).toContainText("The table editor closed: another note opened");
+  await expect(page.locator('#notice [data-kind="event"]')).toContainText("The table editor closed: another note opened");
 });
 
 test("the preview: the caption below the table, the foot under a double rule", async ({ page }, info) => {

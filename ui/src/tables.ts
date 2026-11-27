@@ -31,6 +31,7 @@ import { EditorView } from "@codemirror/view";
 
 import { keepSides, type Sides, sidesAt } from "./cells";
 import { ProtocolError, type TableAnswer, type TableFlags, type TableOp } from "./protocol";
+import { record } from "./record";
 import { spansIn } from "./spans";
 import { type Syntax, syntaxOf } from "./styling";
 
@@ -255,6 +256,7 @@ export async function ask(view: EditorView, at: number, op: TableOp, o: AskOptio
           continue;
         }
         if (e instanceof ProtocolError && e.code === "table") {
+          record("refused", { mode: "table", op: req.do });
           host.say(e.message);
           return "refused";
         }
@@ -264,6 +266,7 @@ export async function ask(view: EditorView, at: number, op: TableOp, o: AskOptio
       const edit = a.edit;
       if (edit !== undefined && !since.empty && since.touchesRange(edit.from, edit.to)) {
         if (attempt < 3) continue;
+        record("refused", { mode: "table", op: req.do, why: "changed meanwhile" });
         host.say("The table changed while it was being written: nothing was done.");
         return "refused";
       }
@@ -295,6 +298,7 @@ export async function ask(view: EditorView, at: number, op: TableOp, o: AskOptio
       });
       host.say("The table could not be aligned: the server is not reachable.");
     } else host.say(o.offline ?? "The table's commands need the server, which is not reachable.");
+    record("refused", { mode: "table", why: "offline" });
     return "offline";
   } finally {
     pending.delete(view);
@@ -536,6 +540,7 @@ export function toGrid(view: EditorView): boolean {
   const head = view.state.selection.main.head;
   const host = view.state.facet(tableHost);
   if (syn === null || spanAt(syn, head, "table") === null || spanAt(syn, head, "grid-table") !== null) {
+    record("refused", { mode: "table", op: "to-grid", why: "not in a pipe table" });
     host?.say("The cursor is not in a pipe table.");
     return true;
   }

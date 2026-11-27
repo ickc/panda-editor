@@ -145,8 +145,9 @@ export class Session {
     /** Called when the text or its saved state changes. */
     private readonly changed: () => void,
     /** Called with a sentence for the person, when something they should
-     * know happens. */
-    private readonly notice: (text: string) => void,
+     * know happens: an answer to what they did, or (`event`) something
+     * that happened to their text (status.ts, the kinds of message). */
+    private readonly notice: (text: string, kind: "answer" | "event") => void,
     /** The styles of the text (`hello`'s). */
     private styles: readonly Style[],
     /** Whether markup is hidden away from the cursor. */
@@ -228,7 +229,7 @@ export class Session {
           this.syncWaiters.push(done);
         });
       },
-      say: (text) => this.notice(text),
+      say: (text) => this.notice(text, "answer"),
     };
   }
 
@@ -537,9 +538,10 @@ export class Session {
         if (a.copy !== null) {
           this.notice(
             `${this.path} changed while this page could not reach the server, and some of your typing changed the same lines: your text is kept whole in ${a.copy}.`,
+            "event",
           );
         } else if (!a.clean) {
-          this.notice(`${this.path}: some of your typing could not be merged or kept beside it; the server's log says why.`);
+          this.notice(`${this.path}: some of your typing could not be merged or kept beside it; the server's log says why.`, "event");
         }
         this.sendUnmerged();
       })

@@ -240,23 +240,91 @@ body[data-sidebar="hidden"] #notice {
   background: var(--ground);
   font-weight: 650;
 }
+/* The messages (status.ts): in the page's flow above the panes, never
+   over the text; with none, nothing (the regions stay, empty, for a
+   screen reader). States first, in weight; then what happened to the
+   notes, each with a bar of the text's colour and its own dismissal;
+   then the answer, plain. Never the seal: nothing in them is lost. */
 #notice {
   grid-row: notice;
+  min-width: 0;
+  max-height: calc(var(--app-height, 100dvh) * 0.4);
+  overflow-y: auto;
+  padding-block: 0;
+  background: var(--raised);
+}
+#notice .message {
   display: flex;
   align-items: center;
   gap: 0.75rem;
-  padding-block: 0.25rem;
+  min-height: var(--target);
   border-bottom: 1px solid var(--line);
-  background: var(--raised);
 }
 #notice p {
   margin: 0;
   flex: 1;
+  padding-block: 0.25rem;
   overflow-wrap: anywhere;
+}
+#notice [data-kind="state"] p {
+  font-weight: 650;
+}
+#notice [data-kind="event"] {
+  margin-left: -0.75rem;
+  padding-left: calc(0.75rem - 3px);
+  border-left: 3px solid var(--text);
 }
 #notice button {
   border: 0;
   font-size: 1.2em;
+}
+
+/* "Save a report": the report as it will be saved, then the choices */
+#report {
+  width: min(44rem, calc(100vw - 2rem));
+  max-height: calc(var(--app-height, 100dvh) - 4rem);
+  margin: 2rem auto auto;
+  padding: 0.75rem;
+}
+#report[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+#report h2 {
+  margin: 0;
+  font-size: 1.1em;
+}
+#report .summary {
+  margin: 0;
+}
+#report pre {
+  margin: 0;
+  min-height: 3rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.5rem;
+  font-family: var(--mono);
+  font-size: 12px;
+  background: var(--raised);
+}
+#report .choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+#report .prominent {
+  color: var(--ground);
+  background: var(--text);
+  border-color: var(--text);
+  font-weight: 650;
+}
+#report .prominent:focus-visible {
+  outline-color: var(--ground);
+  outline-offset: -4px;
 }
 
 /* ---- the menu: the files' column, or the drawer ---- */
@@ -1294,6 +1362,10 @@ dialog::backdrop {
   body[data-sidebar="hidden"] #notice {
     grid-column: 1 / -1;
     padding-left: max(1rem, env(safe-area-inset-left));
+  }
+  /* (on a phone, with its keyboard up, the text keeps most of the room) */
+  #notice {
+    max-height: calc(var(--app-height, 100dvh) / 4);
   }
   #work,
   body[data-sidebar="hidden"] #work {

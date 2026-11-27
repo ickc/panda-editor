@@ -106,6 +106,59 @@ export function spansIn(t: SpanTable, from: number, to: number): number[] {
   return out;
 }
 
+/** Whether a line under a paragraph is a half-typed marker rather than a
+ * heading's underline (DESIGN, "The text styled", the one exception to
+ * "the editor shows what the preview shows"): a lone `-` or `=`, spaces
+ * around it and nothing else. That is what Enter and Tab leave after
+ * `- testing` (`  - `: an empty item cannot interrupt a paragraph, so the
+ * reader takes the `-` as a setext heading's underline). Two or more
+ * (`--`, `===`) are a heading's underline typed on purpose. */
+export function halfTypedUnderline(line: string): boolean {
+  return /^[ \t]*[-=][ \t]*$/.test(line);
+}
+
+/** The setext headings of `shown` (of the style `heading-1` or
+ * `heading-2`) whose underline is a half-typed marker on a line the
+ * cursor is on (`cursorAt`, a line's number): they and their markers are
+ * not drawn as a heading while it is there. `lineOf` gives a place's line
+ * in the editor's text (its number and text); `startOf` and `endOf` move
+ * a span's places into it. */
+export function heldHeadings(
+  t: SpanTable,
+  names: readonly string[],
+  shown: readonly number[],
+  cursorAt: (line: number) => boolean,
+  lineOf: (pos: number) => { number: number; from: number; text: string },
+  startOf: (pos: number) => number,
+  endOf: (pos: number) => number,
+): Set<number> {
+  const held = new Set<number>();
+  for (const i of shown) {
+    const name = names[t.style[i]!];
+    if (name !== "heading-1" && name !== "heading-2") continue;
+    const start = startOf(t.start[i]!);
+    let end = endOf(t.end[i]!);
+    const first = lineOf(start);
+    let last = lineOf(end);
+    // (a span that ends where a line starts has none of that line)
+    if (end > start && end === last.from) {
+      end--;
+      last = lineOf(end);
+    }
+    if (last.number > first.number && cursorAt(last.number) && halfTypedUnderline(last.text)) held.add(i);
+  }
+  if (held.size === 0) return held;
+  for (const i of shown) {
+    for (let p = t.parent[i]!; p >= 0; p = t.parent[p]!) {
+      if (held.has(p)) {
+        held.add(i);
+        break;
+      }
+    }
+  }
+  return held;
+}
+
 /** A stretch of the text that is not shown; with `spaces`, nor are the
  * spaces after it (a heading's `# `). */
 export interface Hidden {

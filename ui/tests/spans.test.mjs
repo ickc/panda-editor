@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { drawnIn, hiddenIn, spansIn, spansNamed, Stylings, tableOf } from "../src/spans.ts";
+import { drawnIn, halfTypedUnderline, heldHeadings, hiddenIn, spansIn, spansNamed, Stylings, tableOf } from "../src/spans.ts";
 
 // `# Hi *you*`: a heading (style 0) with its marker (2), emphasis (1) with
 // its two markers (3)
@@ -409,4 +409,54 @@ test("a table is as typed: nothing in it is hidden or drawn", () => {
     [55, 57, false],
   ]);
   assert.deepEqual(drawnOf(spans, null), [{ kind: "math", from: 60, to: 63, display: false, tex: [61, 62] }]);
+});
+
+// ---- half-typed text does not restyle its neighbours
+
+test("a lone - or = is a half-typed underline; two or more are typed on purpose", () => {
+  for (const line of ["-", "=", "  - ", "\t=", "   -   "]) assert.equal(halfTypedUnderline(line), true, line);
+  for (const line of ["--", "==", "---", "- a", "-a", "", "  ", "*", "+", "-=", "  -- "]) assert.equal(halfTypedUnderline(line), false, line);
+});
+
+/** The spans held in `text` (its spans `spans`) with the cursor on the
+ * line `cursor` (1-based; null: none). */
+function heldOf(text, spans, cursor) {
+  const t = tableOf(tokensOf(spans));
+  const lines = text.split("\n");
+  const lineOf = (pos) => {
+    let from = 0;
+    for (let n = 0; n < lines.length; n++) {
+      const to = from + lines[n].length;
+      if (pos <= to) return { number: n + 1, from, text: lines[n] };
+      from = to + 1;
+    }
+    throw new Error(`no line at ${pos}`);
+  };
+  const all = t.start.map((_, i) => i);
+  return [...heldHeadings(t, NAMES, all, (n) => n === cursor, lineOf, (p) => p, (p) => p)].sort();
+}
+
+test("a heading whose underline is half-typed is held while the cursor is on that line", () => {
+  // `- testing` then Enter and Tab: `  - ` under it, read as an underline
+  const text = "- testing\n  - ";
+  const spans = [
+    [0, 1, "list-marker"],
+    [2, 14, "heading-1"],
+    [12, 13, "heading-marker"],
+  ];
+  assert.deepEqual(heldOf(text, spans, 2), [1, 2]);
+  // the cursor away, or nowhere: as the preview has it
+  assert.deepEqual(heldOf(text, spans, 1), []);
+  assert.deepEqual(heldOf(text, spans, null), []);
+});
+
+test("an underline typed on purpose, and a heading of one line, are never held", () => {
+  assert.deepEqual(heldOf("Title\n--", [[0, 8, "heading-1"], [6, 8, "heading-marker"]], 2), []);
+  assert.deepEqual(heldOf("Title\n===", [[0, 9, "heading-1"], [6, 9, "heading-marker"]], 2), []);
+  // an ATX heading's line
+  assert.deepEqual(heldOf("# -", [[0, 3, "heading-1"], [0, 1, "heading-marker"]], 1), []);
+  // a span that ends where the next line starts has none of it
+  const text = "Title\n=\nnext";
+  assert.deepEqual(heldOf(text, [[0, 8, "heading-1"], [6, 7, "heading-marker"]], 3), []);
+  assert.deepEqual(heldOf(text, [[0, 8, "heading-1"], [6, 7, "heading-marker"]], 2), [0, 1]);
 });

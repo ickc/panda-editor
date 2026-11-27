@@ -83,7 +83,8 @@ test("a file of mixed line endings: the notice says what was written", async ({ 
   const notice = page.locator("#notice");
   await expect(notice).toBeVisible();
   await expect(notice).toHaveText(new RegExp(`${name} had mixed line endings: it was saved with CRLF throughout\\.`));
-  await expect(notice).toHaveAttribute("role", "status");
+  // something that happened to the data: in the log of such, until seen
+  await expect(notice.locator('.events[role="log"] [data-kind="event"]')).toHaveCount(1);
   await notice.getByRole("button", { name: "Dismiss the notice" }).click();
   await expect(notice).toBeHidden();
 });

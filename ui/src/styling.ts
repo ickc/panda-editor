@@ -57,7 +57,7 @@ import {
   wholeLines,
 } from "./drawing";
 import type { Style } from "./protocol";
-import { drawnIn, drawnOf, hiddenIn, type SpanTable, spansIn, spansNamed } from "./spans";
+import { drawnIn, drawnOf, halfTypedUnderline, heldHeadings, hiddenIn, type SpanTable, spansIn, spansNamed } from "./spans";
 
 interface Styled {
   table: SpanTable;
@@ -347,6 +347,16 @@ export function styling(styles: readonly Style[]): Extension {
     const { startOf, endOf, back } = placesOf(s);
     const out: Range<Decoration>[] = [];
     const shown = spansIn(s.table, back.mapPos(from, -1), back.mapPos(to, 1));
+    // Half-typed text does not restyle its neighbours (the one exception
+    // to "the editor shows what the preview shows", DESIGN, "The text
+    // styled"): a heading whose underline is a lone `-` or `=` on the
+    // cursor's line is drawn as the preview has it once the cursor leaves
+    // or text follows, not before.
+    const cursorLines = new Set(view.hasFocus ? state.selection.ranges.map((r) => doc.lineAt(r.head).number) : []);
+    const held =
+      cursorLines.size === 0
+        ? new Set<number>()
+        : heldHeadings(s.table, names, shown, (n) => cursorLines.has(n), (pos) => doc.lineAt(Math.min(pos, doc.length)), startOf, endOf);
     if (state.facet(hideMarkup)) {
       // The cursor shows what it is at, while the editor has the focus (a
       // text just opened shows no markup: its cursor is nowhere yet).
@@ -413,6 +423,7 @@ export function styling(styles: readonly Style[]): Extension {
       }
     }
     for (const i of shown) {
+      if (held.has(i)) continue;
       const start = startOf(s.table.start[i]!);
       const end = endOf(s.table.end[i]!);
       const style = s.table.style[i]!;
@@ -433,6 +444,11 @@ export function styling(styles: readonly Style[]): Extension {
     return Decoration.set(out, true);
   };
 
+  /** Whether a heading may be held, or was: a cursor was or is on a line
+   * that could be a half-typed underline. */
+  const mayHold = (u: ViewUpdate): boolean =>
+    [u.startState, u.state].some((st) => st.selection.ranges.some((r) => halfTypedUnderline(st.doc.lineAt(r.head).text)));
+
   const plugin = ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
@@ -448,6 +464,9 @@ export function styling(styles: readonly Style[]): Extension {
           u.viewportChanged ||
           u.startState.field(styled) !== u.state.field(styled) ||
           u.startState.facet(hideMarkup) !== hiding ||
+          // (a heading held while its underline is half-typed: the cursor
+          // leaving the line, or the focus the editor, draws it)
+          ((u.selectionSet || u.focusChanged) && mayHold(u)) ||
           // what is hidden or drawn depends on where the cursor is, and
           // on the formulas' renderer
           (hiding &&

@@ -17,7 +17,19 @@ import { Follow } from "./follow";
 import { TableEditor, tableButton } from "./grid";
 import { History } from "./history";
 import { images, keepPageOnDrop } from "./images";
-import { type AppCommands, defaults, editorCommandOf, editorKeys, isApple, type Keys, keysOf, listenForKeys, resolve } from "./keymap";
+import {
+  type AppCommands,
+  aroundCommands,
+  defaults,
+  editorCommandOf,
+  editorKeys,
+  isApple,
+  type Keys,
+  keysOf,
+  listenForKeys,
+  resolve,
+  runCommandNamed,
+} from "./keymap";
 import { shownKeys } from "./keys";
 import { Layout } from "./layout";
 import { onMathLoading, retryMath } from "./mathload";
@@ -26,7 +38,9 @@ import { recall, remember } from "./memory";
 import { hrefOf, type LinkTarget, placeOfHash, resolveLink, resolveWikilink } from "./paths";
 import { type LinkClick, Preview } from "./preview";
 import { ConnectionLost, type FileEntry, type HelloAnswer, ProtocolError, type SearchHit, type Settings, type Style } from "./protocol";
+import { alias, record, recording, report, setRecording, whenRecording } from "./record";
 import { Renderings } from "./rendering";
+import { ReportDialog } from "./report";
 import { Stylings, tableOf } from "./spans";
 import { StatusLine } from "./status";
 import { FileTree } from "./tree";
@@ -97,8 +111,6 @@ const look = new Look(layout, preview, {
   previewPane: element("preview-pane"),
 });
 const settingsFile = element("settings-file");
-/** What the notice last said about the settings file. */
-let settingsSaid = "";
 const historyButton = element<HTMLButtonElement>("history-button");
 /** Whether markup is hidden away from the cursor: a switch, on until the
  * person turns it off (remembered per browser, a
@@ -120,7 +132,7 @@ const conn = new Connection(socket.href);
 const history = new History(
   element<HTMLDialogElement>("history"),
   conn,
-  (t) => status.tell(t),
+  (t) => status.say(t),
   (p) => {
     if (session?.path !== p) go(p);
   },
@@ -133,16 +145,21 @@ actions = new FileActions(
   conn,
   (p) => openMade(p),
   (path, trash) =>
-    status.tell(`${path} was moved to the trash (${trash}). Its versions stay in the history: “Removed, renamed…” under the files lists removed notes.`),
+    status.say(`${path} was moved to the trash (${trash}). Its versions stay in the history: “Removed, renamed…” under the files lists removed notes.`),
   () => void history.showRemoved(),
   element<HTMLDialogElement>("links"),
-  (t) => status.tell(t),
+  (t) => status.say(t),
 );
+const reportDialog = new ReportDialog(element<HTMLDialogElement>("report"), (t) => status.say(t));
+// (the record on in this browser stays on across a reload, so that what
+// goes wrong at a page's start can be recorded too)
+if (recall("record") === "on") setRecording(true);
 
 let session: Session | null = null;
 /** The table editor (grid.ts): a panel over the editor's pane. */
 const tableEditor = new TableEditor(element("table-editor"), {
-  say: (t) => status.tell(t),
+  say: (t) => status.say(t),
+  event: (t) => status.event(t),
   commandOf: (e) => editorCommandOf(keys, e),
   narrow: () => layout.narrow,
 });
@@ -151,7 +168,7 @@ const tableEditor = new TableEditor(element("table-editor"), {
 function inTableEditor(name: string): () => boolean {
   return () => {
     if (tableEditor.isOpen()) return tableEditor.run(name);
-    status.tell(`“${TITLES[name] ?? name}” acts in the table editor: put the cursor in a table and open it (“Table: open the table editor”).`);
+    status.say(`“${TITLES[name] ?? name}” acts in the table editor: put the cursor in a table and open it (“Table: open the table editor”).`);
     return true;
   };
 }
@@ -195,6 +212,21 @@ const app: AppCommands = {
     follow(at.link);
     return true;
   },
+  // the event record (record.ts): off until turned on here
+  "debug.record": () => {
+    setRecording(!recording());
+    remember("record", recording() ? "on" : "off");
+    status.say(
+      recording()
+        ? "The event record is on, in this page's memory only (no note's text): do again what went wrong, then “Save a report”."
+        : "The event record is off, and what it held is forgotten.",
+    );
+    return true;
+  },
+  "debug.report": () => {
+    reportDialog.show(report({ agent: navigator.userAgent, width: innerWidth, height: innerHeight, narrow: layout.narrow }));
+    return true;
+  },
 };
 /** Every command for the command list: the text's, then the page's, each
  * by its name for people with its keys beside it. */
@@ -211,21 +243,40 @@ function listedCommands(): { name: string; title: string; keys: string }[] {
  * is open and the command is one of its own, else the text's or the
  * page's; one that does nothing there says so. */
 function runCommand(name: string): void {
-  if (tableEditor.isOpen() && tableEditor.run(name)) return;
-  const title = TITLES[name] ?? name;
-  const ours = EDITOR_COMMANDS[name];
-  if (ours !== undefined) {
-    const view = session?.view;
-    if (view === undefined) {
-      status.tell(`“${title}” acts in a note: open one first.`);
-      return;
+  runCommandNamed(name, () => {
+    if (tableEditor.isOpen() && tableEditor.run(name)) return true;
+    const title = TITLES[name] ?? name;
+    const ours = EDITOR_COMMANDS[name];
+    if (ours !== undefined) {
+      const view = session?.view;
+      if (view === undefined) {
+        status.say(`“${title}” acts in a note: open one first.`);
+        return false;
+      }
+      if (ours.run(view)) return true;
+      status.say(`“${title}” does nothing where the cursor is.`);
+      return false;
     }
-    if (!ours.run(view)) status.tell(`“${title}” does nothing where the cursor is.`);
-    return;
-  }
-  const page = app[name];
-  if (page !== undefined && !page()) status.tell(`“${title}” does nothing here.`);
+    const page = app[name];
+    if (page === undefined || page()) return true;
+    status.say(`“${title}” does nothing here.`);
+    return false;
+  });
 }
+
+/** Commands that move the cursor or type (an arrow, Backspace, Enter,
+ * Tab): typing, not a command given, for the answer before (it stays its
+ * few seconds) and for the record (which would fill with them). */
+function typing(name: string): boolean {
+  return /^(cursor|select|delete)\./.test(name) || ["line.new", "line.new_plain", "edit.indent", "edit.outdent"].includes(name);
+}
+aroundCommands((name, run) => {
+  if (typing(name)) return run();
+  status.commandStarts();
+  const done = run();
+  record("command", { name, done });
+  return done;
+});
 
 /** Whether `secondary` is Command (an Apple keyboard) or Ctrl. */
 const apple = isApple();
@@ -277,20 +328,21 @@ function sendKeptElsewhere(): void {
   const away = kept.filter((x) => x.vault !== vaultId);
   if (away.length > 0) {
     const where = [...new Set(away.map((x) => `${x.path} (in the folder ${x.name})`))].join(", ");
-    status.tell(
+    status.raise(
+      "elsewhere",
       `This tab holds typing that never reached its server, in ${where}: another folder than the one served here now. Keep this tab: it is sent when that folder is served here again.`,
     );
-    keepNotice = session === null;
-  }
+  } else status.clear("elsewhere");
   for (const k of kept.filter((x) => x.vault === vaultId && x.path !== here && x.path !== session?.path)) {
     kept = kept.filter((x) => x !== k);
     sendKept(conn, k, () => session?.path === k.path)
       .then((a) => {
+        status.clear(`unsent:${k.path}`);
         if (a.copy !== null) {
-          status.tell(
+          status.event(
             `${k.path} changed while this page could not reach the server, and some of your typing changed the same lines: your text is kept whole in ${a.copy}.`,
           );
-        } else if (!a.clean) status.tell(`${k.path}: some of your typing could not be merged or kept beside it; the server's log says why.`);
+        } else if (!a.clean) status.event(`${k.path}: some of your typing could not be merged or kept beside it; the server's log says why.`);
       })
       .catch((e) => {
         if (e instanceof ConnectionLost) kept.push(k);
@@ -308,7 +360,8 @@ async function keepBeside(k: Kept & { vault: string; name: string }, why: string
   for (const n of ["", " 2", " 3", " 4", " 5"]) {
     try {
       const made = await conn.request({ t: "create", path: `${stem} (kept typing${n}).md`, text });
-      status.tell(`What you typed in ${k.path} could not be sent to it (${why}): its text is kept whole in ${made.path}.`);
+      status.clear(`unsent:${k.path}`);
+      status.event(`What you typed in ${k.path} could not be sent to it (${why}): its text is kept whole in ${made.path}.`);
       return;
     } catch (e) {
       if (e instanceof ProtocolError && e.code === "exists") continue;
@@ -316,7 +369,10 @@ async function keepBeside(k: Kept & { vault: string; name: string }, why: string
     }
   }
   kept.push(k);
-  status.tell(`What you typed in ${k.path} could not be sent (${why}). Keep this tab: it holds the text and tries again when the server is back.`);
+  status.raise(
+    `unsent:${k.path}`,
+    `What you typed in ${k.path} could not be sent (${why}). Keep this tab: it holds the text and tries again when the server is back.`,
+  );
 }
 window.addEventListener("pagehide", keepUnsentTyping);
 document.addEventListener("visibilitychange", () => {
@@ -344,9 +400,6 @@ let focusNext = "";
 /** The open note was removed: the nearest note opens when the list
  * follows. */
 let afterRemoval: string | null = null;
-/** The notice says what happened to the note that was open: the next
- * note opened keeps it. */
-let keepNotice = false;
 /** Whether the connection has been open once (else it is connecting, not
  * reconnecting). */
 let connected = false;
@@ -447,7 +500,8 @@ function openMade(path: string): void {
  * beside it, which opens instead. */
 function closeRemoved(path: string, trash: string): void {
   const unsent = session?.unsent() ?? null;
-  tableEditor.dismiss();
+  status.clear("removed-on-disk");
+  tableEditor.dismiss(undefined, "its note was removed");
   session?.close();
   session = null;
   historyButton.disabled = true;
@@ -462,8 +516,8 @@ function closeRemoved(path: string, trash: string): void {
     trash === ""
       ? `${path} is not there any more (removed or renamed while this page was offline).`
       : `${path} was moved to the trash (${trash}). Its versions stay in the history: “Removed, renamed…” under the files lists removed notes.`;
-  status.tell(what);
-  keepNotice = true;
+  record("note", { closed: alias(path), why: trash === "" ? "gone while offline" : "removed" });
+  status.event(what, `removed:${path}`);
   if (unsent === null) {
     afterRemoval = path;
     // (gone while offline: the list is the server's already)
@@ -472,11 +526,11 @@ function closeRemoved(path: string, trash: string): void {
   }
   void keepUnsent(path, unsent).then((copy) => {
     if (copy === null) {
-      status.tell(`${what} What you typed last could not be kept in a new note: it is lost.`);
+      status.event(`${what} What you typed last could not be kept in a new note: it is lost.`, `removed:${path}`);
       afterRemoval = path;
       return;
     }
-    status.tell(`${what} You were typing in it: your text is kept in ${copy}.`);
+    status.event(`${what} You were typing in it: your text is kept in ${copy}.`, `removed:${path}`);
     openMade(copy);
   });
 }
@@ -505,7 +559,6 @@ function openNearest(): void {
   if (next !== null) {
     location.replace(hrefOf(next));
   } else {
-    keepNotice = false;
     window.history.replaceState(null, "", location.pathname + location.search);
     if (layout.narrow) layout.openMenu();
   }
@@ -533,10 +586,15 @@ function showName(path: string, removed = false): void {
   fileName.setAttribute("aria-label", path === "" ? "Open a file by name" : `Open a file by name (${fileName.textContent})`);
 }
 
-/** Marks the file's name in the bar when its file was removed on disk. */
+/** Marks the file's name in the bar when its file was removed on disk,
+ * and says so while it is (a state: its file back, or another note open,
+ * it goes). */
 function markRemoved(removed: boolean): void {
   if (session === null) return;
   showName(session.path, removed);
+  if (removed) {
+    status.raise("removed-on-disk", `${session.path} was removed on disk by another program. It stays open here, and your next edit writes it again.`);
+  } else status.clear("removed-on-disk");
 }
 
 /** Opens the file the address names, if it is not open; with no file
@@ -547,7 +605,7 @@ async function openFromHash(): Promise<void> {
     // (it opens when the connection is back: `onReady`)
     if (path !== "" && path !== session?.path) {
       layout.closeMenu();
-      status.tell(`${path} opens when the connection to the server is back.`);
+      status.raise("opening", `${path} opens when the connection to the server is back.`);
     }
     return;
   }
@@ -568,8 +626,10 @@ async function openFromHash(): Promise<void> {
   // connection that looks open and carries nothing) is not dropped with
   // its editor: sent as kept typing is (found by the soak, seed 303).
   const left = session?.kept() ?? null;
-  // (its words kept: not cleared below)
-  if (tableEditor.dismiss("another note opened (what was done in the table is in its note)")) keepNotice = true;
+  // (a close the person did not ask for is an event: it stays)
+  tableEditor.dismiss("another note opened (what was done in the table is in its note)");
+  if (session !== null) record("note", { closed: alias(session.path), why: "another opened" });
+  status.clear("removed-on-disk");
   session?.close();
   session = null;
   if (left !== null) {
@@ -581,8 +641,9 @@ async function openFromHash(): Promise<void> {
   preview.clear();
   renderings.clear();
   stylings.clear();
-  if (!keepNotice) status.tell("");
-  keepNotice = false;
+  // (the answer was about the note left; states and what happened to
+  // the notes stay)
+  status.say("");
   try {
     const opened = await conn.request({ t: "open", path });
     if (placeOfHash(location.hash).path !== path) {
@@ -597,7 +658,7 @@ async function openFromHash(): Promise<void> {
       opened,
       instance,
       showStatus,
-      (t) => status.tell(t),
+      (t, kind) => (kind === "event" ? status.event(t) : status.say(t)),
       styles,
       hidesMarkup,
       editorKeys(keys, app, apple),
@@ -632,18 +693,21 @@ async function openFromHash(): Promise<void> {
     document.title = `${path} · Panda`;
     tree.setCurrent(path);
     remember(`last:${vault}`, path);
+    status.clear("opening");
+    record("note", { opened: alias(path) });
     if (fragment) preview.scrollLater(fragment);
   } catch (e) {
     if (e instanceof ConnectionLost) {
       // the connection dropped while it was asked for: it is asked for
       // again when the connection is back (`onReady`)
-      status.tell(`${path} opens when the connection to the server is back.`);
+      status.raise("opening", `${path} opens when the connection to the server is back.`);
       showStatus();
       return;
     }
     if (placeNext?.path === path) placeNext = null;
     const why = e instanceof ProtocolError ? e.message : String(e);
-    status.tell(`${path} could not be opened: ${why}`);
+    status.clear("opening");
+    status.say(`${path} could not be opened: ${why}`);
     if (recall(`last:${vault}`) === path) remember(`last:${vault}`, "");
   }
   showStatus();
@@ -661,7 +725,7 @@ function follow(link: LinkClick | EditorLink): void {
         : resolveLink(link.href, from, fileSet);
   switch (target.kind) {
     case "fragment":
-      if (!preview.scrollTo(target.fragment)) status.tell(`There is no #${target.fragment} in ${from}.`);
+      if (!preview.scrollTo(target.fragment)) status.say(`There is no #${target.fragment} in ${from}.`);
       break;
     case "file":
       go(target.path, target.fragment);
@@ -673,7 +737,7 @@ function follow(link: LinkClick | EditorLink): void {
       openTab(target.url);
       break;
     case "none":
-      status.tell(`Not followed: ${target.why}.`);
+      status.say(`Not followed: ${target.why}.`);
       break;
   }
 }
@@ -701,6 +765,36 @@ function applySettings(settings: Settings | undefined): string[] {
 }
 
 conn.onStatus(showStatus);
+
+// The event record (record.ts), while it is on: the connection's changes,
+// the dialogs opened and closed (quick open, the command list, the
+// history...), and the page's own errors (their kind and where, not their
+// words).
+let lastConn = "";
+conn.onStatus((s) => {
+  if (s !== lastConn) record("connection", { state: s });
+  lastConn = s;
+});
+const dialogs = new MutationObserver((changes) => {
+  for (const c of changes) {
+    if (c.target instanceof HTMLDialogElement) record(c.target.open ? "opened" : "closed", { mode: c.target.id });
+  }
+});
+const pageError = (e: ErrorEvent) =>
+  record("error", { kind: e.error instanceof Error ? e.error.name : "error", where: `${e.filename.split("/").pop() ?? ""}:${e.lineno}:${e.colno}` });
+const lostPromise = (e: PromiseRejectionEvent) =>
+  record("error", { kind: e.reason instanceof Error ? e.reason.name : typeof e.reason, where: "a promise" });
+whenRecording((on) => {
+  if (on) {
+    dialogs.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["open"] });
+    window.addEventListener("error", pageError);
+    window.addEventListener("unhandledrejection", lostPromise);
+  } else {
+    dialogs.disconnect();
+    window.removeEventListener("error", pageError);
+    window.removeEventListener("unhandledrejection", lostPromise);
+  }
+});
 // A net under the status line: "Saving…" is looked at again while it
 // shows. Some change of what is saved reaches no call that draws it again
 // (found by the soak, seeds 303 and 404; the cause not found), and a person must not be told for good that their text
@@ -748,14 +842,12 @@ conn.onReady((hello) => {
   lastHello = hello;
   vaultName.title = `The vault: ${hello.vault}`;
   const unknown = applySettings(hello.settings);
+  // (a notice of the server's run before is not true of another run)
+  if (hello.instance !== instance) status.clear("server");
   instance = hello.instance;
   styles = hello.styles ?? [];
-  const notes = [...(hello.notes ?? []), ...unknown];
-  if (notes.length > 0) {
-    status.tell(notes.join(" "));
-    // (the note that opens now does not take the notice away)
-    keepNotice = session === null;
-  }
+  status.raise("vault", (hello.notes ?? []).join(" "));
+  status.raise("settings", [...(hello["settings-notes"] ?? []), ...unknown].join(" "));
   // (a list lost with the connection says nothing: it is asked for again
   // at the next connection, here, and the status line already says the
   // connection is away; so does a lost `render`, since `open` again, in
@@ -782,9 +874,9 @@ conn.onReady((hello) => {
 const imageHooks = {
   note: () => session?.path ?? "",
   current: (view: unknown) => session?.view === view,
-  tell: (text: string) => status.tell(text),
+  tell: (text: string) => status.say(text),
   clear: (text: string) => {
-    if ((element("notice").querySelector("p")?.textContent ?? "") === text) status.tell("");
+    if (status.answer === text) status.say("");
   },
 };
 keepPageOnDrop();
@@ -794,13 +886,9 @@ keepPageOnDrop();
 // back.
 const MATH_MISSING =
   "Formulas cannot be shown yet: their code did not arrive (the network?). Panda tries again by itself; reloading the page works too.";
-let mathTold = false;
 onMathLoading((state) => {
-  const shown = element("notice").querySelector("p")?.textContent ?? "";
-  if (state === "failed" && !mathTold) {
-    mathTold = true;
-    status.tell(MATH_MISSING);
-  } else if (state === "arrived" && shown === MATH_MISSING) status.tell("");
+  if (state === "failed") status.raise("math", MATH_MISSING);
+  else if (state === "arrived") status.clear("math");
 });
 window.addEventListener("online", retryMath);
 document.addEventListener("visibilitychange", () => {
@@ -821,18 +909,15 @@ conn.onEvent((e) => {
     return;
   }
   if (e.t === "notice") {
-    status.tell(e.message);
+    // (true until the server runs again: a hello of another run clears it)
+    status.raise("server", e.message);
     return;
   }
   if (e.t === "settings") {
     // what the file holds that was not used; when it is put right, the
     // notice that said so goes
     const unknown = applySettings(e.settings);
-    const said = [...(e.notes ?? []), ...unknown].join(" ");
-    const shown = element("notice").querySelector("p")?.textContent ?? "";
-    if (said !== "") status.tell(said);
-    else if (shown !== "" && shown === settingsSaid) status.tell("");
-    settingsSaid = said;
+    status.raise("settings", [...(e.notes ?? []), ...unknown].join(" "));
     return;
   }
   if (session === null || e.path !== session.path) return;
@@ -846,17 +931,17 @@ conn.onEvent((e) => {
       remember(`last:${vault}`, e.to);
       // (the address follows without opening anything again)
       window.history.replaceState(null, "", hrefOf(e.to));
-      status.tell(`${e.path} was renamed to ${e.to}.`);
+      record("note", { renamed: alias(e.path), to: alias(e.to) });
+      status.say(`${e.path} was renamed to ${e.to}.`);
       break;
     case "trashed":
       closeRemoved(e.path, e.trash);
       break;
     case "removed":
       markRemoved(true);
-      status.tell(`${e.path} was removed on disk by another program. It stays open here, and your next edit writes it again.`);
       break;
     case "conflict":
-      status.tell(
+      status.event(
         `${e.path} changed on disk while you were editing it, and some lines changed on both sides: your text is kept here, and the file's text is kept whole in ${e.copy}.`,
       );
       break;
@@ -881,9 +966,7 @@ conn.onEvent((e) => {
       status.fail("");
       markRemoved(false);
       if (e.endings) {
-        status.tell(
-          `${e.path} had mixed line endings: it was saved with ${e.endings.toUpperCase()} throughout.`,
-        );
+        status.event(`${e.path} had mixed line endings: it was saved with ${e.endings.toUpperCase()} throughout.`);
       }
       session.savedVersion(e.version);
       break;

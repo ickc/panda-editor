@@ -628,4 +628,6 @@ export const TITLES: Readonly<Record<string, string>> = {
   "note.save": "Save (typing is saved as it is typed)",
   "link.follow": "Follow the link at the cursor",
   "commands.show": "Show every command",
+  "debug.record": "Turn the event record on or off",
+  "debug.report": "Save a report (for an issue)",
 };

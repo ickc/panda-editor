@@ -143,8 +143,10 @@ export interface HelloAnswer {
   /** The history database's identifier: versions mean something only
    * within one. */
   instance: string;
-  /** What the person should know about the vault's settings or history. */
+  /** What the person should know about the vault or its history. */
   notes?: string[];
+  /** What the person's settings file holds that was not used. */
+  "settings-notes"?: string[];
   /** The styles that `styled` events' tokens number. */
   styles?: Style[];
   /** The person's settings (their settings file, read by the core). */

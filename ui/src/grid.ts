@@ -26,13 +26,17 @@ import { Decoration, type DecorationSet, EditorView, type ViewUpdate, WidgetType
 
 import { type Formula, formulasOf, liveMath, math } from "./drawing";
 import type { TableAnswer, TableModel, TableOp } from "./protocol";
+import { record } from "./record";
 import { syntaxOf } from "./styling";
 import { ask, readTable, tableAt } from "./tables";
 
 /** What the table editor needs of the page. */
 export interface GridHost {
-  /** A sentence for the person (the status line's notice). */
+  /** An answer to what the person just did (status.ts's kinds). */
   say(text: string): void;
+  /** Something that happened to the person's table or work that they did
+   * not ask for: it stays until they acknowledge it. */
+  event(text: string): void;
   /** The command the text's keymap gives a key, if one (one keystroke). */
   commandOf(e: KeyboardEvent): string | null;
   /** Whether the page shows one pane at a time (a phone). */
@@ -321,7 +325,7 @@ export class TableEditor {
       this.focusActive();
       return true;
     }
-    if (this.view !== null) this.dismiss();
+    if (this.view !== null) this.dismiss(undefined, "opened on another note");
     if (tableAt(view.state, view.state.selection.main.head) === null) {
       if (view.state.readOnly) return false;
       // (the core says why where it cannot make one: in code)
@@ -331,10 +335,12 @@ export class TableEditor {
     const head = view.state.selection.main.head;
     const a = await readTable(view, head);
     if (a === "offline") {
+      record("refused", { mode: "table-editor", why: "offline" });
       this.host.say("The table editor needs the server, which is not reachable.");
       return false;
     }
     if (a === null || a === "refused" || a.table === undefined) {
+      record("refused", { mode: "table-editor", why: "not read as cells" });
       this.host.say("This table cannot be read as cells (its lines do not line up): it stays as text.");
       return false;
     }
@@ -360,6 +366,7 @@ export class TableEditor {
     document.addEventListener("focusin", this.left, true);
     this.render();
     this.focusActive();
+    record("opened", { mode: "table-editor", rows: a.table.rows, cols: a.table.columns.length });
     return true;
   }
 
@@ -412,12 +419,13 @@ export class TableEditor {
     await this.queue;
     if (this.unwritten.size > 0 && !this.warnedUnwritten) {
       this.warnedUnwritten = true;
+      record("refused", { mode: "table-editor", why: "close: typing not written" });
       this.host.say("What you typed in the table is not written yet: the server is not reachable. It is written when the server is back; close again to leave it.");
       return;
     }
     const cell = this.activeCell();
     const at = this.at;
-    this.dismiss();
+    this.dismiss(undefined, "closed by the person");
     // the text has the focus at once (nothing typed is lost meanwhile);
     // the cursor goes into the cell when the core says where, unless
     // something was typed or the cursor moved before then
@@ -434,9 +442,10 @@ export class TableEditor {
   }
 
   /** Closes it at once, without going back to the text (another note);
-   * `why`, said, when it was open and the person did not close it.
-   * Whether it was open. */
-  dismiss(why?: string): boolean {
+   * `why`, said, when it was open and the person did not close it: an
+   * event, which stays (DESIGN, "Messages"). `reason` is what the event
+   * record says when there is no `why`. Whether it was open. */
+  dismiss(why?: string, reason = "dismissed"): boolean {
     const was = this.view !== null;
     this.view = null;
     this.model = null;
@@ -452,7 +461,8 @@ export class TableEditor {
     document.removeEventListener("focusin", this.left, true);
     this.drawn.dom.remove();
     this.table.replaceChildren();
-    if (was && why !== undefined) this.host.say(`The table editor closed: ${why}.`);
+    if (was) record("closed", { mode: "table-editor", why: why ?? reason });
+    if (was && why !== undefined) this.host.event(`The table editor closed: ${why}.`);
     return was;
   }
 
@@ -492,8 +502,14 @@ export class TableEditor {
         // text's (undoing the table's making would close it)
         const left = back ? undoDepth(view.state) - this.undoBase : redoDepth(view.state) - this.redoBase;
         if (left > 0) (back ? undo : redo)(view);
-        else if (back) this.host.say("Nothing more to undo in the table editor: the table is as it was when the editor opened. Close it (Escape) to undo in the text.");
-        else this.host.say("Nothing more to redo in the table editor.");
+        else {
+          record("refused", { mode: "table-editor", command: name, why: "no step of its own left" });
+          this.host.say(
+            back
+              ? "Nothing more to undo in the table editor: the table is as it was when the editor opened. Close it (Escape) to undo in the text."
+              : "Nothing more to redo in the table editor.",
+          );
+        }
         this.refocus();
       });
       return true;
@@ -506,11 +522,13 @@ export class TableEditor {
       this.endEdit();
       const r = this.rect();
       if (r.r0 === r.r1 && r.c0 === r.c1) {
+        record("refused", { mode: "table-editor", command: name, why: "one cell selected" });
         this.host.say("Select the cells to merge first: Shift with the arrows, or Extend and a tap.");
         return true;
       }
       const cell = this.model?.cells.find((c) => c.row === r.r0 && c.col === r.c0) ?? null;
       if (cell !== null && cell.rows === r.r1 - r.r0 + 1 && cell.cols === r.c1 - r.c0 + 1) {
+        record("refused", { mode: "table-editor", command: name, why: "one cell already" });
         this.host.say("The selection is one cell already.");
         return true;
       }
@@ -572,7 +590,9 @@ export class TableEditor {
       const named = odd.map(([r, c]) => `row ${r + 1}, column ${c + 1}`).join("; ");
       words += ` In a grid table ${odd.length === 1 ? "the cell" : "the cells"} at ${named} may not read as before (an image alone, --- alone, or HTML that begins a block): look at the preview.`;
     }
-    this.host.say(words);
+    // (what was done to the person's table that they did not ask for: it
+    // stays until they have seen it)
+    this.host.event(words);
     return true;
   }
 

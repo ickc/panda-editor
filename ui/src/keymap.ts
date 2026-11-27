@@ -239,6 +239,20 @@ export function resolve(blocks: readonly Block[], apple: boolean, app: AppComman
   return keys;
 }
 
+/** What every command given by a key or by the command list runs in
+ * (main.ts sets it: the answer to the command before goes, and the event
+ * record hears it). `run` is the command; its result is the command's. */
+let around: (name: string, run: () => boolean) => boolean = (_, run) => run();
+
+export function aroundCommands(f: (name: string, run: () => boolean) => boolean): void {
+  around = f;
+}
+
+/** Runs the command `name` (`run`) as every command is run. */
+export function runCommandNamed(name: string, run: () => boolean): boolean {
+  return around(name, run);
+}
+
 /** The text's keys, for CodeMirror.
  *
  * On an Apple keyboard, Option with a character key types another
@@ -255,7 +269,7 @@ export function editorKeys(keys: Keys, app: AppCommands, apple: boolean): Extens
     const own = ours?.run ?? (appRun === undefined ? undefined : () => appRun());
     if (own === undefined) continue;
     // (while the table's helpers wait for the core, keys wait in order)
-    const run = (view: EditorView) => inTurn(view, own);
+    const run = (view: EditorView) => around(command, () => inTurn(view, own));
     const prevent = ours === undefined || ours.prevent === true;
     const s = strokes[0]!;
     if (apple && strokes.length === 1 && s.alt && !s.ctrl && !s.cmd && [...s.key].length === 1) {
@@ -358,7 +372,7 @@ export function listenForKeys(
       const ours = EDITOR_COMMANDS[command];
       // (a command of the text's, with no text open: the key is not taken)
       if (ours !== undefined && view === null) return;
-      const done = ours !== undefined && view !== null ? ours.run(view) : (app[command]?.() ?? false);
+      const done = around(command, () => (ours !== undefined && view !== null ? ours.run(view) : (app[command]?.() ?? false)));
       if (done || ours === undefined || ours.prevent === true) e.preventDefault();
       return;
     }

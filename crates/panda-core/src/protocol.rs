@@ -340,11 +340,20 @@ pub enum Answer {
         /// instance: a client that reconnects to another one must not
         /// `pull` with its old version.
         instance: String,
-        /// What the person should know about the vault's settings or its
-        /// history (a format pandadown refuses, a settings file that could
+        /// What the person should know about the vault or its history (a
+        /// format pandadown refuses, the vault's settings file that could
         /// not be read or written, a database that could not be opened).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         notes: Vec<String>,
+        /// What the person's own settings file (and keymap) holds that was
+        /// not used, apart from `notes` (added 2026-11-28): the `settings`
+        /// event replaces these, and the page's state of them with them.
+        #[serde(
+            rename = "settings-notes",
+            default,
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        settings_notes: Vec<String>,
         /// The styles that `styled` events' tokens number (`style::STYLES`).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         styles: Vec<Style>,
@@ -686,6 +695,7 @@ mod tests {
                 vault_id: "0a1b".into(),
                 instance: "x".into(),
                 notes: vec![],
+                settings_notes: vec![],
                 styles: vec![],
                 settings: None,
             },
@@ -915,6 +925,7 @@ mod tests {
                     vault_id: "0a1b".into(),
                     instance: "x".into(),
                     notes: vec![],
+                    settings_notes: vec![],
                     styles: crate::style::STYLES[..2].to_vec(),
                     settings: Some(Box::new(Settings {
                         file: "/home/x/.config/panda/settings.json".into(),
