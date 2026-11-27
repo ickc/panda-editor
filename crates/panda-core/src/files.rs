@@ -128,7 +128,12 @@ impl Vault {
     /// The existing note or folder at `rel` (rule 7: its folder must be
     /// inside the vault, symbolic links followed), every part of it the
     /// name on disk exactly (`vault::lists`).
+    ///
+    /// Refused for a file opened alone: nothing of its folder is changed.
     pub fn item(&self, rel: &str) -> Result<Item, OpError> {
+        if let Some(why) = self.alone("change it there") {
+            return Err(OpError::new(ErrorCode::Alone, why));
+        }
         if rel.contains(['\\', '\0']) {
             return Err(OpError::new(
                 ErrorCode::OutsideVault,
@@ -164,7 +169,12 @@ impl Vault {
     /// (symbolic links followed). `moving` is the item a rename moves:
     /// it is not counted as a sibling, so that a rename that changes only
     /// the case of a name is allowed.
+    ///
+    /// Refused for a file opened alone: nothing is made in its folder.
     pub fn target(&self, rel: &str, moving: Option<&Item>) -> Result<Target, OpError> {
+        if let Some(why) = self.alone("make files there") {
+            return Err(OpError::new(ErrorCode::Alone, why));
+        }
         let parts: Vec<&str> = rel.split('/').collect();
         let mut at = self.root().to_path_buf();
         let mut make = Vec::new();

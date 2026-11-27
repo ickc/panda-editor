@@ -129,6 +129,8 @@ async fn start_inner(
         watch,
         settings: user,
         memory: true,
+        shell_keys: Vec::new(),
+        lone: None,
     })
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

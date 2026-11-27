@@ -213,6 +213,9 @@ export interface MergeAnswer {
   clean: boolean;
   /** The second file that keeps the text whole, when it did not merge. */
   copy: string | null;
+  /** For a file opened alone: the folder `copy` is in (the application's
+   * Drafts); `copy` is then a name there, not a path of this vault. */
+  folder?: string;
 }
 
 /** The answer to `create`, `create-folder`, `rename` and `undo-rename`:
@@ -350,8 +353,9 @@ export type ServerEvent =
   | { t: "trashed"; path: string; trash: string }
   /** An open document's file was removed by another program. */
   | { t: "removed"; path: string }
-  /** A change on disk could not be merged; the file's text is in `copy`. */
-  | { t: "conflict"; path: string; copy: string }
+  /** A change on disk could not be merged; the file's text is in `copy`
+   * (for a file opened alone, a name in `folder`). */
+  | { t: "conflict"; path: string; copy: string; folder?: string }
   | { t: "notice"; message: string }
   /** The person's settings file changed: the settings in force, and what
    * in the file was not used. */

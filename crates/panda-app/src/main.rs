@@ -1,17 +1,19 @@
-//! Panda for macOS (DESIGN, "The macOS application"): a window around the
-//! existing program. `panda-server` runs inside this process, on a free
-//! loopback port under a secret path made at each launch, and the window
-//! shows its page. The page never calls Tauri and is given no command
-//! (decision 1). What is plain Rust is `panda_server::shell`, tested on
-//! Linux; this is the thin part: windows, menus, the folder dialog, the
-//! sandbox's bookmarks.
+//! Panda for macOS (DESIGN, "The macOS application"): windows around the
+//! existing program. `panda-server` runs inside this process, a server per
+//! folder, each on a free loopback port under a secret path made when it
+//! starts, and each window shows one of their pages: a window (or a tab)
+//! per note; a Markdown file the system gives without its folder is served
+//! alone. The page never calls Tauri and is given no command (decision
+//! 1). What is plain Rust is `panda_server::shell`, tested on Linux; this
+//! is the thin part: windows and tabs, menus, the dialogs, the sandbox's
+//! bookmarks, the Drafts folder, Save As.
 
 #![deny(unsafe_code)]
 
 #[cfg(target_os = "macos")]
 mod macos;
 
-/// Elsewhere (not built today): no bookmarks, no browser.
+/// Elsewhere (not built today): no bookmarks, no browser, no tabs.
 #[cfg(not(target_os = "macos"))]
 mod macos {
     use std::path::{Path, PathBuf};
@@ -25,49 +27,106 @@ mod macos {
     pub fn open_bookmark(_: &[u8]) -> Result<Resolved, String> {
         Err("no bookmarks on this system".into())
     }
-    pub fn let_go() {}
+    pub fn let_go(_: &Path) {}
+    pub fn let_go_all() {}
     pub fn open_in_browser(_: &str) -> bool {
+        false
+    }
+    pub fn reveal(_: &Path) -> bool {
         false
     }
 }
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use panda_server::shell::{self, Recent, Running, StartError, Target};
+use panda_core::save;
+use panda_server::Lone;
+use panda_server::open::{fragment, vault_and_note};
+use panda_server::shell::{self, Last, Recent, Running, StartError, Target};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder};
-use tauri::webview::NewWindowResponse;
+use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{
     AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     WindowEvent, Wry,
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
-const MAIN: &str = "main";
+/// Every note's window may be a tab of every other's (macOS's tabs: Cmd-T,
+/// Merge All Windows, the system's "prefer tabs").
+#[cfg(target_os = "macos")]
+const TABS: &str = "panda";
+
+/// What a server serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// A folder the person chose.
+    Folder,
+    /// The Drafts folder, in the application's container.
+    Drafts,
+    /// A Markdown file opened alone (no folder granted around it: DESIGN,
+    /// "A file opened alone").
+    Lone,
+}
+
+struct Server {
+    running: Running,
+    kind: Kind,
+}
+
+/// A window of a note.
+struct Win {
+    /// Its server, by the folder served.
+    server: PathBuf,
+    /// Its server's base address, for the window's handlers.
+    base: Arc<Mutex<String>>,
+    /// The note it shows, as its address says (read at each load and each
+    /// change of the page's title).
+    note: Arc<Mutex<Option<String>>>,
+}
 
 /// The application's state.
 struct Shell {
     data: PathBuf,
     ui: PathBuf,
     settings: Option<PathBuf>,
-    /// The server, while a folder is open.
-    running: Mutex<Option<Running>>,
-    /// Its base address (empty when none), for the windows' handlers.
-    base: Arc<Mutex<String>>,
+    /// New notes go here: an ordinary vault in the container, outside the
+    /// data folder (which refuses a vault inside it).
+    drafts: PathBuf,
+    /// Where a file opened alone has its save's temporary file made: a
+    /// folder of the container, on the same disk as the person's files.
+    temporary: PathBuf,
+    /// A server per folder, by its root (a file opened alone: by the
+    /// file).
+    servers: Mutex<HashMap<PathBuf, Server>>,
+    /// The windows of notes, by label.
+    windows: Mutex<HashMap<String, Win>>,
+    /// The note's window that came to the front, or was opened, last: the
+    /// one the menus act on when no window is the key window (the
+    /// application not in front).
+    front: Mutex<Option<String>>,
+    /// The windows of a vault's files on their own (`/vault/PATH`), by
+    /// label: their server's folder.
+    file_windows: Mutex<HashMap<String, PathBuf>>,
     /// Every base address of this run, for the second gate
     /// (`shell::keeps`).
     bases: Arc<Mutex<Vec<String>>>,
     recent: Mutex<Vec<Recent>>,
+    last: Mutex<Option<Last>>,
     recent_menu: Mutex<Option<Submenu<Wry>>>,
-    /// Whether a folder was asked for at launch (an argument, or the Dock).
+    /// Whether something was asked for at launch (an argument, the Dock).
     asked: AtomicBool,
-    /// Whether the main window is there (`setup` has run).
+    /// Whether `setup` has run.
     ready: AtomicBool,
-    /// A folder the system gave before that.
-    pending: Mutex<Option<PathBuf>>,
-    windows: AtomicU32,
+    /// What the system gave before that.
+    pending: Mutex<Vec<PathBuf>>,
+    count: AtomicU32,
+    /// Downloads under way: the address, and where it is kept until the
+    /// person says where it goes.
+    downloads: Arc<Mutex<HashMap<String, PathBuf>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -88,70 +147,55 @@ fn main() {
         eprintln!("panda: no data folder is known here (HOME is not set)");
         std::process::exit(1);
     };
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
     let recent = shell::recent(&data);
+    let last = shell::last(&data);
     // the built page, in the bundle: Contents/Resources/ui
     let ui = std::env::current_exe()
         .ok()
         .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/ui")))
         .unwrap_or_default();
-    let base = Arc::new(Mutex::new(String::new()));
     let state = Shell {
         data,
         ui,
         settings: panda_core::user::default_path(),
-        running: Mutex::new(None),
-        base: base.clone(),
+        // (in the sandbox HOME is the container: its own Documents folder,
+        // not the person's)
+        drafts: home.join("Documents/Drafts"),
+        temporary: home.join("tmp/panda-saves"),
+        servers: Mutex::new(HashMap::new()),
+        windows: Mutex::new(HashMap::new()),
+        front: Mutex::new(None),
+        file_windows: Mutex::new(HashMap::new()),
         bases: Arc::new(Mutex::new(Vec::new())),
         recent: Mutex::new(recent),
+        last: Mutex::new(last),
         recent_menu: Mutex::new(None),
         asked: AtomicBool::new(false),
         ready: AtomicBool::new(false),
-        pending: Mutex::new(None),
-        windows: AtomicU32::new(0),
+        pending: Mutex::new(Vec::new()),
+        count: AtomicU32::new(0),
+        downloads: Arc::new(Mutex::new(HashMap::new())),
     };
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
         .setup(move |app| {
             build_menu(app.handle())?;
-            main_window(app.handle(), base.clone())?;
             // SIGTERM, SIGHUP, Ctrl-C: quit as Cmd-Q does, saving first
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 panda_server::stopped().await;
                 handle.exit(0);
             });
+            #[cfg(feature = "bench")]
+            bench::listen(app.handle());
             launch(app.handle());
             Ok(())
         })
-        .on_menu_event(|app, event| {
-            let id = event.id().as_ref();
-            match id {
-                "open" => choose_folder(app),
-                "recent-clear" => {
-                    let shell = app.state::<Shell>();
-                    let kept: Vec<Recent> = lock(&shell.running)
-                        .as_ref()
-                        .and_then(|r| {
-                            lock(&shell.recent)
-                                .iter()
-                                .find(|e| e.path == r.vault())
-                                .cloned()
-                        })
-                        .into_iter()
-                        .collect();
-                    set_recent(app, kept);
-                }
-                _ => {
-                    if let Some(i) = id.strip_prefix("recent-").and_then(|i| i.parse().ok()) {
-                        let entry = lock(&app.state::<Shell>().recent).get::<usize>(i).cloned();
-                        if let Some(entry) = entry {
-                            open_folder(app, How::Recent(entry));
-                        }
-                    }
-                }
-            }
-        })
+        .on_menu_event(|app, event| menu_event(app, event.id().as_ref()))
         .build(tauri::generate_context!())
         .expect("the application could not be built")
         .run(|app, event| match event {
@@ -160,53 +204,98 @@ fn main() {
                 // a folder dropped on the Dock's icon, or opened with Panda
                 let shell = app.state::<Shell>();
                 shell.asked.store(true, Ordering::SeqCst);
-                if let Some(path) = urls.iter().find_map(|u| u.to_file_path().ok()) {
-                    if !shell.ready.load(Ordering::SeqCst) {
-                        // (before the window is there: opened at launch)
-                        *lock(&shell.pending) = Some(path);
-                        return;
+                let paths: Vec<PathBuf> =
+                    urls.iter().filter_map(|u| u.to_file_path().ok()).collect();
+                if !shell.ready.load(Ordering::SeqCst) {
+                    // (before `setup`: opened at launch)
+                    lock(&shell.pending).extend(paths);
+                    return;
+                }
+                let app = app.clone();
+                let _ = app.clone().run_on_main_thread(move || {
+                    for path in paths {
+                        open_path(&app, How::Chosen(path));
                     }
-                    let app = app.clone();
-                    let _ = app
-                        .clone()
-                        .run_on_main_thread(move || open_folder(&app, How::Chosen(path)));
+                });
+            }
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } => {
+                // the Dock's icon clicked with no window: as at launch
+                if !has_visible_windows && lock(&app.state::<Shell>().windows).is_empty() {
+                    open_last(app);
                 }
             }
+            RunEvent::ExitRequested {
+                code: None, api, ..
+            } => {
+                // the last window closed: the application stays (Cmd-Q
+                // quits, Cmd-N or the Dock's icon brings a window back)
+                api.prevent_exit();
+            }
+            RunEvent::WindowEvent {
+                label,
+                event: WindowEvent::Focused(true),
+                ..
+            } => focused(app, &label),
             RunEvent::WindowEvent {
                 label,
                 event: WindowEvent::Destroyed,
                 ..
-            } if label == MAIN => app.exit(0),
+            } => closed(app, &label),
             RunEvent::Exit => {
                 // what is not on disk yet goes there before the process
                 // ends (as `panda serve` at SIGHUP)
                 let shell = app.state::<Shell>();
-                if let Some(running) = lock(&shell.running).take() {
-                    running.stop();
+                // (an empty draft goes at the end too, as when its window
+                // closes)
+                let drafts: Vec<(PathBuf, String)> = lock(&shell.windows)
+                    .values()
+                    .filter_map(|w| Some((w.server.clone(), lock(&w.note).clone()?)))
+                    .collect();
+                for (root, note) in drafts {
+                    if let Some(s) = lock(&shell.servers).get(&root)
+                        && s.kind == Kind::Drafts
+                    {
+                        s.running.discard_if_empty(&note);
+                    }
                 }
-                macos::let_go();
+                let servers: Vec<Server> = lock(&shell.servers).drain().map(|(_, s)| s).collect();
+                for s in servers {
+                    s.running.stop();
+                }
+                macos::let_go_all();
             }
             _ => {}
         });
 }
 
-/// What is opened at launch: the folder the system gave (the Dock, `open`)
-/// or the command line's; else, a moment
-/// later, unless the Dock gave one meanwhile, the last folder; else the
-/// dialog.
+/// What is opened at launch: what the system gave (the Dock, `open`) or
+/// the command line's; else, a moment later, unless the Dock gave
+/// something meanwhile, what was shown last. Never a dialog, never an
+/// empty window: a new draft when there is nothing to show.
 fn launch(app: &AppHandle) {
     let shell = app.state::<Shell>();
     shell.ready.store(true, Ordering::SeqCst);
-    let pending = lock(&shell.pending).take();
-    let arg = pending.or_else(|| {
-        std::env::args_os()
-            .skip(1)
-            .map(PathBuf::from)
-            .find(|a| !a.to_string_lossy().starts_with('-'))
-    });
-    if let Some(path) = arg {
-        app.state::<Shell>().asked.store(true, Ordering::SeqCst);
-        open_folder(app, How::Chosen(path));
+    let mut asked: Vec<PathBuf> = lock(&shell.pending).drain(..).collect();
+    if asked.is_empty() {
+        asked.extend(
+            std::env::args_os()
+                .skip(1)
+                .map(PathBuf::from)
+                .filter(|a| !a.to_string_lossy().starts_with('-')),
+        );
+    }
+    if !asked.is_empty() {
+        shell.asked.store(true, Ordering::SeqCst);
+        for path in asked {
+            open_path(app, How::Chosen(path));
+        }
+        if lock(&shell.windows).is_empty() {
+            new_note(app);
+        }
         return;
     }
     let app = app.clone();
@@ -216,33 +305,31 @@ fn launch(app: &AppHandle) {
         std::thread::sleep(Duration::from_millis(400));
         let main = app.clone();
         let _ = main.run_on_main_thread(move || {
-            let shell = app.state::<Shell>();
-            if shell.asked.load(Ordering::SeqCst) {
-                return;
-            }
-            let last = lock(&shell.recent).first().cloned();
-            match last {
-                Some(entry) => open_folder(&app, How::Recent(entry)),
-                None => choose_folder(&app),
+            if !app.state::<Shell>().asked.load(Ordering::SeqCst) {
+                open_last(&app);
             }
         });
     });
 }
 
-/// The folder dialog; the folder chosen is opened.
-fn choose_folder(app: &AppHandle) {
-    let app = app.clone();
-    app.clone()
-        .dialog()
-        .file()
-        .set_title("Open a folder of notes")
-        .pick_folder(move |picked| {
-            let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
-                return;
-            };
-            let main = app.clone();
-            let _ = main.run_on_main_thread(move || open_folder(&app, How::Chosen(path)));
-        });
+/// What was shown last (the window in front last), else the most recent
+/// folder, else a new draft. On the main thread.
+fn open_last(app: &AppHandle) {
+    let shell = app.state::<Shell>();
+    let last = lock(&shell.last).clone();
+    let entry = match &last {
+        Some(Last::Drafts) => None,
+        Some(l @ Last::Entry(_)) => shell::last_entry(&lock(&shell.recent), l),
+        None => lock(&shell.recent).first().cloned(),
+    };
+    let shown = match (last, entry) {
+        (_, Some(entry)) => open_path(app, How::Recent(entry)),
+        (Some(Last::Drafts), None) => open_last_draft(app),
+        _ => false,
+    };
+    if !shown && lock(&shell.windows).is_empty() {
+        new_note(app);
+    }
 }
 
 fn tell(app: &AppHandle, text: String) {
@@ -254,25 +341,147 @@ fn tell(app: &AppHandle, text: String) {
         .show(|_| {});
 }
 
-/// Opens a folder in the window, in place of the one open (saved first).
-/// On the main thread.
-fn open_folder(app: &AppHandle, how: How) {
+/// File > Open… (Cmd-O): the file dialog; the Markdown file chosen is
+/// opened (in its folder's window when that folder is open, else alone).
+fn choose_file(app: &AppHandle) {
+    let app = app.clone();
+    app.clone()
+        .dialog()
+        .file()
+        .set_title("Open a note")
+        .add_filter("Markdown", &["md", "markdown"])
+        .pick_file(move |picked| {
+            let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
+                return;
+            };
+            let main = app.clone();
+            let _ = main.run_on_main_thread(move || {
+                open_path(&app, How::Chosen(path));
+            });
+        });
+}
+
+/// File > Open Folder… (Shift-Cmd-O): the folder dialog; the folder chosen
+/// is opened.
+fn choose_folder(app: &AppHandle) {
+    let app = app.clone();
+    app.clone()
+        .dialog()
+        .file()
+        .set_title("Open a folder of notes")
+        .pick_folder(move |picked| {
+            let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
+                return;
+            };
+            let main = app.clone();
+            let _ = main.run_on_main_thread(move || {
+                open_path(&app, How::Chosen(path));
+            });
+        });
+}
+
+/// The server for `path`, started unless one runs for it already: for a
+/// folder, its own (`shell::start`); for a Markdown file, the server of an
+/// open folder it is in, else one for it alone (`shell::start_lone`, the
+/// server's key the file). The key and the note asked for. On the main
+/// thread.
+fn server_for(
+    app: &AppHandle,
+    path: &Path,
+    kind: Kind,
+) -> Result<(PathBuf, Option<String>), StartError> {
     let shell = app.state::<Shell>();
-    // what is open is saved and let go first
-    for (label, window) in app.webview_windows() {
-        if label != MAIN {
-            let _ = window.close();
+    let alone = kind != Kind::Drafts && !path.is_dir();
+    let (root, note, kind) = if alone {
+        let file = path.canonicalize().map_err(StartError::Folder)?;
+        let name = file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| panda_core::vault::is_markdown(n))
+            .ok_or_else(|| {
+                StartError::Folder(std::io::Error::other(
+                    "only a Markdown file (.md, .markdown) or a folder is opened",
+                ))
+            })?
+            .to_string();
+        let within = lock(&shell.servers).iter().find_map(|(root, s)| {
+            (s.kind != Kind::Lone)
+                .then(|| shell::note_in(root, &file).map(|rel| (root.clone(), rel)))
+                .flatten()
+        });
+        if let Some((root, rel)) = within {
+            return Ok((root, Some(rel)));
         }
+        (file, Some(name), Kind::Lone)
+    } else {
+        let (root, note) = vault_and_note(path).map_err(StartError::Folder)?;
+        (root, note, kind)
+    };
+    if lock(&shell.servers).contains_key(&root) {
+        return Ok((root, note));
     }
-    if let Some(old) = lock(&shell.running).take() {
-        old.stop();
+    let running = if kind == Kind::Lone {
+        let lone = Lone {
+            temporary: shell.temporary.clone(),
+            copies: shell.drafts.clone(),
+        };
+        shell::start_lone(
+            &root,
+            shell.data.clone(),
+            shell.ui.clone(),
+            shell.settings.clone(),
+            lone,
+        )?
+    } else {
+        shell::start(
+            &root,
+            shell.data.clone(),
+            shell.ui.clone(),
+            shell.settings.clone(),
+        )?
+    };
+    // (the address holds the secret: said only by a build with the `bench`
+    // feature, for the launch check, when asked; never by the shipped one)
+    #[cfg(feature = "bench")]
+    if std::env::var_os("PANDA_SHOW_ADDRESS").is_some() {
+        eprintln!(
+            "panda: {} at {}",
+            running.vault().display(),
+            running.address()
+        );
     }
-    lock(&shell.base).clear();
+    lock(&shell.bases).push(running.base().to_string());
+    let root = running.vault().to_path_buf();
+    lock(&shell.servers).insert(root.clone(), Server { running, kind });
+    Ok((root, note))
+}
+
+/// The base address of the server of `root`, if it runs.
+fn base_of(app: &AppHandle, root: &Path) -> Option<String> {
+    lock(&app.state::<Shell>().servers)
+        .get(root)
+        .map(|s| s.running.base().to_string())
+}
+
+/// Opens a folder, or a Markdown file, in a window; a folder open already
+/// keeps its server and its window comes to the front (a note of it opens
+/// in a window of its own, unless one shows it); a file outside every
+/// open folder is served alone. Whether a window shows it. On the main
+/// thread.
+fn open_path(app: &AppHandle, how: How) -> bool {
+    match serve(app, how) {
+        Some((root, note)) => show(app, &root, note.as_deref()),
+        None => false,
+    }
+}
+
+/// [`open_path`]'s server: the grant through a bookmark, the server
+/// (`server_for`), the recent list; its key and the note asked for, or
+/// `None` with the person told why.
+fn serve(app: &AppHandle, how: How) -> Option<(PathBuf, Option<String>)> {
+    let shell = app.state::<Shell>();
     let (path, bookmark) = match how {
-        How::Chosen(path) => {
-            macos::let_go();
-            (path, None)
-        }
+        How::Chosen(path) => (path, None),
         // (through its bookmark only: an entry has one, `shell::recent`)
         How::Recent(entry) => match macos::open_bookmark(&entry.bookmark) {
             Ok(r) => (r.path, Some(r.renewed.unwrap_or(entry.bookmark))),
@@ -283,112 +492,510 @@ fn open_folder(app: &AppHandle, how: How) {
                     app,
                     format!(
                         "{} can no longer be opened ({e}), so it was taken off the recent \
-                             folders. Choose it again with File > Open Folder.",
+                         list. Choose it again with File > Open… or Open Folder….",
                         entry.path.display()
                     ),
                 );
-                show(app, None);
-                if lock(&shell.recent).is_empty() {
-                    choose_folder(app);
-                }
-                return;
+                return None;
             }
         },
     };
-    match shell::start(
-        &path,
-        shell.data.clone(),
-        shell.ui.clone(),
-        shell.settings.clone(),
-    ) {
-        Ok(running) => {
-            let bookmark = bookmark.or_else(|| match macos::bookmark(running.vault()) {
-                Ok(b) => Some(b),
-                Err(e) => {
-                    eprintln!(
-                        "panda: no bookmark of {} ({e}): it opens at this launch only",
-                        running.vault().display()
-                    );
-                    None
+    let held = bookmark.is_some();
+    let (root, note) = match server_for(app, &path, Kind::Folder) {
+        Ok(r) => r,
+        Err(e) => {
+            if held {
+                macos::let_go(&path);
+            }
+            let why = match &e {
+                StartError::Folder(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    " Panda may open only a folder or a file you chose: in File > Open… or Open \
+                     Folder…, dropped on its icon, or opened with it in the Finder (macOS's \
+                     sandbox)."
                 }
-            });
-            // (the address holds the secret: said only by a build with
-            // the `bench` feature, for the launch check, when asked; never
-            // by the shipped one)
-            #[cfg(feature = "bench")]
-            if std::env::var_os("PANDA_SHOW_ADDRESS").is_some() {
-                eprintln!(
-                    "panda: {} at {}",
-                    running.vault().display(),
-                    running.address()
-                );
-            }
-            *lock(&shell.base) = running.base().to_string();
-            lock(&shell.bases).push(running.base().to_string());
-            show(app, Some(&running));
-            let vault = running.vault().to_path_buf();
-            *lock(&shell.running) = Some(running);
-            // (no bookmark, no entry: the folder opens at this launch only)
-            if let Some(bookmark) = bookmark {
-                let entry = Recent {
-                    path: vault,
-                    bookmark,
-                };
-                let list = shell::remember(&lock(&shell.recent), entry);
-                set_recent(app, list);
-            }
-        }
-        Err(StartError::Folder(e)) => {
-            show(app, None);
-            let why = if e.kind() == std::io::ErrorKind::PermissionDenied {
-                " Panda may open only a folder you chose: in File > Open Folder, dropped on its \
-                 icon, or opened with it in the Finder (macOS's sandbox)."
-            } else {
-                ""
+                _ => "",
             };
+            let what = if matches!(e, StartError::Folder(_)) {
+                "cannot be opened"
+            } else {
+                "was not opened"
+            };
+            tell(app, format!("{} {what}: {e}.{why}", path.display()));
+            return None;
+        }
+    };
+    // (a folder or a file opened through its bookmark is held until its
+    // server stops: `stop`; held under the path the bookmark gave, which
+    // is the server's key unless it named a note of an open folder)
+    if held && path != root {
+        macos::let_go(&path);
+    }
+    // a bookmark of the folder or the file alone, for the recent list
+    // (none: it opens at this launch only)
+    let bookmark = bookmark
+        .filter(|_| path == root)
+        .or_else(|| match macos::bookmark(&root) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                eprintln!(
+                    "panda: no bookmark of {} ({e}): it opens at this launch only",
+                    root.display()
+                );
+                None
+            }
+        });
+    if let Some(bookmark) = bookmark {
+        let list = shell::remember(
+            &lock(&shell.recent),
+            Recent {
+                path: root.clone(),
+                bookmark,
+            },
+        );
+        set_recent(app, list);
+    }
+    Some((root, note))
+}
+
+/// A window of the server of `root` on `note` (or its page's last note):
+/// the window that shows it already, brought to the front, or a new one.
+/// Whether a window shows it.
+fn show(app: &AppHandle, root: &Path, note: Option<&str>) -> bool {
+    let shell = app.state::<Shell>();
+    let showing: Option<String> = lock(&shell.windows)
+        .iter()
+        .find(|(_, w)| w.server == root && (note.is_none() || lock(&w.note).as_deref() == note))
+        .map(|(label, _)| label.clone());
+    if let Some(window) = showing.and_then(|l| app.get_webview_window(&l)) {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        return true;
+    }
+    note_window(app, root, note, None).is_some()
+}
+
+/// The Drafts folder's server, started when it is not running.
+fn drafts_server(app: &AppHandle) -> Option<PathBuf> {
+    let shell = app.state::<Shell>();
+    if let Err(e) = std::fs::create_dir_all(&shell.drafts) {
+        tell(
+            app,
+            format!(
+                "The Drafts folder ({}) cannot be made: {e}.",
+                shell.drafts.display()
+            ),
+        );
+        return None;
+    }
+    match server_for(app, &shell.drafts, Kind::Drafts) {
+        Ok((root, _)) => Some(root),
+        Err(e) => {
             tell(
                 app,
-                format!("{} cannot be opened: {e}.{why}", path.display()),
+                format!(
+                    "The Drafts folder ({}) cannot be opened: {e}.",
+                    shell.drafts.display()
+                ),
             );
-        }
-        // (not the folder's fault)
-        Err(e @ StartError::Server(_)) => {
-            show(app, None);
-            tell(app, format!("{} was not opened: {e}.", path.display()));
+            None
         }
     }
 }
 
-/// The main window shows `running`'s page, or nothing.
-fn show(app: &AppHandle, running: Option<&Running>) {
-    let Some(window) = app.get_webview_window(MAIN) else {
+/// File > New Note (Cmd-N): `Untitled.md` (numbered when taken) in the
+/// Drafts folder, in a window of its own with the cursor in it. A file
+/// from its first character: saved, journalled and in the history as any
+/// note.
+fn new_note(app: &AppHandle) {
+    let Some(root) = drafts_server(app) else {
         return;
     };
-    let (address, title) = match running {
-        Some(r) => (
-            r.address(),
-            r.vault()
-                .file_name()
-                .map(|n| format!("{} — Panda", n.to_string_lossy()))
-                .unwrap_or_else(|| "Panda".into()),
-        ),
-        None => ("about:blank".into(), "Panda".into()),
-    };
-    if let Ok(url) = Url::parse(&address) {
-        let _ = window.navigate(url);
+    let made = lock(&app.state::<Shell>().servers)
+        .get(&root)
+        .map(|s| s.running.new_note());
+    match made {
+        Some(Ok(rel)) => {
+            note_window(app, &root, Some(&rel), None);
+        }
+        Some(Err(e)) => tell(app, format!("A new note could not be made in Drafts: {e}.")),
+        None => {}
     }
-    let _ = window.set_title(&title);
 }
 
-/// The recent list becomes `list`: kept in the data folder, and in the
-/// menu.
+/// The draft changed last, at launch when a draft was shown last; whether
+/// there was one.
+fn open_last_draft(app: &AppHandle) -> bool {
+    let drafts = app.state::<Shell>().drafts.clone();
+    let newest = std::fs::read_dir(&drafts).ok().and_then(|entries| {
+        entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                let meta = e.metadata().ok()?;
+                (meta.is_file() && !name.starts_with('.') && panda_core::vault::is_markdown(&name))
+                    .then(|| (meta.modified().ok(), name))
+            })
+            .max()
+    });
+    let Some((_, name)) = newest else {
+        return false;
+    };
+    match drafts_server(app) {
+        Some(root) => show(app, &root, Some(&name)),
+        None => false,
+    }
+}
+
+/// File > New Tab (Cmd-T): the note in front, again, in a tab beside it.
+fn new_tab(app: &AppHandle) {
+    let shell = app.state::<Shell>();
+    let Some((label, window)) =
+        front(app).and_then(|l| Some((l.clone(), app.get_webview_window(&l)?)))
+    else {
+        new_note(app);
+        return;
+    };
+    let (root, note) = {
+        let windows = lock(&shell.windows);
+        let Some(w) = windows.get(&label) else {
+            return;
+        };
+        (w.server.clone(), lock(&w.note).clone())
+    };
+    note_window(app, &root, note.as_deref(), Some(&window));
+}
+
+/// A new window of the server of `root`, on `note` (else the page's last
+/// note), a tab of `tab_of` when given. Its handlers: where an address
+/// goes (`route`), the second gate (`guard`), its title (the page's), a
+/// download.
+fn note_window(
+    app: &AppHandle,
+    root: &Path,
+    note: Option<&str>,
+    tab_of: Option<&WebviewWindow>,
+) -> Option<WebviewWindow> {
+    let shell = app.state::<Shell>();
+    let base = base_of(app, root)?;
+    let address = format!("{base}{}", note.map(fragment).unwrap_or_default());
+    let url = Url::parse(&address).ok()?;
+    let label = format!("note-{}", shell.count.fetch_add(1, Ordering::SeqCst));
+    let base = Arc::new(Mutex::new(base));
+    let shown = Arc::new(Mutex::new(note.map(str::to_string)));
+    lock(&shell.windows).insert(
+        label.clone(),
+        Win {
+            server: root.to_path_buf(),
+            base: base.clone(),
+            note: shown.clone(),
+        },
+    );
+    let (nav, new) = (app.clone(), app.clone());
+    let (base_nav, base_new, base_down) = (base.clone(), base.clone(), base.clone());
+    let bases = shell.bases.clone();
+    let bases2 = bases.clone();
+    let shown2 = shown.clone();
+    let downloads = shell.downloads.clone();
+    let down_app = app.clone();
+    let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
+        .title("Panda")
+        .inner_size(1280.0, 840.0)
+        .min_inner_size(480.0, 360.0)
+        .visible(tab_of.is_none())
+        .incognito(true)
+        .disable_drag_drop_handler()
+        .on_page_load(move |w, _| guard(w, bases.clone(), shown.clone(), None))
+        .on_document_title_changed(move |w, title| {
+            guard(w, bases2.clone(), shown2.clone(), Some(title))
+        })
+        .on_navigation(move |url| route(&nav, &base_nav, url, false))
+        .on_new_window(move |url, _| {
+            route(&new, &base_new, &url, true);
+            NewWindowResponse::Deny
+        })
+        .on_download(move |_, event| download(&down_app, &base_down, &downloads, event));
+    #[cfg(target_os = "macos")]
+    let builder = builder.tabbing_identifier(TABS);
+    match builder.build() {
+        Ok(window) => {
+            #[cfg(target_os = "macos")]
+            if let Some(parent) = tab_of
+                && let (Ok(p), Ok(c)) = (parent.ns_window(), window.ns_window())
+            {
+                macos::add_tab(p, c);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = tab_of;
+            let _ = window.show();
+            let _ = window.set_focus();
+            focused(app, &label);
+            Some(window)
+        }
+        Err(e) => {
+            lock(&shell.windows).remove(&label);
+            eprintln!("panda: a window could not be opened: {e}");
+            None
+        }
+    }
+}
+
+/// A window came to the front, or was opened: what it shows is what the
+/// next launch opens, and what the menus act on.
+fn focused(app: &AppHandle, label: &str) {
+    let shell = app.state::<Shell>();
+    if lock(&shell.windows).contains_key(label) {
+        *lock(&shell.front) = Some(label.to_string());
+    }
+    let Some(root) = lock(&shell.windows).get(label).map(|w| w.server.clone()) else {
+        return;
+    };
+    let kind = lock(&shell.servers).get(&root).map(|s| s.kind);
+    let last = match kind {
+        Some(Kind::Drafts) => Last::Drafts,
+        Some(Kind::Folder | Kind::Lone) if lock(&shell.recent).iter().any(|r| r.path == root) => {
+            Last::Entry(root)
+        }
+        _ => return,
+    };
+    if lock(&shell.last).as_ref() != Some(&last) {
+        *lock(&shell.last) = Some(last);
+        let list = lock(&shell.recent).clone();
+        set_recent(app, list);
+    }
+}
+
+/// A window is gone: an empty draft it showed goes (nothing typed can be
+/// lost by it: `Running::discard_if_empty`), and a server no window shows
+/// stops, saving first. On the main thread.
+fn closed(app: &AppHandle, label: &str) {
+    let shell = app.state::<Shell>();
+    lock(&shell.file_windows).remove(label);
+    let Some(win) = lock(&shell.windows).remove(label) else {
+        return;
+    };
+    let note = lock(&win.note).clone();
+    let still: Vec<Option<String>> = lock(&shell.windows)
+        .values()
+        .filter(|w| w.server == win.server)
+        .map(|w| lock(&w.note).clone())
+        .collect();
+    if let Some(note) = note
+        && !still.contains(&Some(note.clone()))
+        && let Some(server) = lock(&shell.servers).get(&win.server)
+        && server.kind == Kind::Drafts
+        && server.running.discard_if_empty(&note)
+    {
+        eprintln!("panda: the empty draft {note} was let go");
+    }
+    if still.is_empty() {
+        stop(app, &win.server);
+    }
+}
+
+/// Stops the server of `root`, saving first; its files' windows close and
+/// its grant is let go.
+fn stop(app: &AppHandle, root: &Path) {
+    let shell = app.state::<Shell>();
+    let server = lock(&shell.servers).remove(root);
+    let files: Vec<String> = lock(&shell.file_windows)
+        .iter()
+        .filter(|(_, r)| r.as_path() == root)
+        .map(|(l, _)| l.clone())
+        .collect();
+    for label in files {
+        if let Some(w) = app.get_webview_window(&label) {
+            let _ = w.close();
+        }
+    }
+    if let Some(server) = server {
+        server.running.stop();
+    }
+    macos::let_go(root);
+}
+
+fn menu_event(app: &AppHandle, id: &str) {
+    match id {
+        "new-note" => new_note(app),
+        "new-tab" => new_tab(app),
+        "open" => choose_file(app),
+        "open-folder" => choose_folder(app),
+        "save" => {
+            // a draft asks where it goes; a placed note is saved as it is
+            // typed: nothing to do
+            if let Some(label) = front(app)
+                && kind_of(app, &label) == Some(Kind::Drafts)
+            {
+                save_as(app, &label);
+            }
+        }
+        "save-as" => {
+            if let Some(label) = front(app) {
+                save_as(app, &label);
+            }
+        }
+        "show-drafts" => {
+            let drafts = app.state::<Shell>().drafts.clone();
+            let _ = std::fs::create_dir_all(&drafts);
+            if !macos::reveal(&drafts) {
+                tell(app, format!("The Drafts folder is {}.", drafts.display()));
+            }
+        }
+        "recent-clear" => {
+            let shell = app.state::<Shell>();
+            let open: Vec<PathBuf> = lock(&shell.servers).keys().cloned().collect();
+            let kept: Vec<Recent> = lock(&shell.recent)
+                .iter()
+                .filter(|e| open.contains(&e.path))
+                .cloned()
+                .collect();
+            set_recent(app, kept);
+        }
+        _ => {
+            if let Some(i) = id.strip_prefix("recent-").and_then(|i| i.parse().ok()) {
+                let entry = lock(&app.state::<Shell>().recent).get::<usize>(i).cloned();
+                if let Some(entry) = entry {
+                    open_path(app, How::Recent(entry));
+                }
+            }
+        }
+    }
+}
+
+/// The note's window in front: the key window, else the one that came
+/// to the front or was opened last, if it is still there.
+fn front(app: &AppHandle) -> Option<String> {
+    let shell = app.state::<Shell>();
+    let labels: Vec<String> = lock(&shell.windows).keys().cloned().collect();
+    let key = labels.iter().find(|l| {
+        app.get_webview_window(l)
+            .is_some_and(|w| w.is_focused().unwrap_or(false))
+    });
+    key.cloned()
+        .or_else(|| lock(&shell.front).clone().filter(|l| labels.contains(l)))
+}
+
+/// What the server of the window `label` serves.
+fn kind_of(app: &AppHandle, label: &str) -> Option<Kind> {
+    let shell = app.state::<Shell>();
+    let root = lock(&shell.windows).get(label)?.server.clone();
+    lock(&shell.servers).get(&root).map(|s| s.kind)
+}
+
+/// File > Save As… (Shift-Cmd-S), and Save on a draft: the save panel,
+/// then [`saved_as`].
+fn save_as(app: &AppHandle, label: &str) {
+    let shell = app.state::<Shell>();
+    let Some((root, note)) = lock(&shell.windows)
+        .get(label)
+        .map(|w| (w.server.clone(), lock(&w.note).clone()))
+    else {
+        return;
+    };
+    let Some(note) = note else {
+        tell(
+            app,
+            "Open a note first: there is none in this window to save.".into(),
+        );
+        return;
+    };
+    let name = note.rsplit('/').next().unwrap_or(&note).to_string();
+    let (app2, label) = (app.clone(), label.to_string());
+    app.dialog()
+        .file()
+        .set_title("Save the note")
+        .set_file_name(&name)
+        .add_filter("Markdown", &["md", "markdown"])
+        .save_file(move |chosen| {
+            let Some(to) = chosen.and_then(|p| p.into_path().ok()) else {
+                return;
+            };
+            let main = app2.clone();
+            let _ = main.run_on_main_thread(move || saved_as(&app2, &label, &root, &note, &to));
+        });
+}
+
+/// The note `note` of the server of `root`, shown in the window `label`,
+/// saved at `to` (which the save panel granted): its bytes, once what was
+/// typed is on disk, written there as a save writes (a temporary of the
+/// container's renamed over it, or made there: never in place), then the
+/// window goes on with that file (in its folder's server when that folder
+/// is open, else alone), and a draft is removed from Drafts (its trash; its
+/// versions stay in Drafts' history). Nothing moves when the write fails.
+fn saved_as(app: &AppHandle, label: &str, root: &Path, note: &str, to: &Path) {
+    let shell = app.state::<Shell>();
+    let (bytes, kind) = match lock(&shell.servers).get(root) {
+        Some(s) => (s.running.saved_bytes(note), s.kind),
+        None => return,
+    };
+    let bytes = match bytes {
+        Ok(b) => b,
+        Err(e) => {
+            tell(
+                app,
+                format!("{note} could not be read to be saved elsewhere: {e}."),
+            );
+            return;
+        }
+    };
+    let _ = std::fs::create_dir_all(&shell.temporary);
+    let written = if std::fs::symlink_metadata(to).is_ok() {
+        // (the panel asked whether to replace it, and the person said yes)
+        save::write_atomic_via(to, &bytes, &shell.temporary)
+    } else {
+        save::write_new_via(to, &bytes, &shell.temporary)
+    };
+    if let Err(e) = written {
+        tell(
+            app,
+            format!(
+                "{} could not be written: {e}. The note stays where it was.",
+                to.display()
+            ),
+        );
+        return;
+    }
+    // the window goes on with the file saved
+    let Some((new_root, Some(new_note))) = serve(app, How::Chosen(to.to_path_buf())) else {
+        return;
+    };
+    let Some(base) = base_of(app, &new_root) else {
+        return;
+    };
+    let Ok(url) = Url::parse(&format!("{base}{}", fragment(&new_note))) else {
+        return;
+    };
+    if let Some(w) = lock(&shell.windows).get_mut(label) {
+        *lock(&w.base) = base;
+        *lock(&w.note) = Some(new_note.clone());
+        w.server = new_root.clone();
+    }
+    if let Some(window) = app.get_webview_window(label) {
+        let _ = window.navigate(url);
+        let _ = window.set_focus();
+    }
+    if kind == Kind::Drafts
+        && let Some(s) = lock(&shell.servers).get(root)
+        && let Err(e) = s.running.remove_note(note)
+    {
+        eprintln!("panda: the draft {note} was saved elsewhere and stays in Drafts: {e}");
+    }
+    let shown = lock(&shell.windows).values().any(|w| w.server == root);
+    if !shown {
+        stop(app, root);
+    }
+}
+
+/// The recent list becomes `list`: kept in the data folder (with what was
+/// shown last), and in the menu.
 fn set_recent(app: &AppHandle, list: Vec<Recent>) {
     let shell = app.state::<Shell>();
-    if let Err(e) = shell::write_recent(&shell.data, &list) {
+    let last = lock(&shell.last).clone();
+    if let Err(e) = shell::write_recent(&shell.data, &list, last.as_ref()) {
         eprintln!("panda: the recent folders could not be kept: {e}");
     }
+    let changed = *lock(&shell.recent) != list;
     *lock(&shell.recent) = list;
-    if let Err(e) = fill_recent_menu(app) {
+    if changed && let Err(e) = fill_recent_menu(app) {
         eprintln!("panda: the menu of recent folders: {e}");
     }
 }
@@ -415,8 +1022,10 @@ fn fill_recent_menu(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// macOS's standard menus, and File's Open Folder and Open Recent. No
-/// shortcut takes a key the page uses (DESIGN, "The macOS application").
+/// macOS's standard menus, and File's. No shortcut takes a key the page
+/// uses (DESIGN, "The macOS application"): Cmd-S is left to the menu by
+/// the page in the application (`shell::keys`); Cmd-N, Cmd-T, Cmd-O and
+/// Cmd-W the page does not bind.
 fn build_menu(app: &AppHandle) -> tauri::Result<()> {
     let recent = SubmenuBuilder::new(app, "Open Recent").build()?;
     let app_menu = SubmenuBuilder::new(app, "Panda")
@@ -430,14 +1039,31 @@ fn build_menu(app: &AppHandle) -> tauri::Result<()> {
         .separator()
         .quit()
         .build()?;
-    let open = MenuItemBuilder::with_id("open", "Open Folder…")
-        .accelerator("CmdOrCtrl+O")
-        .build(app)?;
+    let item = |id: &str, text: &str, key: Option<&str>| {
+        let b = MenuItemBuilder::with_id(id, text);
+        match key {
+            Some(k) => b.accelerator(k),
+            None => b,
+        }
+        .build(app)
+    };
     let file = SubmenuBuilder::new(app, "File")
-        .item(&open)
+        .item(&item("new-note", "New Note", Some("CmdOrCtrl+N"))?)
+        .item(&item("new-tab", "New Tab", Some("CmdOrCtrl+T"))?)
+        .separator()
+        .item(&item("open", "Open…", Some("CmdOrCtrl+O"))?)
+        .item(&item(
+            "open-folder",
+            "Open Folder…",
+            Some("CmdOrCtrl+Shift+O"),
+        )?)
         .item(&recent)
         .separator()
         .close_window()
+        .item(&item("save", "Save", Some("CmdOrCtrl+S"))?)
+        .item(&item("save-as", "Save As…", Some("CmdOrCtrl+Shift+S"))?)
+        .separator()
+        .item(&item("show-drafts", "Show Drafts in Finder", None)?)
         .build()?;
     let edit = SubmenuBuilder::new(app, "Edit")
         .undo()
@@ -467,14 +1093,14 @@ fn build_menu(app: &AppHandle) -> tauri::Result<()> {
 
 /// What a window does with an address the page asks for (`new_window`:
 /// in a window of its own): whether it is shown there.
-fn route(app: &AppHandle, base: &Mutex<String>, url: &Url, new_window: bool) -> bool {
-    let base = lock(base).clone();
-    match shell::target(&base, url.as_str(), new_window) {
+fn route(app: &AppHandle, base: &Arc<Mutex<String>>, url: &Url, new_window: bool) -> bool {
+    let here = lock(base).clone();
+    match shell::target(&here, url.as_str(), new_window) {
         Target::Here => true,
         Target::VaultWindow => {
-            let (app, url) = (app.clone(), url.clone());
+            let (app, url, base) = (app.clone(), url.clone(), base.clone());
             let main = app.clone();
-            let _ = main.run_on_main_thread(move || vault_window(&app, url));
+            let _ = main.run_on_main_thread(move || vault_window(&app, url, base));
             false
         }
         Target::Browser => {
@@ -487,36 +1113,86 @@ fn route(app: &AppHandle, base: &Mutex<String>, url: &Url, new_window: bool) -> 
     }
 }
 
-/// The main window: empty until a folder is opened.
-fn main_window(app: &AppHandle, base: Arc<Mutex<String>>) -> tauri::Result<()> {
-    let (nav, new) = (app.clone(), app.clone());
-    let base2 = base.clone();
-    let bases = app.state::<Shell>().bases.clone();
-    let bases2 = bases.clone();
-    WebviewWindowBuilder::new(app, MAIN, blank())
-        .title("Panda")
-        .inner_size(1280.0, 840.0)
-        .min_inner_size(480.0, 360.0)
-        .incognito(true)
-        .disable_drag_drop_handler()
-        .on_page_load(move |w, _| guard(w, bases.clone(), false))
-        .on_document_title_changed(move |w, _| guard(w, bases2.clone(), false))
-        .on_navigation(move |url| route(&nav, &base, url, false))
-        .on_new_window(move |url, _| {
-            route(&new, &base2, &url, true);
-            NewWindowResponse::Deny
-        })
-        .build()?;
-    Ok(())
+/// A download the page starts ("Save as a file" of the event record's
+/// report): only a `blob:` of the window's own server (`shell::download_allowed`),
+/// kept in the container's temporary folder, then saved where the person
+/// says in the save panel (whose choice the sandbox grants:
+/// `files.user-selected.read-write`, no new entitlement). Navigation to a
+/// `blob:` address is still refused (`shell::target`): a download is a
+/// path of its own in the web view.
+fn download(
+    app: &AppHandle,
+    base: &Arc<Mutex<String>>,
+    downloads: &Arc<Mutex<HashMap<String, PathBuf>>>,
+    event: DownloadEvent<'_>,
+) -> bool {
+    match event {
+        DownloadEvent::Requested { url, destination } => {
+            if !shell::download_allowed(&lock(base), url.as_str()) {
+                eprintln!("panda: a download refused (not the page's own)");
+                return false;
+            }
+            let name = destination
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|n| !n.starts_with('.') && !n.contains('/'))
+                .unwrap_or_else(|| "panda-download.txt".into());
+            let n = app.state::<Shell>().count.fetch_add(1, Ordering::SeqCst);
+            let dir =
+                std::env::temp_dir().join(format!("panda-download-{}-{n}", std::process::id()));
+            if std::fs::create_dir_all(&dir).is_err() {
+                return false;
+            }
+            *destination = dir.join(name);
+            lock(downloads).insert(url.to_string(), destination.clone());
+            true
+        }
+        DownloadEvent::Finished { url, success, .. } => {
+            let Some(kept) = lock(downloads).remove(url.as_str()) else {
+                return true;
+            };
+            if !success {
+                let _ = std::fs::remove_dir_all(kept.parent().unwrap_or(&kept));
+                return true;
+            }
+            let name = kept
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            app.dialog()
+                .file()
+                .set_file_name(&name)
+                .save_file(move |chosen| {
+                    if let Some(to) = chosen.and_then(|p| p.into_path().ok())
+                        && let Err(e) = std::fs::copy(&kept, &to)
+                    {
+                        eprintln!(
+                            "panda: the file could not be saved at {}: {e}",
+                            to.display()
+                        );
+                    }
+                    let _ = std::fs::remove_dir_all(kept.parent().unwrap_or(&kept));
+                });
+            true
+        }
+        _ => true,
+    }
 }
 
 /// A file of the vault opened on its own (`/vault/PATH`, served with its
 /// own sandbox policy): a plain window of the application, which shows
 /// such files only.
-fn vault_window(app: &AppHandle, url: Url) {
+fn vault_window(app: &AppHandle, url: Url, base: Arc<Mutex<String>>) {
     let shell = app.state::<Shell>();
-    let n = shell.windows.fetch_add(1, Ordering::SeqCst);
-    let base = shell.base.clone();
+    let n = shell.count.fetch_add(1, Ordering::SeqCst);
+    let here = lock(&base).clone();
+    let root = lock(&shell.servers)
+        .iter()
+        .find(|(_, s)| s.running.base() == here)
+        .map(|(r, _)| r.clone());
+    let Some(root) = root else {
+        return;
+    };
     let (nav, new, base2) = (app.clone(), app.clone(), base.clone());
     let title = url
         .path_segments()
@@ -525,21 +1201,23 @@ fn vault_window(app: &AppHandle, url: Url) {
         .unwrap_or_default();
     let bases = shell.bases.clone();
     let bases2 = bases.clone();
-    let built = WebviewWindowBuilder::new(app, format!("file-{n}"), WebviewUrl::External(url))
+    let label = format!("file-{n}");
+    lock(&shell.file_windows).insert(label.clone(), root);
+    let built = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
         .title(title)
         .inner_size(900.0, 700.0)
         .incognito(true)
         .disable_drag_drop_handler()
-        .on_page_load(move |w, _| guard(w, bases.clone(), true))
-        .on_document_title_changed(move |w, _| guard(w, bases2.clone(), true))
-        .on_navigation(move |url| {
-            match shell::target(&lock(&base).clone(), url.as_str(), false) {
+        .on_page_load(move |w, _| guard(w, bases.clone(), Arc::default(), None))
+        .on_document_title_changed(move |w, _| guard(w, bases2.clone(), Arc::default(), None))
+        .on_navigation(
+            move |url| match shell::target(&lock(&base).clone(), url.as_str(), false) {
                 Target::VaultWindow => true,
                 // (opened by the browser, not here)
                 Target::Browser => route(&nav, &base, url, false),
                 Target::Here | Target::Refused => false,
-            }
-        })
+            },
+        )
         .on_new_window(move |url, _| {
             if shell::target(&lock(&base2).clone(), url.as_str(), true) == Target::Browser {
                 route(&new, &base2, &url, true);
@@ -548,6 +1226,7 @@ fn vault_window(app: &AppHandle, url: Url) {
         })
         .build();
     if let Err(e) = built {
+        lock(&shell.file_windows).remove(&label);
         eprintln!("panda: a window could not be opened: {e}");
     }
 }
@@ -556,29 +1235,122 @@ fn vault_window(app: &AppHandle, url: Url) {
 /// without asking the navigation handler, an address its `url` crate
 /// cannot parse, which WebKit may load. So at each load and each change
 /// of a page's title, the address the window has committed to is read
-/// again, and a window that `shell::keeps` would not keep is blanked (the
-/// main one) or closed (a file's). (From a thread of its own: reading a
-/// window's address on the main thread, inside the web view's callback,
-/// is not safe.)
-fn guard(window: WebviewWindow, bases: Arc<Mutex<Vec<String>>>, file_window: bool) {
+/// again, and a window that `shell::keeps` would not keep is closed. The
+/// same reading says which note a note's window shows (`note`), and its
+/// title becomes the page's (what a tab shows). (From a thread of its own:
+/// reading a window's address on the main thread, inside the web view's
+/// callback, is not safe.)
+fn guard(
+    window: WebviewWindow,
+    bases: Arc<Mutex<Vec<String>>>,
+    note: Arc<Mutex<Option<String>>>,
+    title: Option<String>,
+) {
+    let file_window = window.label().starts_with("file-");
     std::thread::spawn(move || {
         let committed = window.url().ok();
         let bases = lock(&bases).clone();
-        if shell::keeps(&bases, committed.as_ref().map(Url::as_str), file_window) {
+        if !shell::keeps(&bases, committed.as_ref().map(Url::as_str), file_window) {
+            eprintln!("panda: a window was at an address it may not show: it is closed");
+            let _ = window.close();
             return;
         }
-        eprintln!(
-            "panda: a window was at an address it may not show: it is {}",
-            if file_window { "closed" } else { "emptied" }
-        );
-        if file_window {
-            let _ = window.close();
-        } else if let Ok(blank) = Url::parse("about:blank") {
-            let _ = window.navigate(blank);
+        if !file_window {
+            if let Some(shown) = committed.as_ref().and_then(|u| shell::note_of(u.as_str())) {
+                *lock(&note) = Some(shown);
+            }
+            if let Some(title) = title.filter(|t| !t.is_empty()) {
+                let _ = window.set_title(&title);
+            }
         }
     });
 }
 
-fn blank() -> WebviewUrl {
-    WebviewUrl::External(Url::parse("about:blank").expect("about:blank is an address"))
+/// The bench build's controls (the launch check): what a person's keys and clicks do, asked through
+/// a file of the data folder (`bench-control`, a line each), since the
+/// bench's account may not send keys to another application. Never in the
+/// shipped bundle.
+#[cfg(feature = "bench")]
+mod bench {
+    use super::*;
+
+    pub fn listen(app: &AppHandle) {
+        let file = app.state::<Shell>().data.join("bench-control");
+        let app = app.clone();
+        // (what a run before left in it is not done again)
+        let mut done = std::fs::read_to_string(&file).map_or(0, |t| t.lines().count());
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(200));
+                let Ok(text) = std::fs::read_to_string(&file) else {
+                    continue;
+                };
+                let lines: Vec<String> = text.lines().skip(done).map(str::to_string).collect();
+                done += lines.len();
+                for line in lines {
+                    let app2 = app.clone();
+                    let _ = app.run_on_main_thread(move || run(&app2, &line));
+                }
+            }
+        });
+    }
+
+    fn run(app: &AppHandle, line: &str) {
+        let (what, arg) = line.split_once(' ').unwrap_or((line, ""));
+        match what {
+            "new-note" => new_note(app),
+            "new-tab" => new_tab(app),
+            "close" => {
+                if let Some(w) = app.get_webview_window(arg) {
+                    let _ = w.close();
+                }
+            }
+            "save-as" => {
+                // (the save panel's choice given here: a person clicks it)
+                if let Some((label, to)) = arg.split_once(' ') {
+                    let shell = app.state::<Shell>();
+                    let found = lock(&shell.windows)
+                        .get(label)
+                        .and_then(|w| Some((w.server.clone(), lock(&w.note).clone()?)));
+                    if let Some((root, note)) = found {
+                        saved_as(app, label, &root, &note, Path::new(to));
+                    }
+                }
+            }
+            "focus" => {
+                if let Some(w) = app.get_webview_window(arg) {
+                    let _ = w.set_focus();
+                }
+            }
+            "windows" => {
+                let shell = app.state::<Shell>();
+                let windows = lock(&shell.windows);
+                let servers = lock(&shell.servers);
+                let mut labels: Vec<&String> = windows.keys().collect();
+                labels.sort();
+                let all: Vec<&str> = labels.iter().map(|l| l.as_str()).collect();
+                eprintln!("bench: labels {}", all.join(" "));
+                for label in labels {
+                    let w = &windows[label];
+                    let base = servers
+                        .get(&w.server)
+                        .map(|s| s.running.base().to_string())
+                        .unwrap_or_default();
+                    eprintln!(
+                        "bench: window {label} {} {} {}",
+                        w.server.display(),
+                        base,
+                        lock(&w.note).clone().unwrap_or_default()
+                    );
+                }
+                eprintln!(
+                    "bench: {} windows, {} servers",
+                    windows.len(),
+                    servers.len()
+                );
+            }
+            _ => eprintln!("bench: unknown {line}"),
+        }
+        eprintln!("bench: done {line}");
+    }
 }

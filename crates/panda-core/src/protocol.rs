@@ -303,7 +303,18 @@ pub enum Message {
     /// saved, and some lines changed on both sides: the document kept its
     /// own, and the file's text as it was on disk is kept whole in `copy`
     /// (rule 6).
-    Conflict { path: String, copy: String },
+    ///
+    /// `folder` (added 2026-11-28): for a file opened alone, whose folder
+    /// Panda does not write in, the copy is kept in another folder, named
+    /// here as the person knows it (the application's Drafts): `copy` is
+    /// then the file's name there, not a path of this vault, and is not
+    /// opened here.
+    Conflict {
+        path: String,
+        copy: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+    },
     /// Something the person should know that answers no request (the
     /// history database failed and this run keeps it in memory).
     Notice { message: String },
@@ -411,6 +422,10 @@ pub enum Answer {
         clean: bool,
         /// When it did not: the second file that keeps `text` whole.
         copy: Option<String>,
+        /// As `conflict`'s (added 2026-11-28): the folder `copy` is in,
+        /// for a file opened alone; `copy` is then a name there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
     },
     /// `remove`: where the file or folder went, a path of the vault.
     Trashed {
@@ -612,6 +627,11 @@ pub enum ErrorCode {
     /// A table's operation that could not be done (added 2026-11-27): the
     /// message says why, in words for the person.
     Table,
+    /// A file opened alone, with no folder (added 2026-11-28): only that
+    /// file is written, so making, renaming, moving or removing anything,
+    /// or keeping an image beside it, is refused; the message says so and
+    /// how to open its folder instead.
+    Alone,
 }
 
 /// A file's line ending (integrity rule 4).
@@ -813,6 +833,7 @@ mod tests {
                 Answer::Merge {
                     clean: false,
                     copy: Some("c.md".into()),
+                    folder: None,
                 },
             ),
             Message::Files {
@@ -894,6 +915,12 @@ mod tests {
             Message::Conflict {
                 path: "a.md".into(),
                 copy: "b.md".into(),
+                folder: None,
+            },
+            Message::Conflict {
+                path: "a.md".into(),
+                copy: "a (conflict 2026-11-28 10-00-00).md".into(),
+                folder: Some("Drafts".into()),
             },
             Message::ok(
                 16,

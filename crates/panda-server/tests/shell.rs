@@ -45,6 +45,19 @@ fn what_was_typed_is_on_disk_when_the_application_stops_the_server() {
             .request(json!({"t": "hello", "protocol": 0, "client": "test"}))
             .await;
         assert_eq!(hello["t"], "ok");
+        // Cmd-S is the application's menu's: bound to nothing in the page
+        let keymap = &hello["settings"]["keymap"];
+        assert_eq!(
+            keymap[0]["bindings"]["secondary-s"],
+            serde_json::Value::Null,
+            "{keymap}"
+        );
+        assert!(
+            keymap[0]["bindings"]
+                .as_object()
+                .unwrap()
+                .contains_key("secondary-s")
+        );
         let opened = c.request(json!({"t": "open", "path": "a.md"})).await;
         let version = opened["version"].as_u64().unwrap();
         let pushed = c
@@ -61,4 +74,72 @@ fn what_was_typed_is_on_disk_when_the_application_stops_the_server() {
         std::fs::read_to_string(vault.path().join("a.md")).unwrap(),
         "one two\n"
     );
+}
+
+#[test]
+fn a_new_note_is_untitled_and_an_empty_one_is_let_go() {
+    let vault = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(vault.path().join("untitled.md"), "taken in another case\n").unwrap();
+    let running = shell::start(
+        vault.path(),
+        data.path().to_path_buf(),
+        "/nonexistent".into(),
+        None,
+    )
+    .unwrap();
+    // (`untitled.md` takes `Untitled.md` too: the rules for names)
+    let first = running.new_note().unwrap();
+    assert_eq!(first, "Untitled 2.md");
+    let second = running.new_note().unwrap();
+    assert_eq!(second, "Untitled 3.md");
+    assert_eq!(std::fs::read(vault.path().join(&first)).unwrap(), b"");
+    // typed in, not yet saved when the window closes: kept, on disk
+    let base = running.base().to_string();
+    let client = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let c = client.block_on(async {
+        let origin = base.trim_end_matches('/').rsplit_once('/').unwrap().0;
+        let ws = format!("ws{}ws", base.strip_prefix("http").unwrap());
+        let mut req = ws.as_str().into_client_request().unwrap();
+        req.headers_mut().insert("Origin", origin.parse().unwrap());
+        let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+        let mut c = Client {
+            ws,
+            next: 1,
+            pending: VecDeque::new(),
+        };
+        c.request(json!({"t": "hello", "protocol": 0, "client": "test"}))
+            .await;
+        let opened = c.request(json!({"t": "open", "path": first})).await;
+        let version = opened["version"].as_u64().unwrap();
+        let pushed = c
+            .request(json!({"t": "push", "path": first, "version": version,
+                "updates": [{"client": "c", "changes": insert(0, 0, "a word")}]}))
+            .await;
+        assert_eq!(pushed["accepted"], true);
+        c
+    });
+    assert!(!running.discard_if_empty(&first));
+    assert_eq!(
+        std::fs::read_to_string(vault.path().join(&first)).unwrap(),
+        "a word"
+    );
+    drop(c);
+    // empty: removed, into the trash (its versions in the history)
+    assert!(running.discard_if_empty(&second));
+    assert!(!vault.path().join(&second).exists());
+    assert!(vault.path().join(".panda/trash").is_dir());
+    // what is not there, or not a note, is left alone
+    assert!(!running.discard_if_empty("nowhere.md"));
+    assert!(!running.discard_if_empty("../x.md"));
+    // Save As: the bytes once saved, then the draft removed (the trash)
+    assert_eq!(running.saved_bytes(&first).unwrap(), b"a word");
+    assert!(running.saved_bytes("../x.md").is_err());
+    running.remove_note(&first).unwrap();
+    assert!(!vault.path().join(&first).exists());
+    assert!(running.remove_note(&first).is_err());
+    running.stop();
 }

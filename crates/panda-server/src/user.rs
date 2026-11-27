@@ -26,11 +26,15 @@ pub struct UserFile {
     /// the defaults, always.
     path: Option<PathBuf>,
     loaded: Mutex<(Loaded, keymap::Loaded)>,
+    /// The keys of a window around the server (`Config::shell_keys`), put
+    /// before the person's.
+    shell_keys: Vec<keymap::KeyBlock>,
 }
 
 impl UserFile {
-    /// Reads the file at `path` (made absolute), if any.
-    pub fn new(path: Option<PathBuf>) -> UserFile {
+    /// Reads the file at `path` (made absolute), if any. `shell_keys` go
+    /// before the person's keymap in what the page gets.
+    pub fn new(path: Option<PathBuf>, shell_keys: Vec<keymap::KeyBlock>) -> UserFile {
         let path = path.map(|p| std::path::absolute(&p).unwrap_or(p));
         let loaded = match &path {
             Some(p) => user::read(p, &UserSettings::default()),
@@ -46,6 +50,7 @@ impl UserFile {
         UserFile {
             path,
             loaded: Mutex::new((loaded, keys)),
+            shell_keys,
         }
     }
 
@@ -68,7 +73,12 @@ impl UserFile {
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
             values: settings.settings.clone(),
-            keymap: keys.blocks.clone(),
+            keymap: self
+                .shell_keys
+                .iter()
+                .chain(&keys.blocks)
+                .cloned()
+                .collect(),
         }
     }
 

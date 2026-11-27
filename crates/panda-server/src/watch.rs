@@ -4,10 +4,15 @@
 //! (`Docs::changed`). Where watching does not work (some network and
 //! virtual file systems), a page that opens a file still has its size and
 //! time checked (`Doc::check_if_touched`).
+//!
+//! A file opened alone is watched itself, not its folder (which macOS's
+//! sandbox does not let Panda read; FSEvents watches a file's path). Where
+//! the system watches a file by its inode (Linux's inotify), a file
+//! replaced by a rename (every save) is watched again after each change.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use notify::{RecursiveMode, Watcher as _};
@@ -21,14 +26,45 @@ use crate::docs::Docs;
 const GATHER: Duration = Duration::from_millis(50);
 
 pub struct Watcher {
-    _inner: notify::RecommendedWatcher,
+    inner: Arc<Mutex<notify::RecommendedWatcher>>,
+    /// A file watched alone (`recursive` false), and not a folder.
+    file: Option<PathBuf>,
+}
+
+/// What [`run`] needs to watch a file alone again (gone with the watcher).
+pub struct Again {
+    inner: Weak<Mutex<notify::RecommendedWatcher>>,
+    file: PathBuf,
+}
+
+impl Again {
+    /// Watches the file again, where the system watches a file by its
+    /// inode: the one watched may have been replaced. (A file that is not
+    /// there is not watched until it is: a file removed by another program
+    /// and made again by it is noticed when a page opens it, or when an
+    /// edit writes it.)
+    fn watch(&self) {
+        if cfg!(target_os = "macos") || cfg!(windows) {
+            // (FSEvents and Windows watch by path)
+            return;
+        }
+        if let Some(inner) = self.inner.upgrade() {
+            let mut w = inner.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = w.unwatch(&self.file);
+            let _ = w.watch(&self.file, RecursiveMode::NonRecursive);
+        }
+    }
 }
 
 impl Watcher {
-    /// Watches `root` and everything under it; the paths that change come
-    /// out of the receiver (`root` itself when the system lost track and
-    /// everything must be checked).
-    pub fn new(root: &Path) -> notify::Result<(Watcher, mpsc::UnboundedReceiver<PathBuf>)> {
+    /// Watches `root` and everything under it (`recursive`), or the file
+    /// `root` alone; the paths that change come out of the receiver
+    /// (`root` itself when the system lost track and everything must be
+    /// checked).
+    pub fn new(
+        root: &Path,
+        recursive: bool,
+    ) -> notify::Result<(Watcher, mpsc::UnboundedReceiver<PathBuf>)> {
         let (tx, rx) = mpsc::unbounded_channel();
         let all = root.to_path_buf();
         let handler = move |event: notify::Result<notify::Event>| match event {
@@ -51,13 +87,33 @@ impl Watcher {
         // follow them
         let config = notify::Config::default().with_follow_symlinks(false);
         let mut inner = notify::RecommendedWatcher::new(handler, config)?;
-        inner.watch(root, RecursiveMode::Recursive)?;
-        Ok((Watcher { _inner: inner }, rx))
+        let mode = if recursive {
+            RecursiveMode::Recursive
+        } else {
+            RecursiveMode::NonRecursive
+        };
+        inner.watch(root, mode)?;
+        let watcher = Watcher {
+            inner: Arc::new(Mutex::new(inner)),
+            file: (!recursive).then(|| root.to_path_buf()),
+        };
+        Ok((watcher, rx))
+    }
+
+    /// For a file watched alone, what [`run`] needs to watch it again.
+    pub fn again(&self) -> Option<Again> {
+        self.file.as_ref().map(|file| Again {
+            inner: Arc::downgrade(&self.inner),
+            file: file.clone(),
+        })
     }
 }
 
-/// Hands the changes to the documents, a gathering at a time.
-pub async fn run(mut rx: mpsc::UnboundedReceiver<PathBuf>, docs: Arc<Docs>) {
+/// Hands the changes to the documents, a gathering at a time; a file
+/// watched alone is watched again first, so that a change after this one
+/// is seen whatever this one did to the file.
+pub async fn run(mut rx: mpsc::UnboundedReceiver<PathBuf>, docs: Arc<Docs>, again: Option<Again>) {
+    let again = again.map(Arc::new);
     while let Some(first) = rx.recv().await {
         let mut paths = BTreeSet::from([first]);
         let until = tokio::time::Instant::now() + GATHER;
@@ -66,6 +122,13 @@ pub async fn run(mut rx: mpsc::UnboundedReceiver<PathBuf>, docs: Arc<Docs>) {
         }
         let docs = docs.clone();
         let paths: Vec<PathBuf> = paths.into_iter().collect();
-        let _ = tokio::task::spawn_blocking(move || docs.changed(&paths)).await;
+        let again = again.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(a) = again {
+                a.watch();
+            }
+            docs.changed(&paths)
+        })
+        .await;
     }
 }

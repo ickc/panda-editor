@@ -44,6 +44,8 @@ use panda_core::{Document, Vault, encoding, merge, save, vault};
 use panda_core::{links, search, style, table};
 use tokio::sync::{Notify, mpsc};
 
+use crate::Lone;
+
 /// The client of the updates that change a note's links for a rename
 /// (and back, for its undo).
 pub const LINKS_CLIENT: &str = "links";
@@ -165,6 +167,8 @@ pub struct Shared {
     /// one in memory).
     failed: AtomicBool,
     conns: Mutex<HashMap<ConnId, Outbox>>,
+    /// A file opened alone: its folders of Panda's own (canonical).
+    lone: Option<Lone>,
 }
 
 impl Shared {
@@ -204,6 +208,27 @@ impl Shared {
     pub fn instance(&self) -> String {
         self.db(|h| h.instance()).unwrap_or_default()
     }
+
+    /// Writes `bytes` over `file` atomically (rule 2), or (`new`) where
+    /// nothing is: through a temporary beside it, or, for a file opened
+    /// alone, through Panda's own folder for saving (its folder is not
+    /// written in).
+    fn replace(&self, file: &Path, bytes: &[u8], new: bool) -> io::Result<()> {
+        match (&self.lone, new) {
+            (Some(l), false) => save::write_atomic_via(file, bytes, &l.temporary),
+            (Some(l), true) => save::write_new_via(file, bytes, &l.temporary),
+            (None, false) => save::write_atomic(file, bytes),
+            (None, true) => save::write_new(file, bytes),
+        }
+    }
+}
+
+/// Where a conflict's second file went (`keep_beside`): its path in the
+/// vault, or, for a file opened alone, its name in `folder`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    pub copy: String,
+    pub folder: Option<String>,
 }
 
 pub struct Docs {
@@ -331,7 +356,13 @@ impl State {
 }
 
 impl Docs {
-    pub fn new(vault: Vault, extensions: Extensions, history: History, debounce: Duration) -> Docs {
+    pub fn new(
+        vault: Vault,
+        extensions: Extensions,
+        history: History,
+        debounce: Duration,
+        lone: Option<Lone>,
+    ) -> Docs {
         Docs {
             shared: Arc::new(Shared {
                 vault,
@@ -340,6 +371,7 @@ impl Docs {
                 db: Mutex::new(history),
                 failed: AtomicBool::new(false),
                 conns: Mutex::new(HashMap::new()),
+                lone,
             }),
             open: Mutex::new(HashMap::new()),
             loading: Mutex::new(()),
@@ -353,6 +385,15 @@ impl Docs {
 
     pub fn shared(&self) -> &Shared {
         &self.shared
+    }
+
+    /// Refuses `to` (what was asked, as a verb) for a file opened alone:
+    /// nothing but that file is written.
+    fn alone(&self, to: &str) -> Result<(), Refusal> {
+        match self.vault().alone(to) {
+            Some(why) => Err((ErrorCode::Alone, why)),
+            None => Ok(()),
+        }
     }
 
     /// A connection that said hello: it hears the events about the vault.
@@ -516,7 +557,7 @@ impl Docs {
             let rel = parts.join("/");
             // there by its exact name: after another program renames `a.md`
             // to `A.md`, `a.md` is gone, though macOS still answers for it
-            if vault::confine(&root, &rel).is_ok() {
+            if self.vault().has(&rel) {
                 let l = self.vault().list_under(&rel);
                 present.extend(l.files);
                 folders.extend(l.folders);
@@ -594,6 +635,7 @@ impl Docs {
 
     /// `create`: a note where nothing is, holding `text`; its path.
     pub fn create(&self, path: &str, text: &str) -> Result<String, Refusal> {
+        self.alone("make a note")?;
         let _one = lock(&self.loading);
         let rel = files::note_path(path);
         let t = self.vault().target(&rel, None).map_err(refusal)?;
@@ -618,6 +660,7 @@ impl Docs {
         suggested: Option<&str>,
         bytes: &[u8],
     ) -> Result<String, Refusal> {
+        self.alone("keep an image beside it")?;
         let _one = lock(&self.loading);
         let rel = self
             .vault()
@@ -635,6 +678,7 @@ impl Docs {
 
     /// `create-folder`: a folder where nothing is; its path.
     pub fn create_folder(&self, path: &str) -> Result<String, Refusal> {
+        self.alone("make a folder")?;
         let _one = lock(&self.loading);
         let rel = self.vault().create_folder(path).map_err(refusal)?;
         self.tell_made(&rel, vec![]);
@@ -647,6 +691,7 @@ impl Docs {
     /// server finds the links itself, from the two paths: the page only
     /// says whether to change them.
     pub fn rename(&self, from: &str, to: &str, mode: LinksMode) -> Result<Renamed, Refusal> {
+        self.alone("rename or move it")?;
         if mode == LinksMode::Keep {
             let _one = lock(&self.loading);
             return Ok(Renamed::to(self.rename_locked(from, to)?));
@@ -809,6 +854,7 @@ impl Docs {
     /// from outside is (rule 6): the lines changed since keep their newer
     /// text. Every such change is an update of its document, as any edit.
     pub fn undo_rename(&self, n: i64) -> Result<Renamed, Refusal> {
+        self.alone("undo a rename")?;
         let _one = lock(&self.loading);
         let entry = self
             .shared
@@ -948,6 +994,7 @@ impl Docs {
     /// page; each Markdown file's bytes are a version of its history
     /// (`removed`), and its journal is dropped.
     pub fn remove(&self, path: &str) -> Result<String, Refusal> {
+        self.alone("remove it")?;
         let _one = lock(&self.loading);
         let vault = self.vault();
         let item = vault.item(path).map_err(refusal)?;
@@ -1019,10 +1066,9 @@ impl Docs {
     /// `removals`: the notes Panda removed that are not there now.
     pub fn removals(&self) -> Result<Vec<Removal>, Refusal> {
         let all = self.shared.db(|h| h.removals()).ok_or_else(db_failed)?;
-        let root = self.vault().root();
         Ok(all
             .into_iter()
-            .filter(|r| vault::confine(root, &r.path).is_err())
+            .filter(|r| !self.vault().has(&r.path))
             .collect())
     }
 
@@ -1030,6 +1076,7 @@ impl Docs {
     /// file is made again with that version's bytes, recorded as
     /// `restored`.
     pub fn revive(&self, path: &str, n: i64) -> Result<(), Refusal> {
+        self.alone("restore a removed note")?;
         let _one = lock(&self.loading);
         let t = self.vault().target(path, None).map_err(|e| match e.code {
             ErrorCode::Exists => (
@@ -1176,7 +1223,7 @@ impl Doc {
                         // the save of the base was recorded, but the
                         // process stopped before the file was replaced:
                         // finish it
-                        if let Err(e) = save::write_atomic(&file, &disk) {
+                        if let Err(e) = shared.replace(&file, &disk, false) {
                             eprintln!("panda: {key}: finishing a save failed: {e}");
                             disk = bytes.clone();
                         }
@@ -1406,9 +1453,9 @@ impl Doc {
 
     /// `merge` (off the async threads): a page's `text`, made from `base`,
     /// merged into the document; what cannot be merged is kept whole in a
-    /// second file. Returns whether it merged with no conflict, and that
-    /// file's path in the vault.
-    pub fn merge(&self, base: &str, text: &str) -> Result<(bool, Option<String>), Refusal> {
+    /// second file. Returns whether it merged with no conflict, and where
+    /// that file went.
+    pub fn merge(&self, base: &str, text: &str) -> Result<(bool, Option<Kept>), Refusal> {
         if base.contains('\r') || text.contains('\r') {
             return Err((
                 ErrorCode::BadRequest,
@@ -1659,18 +1706,23 @@ impl Doc {
     /// where nothing is: on a file system that ignores case, its old name
     /// may now answer for the file another program renamed it to, which a
     /// replacing write would overwrite.
+    ///
+    /// A file opened alone: its folder is neither looked at nor made (it
+    /// is not Panda's; with it gone, the save fails), and the file is
+    /// written through Panda's own folder for saving.
     fn write(&self, file: &Path, bytes: &[u8], gone: bool) -> io::Result<()> {
         // (rule 7: confined again, just before)
         self.shared.vault.still_inside(file)?;
-        if let Some(dir) = file.parent()
+        if self.shared.lone.is_none()
+            && let Some(dir) = file.parent()
             && !dir.is_dir()
         {
             self.shared.vault.make_folder(dir)?;
         }
         if !gone {
-            return save::write_atomic(file, bytes);
+            return self.shared.replace(file, bytes, false);
         }
-        save::write_new(file, bytes).map_err(|e| {
+        self.shared.replace(file, bytes, true).map_err(|e| {
             if e.kind() == io::ErrorKind::AlreadyExists {
                 io::Error::new(
                     e.kind(),
@@ -1743,22 +1795,49 @@ impl Doc {
 
     /// Writes `bytes` to a new file beside the document and tells the
     /// followers (rule 6: what cannot be merged is never dropped). Returns
-    /// its path in the vault.
-    fn keep_beside(&self, s: &State, bytes: &[u8]) -> Option<String> {
-        let copy = conflict_path(&self.file());
-        let key = self.shared.vault.key(&copy);
-        let written = self
-            .shared
-            .vault
-            .still_inside(&copy)
-            .and_then(|()| save::write_atomic(&copy, bytes));
-        match (written, key) {
-            (Ok(()), Some(key)) => {
+    /// where it went. For a file opened alone, the file goes into Panda's
+    /// own folder for copies (the application's Drafts), named as it
+    /// would be beside it, made where nothing is.
+    fn keep_beside(&self, s: &State, bytes: &[u8]) -> Option<Kept> {
+        let file = self.file();
+        let (copy, written, kept) = match &self.shared.lone {
+            Some(l) => {
+                let copy = conflict_path(&l.copies.join(file.file_name()?));
+                let written = save::write_new(&copy, bytes);
+                let kept = copy.file_name().map(|name| Kept {
+                    copy: name.to_string_lossy().into_owned(),
+                    folder: Some(
+                        l.copies
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| l.copies.display().to_string()),
+                    ),
+                });
+                (copy, written, kept)
+            }
+            None => {
+                let copy = conflict_path(&file);
+                let written = self
+                    .shared
+                    .vault
+                    .still_inside(&copy)
+                    .and_then(|()| save::write_atomic(&copy, bytes));
+                let kept = self
+                    .shared
+                    .vault
+                    .key(&copy)
+                    .map(|copy| Kept { copy, folder: None });
+                (copy, written, kept)
+            }
+        };
+        match (written, kept) {
+            (Ok(()), Some(kept)) => {
                 s.broadcast(|path| Message::Conflict {
                     path: path.to_string(),
-                    copy: key.clone(),
+                    copy: kept.copy.clone(),
+                    folder: kept.folder.clone(),
                 });
-                Some(key)
+                Some(kept)
             }
             (written, _) => {
                 eprintln!(

@@ -20,8 +20,12 @@ pub struct Listing {
 
 #[derive(Clone, Debug)]
 pub struct Vault {
-    /// Canonical: no symbolic link, no `..`.
+    /// Canonical: no symbolic link, no `..`. For a file opened alone, its
+    /// folder.
     root: PathBuf,
+    /// A file opened alone ([`Vault::open_lone`]): its name, the only one
+    /// this vault has.
+    lone: Option<String>,
 }
 
 /// Why a path was refused.
@@ -169,11 +173,83 @@ impl Vault {
         if !root.is_dir() {
             return Err(io::Error::new(io::ErrorKind::NotADirectory, "not a folder"));
         }
-        Ok(Vault { root })
+        Ok(Vault { root, lone: None })
+    }
+
+    /// A vault of one Markdown file opened alone, with no folder around it
+    /// (DESIGN, "A file opened alone"): in macOS's sandbox, a file given
+    /// by the system lets its own path be read and written, and nothing
+    /// else in its folder, not even the list. Its root is the file's
+    /// folder; its list is that file, by its own metadata; no other name
+    /// is resolved; its folder is never listed. A hidden name, or one that
+    /// is not UTF-8 or not Markdown, is refused, as a vault's list would
+    /// not show it.
+    pub fn open_lone(file: impl AsRef<Path>) -> io::Result<Vault> {
+        let file = file.as_ref().canonicalize()?;
+        if !file.is_file() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file"));
+        }
+        let refused = |why: &str| io::Error::new(io::ErrorKind::InvalidInput, why.to_string());
+        let name = file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| refused("a name that is not UTF-8 is not opened"))?;
+        if is_hidden(name) {
+            return Err(refused(
+                "a hidden name (one that begins with .) is not opened",
+            ));
+        }
+        if !is_markdown(name) {
+            return Err(refused("not a Markdown file (.md, .markdown)"));
+        }
+        let root = file
+            .parent()
+            .ok_or_else(|| refused("a file with no folder"))?
+            .to_path_buf();
+        Ok(Vault {
+            root,
+            lone: Some(name.to_string()),
+        })
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// For a file opened alone, its name.
+    pub fn lone(&self) -> Option<&str> {
+        self.lone.as_deref()
+    }
+
+    /// What this vault stands for: its folder, or the file opened alone
+    /// (canonical both). The history's database records it, and the
+    /// application keys its servers by it.
+    pub fn home(&self) -> PathBuf {
+        match &self.lone {
+            Some(name) => self.root.join(name),
+            None => self.root.clone(),
+        }
+    }
+
+    /// For a file opened alone, why `to` (what the person asked for, as a
+    /// verb: "make a note") is refused: nothing but the file is written.
+    pub fn alone(&self, to: &str) -> Option<String> {
+        self.lone.as_ref().map(|name| {
+            format!(
+                "{name} is open on its own, with no folder: Panda writes only that file. Open its \
+                 folder (File > Open Folder…) to {to}."
+            )
+        })
+    }
+
+    /// Whether `rel` (a plain path) is there by its exact name, as
+    /// [`confine`] finds it; for a file opened alone, only its name, by
+    /// its path (its folder is not listed).
+    pub fn has(&self, rel: &str) -> bool {
+        match &self.lone {
+            Some(name) => rel == name && self.root.join(name).exists(),
+            None => confine(&self.root, rel).is_ok(),
+        }
     }
 
     /// Whether `path` (canonical, inside the vault) has a hidden part
@@ -185,8 +261,11 @@ impl Vault {
         })
     }
 
-    /// The folder's name.
+    /// The folder's name; a file opened alone's own.
     pub fn name(&self) -> String {
+        if let Some(name) = &self.lone {
+            return name.clone();
+        }
         self.root
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -206,12 +285,40 @@ impl Vault {
         rel: &str,
         confine: fn(&Path, &str) -> Result<PathBuf, PathError>,
     ) -> Result<PathBuf, PathError> {
+        if let Some(name) = &self.lone {
+            return self.resolve_lone(name, rel);
+        }
         if is_plain(rel) && rel.split('/').any(is_hidden) {
             return Err(PathError::Hidden);
         }
         let path = confine(&self.root, rel)?;
         if self.is_hidden_path(&path) {
             return Err(PathError::Hidden);
+        }
+        if path.is_file() {
+            Ok(path)
+        } else {
+            Err(PathError::NotFound)
+        }
+    }
+
+    /// [`Vault::resolve`] for a file opened alone: its name exactly, byte
+    /// for byte (its folder cannot be listed, so another spelling that a
+    /// file system ignoring case would answer for is refused by the name
+    /// alone), and the file itself, not a link put in its place.
+    fn resolve_lone(&self, name: &str, rel: &str) -> Result<PathBuf, PathError> {
+        if !is_plain(rel) {
+            return Err(PathError::Outside);
+        }
+        if rel != name {
+            return Err(PathError::NotFound);
+        }
+        let path = self.root.join(name);
+        match path.canonicalize() {
+            Ok(real) if real == path => {}
+            Ok(_) => return Err(PathError::Outside),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(PathError::NotFound),
+            Err(e) => return Err(PathError::Io(e)),
         }
         if path.is_file() {
             Ok(path)
@@ -263,6 +370,14 @@ impl Vault {
         }
         if parts.iter().any(|p| is_hidden(p)) {
             return Err(PathError::Hidden);
+        }
+        if let Some(name) = &self.lone {
+            // (its folder is not looked into)
+            return if rel == name {
+                Ok(name.clone())
+            } else {
+                Err(PathError::Outside)
+            };
         }
         // the longest part of it that is there, then the rest
         let mut path = self.root.clone();
@@ -320,7 +435,14 @@ impl Vault {
     /// by another program to another case or normalization (`a.md` to
     /// `A.md`) is gone from its path, as it is on Linux, although a file
     /// system that ignores case still answers for the old one.
+    ///
+    /// A file opened alone is answered for by its path alone, since its
+    /// folder cannot be listed: a rename by another program that changes
+    /// only its case is not seen as a removal on such a file system.
     pub fn named_exactly(&self, file: &Path) -> bool {
+        if let Some(name) = &self.lone {
+            return file == self.root.join(name);
+        }
         let Ok(rel) = file.strip_prefix(&self.root) else {
             return false;
         };
@@ -336,7 +458,11 @@ impl Vault {
     /// Makes the folder `dir` again (a document's, removed with its file by
     /// something else, so that the next edit can write the file), after
     /// checking that the part of it that exists is inside the vault.
+    /// Refused for a file opened alone (its folder is not Panda's).
     pub fn make_folder(&self, dir: &Path) -> io::Result<()> {
+        if let Some(why) = self.alone("write anywhere else") {
+            return Err(io::Error::other(why));
+        }
         let to_be = crate::settings::canonical_to_be(dir).map_err(io::Error::other)?;
         if !to_be.starts_with(&self.root) {
             return Err(io::Error::other("the folder is not inside the vault"));
@@ -353,8 +479,15 @@ impl Vault {
     /// symbolic link to a file inside the vault is listed; a link that
     /// leaves the vault is not, and links to folders are not followed (no
     /// cycles).
+    ///
+    /// A file opened alone: that file, if it is there (its folder is never
+    /// listed).
     pub fn list(&self) -> io::Result<Listing> {
         let mut l = Listing::default();
+        if let Some(name) = &self.lone {
+            l.files.extend(self.entry(name));
+            return Ok(l);
+        }
         self.walk(&self.root, "", &mut l)?;
         l.files.sort_by(|a, b| a.path.cmp(&b.path));
         l.folders.sort();
@@ -366,6 +499,12 @@ impl Vault {
     /// [`Vault::list`] gives them; none if it is not there.
     pub fn list_under(&self, rel: &str) -> Listing {
         let mut l = Listing::default();
+        if let Some(name) = &self.lone {
+            if rel == name {
+                l.files.extend(self.entry(name));
+            }
+            return l;
+        }
         let Ok(path) = confine(&self.root, rel) else {
             return l;
         };
@@ -426,5 +565,90 @@ impl Vault {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file opened alone answers for its own name only, and never lists
+    /// its folder: here a folder that cannot be listed (mode 300, as macOS's
+    /// sandbox leaves a file's folder), where it works as with any folder.
+    #[test]
+    fn a_file_opened_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("dir");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("a b.md"), "# A\n").unwrap();
+        fs::write(dir.join("other.md"), "other\n").unwrap();
+        fs::write(dir.join("img.png"), "png").unwrap();
+        let root = dir.canonicalize().unwrap();
+        #[cfg(unix)]
+        let mode = |m: u32| {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(m)).unwrap();
+        };
+        #[cfg(unix)]
+        mode(0o300);
+        let v = Vault::open_lone(dir.join("a b.md")).unwrap();
+        assert_eq!(v.lone(), Some("a b.md"));
+        assert_eq!(v.root(), root);
+        assert_eq!(v.home(), root.join("a b.md"));
+        assert_eq!(v.name(), "a b.md");
+        let l = v.list().unwrap();
+        assert_eq!(l.files.len(), 1);
+        assert_eq!(l.files[0].path, "a b.md");
+        assert_eq!(l.files[0].size, 4);
+        assert!(l.folders.is_empty());
+        assert_eq!(v.list_under("a b.md").files.len(), 1);
+        assert!(v.list_under("other.md").files.is_empty());
+        assert_eq!(v.resolve_markdown("a b.md").unwrap(), root.join("a b.md"));
+        for other in ["other.md", "img.png", "A B.md", "x/a b.md"] {
+            assert!(
+                matches!(v.resolve(other), Err(PathError::NotFound)),
+                "{other}"
+            );
+        }
+        for out in ["../a b.md", "/etc/passwd", "", "./a b.md"] {
+            assert!(matches!(v.resolve(out), Err(PathError::Outside)), "{out}");
+        }
+        assert!(v.resolve(".panda/vault.toml").is_err());
+        assert_eq!(v.key_of("a b.md").unwrap(), "a b.md");
+        assert!(v.key_of("other.md").is_err());
+        assert!(v.has("a b.md") && !v.has("other.md"));
+        assert!(v.named_exactly(&root.join("a b.md")));
+        assert!(!v.named_exactly(&root.join("other.md")));
+        assert!(v.still_inside(&root.join("a b.md")).is_ok());
+        let e = v.make_folder(&root.join("sub")).unwrap_err();
+        assert!(e.to_string().contains("open on its own"), "{e}");
+        assert!(v.alone("make a note").unwrap().ends_with("to make a note."));
+        #[cfg(unix)]
+        mode(0o700);
+        assert!(!root.join("sub").exists());
+        // removed: not listed, not found; back: there again
+        fs::remove_file(root.join("a b.md")).unwrap();
+        assert!(v.list().unwrap().files.is_empty());
+        assert!(!v.has("a b.md"));
+        assert!(matches!(v.resolve("a b.md"), Err(PathError::NotFound)));
+        // a link put in its place is not followed, even to its folder
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("other.md"), root.join("a b.md")).unwrap();
+            assert!(matches!(v.resolve("a b.md"), Err(PathError::Outside)));
+        }
+        // and a plain vault answers as before
+        assert!(Vault::open(&root).unwrap().lone().is_none());
+    }
+
+    #[test]
+    fn what_is_not_opened_alone() {
+        let d = tempfile::tempdir().unwrap();
+        for name in [".hidden.md", "a.txt"] {
+            fs::write(d.path().join(name), "x").unwrap();
+            assert!(Vault::open_lone(d.path().join(name)).is_err(), "{name}");
+        }
+        assert!(Vault::open_lone(d.path()).is_err());
+        assert!(Vault::open_lone(d.path().join("none.md")).is_err());
     }
 }

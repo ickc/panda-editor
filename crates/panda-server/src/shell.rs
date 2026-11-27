@@ -3,7 +3,8 @@
 //! that it is tested here: the server started inside the application's
 //! process on a free loopback port under a new secret path, and stopped
 //! with what is not on disk saved; where an address the page asks for
-//! goes; and the list of folders opened recently.
+//! goes; the keys the application's menus take; the notes a window makes
+//! and lets go (drafts); and the list of folders opened recently.
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -11,10 +12,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use panda_core::keymap::KeyBlock;
+use panda_core::protocol::ErrorCode;
 use panda_core::settings;
 use serde_json::{Value, json};
 
-use crate::{AppState, Config, DEBOUNCE, open};
+use crate::{AppState, Config, DEBOUNCE, Lone, open};
 
 /// A server running in this process, on its own runtime.
 pub struct Running {
@@ -24,6 +27,8 @@ pub struct Running {
     /// The note asked for, as the address's `#fragment` (or empty).
     fragment: String,
     vault: PathBuf,
+    /// A file opened alone ([`start_lone`]).
+    lone: bool,
     state: Option<Arc<AppState>>,
     runtime: Option<tokio::runtime::Runtime>,
 }
@@ -71,6 +76,44 @@ pub fn start(
             format!("{}: {e}", vault.display()),
         ))
     })?;
+    let fragment = note.as_deref().map(open::fragment).unwrap_or_default();
+    run(vault, fragment, data, ui, settings, None)
+}
+
+/// Starts a server for the Markdown file `file` opened alone, with no
+/// folder around it (DESIGN, "A file opened alone": in the sandbox, a file
+/// the system gave without its folder), as [`start`] starts one for a
+/// folder. Nothing in its folder is read or written but the file itself;
+/// `lone` names Panda's own folders for what cannot go beside it.
+/// [`Running::vault`] is then the file's canonical path.
+pub fn start_lone(
+    file: &Path,
+    data: PathBuf,
+    ui: PathBuf,
+    settings: Option<PathBuf>,
+    lone: Lone,
+) -> Result<Running, StartError> {
+    let file = file.canonicalize().map_err(|e| {
+        StartError::Folder(io::Error::new(e.kind(), format!("{}: {e}", file.display())))
+    })?;
+    let fragment = file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(open::fragment)
+        .unwrap_or_default();
+    run(file, fragment, data, ui, settings, Some(lone))
+}
+
+/// The server of [`start`] and [`start_lone`].
+fn run(
+    vault: PathBuf,
+    fragment: String,
+    data: PathBuf,
+    ui: PathBuf,
+    settings: Option<PathBuf>,
+    lone: Option<Lone>,
+) -> Result<Running, StartError> {
+    let is_lone = lone.is_some();
     let secret = settings::random_id().map_err(StartError::Server)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -99,20 +142,105 @@ pub fn start(
                 watch: true,
                 settings,
                 memory: true,
+                shell_keys: keys(),
+                lone,
             })
         })
         .map_err(StartError::Folder)?;
     runtime.spawn(crate::serve(listener, state.clone()));
     Ok(Running {
         base: format!("http://127.0.0.1:{port}/{secret}/"),
-        fragment: note.as_deref().map(open::fragment).unwrap_or_default(),
-        vault: state.docs.vault().root().to_path_buf(),
+        fragment,
+        vault: state.docs.vault().home(),
+        lone: is_lone,
         state: Some(state),
         runtime: Some(runtime),
     })
 }
 
+/// The keys the application's menus take from the page (DESIGN, "The
+/// macOS application"): bound to nothing in the page, so that the web view
+/// leaves them to the system, which gives them to the menu. Cmd-S is the
+/// page's `note.save` elsewhere (which does nothing: typing is saved as it
+/// is typed); in the application it is File > Save, which asks where a
+/// draft goes. The others the menus take (Cmd-N, Cmd-T, Cmd-W, Cmd-O,
+/// Cmd-Q) the page does not bind.
+pub fn keys() -> Vec<KeyBlock> {
+    vec![KeyBlock {
+        context: None,
+        bindings: [("secondary-s".to_string(), None)].into(),
+    }]
+}
+
+/// The name of a new note: `Untitled.md`, then `Untitled 2.md`, ….
+fn untitled(n: usize) -> String {
+    if n <= 1 {
+        "Untitled.md".into()
+    } else {
+        format!("Untitled {n}.md")
+    }
+}
+
 impl Running {
+    /// A new empty note at the vault's root, `Untitled.md` or, when that
+    /// is taken (in any case: the core's rules for names), `Untitled 2.md`
+    /// and so on; its path in the vault. (The macOS application's New
+    /// Note, in its Drafts folder.)
+    pub fn new_note(&self) -> Result<String, String> {
+        let state = self.state.as_ref().ok_or("the server is stopped")?;
+        for n in 1..=1000 {
+            match state.docs.create(&untitled(n), "") {
+                Ok(rel) => return Ok(rel),
+                // (taken, or taken in another case: the only reasons an
+                // untitled name is refused)
+                Err((ErrorCode::Exists | ErrorCode::BadName, _)) => continue,
+                Err((_, why)) => return Err(why),
+            }
+        }
+        Err("a thousand untitled notes are there already".into())
+    }
+
+    /// Removes the note `rel` if it is empty once what was typed in it is
+    /// on disk: a draft whose window closed with nothing in it does not
+    /// stay. It goes as any removal goes (the vault's trash, its versions
+    /// in the history), so nothing typed can be lost by it, even typing
+    /// that arrives in the instant between the check and the removal.
+    /// Whether it was removed.
+    pub fn discard_if_empty(&self, rel: &str) -> bool {
+        let Some(state) = self.state.as_ref() else {
+            return false;
+        };
+        state.docs.flush_all();
+        let Ok(file) = state.docs.vault().resolve_markdown(rel) else {
+            return false;
+        };
+        let empty = std::fs::metadata(&file).is_ok_and(|m| m.len() == 0);
+        empty && state.docs.remove(rel).is_ok()
+    }
+
+    /// The bytes of the note `rel` once what was typed in it is on disk:
+    /// what Save As copies elsewhere.
+    pub fn saved_bytes(&self, rel: &str) -> io::Result<Vec<u8>> {
+        let state = self
+            .state
+            .as_ref()
+            .ok_or_else(|| io::Error::other("the server is stopped"))?;
+        state.docs.flush_all();
+        let file = state
+            .docs
+            .vault()
+            .resolve_markdown(rel)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        panda_core::vault::read_capped(&file)
+    }
+
+    /// Removes the note `rel` as the page's Remove does (the trash, its
+    /// versions in the history): a draft once it is saved elsewhere.
+    pub fn remove_note(&self, rel: &str) -> Result<String, String> {
+        let state = self.state.as_ref().ok_or("the server is stopped")?;
+        state.docs.remove(rel).map_err(|(_, why)| why)
+    }
+
     /// Everything this server answers is under this address.
     pub fn base(&self) -> &str {
         &self.base
@@ -123,9 +251,15 @@ impl Running {
         format!("{}{}", self.base, self.fragment)
     }
 
-    /// The folder served (the vault's root, its links resolved).
+    /// The folder served (the vault's root, its links resolved); for a
+    /// file opened alone, that file (canonical).
     pub fn vault(&self) -> &Path {
         &self.vault
+    }
+
+    /// Whether it serves a file opened alone ([`start_lone`]).
+    pub fn is_lone(&self) -> bool {
+        self.lone
     }
 
     /// Stops the server: its connections are closed first, so that
@@ -199,6 +333,58 @@ pub fn target(base: &str, url: &str, new_window: bool) -> Target {
         Some("mailto") => Target::Browser,
         _ => Target::Refused,
     }
+}
+
+/// The note an address of the page names (`BASE#PATH`, or
+/// `BASE#PATH#PLACE`: each segment encoded as [`crate::open::fragment`]
+/// encodes it), if any: what a window shows.
+pub fn note_of(url: &str) -> Option<String> {
+    let (_, hash) = url.split_once('#')?;
+    let path = hash.split('#').next().unwrap_or("");
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = path.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok().filter(|p| !p.is_empty())
+}
+
+/// The path in the vault at `root` of `file` (both canonical), when it is
+/// inside it: a note of an open folder that was opened on its own (the
+/// Dock, the Finder) opens in that folder's server, not in one of its own.
+pub fn note_in(root: &Path, file: &Path) -> Option<String> {
+    let rel = file.strip_prefix(root).ok()?;
+    let parts: Option<Vec<&str>> = rel.components().map(|c| c.as_os_str().to_str()).collect();
+    let parts = parts?;
+    (!parts.is_empty() && parts.iter().all(|p| !p.starts_with('.'))).then(|| parts.join("/"))
+}
+
+/// Whether a download the page of the server at `base` starts may be
+/// saved: only a `blob:` address of that server's own origin (the report
+/// the page makes: "The event record"). Downloads are a path of their own
+/// in the web view, apart from navigation, which still refuses every
+/// `blob:` address.
+pub fn download_allowed(base: &str, url: &str) -> bool {
+    let Some(rest) = base.strip_prefix("http://127.0.0.1:") else {
+        return false;
+    };
+    let Some((port, _)) = rest.split_once('/') else {
+        return false;
+    };
+    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let origin = format!("blob:http://127.0.0.1:{port}/");
+    url.strip_prefix(&origin)
+        .is_some_and(|id| !id.is_empty() && !id.contains(['/', '?', '#']))
 }
 
 /// Whether a window may stay on the address it has committed to (the
@@ -279,15 +465,44 @@ pub fn remember(list: &[Recent], entry: Recent) -> Vec<Recent> {
     out
 }
 
+/// What a window showed last (the window in front, when it changed):
+/// what the next launch opens. A folder or a file of the recent list,
+/// by its path, opened through that entry's bookmark only; or the Drafts
+/// folder, which is the application's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Last {
+    Drafts,
+    Entry(PathBuf),
+}
+
+/// What `data`'s recent file says was shown last, if anything.
+pub fn last(data: &Path) -> Option<Last> {
+    let text = std::fs::read_to_string(data.join(RECENT_FILE)).ok()?;
+    let v = serde_json::from_str::<Value>(&text).ok()?;
+    match &v["last"] {
+        Value::String(s) if s == "drafts" => Some(Last::Drafts),
+        Value::Object(o) => Some(Last::Entry(PathBuf::from(o.get("path")?.as_str()?))),
+        _ => None,
+    }
+}
+
+/// The entry of `list` that `last` names: a path alone opens nothing.
+pub fn last_entry(list: &[Recent], last: &Last) -> Option<Recent> {
+    match last {
+        Last::Drafts => None,
+        Last::Entry(path) => list.iter().find(|r| &r.path == path).cloned(),
+    }
+}
+
 /// `list` without `path`.
 pub fn forget(list: &[Recent], path: &Path) -> Vec<Recent> {
     list.iter().filter(|r| r.path != path).cloned().collect()
 }
 
-/// Writes `list` to `data`'s recent file (a new file renamed over the old
-/// one: a stop half way leaves one or the other). Paths that are not UTF-8
-/// are left out.
-pub fn write_recent(data: &Path, list: &[Recent]) -> io::Result<()> {
+/// Writes `list`, and `last`, to `data`'s recent file (a new file renamed
+/// over the old one: a stop half way leaves one or the other). Paths that
+/// are not UTF-8 are left out.
+pub fn write_recent(data: &Path, list: &[Recent], last: Option<&Last>) -> io::Result<()> {
     let folders: Vec<Value> = list
         .iter()
         .filter_map(|r| {
@@ -298,7 +513,12 @@ pub fn write_recent(data: &Path, list: &[Recent]) -> io::Result<()> {
     std::fs::create_dir_all(data)?;
     let file = data.join(RECENT_FILE);
     let new = data.join(format!("{RECENT_FILE}.new"));
-    let text = serde_json::to_string_pretty(&json!({ "folders": folders }))?;
+    let last = match last {
+        Some(Last::Drafts) => json!("drafts"),
+        Some(Last::Entry(p)) => p.to_str().map_or(Value::Null, |p| json!({ "path": p })),
+        None => Value::Null,
+    };
+    let text = serde_json::to_string_pretty(&json!({ "folders": folders, "last": last }))?;
     std::fs::write(&new, text + "\n")?;
     std::fs::rename(&new, &file)
 }
@@ -409,6 +629,79 @@ mod tests {
     }
 
     #[test]
+    fn the_note_an_address_names() {
+        assert_eq!(note_of(&format!("{BASE}#a.md")).as_deref(), Some("a.md"));
+        assert_eq!(
+            note_of(&format!("{BASE}#sub%20dir/a%20b.md#heading")).as_deref(),
+            Some("sub dir/a b.md")
+        );
+        assert_eq!(
+            note_of(&format!("{BASE}{}", crate::open::fragment("é/#1?.md"))).as_deref(),
+            Some("é/#1?.md")
+        );
+        assert_eq!(note_of(BASE), None);
+        assert_eq!(note_of(&format!("{BASE}#")), None);
+        assert_eq!(note_of(&format!("{BASE}#%zz.md")), None);
+        assert_eq!(note_of(&format!("{BASE}#%ff.md")), None);
+        assert_eq!(note_of(&format!("{BASE}#a%2")), None);
+    }
+
+    #[test]
+    fn only_the_servers_own_blobs_are_downloaded() {
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        assert!(download_allowed(
+            BASE,
+            &format!("blob:http://127.0.0.1:4321/{id}")
+        ));
+        for not in [
+            format!("blob:http://127.0.0.1:4322/{id}"),
+            format!("blob:http://localhost:4321/{id}"),
+            format!("blob:https://example.com/{id}"),
+            "blob:http://127.0.0.1:4321/".to_string(),
+            format!("blob:http://127.0.0.1:4321/{id}/x"),
+            format!("{BASE}vault/a.md"),
+            "data:text/plain,x".to_string(),
+            format!("http://127.0.0.1:4321/{id}"),
+        ] {
+            assert!(!download_allowed(BASE, &not), "{not}");
+        }
+        assert!(!download_allowed(
+            "",
+            &format!("blob:http://127.0.0.1:4321/{id}")
+        ));
+    }
+
+    #[test]
+    fn a_file_in_an_open_folder() {
+        assert_eq!(
+            note_in(Path::new("/v"), Path::new("/v/a/b.md")).as_deref(),
+            Some("a/b.md")
+        );
+        assert_eq!(note_in(Path::new("/v"), Path::new("/w/b.md")), None);
+        assert_eq!(note_in(Path::new("/v"), Path::new("/v")), None);
+        // (hidden: not the vault's to open)
+        assert_eq!(
+            note_in(Path::new("/v"), Path::new("/v/.panda/trash/x.md")),
+            None
+        );
+        assert_eq!(note_in(Path::new("/v/a"), Path::new("/v/ab.md")), None);
+    }
+
+    #[test]
+    fn the_shells_keys_leave_cmd_s_to_the_menu() {
+        let k = keys();
+        assert_eq!(k.len(), 1);
+        assert_eq!(k[0].context, None);
+        assert_eq!(k[0].bindings.get("secondary-s"), Some(&None));
+    }
+
+    #[test]
+    fn untitled_notes_are_numbered() {
+        assert_eq!(untitled(1), "Untitled.md");
+        assert_eq!(untitled(2), "Untitled 2.md");
+    }
+
+    #[test]
     fn the_recent_list() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
@@ -427,8 +720,22 @@ mod tests {
         // again: first, once
         let list = remember(&list, a.clone());
         assert_eq!(list, vec![a.clone(), b.clone()]);
-        write_recent(&data, &list).unwrap();
+        write_recent(&data, &list, None).unwrap();
         assert_eq!(recent(&data), list);
+        assert_eq!(last(&data), None);
+        // what was shown last: an entry, opened through its bookmark only,
+        // or the Drafts folder
+        write_recent(&data, &list, Some(&Last::Entry("/v/b".into()))).unwrap();
+        assert_eq!(recent(&data), list);
+        assert_eq!(last(&data), Some(Last::Entry("/v/b".into())));
+        assert_eq!(
+            last_entry(&list, &Last::Entry("/v/b".into())),
+            Some(b.clone())
+        );
+        assert_eq!(last_entry(&list, &Last::Entry("/v/zz".into())), None);
+        assert_eq!(last_entry(&list, &Last::Drafts), None);
+        write_recent(&data, &list, Some(&Last::Drafts)).unwrap();
+        assert_eq!(last(&data), Some(Last::Drafts));
         assert!(!data.join("recent.json.new").exists());
         assert_eq!(forget(&list, Path::new("/v/a")), vec![b.clone()]);
         // at most RECENT_MAX
@@ -469,7 +776,7 @@ mod tests {
             }]
         );
         // and what is written again holds only that
-        write_recent(&data, &read).unwrap();
+        write_recent(&data, &read, None).unwrap();
         let text = std::fs::read_to_string(data.join(RECENT_FILE)).unwrap();
         assert!(
             !text.contains(container) && !text.contains("/v/n"),

@@ -9,7 +9,7 @@ import "./drawn.css";
 
 import { EDITOR_COMMANDS, TITLES } from "./commands";
 import { Connection } from "./connection";
-import { type Kept, keptText, Session, sendKept } from "./editor";
+import { type Kept, keptIn, keptText, Session, sendKept } from "./editor";
 import { type EditorLink, followLinks, linkAtPos, noteCompletion } from "./editorlinks";
 import { FileActions, nearest } from "./fileops";
 import { Filter, QuickOpen } from "./finder";
@@ -482,7 +482,7 @@ function sendKeptElsewhere(): void {
         status.clear(`unsent:${k.path}`);
         if (a.copy !== null) {
           status.event(
-            `${k.path} changed while this page could not reach the server, and some of your typing changed the same lines: your text is kept whole in ${a.copy}.`,
+            `${k.path} changed while this page could not reach the server, and some of your typing changed the same lines: your text is kept whole in ${keptIn(a.copy, a.folder)}.`,
           );
         } else if (!a.clean) status.event(`${k.path}: some of your typing could not be merged or kept beside it; the server's log says why.`);
       })
@@ -539,6 +539,10 @@ let fileSet = new Set<string>();
 let folders = new Set<string>();
 /** A note just made, to give the editor the focus when it opens. */
 let focusNext = "";
+/** Whether a note has opened in this page yet: the first, if it is empty
+ * (a new draft the macOS application made, an empty note's address), is
+ * for typing, and gets the focus where there is a keyboard. */
+let openedOnce = false;
 /** The open note was removed: the nearest note opens when the list
  * follows. */
 let afterRemoval: string | null = null;
@@ -826,7 +830,9 @@ async function openFromHash(): Promise<void> {
       following.editorUpdated(u);
       tableEditor.editorUpdated(u);
     };
-    if (focusNext === path) session.view.focus();
+    const first = !openedOnce;
+    openedOnce = true;
+    if (focusNext === path || (first && !layout.narrow && session.view.state.doc.length === 0)) session.view.focus();
     goToPlace(path);
     focusNext = "";
     showName(path);
@@ -1083,7 +1089,7 @@ conn.onEvent((e) => {
       break;
     case "conflict":
       status.event(
-        `${e.path} changed on disk while you were editing it, and some lines changed on both sides: your text is kept here, and the file's text is kept whole in ${e.copy}.`,
+        `${e.path} changed on disk while you were editing it, and some lines changed on both sides: your text is kept here, and the file's text is kept whole in ${keptIn(e.copy, e.folder)}.`,
       );
       break;
     case "updates":

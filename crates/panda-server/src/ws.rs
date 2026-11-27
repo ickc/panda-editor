@@ -272,7 +272,15 @@ impl Conn {
             } => {
                 if let Some(doc) = self.followed(id, &path) {
                     let merged = blocking(move || doc.merge(&base, &text)).await;
-                    self.answer(id, merged, |(clean, copy)| Answer::Merge { clean, copy });
+                    self.answer(id, merged, |(clean, kept)| {
+                        let (copy, folder) =
+                            kept.map_or((None, None), |k| (Some(k.copy), k.folder));
+                        Answer::Merge {
+                            clean,
+                            copy,
+                            folder,
+                        }
+                    });
                 }
             }
             Request::Create { id, path, text } => {

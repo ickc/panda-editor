@@ -255,6 +255,8 @@ async fn serve(args: ServeArgs) -> std::io::Result<()> {
         watch: true,
         settings: args.settings.or_else(user::default_path),
         memory: args.memory,
+        shell_keys: Vec::new(),
+        lone: None,
     })?;
     // the loopback address only (DESIGN, "Security rules")
     let listener =
@@ -301,6 +303,8 @@ async fn open_path(args: OpenArgs) -> std::io::Result<()> {
         watch: true,
         settings: args.settings.or_else(user::default_path),
         memory: true,
+        shell_keys: Vec::new(),
+        lone: None,
     })?;
     // the loopback address only (DESIGN, "Security rules")
     let listener =

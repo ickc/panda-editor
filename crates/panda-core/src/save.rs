@@ -2,6 +2,11 @@
 //! flushed to disk, renamed over the target, the folder flushed. A reader,
 //! or the disk after a crash, sees the old content or the new, never a mix
 //! or an empty file.
+//!
+//! A file opened alone (no folder around it: `Vault::open_lone`) cannot
+//! have a temporary beside it, nor its folder flushed, in macOS's sandbox:
+//! its temporary is made in a folder of the application's own on the same
+//! disk ([`write_atomic_via`]), and the file itself is flushed instead.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -86,6 +91,75 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
         ));
     }
     write_atomic(path, bytes)
+}
+
+/// As [`write_atomic`], for a file whose folder Panda may not write in (a
+/// file opened alone): the temporary is made in `temporary`, a folder of
+/// Panda's own that must be on the same disk, then renamed over `path`;
+/// the file is then flushed, since its folder cannot be opened (on macOS
+/// with `F_FULLFSYNC`, which flushes the disk's cache, the rename with it).
+/// On another disk the rename is refused by the system, and so is the save
+/// (`CrossesDevices`, a sentence for the person): never written in place,
+/// which a crash could leave half done.
+pub fn write_atomic_via(path: &Path, bytes: &[u8], temporary: &Path) -> io::Result<()> {
+    replace_via(path, bytes, temporary, false)
+}
+
+/// As [`write_new`], through `temporary` as [`write_atomic_via`]: the file
+/// made again where nothing is, never over something (on Linux the
+/// system's no-replace rename; elsewhere checked just before).
+pub fn write_new_via(path: &Path, bytes: &[u8], temporary: &Path) -> io::Result<()> {
+    replace_via(path, bytes, temporary, true)
+}
+
+fn replace_via(path: &Path, bytes: &[u8], temporary: &Path, new: bool) -> io::Result<()> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
+    if new && fs::symlink_metadata(path).is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "already there",
+        ));
+    }
+    let tmp = temporary.join(temporary_name(
+        &name.to_string_lossy(),
+        std::process::id(),
+        next(),
+    ));
+    let result = (|| {
+        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        f.write_all(bytes)?;
+        if let Ok(meta) = fs::metadata(path) {
+            f.set_permissions(meta.permissions())?;
+        }
+        f.sync_all()?;
+        drop(f);
+        if new {
+            rename_new(&tmp, path)
+        } else {
+            fs::rename(&tmp, path)
+        }
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result.map_err(|e| {
+        if e.kind() == io::ErrorKind::CrossesDevices {
+            io::Error::new(
+                e.kind(),
+                format!(
+                    "{} is on another disk than Panda's own folder for saving, so it cannot be \
+                     replaced whole, and it is not written in place: open its folder (File > Open \
+                     Folder…) to edit it",
+                    name.to_string_lossy()
+                ),
+            )
+        } else {
+            e
+        }
+    })?;
+    File::open(path)?.sync_all()
 }
 
 /// Renames `from` to `to`, in the same folder, through a hidden temporary
@@ -315,6 +389,66 @@ mod tests {
         assert!(write_new(&d.path().join("NOTE.md"), b"y").is_err());
         write_new(&d.path().join("new.md"), b"y").unwrap();
         assert_eq!(fs::read(d.path().join("NOTE.md")).unwrap(), b"x");
+    }
+
+    #[test]
+    fn a_save_through_another_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let (dir, tmp) = (d.path().join("dir"), d.path().join("tmp"));
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir(&tmp).unwrap();
+        let file = dir.join("a.md");
+        fs::write(&file, "old").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        }
+        write_atomic_via(&file, b"new", &tmp).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o640);
+        }
+        // nothing left in either folder
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&tmp).unwrap().count(), 0);
+        // made again only where nothing is
+        let e = write_new_via(&file, b"x", &tmp).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+        fs::remove_file(&file).unwrap();
+        write_new_via(&file, b"again", &tmp).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"again");
+        assert_eq!(fs::read_dir(&tmp).unwrap().count(), 0);
+    }
+
+    /// A temporary folder on another disk: the save is refused with a
+    /// sentence, the file untouched. (Tested where two such folders are
+    /// found: the temporary folder and `/dev/shm` on another file system.)
+    #[cfg(unix)]
+    #[test]
+    fn a_save_across_disks_is_refused() {
+        use std::os::unix::fs::MetadataExt;
+        let d = tempfile::tempdir().unwrap();
+        let Ok(other) = tempfile::tempdir_in("/dev/shm") else {
+            eprintln!("no /dev/shm: not tested");
+            return;
+        };
+        let dev = |p: &Path| fs::metadata(p).unwrap().dev();
+        if dev(d.path()) == dev(other.path()) {
+            eprintln!("one disk: not tested");
+            return;
+        }
+        let file = d.path().join("a.md");
+        fs::write(&file, "old").unwrap();
+        let e = write_atomic_via(&file, b"new", other.path()).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::CrossesDevices);
+        assert!(e.to_string().contains("another disk"), "{e}");
+        assert_eq!(fs::read(&file).unwrap(), b"old");
+        assert_eq!(fs::read_dir(other.path()).unwrap().count(), 0);
     }
 
     #[test]

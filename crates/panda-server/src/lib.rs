@@ -46,7 +46,39 @@ pub const UPLOAD_TIME: Duration = Duration::from_secs(180);
 /// How long after the last change a document is saved.
 pub const DEBOUNCE: Duration = Duration::from_millis(300);
 
+/// A file opened alone, with no folder around it (DESIGN, "A file opened
+/// alone"): what Panda may not keep beside it goes into folders of its
+/// own.
+#[derive(Clone, Debug)]
+pub struct Lone {
+    /// A folder of the application's own on the same disk as the file,
+    /// where a save's temporary file is made before it is renamed over the
+    /// file (in macOS's sandbox: the container's temporary folder). Made
+    /// if missing.
+    pub temporary: PathBuf,
+    /// Where what cannot be kept beside the file goes (a conflict's second
+    /// file): in the application, its Drafts folder, an ordinary vault.
+    /// Made if missing.
+    pub copies: PathBuf,
+}
+
+impl Lone {
+    /// Both folders made if missing, and canonical.
+    fn ready(&self) -> std::io::Result<Lone> {
+        let ready = |dir: &Path| {
+            std::fs::create_dir_all(dir)
+                .and_then(|()| dir.canonicalize())
+                .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", dir.display())))
+        };
+        Ok(Lone {
+            temporary: ready(&self.temporary)?,
+            copies: ready(&self.copies)?,
+        })
+    }
+}
+
 pub struct Config {
+    /// The vault's folder; with `lone`, the file opened alone.
     pub vault: PathBuf,
     /// The data folder: the vault's history goes in a folder of it named
     /// by the vault's identifier. Never inside the vault.
@@ -80,6 +112,14 @@ pub struct Config {
     /// browser keeps its own: the end-to-end tests' shared server, whose
     /// pages would otherwise change each other's switches mid-test.
     pub memory: bool,
+    /// Keys that a window around the server takes for itself (the macOS
+    /// application's menus: Cmd-S): blocks put before the person's keymap
+    /// in what the page gets, each key usually bound to nothing, so that
+    /// the page leaves it to the system. Empty for `panda serve`.
+    pub shell_keys: Vec<panda_core::keymap::KeyBlock>,
+    /// A file opened alone (`vault` is the file): nothing is read or
+    /// written in its folder but the file itself.
+    pub lone: Option<Lone>,
 }
 
 pub struct AppState {
@@ -145,8 +185,19 @@ impl AppState {
     /// holds; anything else that goes wrong with the history is reported
     /// (`notes`) and the server runs on, the files being the truth.
     pub fn new(config: Config) -> std::io::Result<Arc<AppState>> {
-        let vault = Vault::open(&config.vault)?;
-        let settings = settings::load(vault.root());
+        let lone = config.lone.as_ref().map(Lone::ready).transpose()?;
+        let (vault, settings) = if lone.is_some() {
+            // (its folder's `.panda` is neither read nor made)
+            let vault = Vault::open_lone(&config.vault)?;
+            let settings = settings::lone(&vault.home());
+            (vault, settings)
+        } else {
+            let vault = Vault::open(&config.vault)?;
+            let settings = settings::load(vault.root());
+            (vault, settings)
+        };
+        // what the history belongs to: the folder, or the file alone
+        let home = vault.home();
         let mut notes = settings.notes.clone();
         let extensions = match render::extensions(&settings.format) {
             Ok(e) => e,
@@ -160,7 +211,7 @@ impl AppState {
             }
         };
         let (history, data_dir, lock) =
-            match settings::vault_data_dir(&config.data, vault.root(), &settings.id) {
+            match settings::vault_data_dir(&config.data, &home, &settings.id) {
                 Err(DataDirError::Refused(m)) => return Err(std::io::Error::other(m)),
                 Err(DataDirError::Io(m)) => {
                     notes.push(format!(
@@ -181,13 +232,16 @@ impl AppState {
                     notes.extend(copy);
                     // (a vault moved, or a database from before roots were
                     // recorded, takes this root: `settings::history_folder`)
-                    if let Err(e) = h.adopt_root(vault.root()) {
+                    if let Err(e) = h.adopt_root(&home) {
                         eprintln!("panda: the vault's root could not be recorded: {e}");
                     }
                     (h, Some(dir), lock)
                 }
             };
-        for (path, to) in save::remove_stale_temporaries(vault.root()) {
+        // (a file alone's temporaries are in Panda's own folder, never
+        // beside it)
+        let temporaries = lone.as_ref().map_or(vault.root(), |l| &l.temporary);
+        for (path, to) in save::remove_stale_temporaries(temporaries) {
             match to {
                 None => eprintln!(
                     "panda: removed {}, left by a save that was stopped",
@@ -201,7 +255,8 @@ impl AppState {
             }
         }
         let watched = if config.watch {
-            watch::Watcher::new(vault.root()).map_err(|e| e.to_string())
+            // (a file alone: that file, not its folder)
+            watch::Watcher::new(&home, lone.is_none()).map_err(|e| e.to_string())
         } else {
             Err("not asked to".to_string())
         };
@@ -222,11 +277,11 @@ impl AppState {
         for n in &notes {
             eprintln!("panda: {n}");
         }
-        let user = Arc::new(user::UserFile::new(config.settings));
+        let user = Arc::new(user::UserFile::new(config.settings, config.shell_keys));
         for n in user.current().1 {
             eprintln!("panda: {n}");
         }
-        let docs = Arc::new(Docs::new(vault, extensions, history, config.debounce));
+        let docs = Arc::new(Docs::new(vault, extensions, history, config.debounce, lone));
         let user_watcher = match user.path() {
             Some(_) => match user::watch(user.clone(), docs.clone()) {
                 Ok(w) => Some(w),
@@ -248,8 +303,8 @@ impl AppState {
                 data_dir.as_deref(),
             ))
         });
-        if let Some(events) = events {
-            tokio::spawn(watch::run(events, docs.clone()));
+        if let (Some(events), Some(w)) = (events, &watcher) {
+            tokio::spawn(watch::run(events, docs.clone(), w.again()));
         }
         Ok(Arc::new(AppState {
             docs,
@@ -523,7 +578,7 @@ fn attach_answer(result: Result<String, (ErrorCode, String)>) -> Response {
             let status = match code {
                 ErrorCode::NotFound => StatusCode::NOT_FOUND,
                 ErrorCode::Exists => StatusCode::CONFLICT,
-                ErrorCode::OutsideVault => StatusCode::FORBIDDEN,
+                ErrorCode::OutsideVault | ErrorCode::Alone => StatusCode::FORBIDDEN,
                 ErrorCode::Io => StatusCode::INTERNAL_SERVER_ERROR,
                 _ => StatusCode::BAD_REQUEST,
             };

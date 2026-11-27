@@ -57,12 +57,19 @@ export function keptText(kept: Kept): string {
   return doc.toString();
 }
 
+/** Where a second file that keeps a text whole went, in words: a path of
+ * this vault, or, for a file opened alone, a name in another folder (the
+ * application's Drafts), which is not this vault's to open. */
+export function keptIn(copy: string, folder?: string | undefined): string {
+  return folder === undefined ? copy : `${folder}, as ${copy}`;
+}
+
 export async function sendKept(
   conn: Connection,
   kept: Kept,
   /** Whether the page opened the note meanwhile (then it stays open). */
   opened: () => boolean,
-): Promise<{ clean: boolean; copy: string | null }> {
+): Promise<{ clean: boolean; copy: string | null; folder?: string | undefined }> {
   const text = keptText(kept);
   const now = await conn.request({ t: "open", path: kept.path });
   try {
@@ -85,7 +92,7 @@ export async function sendKept(
       if (!(e instanceof ProtocolError && e.code === "bad-version")) throw e;
     }
     const a = await conn.request({ t: "merge", path: kept.path, base: kept.confirmed, text });
-    return { clean: a.clean, copy: a.copy };
+    return { clean: a.clean, copy: a.copy, folder: a.folder };
   } finally {
     if (!opened()) conn.request({ t: "close", path: kept.path }).catch(() => {});
   }
@@ -537,7 +544,7 @@ export class Session {
         this.unmerged.shift();
         if (a.copy !== null) {
           this.notice(
-            `${this.path} changed while this page could not reach the server, and some of your typing changed the same lines: your text is kept whole in ${a.copy}.`,
+            `${this.path} changed while this page could not reach the server, and some of your typing changed the same lines: your text is kept whole in ${keptIn(a.copy, a.folder)}.`,
             "event",
           );
         } else if (!a.clean) {

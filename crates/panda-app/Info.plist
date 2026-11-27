@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Merged into the bundle's Info.plist by Tauri: a folder may be dropped
-     on the Dock's icon or opened with Panda (never Panda by default). -->
+<!-- Merged into the bundle's Info.plist by Tauri: a folder, or a Markdown
+     file, may be dropped on the Dock's icon or opened with Panda (never
+     Panda by default: an alternate handler; the person may choose it with
+     the Finder's "Change All…"). A file given so is granted alone (DESIGN,
+     "A file opened alone"). -->
 <plist version="1.0">
 <dict>
 	<key>CFBundleDocumentTypes</key>
@@ -16,6 +19,18 @@
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>public.folder</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Markdown</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>net.daringfireball.markdown</string>
 			</array>
 		</dict>
 	</array>

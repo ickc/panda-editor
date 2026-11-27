@@ -37,6 +37,16 @@ async function focusItem(page: Page, p: string): Promise<void> {
 
 const exists = (name: string) => fs.existsSync(path.join(vault, name));
 
+test("an empty note opened by its address is for typing: the editor has the focus", async ({ page }, info) => {
+  // (the macOS application's new draft opens so: Cmd-N, then type)
+  const name = `t/${info.project.name}-empty-first.md`;
+  writeDoc(name, "");
+  await open(page, name, "");
+  await expect(page.locator(".cm-content")).toBeFocused();
+  await page.keyboard.type("typed at once");
+  await expectOnDisk(name, "typed at once");
+});
+
 test("a new note and a new folder, by keyboard alone", async ({ browser }, info) => {
   const dir = `t/${info.project.name}-new-keys`;
   writeDoc(`${dir}/first.md`, "# First\n");

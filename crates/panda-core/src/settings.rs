@@ -71,6 +71,18 @@ pub fn path_id(root: &Path) -> String {
     format!("path-{}", &hex(&digest)[..32])
 }
 
+/// The settings of a file opened alone (`Vault::open_lone`): its folder's
+/// `.panda` is neither read nor made (in macOS's sandbox it cannot even be
+/// read), so the identifier comes from the file's path and the format is
+/// the default.
+pub fn lone(file: &Path) -> Settings {
+    Settings {
+        id: path_id(file),
+        format: DEFAULT_FORMAT.to_string(),
+        notes: Vec::new(),
+    }
+}
+
 const NEW_FILE: &str = "\
 # Panda's settings for this vault.
 #
@@ -504,5 +516,27 @@ mod tests {
             assert!(e.to_string().contains("inside the vault"), "{e}");
         }
         assert!(vault_data_dir(&top.join("data"), &vault, "../x").is_err());
+    }
+
+    /// A file opened alone stands for its vault: its folder may hold the
+    /// data folder (nothing of it is synced as a vault), the file may not
+    /// be in the data folder, and its folder is never written.
+    #[test]
+    fn a_file_opened_alone_and_the_data_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let top = t.path().canonicalize().unwrap();
+        let file = top.join("a.md");
+        fs::write(&file, "x").unwrap();
+        let s = lone(&file);
+        assert_eq!(s.id, path_id(&file));
+        assert_ne!(s.id, path_id(&top));
+        let (dir, note) = vault_data_dir(&top.join("data"), &file, &s.id).unwrap();
+        assert_eq!((dir, note), (top.join("data").join(&s.id), None));
+        let e = vault_data_dir(&top, &file, &s.id).unwrap_err();
+        assert!(matches!(e, DataDirError::Refused(_)), "{e}");
+        // a history that records the file as its root is its own
+        let (again, _) = history_folder(&top.join("data"), &file, &s.id);
+        assert_eq!(again, top.join("data").join(&s.id));
+        assert!(!top.join(".panda").exists());
     }
 }
