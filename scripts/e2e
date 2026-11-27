@@ -66,7 +66,7 @@ address_in() {
 
 cp -R e2e/vault "$work/vault"
 mkdir "$work/data" "$work/config"
-target/release/panda serve "$work/vault" --data "$work/data" --port 0 --ui ui/dist \
+target/release/panda serve "$work/vault" --data "$work/data" --port 0 --ui ui/dist --no-memory \
     --settings "$work/config/settings.json" >"$work/server.log" 2>&1 &
 server=$!
 url=$(address_in "$work/server.log")
@@ -78,7 +78,10 @@ fi
 echo "== server at $url, vault $work/vault"
 
 # A server under a secret path in the page's own address, as the macOS
-# application's window has it (e2e/tests/secretpath.spec.ts).
+# application's window has it (e2e/tests/secretpath.spec.ts), keeping what
+# the page remembers in its data folder as the application does
+# (e2e/tests/memory.spec.ts). The others are given --no-memory: their pages
+# run at once, and one page's switch would be every other page's.
 mkdir -p "$work/secret/data"
 cp -R e2e/vault "$work/secret/vault"
 (umask 077 && head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/secret/secret")
@@ -114,7 +117,7 @@ supervise() {
         if [ "$(cat "$dir/control/folder" 2>/dev/null || true)" = other ]; then
             vault=$dir/other
         fi
-        target/release/panda serve "$vault" --data "$dir/data" --port "$port" --ui ui/dist \
+        target/release/panda serve "$vault" --data "$dir/data" --port "$port" --ui ui/dist --no-memory \
             --settings "$work/config/$(basename "$dir")-settings.json" >>"$dir/log" 2>&1 &
         local pid=$!
         echo "$pid" >|"$dir/control/pid"

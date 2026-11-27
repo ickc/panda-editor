@@ -62,7 +62,11 @@ export type Request =
    * be done. The table editor's (2026-11-28) names the cell, keeps a pipe
    * table one where it fits (`keep-pipe`) and has the table read after the
    * edit (`read-after`). */
-  | ({ t: "table"; path: string; version: number; at: number; op: TableOp } & TableFlags);
+  | ({ t: "table"; path: string; version: number; at: number; op: TableOp } & TableFlags)
+  /** One value of what the page remembers, kept by the core (added
+   * 2026-11-28; memory.ts): only the keys and values the core allows
+   * (`bad-request` otherwise). */
+  | { t: "remember"; key: string; value: string };
 
 /** What the table editor asks besides an operation (the core's
  * `table::Request`). */
@@ -151,6 +155,9 @@ export interface HelloAnswer {
   styles?: Style[];
   /** The person's settings (their settings file, read by the core). */
   settings?: Settings;
+  /** What the page remembers on this device and for this vault (added
+   * 2026-11-28; memory.ts); not there when the server keeps none. */
+  memory?: Record<string, string>;
 }
 
 /** The person's settings (DESIGN, "The person's settings file"): the
@@ -302,6 +309,7 @@ export interface Answers {
   removals: RemovalsAnswer;
   search: SearchAnswer;
   table: TableAnswer;
+  remember: Record<string, never>;
 }
 
 export type LineEnding = "lf" | "crlf" | "cr";

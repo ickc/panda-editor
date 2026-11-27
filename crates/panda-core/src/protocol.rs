@@ -5,6 +5,8 @@
 //! Unknown fields are ignored, so that a field added later (the protocol is
 //! additive) does not break an older reader.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::changes::ChangeSet;
@@ -162,6 +164,13 @@ pub enum Request {
         #[serde(flatten)]
         request: crate::table::Request,
     },
+    /// Keeps one value of what the page remembers (`memory.rs`; added
+    /// 2026-11-28): only the keys and values it allows.
+    Remember {
+        id: u64,
+        key: String,
+        value: String,
+    },
 }
 
 impl Request {
@@ -187,7 +196,8 @@ impl Request {
             | Request::Renames { id }
             | Request::UndoRename { id, .. }
             | Request::Search { id, .. }
-            | Request::Table { id, .. } => *id,
+            | Request::Table { id, .. }
+            | Request::Remember { id, .. } => *id,
         }
     }
 }
@@ -361,6 +371,12 @@ pub enum Answer {
         /// not used is in `notes`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         settings: Option<Box<Settings>>,
+        /// What the page remembers on this device and for this vault
+        /// (`memory.rs`; added 2026-11-28); not there when the server
+        /// keeps none (`panda serve --no-memory`), and the page then keeps
+        /// it in the browser.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory: Option<BTreeMap<String, String>>,
     },
     List {
         files: Vec<FileEntry>,
@@ -678,6 +694,7 @@ mod tests {
             r#"{"t":"renames","id":18}"#,
             r#"{"t":"undo-rename","id":19,"n":7}"#,
             r#"{"t":"table","id":20,"path":"a/b.md","version":7,"at":12,"op":{"do":"realign"}}"#,
+            r#"{"t":"remember","id":21,"key":"left","value":"hidden"}"#,
         ];
         for (i, c) in cases.iter().enumerate() {
             let r = parse_request(c).unwrap();
@@ -698,6 +715,7 @@ mod tests {
                 settings_notes: vec![],
                 styles: vec![],
                 settings: None,
+                memory: None,
             },
         );
         assert_eq!(
@@ -935,6 +953,7 @@ mod tests {
                             bindings: [("ctrl-t".to_string(), None)].into(),
                         }],
                     })),
+                    memory: Some([("left".to_string(), "hidden".to_string())].into()),
                 },
             ),
             Message::Settings {

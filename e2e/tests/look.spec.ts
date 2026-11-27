@@ -43,7 +43,7 @@ test("side by side: writing on ink, reading on paper, whatever the system", asyn
     await expect.poll(() => previewBackground(page)).toBe(PAPER);
     await expect.poll(() => themeColor(page)).toBe(INK);
     // the mark drawn white on ink
-    expect(await page.locator("#files-toggle img").evaluate((i) => getComputedStyle(i).filter)).toContain("invert");
+    expect(await page.locator("#mark img").evaluate((i) => getComputedStyle(i).filter)).toContain("invert");
   }
   // the dialogs are on the writing side's ground
   await page.locator("#file").click();
@@ -67,7 +67,7 @@ test("one pane at a time: both sides follow the system, and follow its changes",
   await expect.poll(() => background(page, "#bar")).toBe(PAPER);
   await expect.poll(() => themeColor(page)).toBe(PAPER);
   // the mark as it is on paper
-  expect(await page.locator("#files-toggle img").evaluate((i) => getComputedStyle(i).filter)).toBe("none");
+  expect(await page.locator("#mark img").evaluate((i) => getComputedStyle(i).filter)).toBe("none");
   await page.getByRole("group", { name: "Write or read" }).getByRole("button", { name: "Write" }).click();
   await expect.poll(() => background(page, "#editor")).toBe(PAPER);
   // a wider window: side by side, so writing on ink again
@@ -77,12 +77,12 @@ test("one pane at a time: both sides follow the system, and follow its changes",
   await expect.poll(() => themeColor(page)).toBe(INK);
 });
 
-test("the menu's drawer: the mark opens it, and Escape, the scrim or a file closes it", async ({ page }, info) => {
+test("the files' drawer: the Files button opens it, and Escape, the scrim or a file closes it", async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 760 });
   const other = docName(info, "look-drawer-other");
   writeDoc(other, "# The other note\n");
   await openNote(page, docName(info, "look-drawer"));
-  const mark = page.getByRole("button", { name: "Menu: files and settings" });
+  const mark = page.getByRole("button", { name: "Files", exact: true });
   const menu = page.locator("#sidebar");
   await expect(mark).toHaveAttribute("aria-expanded", "false");
   await expect(menu).toBeHidden();
@@ -106,10 +106,19 @@ test("the menu's drawer: the mark opens it, and Escape, the scrim or a file clos
   await expect(menu).toBeVisible();
   await page.mouse.click(380, 400);
   await expect(menu).toBeHidden();
-  // and the mark
+  // (open, it covers the bar and the mark: the page under it is out of
+  // reach)
   await mark.click();
   await expect(menu).toBeVisible();
-  await mark.click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const r = document.getElementById("mark")!.getBoundingClientRect();
+        return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest("#sidebar") != null;
+      }),
+    )
+    .toBe(true);
+  await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
   // a file chosen in it: it closes, and the file opens
   await mark.click();

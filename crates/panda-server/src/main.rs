@@ -1,6 +1,6 @@
 //! `panda open PATH [--tailnet PORT] [--data DIR] [--port N] [--ui DIR] [--settings FILE]`
 //! `panda serve FOLDER [--data DIR] [--port 7263] [--ui DIR] [--allow-login NAME --tailnet-name HOST]
-//!     [--secret-file FILE] [--settings FILE]`
+//!     [--secret-file FILE] [--settings FILE] [--no-memory]`
 //! `panda export-git FOLDER [--data DIR] [-o FILE] [--author "Name <address>"]`
 
 #![forbid(unsafe_code)]
@@ -18,7 +18,7 @@ const USAGE: &str =
     "usage: panda open PATH [--tailnet PORT] [--data DIR] [--port N] [--ui DIR] [--settings FILE]
        panda serve FOLDER [--data DIR] [--port 7263] [--ui DIR]
                    [--allow-login NAME --tailnet-name HOST] [--secret-file FILE]
-                   [--settings FILE]
+                   [--settings FILE] [--no-memory]
        panda export-git FOLDER [--data DIR] [-o FILE] [--author \"Name <address>\"]
 
 open: opens a folder of Markdown files, or one note, for editing in a
@@ -47,7 +47,10 @@ a proxy that adds it, as `tailscale serve ... http://127.0.0.1:PORT/SECRET`
 does). --settings is the person's
 settings file, JSON (default: the platform's configuration folder's
 settings.json, ~/.config/panda on Linux); read at start and watched, never
-written.
+written. --no-memory: what the page remembers (the files shown, the right
+side, the view's switches, the last note) is not kept in the data folder;
+each browser keeps its own where it can (for a server many test pages share
+at once).
 
 export-git: writes the vault's whole history as a `git fast-import` stream,
 one commit for each version, oldest first, on the branch main, to standard
@@ -67,6 +70,8 @@ struct ServeArgs {
     tailnet_name: Option<String>,
     secret_file: Option<PathBuf>,
     settings: Option<PathBuf>,
+    /// Whether what the page remembers is kept in the data folder.
+    memory: bool,
 }
 
 struct OpenArgs {
@@ -124,6 +129,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut secret_file = None;
     let mut tailnet = None;
     let mut settings = None;
+    let mut memory = true;
     let mut output = None;
     let mut author = git_export::DEFAULT_IDENTITY.to_string();
     while let Some(arg) = args.next() {
@@ -137,6 +143,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--allow-login" if serve => allow_login = Some(value()?),
             "--tailnet-name" if serve => tailnet_name = Some(value()?),
             "--secret-file" if serve => secret_file = Some(PathBuf::from(value()?)),
+            "--no-memory" if serve => memory = false,
             "--tailnet" if open => {
                 let port: u16 = value()?
                     .parse()
@@ -193,6 +200,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             tailnet_name,
             secret_file,
             settings,
+            memory,
         })
     })
 }
@@ -246,6 +254,7 @@ async fn serve(args: ServeArgs) -> std::io::Result<()> {
         debounce: DEBOUNCE,
         watch: true,
         settings: args.settings.or_else(user::default_path),
+        memory: args.memory,
     })?;
     // the loopback address only (DESIGN, "Security rules")
     let listener =
@@ -291,6 +300,7 @@ async fn open_path(args: OpenArgs) -> std::io::Result<()> {
         debounce: DEBOUNCE,
         watch: true,
         settings: args.settings.or_else(user::default_path),
+        memory: true,
     })?;
     // the loopback address only (DESIGN, "Security rules")
     let listener =

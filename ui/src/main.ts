@@ -34,8 +34,10 @@ import { shownKeys } from "./keys";
 import { Layout } from "./layout";
 import { onMathLoading, retryMath } from "./mathload";
 import { DEFAULT_LOOK, Look } from "./look";
-import { recall, remember } from "./memory";
+import { connect as connectMemory, hello as memoryHello, recall, remember, watch } from "./memory";
+import { type Panel, RightSide } from "./panels";
 import { hrefOf, type LinkTarget, placeOfHash, resolveLink, resolveWikilink } from "./paths";
+import { closeMenu, type MenuItems, showMenu } from "./menu";
 import { type LinkClick, Preview } from "./preview";
 import { ConnectionLost, type FileEntry, type HelloAnswer, ProtocolError, type SearchHit, type Settings, type Style } from "./protocol";
 import { alias, record, recording, report, setRecording, whenRecording } from "./record";
@@ -69,6 +71,7 @@ const tree = new FileTree(
   (p) => go(p),
   (t) => actions?.setTarget(t),
   (a) => actions?.run(a),
+  (at) => actions?.openMenu(at),
 );
 const filter = new Filter(
   element<HTMLInputElement>("filter"),
@@ -102,33 +105,49 @@ const preview = new Preview(
   () => following.previewChanged(),
   () => following.previewMoved(),
 );
-const following = new Follow(preview, element<HTMLIFrameElement>("preview"), element<HTMLButtonElement>("follow-toggle"));
+const following = new Follow(preview, element<HTMLIFrameElement>("preview"));
 const look = new Look(layout, preview, {
   bar: element("bar"),
-  mark: element("files-toggle"),
+  mark: element("mark"),
   menu: element("sidebar"),
   readHead: element("read-head"),
-  previewPane: element("preview-pane"),
+  panels: [element("preview-pane"), element("history-pane")],
 });
-const settingsFile = element("settings-file");
-const historyButton = element<HTMLButtonElement>("history-button");
+/** The person's settings file, for Panda's menu's last line. */
+let settingsPath = "";
 /** Whether markup is hidden away from the cursor: a switch, on until the
- * person turns it off (remembered per browser, a
- * convenience: a browser that keeps nothing hides markup). */
+ * person turns it off (remembered: memory.ts). */
 let hidesMarkup = recall("markup") !== "shown";
-const markupToggle = element<HTMLButtonElement>("markup-toggle");
-markupToggle.setAttribute("aria-pressed", String(hidesMarkup));
-markupToggle.addEventListener("click", () => {
-  hidesMarkup = !hidesMarkup;
-  remember("markup", hidesMarkup ? "hidden" : "shown");
-  markupToggle.setAttribute("aria-pressed", String(hidesMarkup));
+function setMarkup(hide: boolean): void {
+  hidesMarkup = hide;
+  // (on the page, as the sides are: `data-sidebar`, `data-right`)
+  document.body.dataset["markup"] = hide ? "hidden" : "shown";
   session?.hideMarkup(hidesMarkup);
-});
+}
+setMarkup(hidesMarkup);
+function switchMarkup(): void {
+  setMarkup(!hidesMarkup);
+  remember("markup", hidesMarkup ? "hidden" : "shown");
+}
+// (the core's value, once it answers)
+watch("markup", (v) => setMarkup(v !== "shown"));
 
 const scheme = location.protocol === "https:" ? "wss:" : "ws:";
 const socket = serverAddress("ws");
 socket.protocol = scheme;
 const conn = new Connection(socket.href);
+// what the page remembers is told to the core (memory.ts)
+connectMemory((key, value) =>
+  conn.request({ t: "remember", key, value }).then(
+    () => true,
+    (e: unknown) => {
+      if (e instanceof ConnectionLost) throw e;
+      return false;
+    },
+  ),
+);
+/** The notes removed and the renames that changed links (the vault's: a
+ * dialog of the files' menu). */
 const history = new History(
   element<HTMLDialogElement>("history"),
   conn,
@@ -137,25 +156,110 @@ const history = new History(
     if (session?.path !== p) go(p);
   },
 );
+/** This note's versions: a panel of the right side. */
+const noteHistory = new History(element("history-pane"), conn, (t) => status.say(t));
 let actions: FileActions | null = null;
 actions = new FileActions(
   element("file-actions"),
+  element<HTMLButtonElement>("file-more"),
   element("file-error"),
   tree,
   conn,
   (p) => openMade(p),
   (path, trash) =>
-    status.say(`${path} was moved to the trash (${trash}). Its versions stay in the history: “Removed, renamed…” under the files lists removed notes.`),
+    status.say(`${path} was moved to the trash (${trash}). Its versions stay in the history: “Removed, renamed…” in the files’ menu lists removed notes.`),
   () => void history.showRemoved(),
   element<HTMLDialogElement>("links"),
   (t) => status.say(t),
 );
 const reportDialog = new ReportDialog(element<HTMLDialogElement>("report"), (t) => status.say(t));
-// (the record on in this browser stays on across a reload, so that what
-// goes wrong at a page's start can be recorded too)
+// (the record on stays on across a reload, so that what goes wrong at a
+// page's start can be recorded too)
 if (recall("record") === "on") setRecording(true);
+watch("record", (v) => setRecording(v === "on"));
 
 let session: Session | null = null;
+/** The right side (panels.ts): the preview, this note's history. */
+const previewPanel: Panel = {
+  name: "preview",
+  title: "Preview",
+  element: element("preview-pane"),
+  // (placed again from the editor once it shows)
+  mount: () => following.previewChanged(),
+  unmount: () => {},
+};
+const historyPanel: Panel = {
+  name: "history",
+  title: "History",
+  element: element("history-pane"),
+  mount: (focus) => showNoteHistory(focus),
+  unmount: () => {},
+};
+/** The history panel follows the note open. */
+function showNoteHistory(focus = false): void {
+  if (historyPanel.element.hidden) return;
+  if (session === null) noteHistory.empty();
+  else void noteHistory.show(session.path, focus);
+}
+const rightSide = new RightSide(document.body, element("read-head"), [previewPanel, historyPanel]);
+const rightToggle = element<HTMLButtonElement>("right-toggle");
+rightToggle.addEventListener("click", () => rightSide.toggle());
+const readButton = element("panes").querySelector<HTMLButtonElement>('button[data-pane="preview"]')!;
+/** Panda's menu (the mark's, menu.ts): the right side's panel, the view's
+ * switches, every command, where the settings file is. */
+const mark = element<HTMLButtonElement>("mark");
+let markMenu = false;
+/** A command's first key, as the keyboard says it ("" for none). */
+function keyOf(name: string): string {
+  return (keysOf(keys).get(name) ?? []).map((k) => shownKeys(k, apple))[0] ?? "";
+}
+function pandaMenu(): MenuItems {
+  const open = rightSide.current?.name ?? "closed";
+  return [
+    ...rightSide.panels.map((p) => ({
+      label: p.title,
+      keys: keyOf(`view.${p.name}`),
+      checked: open === p.name,
+      run: () => rightSide.show(p.name, true),
+    })),
+    { label: "Right side closed", keys: "", checked: open === "closed", run: () => rightSide.close() },
+    null,
+    { label: "Hide markup", keys: keyOf("view.hide_markup"), checked: hidesMarkup, toggle: true, run: switchMarkup },
+    { label: "Reading follows writing", keys: keyOf("view.follow"), checked: following.isOn, toggle: true, run: () => following.switch() },
+    null,
+    { label: "Every command…", keys: keyOf("commands.show"), run: () => runCommand("commands.show") },
+    ...(settingsPath === "" ? [] : [null, { label: `Settings: ${settingsPath}`, keys: "", disabled: true, run: () => {} }]),
+  ];
+}
+mark.setAttribute("aria-expanded", "false");
+mark.addEventListener("click", () => {
+  if (markMenu) return closeMenu();
+  markMenu = true;
+  mark.setAttribute("aria-expanded", "true");
+  showMenu(pandaMenu(), mark, "Panda", {
+    opener: mark,
+    closed: () => {
+      markMenu = false;
+      mark.setAttribute("aria-expanded", "false");
+    },
+  });
+});
+/** What shows the right side's state: the bar's button, the narrow
+ * switch's second half; on a narrow screen, the side closed is the
+ * editor shown. */
+function showRight(): void {
+  const open = rightSide.current;
+  rightToggle.textContent = rightSide.next.title;
+  rightToggle.setAttribute("aria-pressed", String(open !== null));
+  readButton.textContent = rightSide.next === previewPanel ? "Read" : rightSide.next.title;
+  if (open === null && layout.narrow && layout.pane === "preview") layout.show("editor");
+}
+rightSide.onChange = showRight;
+// on a narrow screen "Read" opens the side if it was closed
+layout.onRead = () => {
+  if (rightSide.current === null) rightSide.show(rightSide.next.name);
+};
+showRight();
 /** The table editor (grid.ts): a panel over the editor's pane. */
 const tableEditor = new TableEditor(element("table-editor"), {
   keys: (name) => (keysOf(keys).get(name) ?? []).map((k) => shownKeys(k, apple)).join(", "),
@@ -230,6 +334,41 @@ const app: AppCommands = {
     reportDialog.show(report({ agent: navigator.userAgent, width: innerWidth, height: innerHeight, narrow: layout.narrow }));
     return true;
   },
+  // the sides (panels.ts, layout.ts) and the view's switches
+  ...rightSide.commands(),
+  "view.files": () => {
+    layout.toggleFiles();
+    return true;
+  },
+  "view.hide_markup": () => {
+    switchMarkup();
+    return true;
+  },
+  "view.follow": () => {
+    following.switch();
+    return true;
+  },
+  // the files' menu, on the tree's item with the focus (the note open,
+  // unless the person moved in the tree): the files are shown first
+  ...Object.fromEntries(
+    (
+      [
+        ["files.new_note", "note"],
+        ["files.new_folder", "folder"],
+        ["files.rename", "rename"],
+        ["files.move", "move"],
+        ["files.remove", "remove"],
+        ["files.removed", "removed"],
+      ] as const
+    ).map(([name, action]) => [
+      name,
+      () => {
+        if (action !== "removed" && !layout.menuShown) layout.openMenu();
+        actions?.run(action);
+        return true;
+      },
+    ]),
+  ),
 };
 /** Every command for the command list: the text's, then the page's, each
  * by its name for people with its keys beside it. */
@@ -507,18 +646,18 @@ function closeRemoved(path: string, trash: string): void {
   tableEditor.dismiss(undefined, "its note was removed");
   session?.close();
   session = null;
-  historyButton.disabled = true;
+  showNoteHistory();
   editorBox.replaceChildren();
   preview.clear();
   renderings.clear();
   stylings.clear();
   showName("");
   document.title = "Panda";
-  if (recall(`last:${vault}`) === path) remember(`last:${vault}`, "");
+  if (recall("last") === path) remember("last", "");
   const what =
     trash === ""
       ? `${path} is not there any more (removed or renamed while this page was offline).`
-      : `${path} was moved to the trash (${trash}). Its versions stay in the history: “Removed, renamed…” under the files lists removed notes.`;
+      : `${path} was moved to the trash (${trash}). Its versions stay in the history: “Removed, renamed…” in the files’ menu lists removed notes.`;
   record("note", { closed: alias(path), why: trash === "" ? "gone while offline" : "removed" });
   status.event(what, `removed:${path}`);
   if (unsent === null) {
@@ -613,7 +752,7 @@ async function openFromHash(): Promise<void> {
     return;
   }
   if (path === "") {
-    const last = recall(`last:${vault}`);
+    const last = recall("last");
     if (last) location.replace(hrefOf(last));
     else if (layout.narrow) layout.openMenu();
     return;
@@ -639,7 +778,6 @@ async function openFromHash(): Promise<void> {
     kept.push({ ...left, vault: vaultId, name: vault });
     sendKeptElsewhere();
   }
-  historyButton.disabled = true;
   editorBox.replaceChildren();
   preview.clear();
   renderings.clear();
@@ -692,10 +830,10 @@ async function openFromHash(): Promise<void> {
     goToPlace(path);
     focusNext = "";
     showName(path);
-    historyButton.disabled = false;
+    showNoteHistory();
     document.title = `${path} · Panda`;
     tree.setCurrent(path);
-    remember(`last:${vault}`, path);
+    if (recall("last") !== path) remember("last", path);
     status.clear("opening");
     record("note", { opened: alias(path) });
     if (fragment) preview.scrollLater(fragment);
@@ -711,7 +849,7 @@ async function openFromHash(): Promise<void> {
     const why = e instanceof ProtocolError ? e.message : String(e);
     status.clear("opening");
     status.say(`${path} could not be opened: ${why}`);
-    if (recall(`last:${vault}`) === path) remember(`last:${vault}`, "");
+    if (recall("last") === path) remember("last", "");
   }
   showStatus();
 }
@@ -758,12 +896,9 @@ function applySettings(settings: Settings | undefined): string[] {
   look.set(settings ?? DEFAULT_LOOK);
   keys = resolve([...defaults(apple), ...(settings?.keymap ?? [])], apple, app);
   session?.setKeys(editorKeys(keys, app, apple));
-  const file = settings?.file ?? "";
-  settingsFile.textContent = file === "" ? "" : `Settings: ${file}`;
-  settingsFile.title =
-    file === ""
-      ? ""
-      : "A JSON file you edit (the fonts, sizes and grounds), with your keys in keymap.json beside it; Panda follows both as they are saved";
+  settingsPath = settings?.file ?? "";
+  const rightKey = keyOf("view.right");
+  rightToggle.title = `Show or close the right side${rightKey === "" ? "" : ` (${rightKey})`}`;
   return keys.problems;
 }
 
@@ -843,6 +978,8 @@ conn.onReady((hello) => {
   vault = hello.vault;
   vaultId = hello["vault-id"] ?? "";
   lastHello = hello;
+  // what the page remembers: the core's, the first time (memory.ts)
+  memoryHello(hello);
   vaultName.title = `The vault: ${hello.vault}`;
   const unknown = applySettings(hello.settings);
   // (a notice of the server's run before is not true of another run)
@@ -931,7 +1068,8 @@ conn.onEvent((e) => {
       showName(e.to);
       document.title = `${e.to} · Panda`;
       tree.setCurrent(e.to);
-      remember(`last:${vault}`, e.to);
+      remember("last", e.to);
+      showNoteHistory();
       // (the address follows without opening anything again)
       window.history.replaceState(null, "", hrefOf(e.to));
       record("note", { renamed: alias(e.path), to: alias(e.to) });
@@ -988,7 +1126,4 @@ fileName.addEventListener("click", () => quickOpen.show("names"));
 element("tree").addEventListener("click", (e) => {
   const a = (e.target as Element).closest<HTMLAnchorElement>("a.row");
   if (a !== null && a.hash === location.hash) layout.closeMenu();
-});
-historyButton.addEventListener("click", () => {
-  if (session !== null) void history.show(session.path);
 });

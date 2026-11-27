@@ -18,7 +18,7 @@ function drawn(page: Page): Promise<string[]> {
 async function open(page: Page, name: string, text: string): Promise<void> {
   writeDoc(name, text);
   await page.goto(hrefOf(name));
-  await expect(page.locator("#markup-toggle")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("body")).toHaveAttribute("data-markup", "hidden");
   await expectState(page, "saved");
 }
 

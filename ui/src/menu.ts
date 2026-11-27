@@ -3,7 +3,8 @@
 // and its keys, shown over the page by the pointer, a finger or a key,
 // closed by Escape, a choice, Tab or a press elsewhere, the focus then
 // back where it was. Nothing in it knows the table: another part of the
-// page (the file tree) can open one with its own items.
+// page opens one with its own items (the file tree, Panda's menu: main.ts,
+// fileops.ts).
 //
 // The keys are a menu's (WAI-ARIA's menu pattern): Up and Down move,
 // Home and End go to the ends, Enter and Space choose, Escape closes, a
@@ -12,12 +13,13 @@
 /** An item of a menu: a command's words, its keys as the keyboard says
  * them ("" for none), and what choosing it does. `checked` makes it one
  * of a group of choices (a column's alignment), true for the one that
- * holds. */
+ * holds; with `toggle`, a switch of its own (Hide markup), on or off. */
 export interface MenuItem {
   label: string;
   keys: string;
   disabled?: boolean | undefined;
   checked?: boolean | undefined;
+  toggle?: boolean | undefined;
   run: () => void;
 }
 
@@ -75,7 +77,7 @@ export function showMenu(items: MenuItems, place: MenuPlace, label: string, opti
     const b = document.createElement("button");
     b.type = "button";
     b.tabIndex = -1;
-    b.setAttribute("role", item.checked === undefined ? "menuitem" : "menuitemradio");
+    b.setAttribute("role", item.checked === undefined ? "menuitem" : item.toggle === true ? "menuitemcheckbox" : "menuitemradio");
     if (item.checked !== undefined) b.setAttribute("aria-checked", String(item.checked));
     if (item.disabled === true) b.setAttribute("aria-disabled", "true");
     const words = document.createElement("span");

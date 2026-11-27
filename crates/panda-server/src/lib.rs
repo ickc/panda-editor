@@ -26,6 +26,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use panda_core::history::History;
 use panda_core::images::{self, IMAGE_MAX};
+use panda_core::memory::Memory;
 use panda_core::protocol::ErrorCode;
 use panda_core::settings::{self, DataDirError, SETTINGS_FILE};
 use panda_core::{PathError, Vault, render, save, vault};
@@ -74,6 +75,11 @@ pub struct Config {
     /// default the configuration folder's), read at start and watched.
     /// `None`: Panda's defaults, and nothing read.
     pub settings: Option<PathBuf>,
+    /// Whether what the page remembers (`panda_core::memory`) is kept in
+    /// the data folder and sent with `hello`. Off (`--no-memory`), each
+    /// browser keeps its own: the end-to-end tests' shared server, whose
+    /// pages would otherwise change each other's switches mid-test.
+    pub memory: bool,
 }
 
 pub struct AppState {
@@ -99,6 +105,8 @@ pub struct AppState {
     /// bounded.
     uploads: tokio::sync::Semaphore,
     ui_files: ui::Cache,
+    /// What the page remembers, when it is kept here (`Config::memory`).
+    pub(crate) memory: Option<std::sync::Mutex<Memory>>,
     /// The person's settings file.
     user: Arc<user::UserFile>,
     _user_watcher: Option<user::Watcher>,
@@ -232,6 +240,14 @@ impl AppState {
             None => None,
         };
         let instance = docs.shared().instance();
+        // (the device's file beside the vaults' folders: the data folder
+        // as `vault_data_dir` made it; none without one)
+        let memory = config.memory.then(|| {
+            std::sync::Mutex::new(Memory::open(
+                data_dir.as_deref().and_then(Path::parent),
+                data_dir.as_deref(),
+            ))
+        });
         if let Some(events) = events {
             tokio::spawn(watch::run(events, docs.clone()));
         }
@@ -249,6 +265,7 @@ impl AppState {
             data_dir,
             uploads: tokio::sync::Semaphore::new(UPLOADS_AT_ONCE),
             ui_files: ui::Cache::default(),
+            memory,
             user,
             _user_watcher: user_watcher,
             _lock: lock,

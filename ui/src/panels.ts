@@ -1,0 +1,140 @@
+// The right side (DESIGN, "The sides by purpose"): what is about this note,
+// one panel at a time (the preview, the history; an outline later), or
+// closed. A panel is a module of its own with one interface: a name, a
+// title, its command, its element, and what it does when it is shown and
+// hidden. The side knows nothing of what a panel holds: a new one is one
+// more entry in the list main.ts gives, nothing else changes.
+//
+// On a wide screen the side is the third column, its header a switch
+// between the panels; closed, the editor takes the room. On a narrow one
+// the side is the second pane of the switch Write / Read (layout.ts), and
+// "Read" shows its panel.
+
+import { type Key, recall, remember, watch } from "./memory";
+
+export interface Panel {
+  /** Its name in the page's memory and in its command (`view.NAME`). */
+  readonly name: string;
+  /** Its name for people: the header's switch, the menus. */
+  readonly title: string;
+  /** Its element, in the right side (`#work`'s second column). */
+  readonly element: HTMLElement;
+  /** It is shown (the person asked for it, or the page starts with it):
+   * `focus` when the person asked, from a key or a menu. */
+  mount(focus: boolean): void;
+  /** It is hidden (another panel, or the side closed). */
+  unmount(): void;
+}
+
+const KEY: Key = "right";
+
+export class RightSide {
+  private shown: Panel | null = null;
+  /** The panel the side opens with: the last shown. */
+  private last: Panel;
+  /** Called after the side changed (layout.ts and look.ts follow). */
+  onChange: () => void = () => {};
+
+  constructor(
+    private readonly body: HTMLElement,
+    /** The side's header: a switch with a button for each panel. */
+    private readonly head: HTMLElement,
+    readonly panels: readonly Panel[],
+  ) {
+    this.last = panels[0]!;
+    for (const p of panels) {
+      p.element.hidden = true;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.dataset["panel"] = p.name;
+      b.textContent = p.title;
+      b.addEventListener("click", () => this.show(p.name, true));
+      head.append(b);
+    }
+    const start = (v: string | null) => {
+      if (v === "closed") this.close(false);
+      else this.show(v !== null && this.find(v) !== null ? v : this.last.name, false, false);
+    };
+    start(recall(KEY));
+    watch(KEY, (v) => start(v));
+  }
+
+  private find(name: string): Panel | null {
+    return this.panels.find((p) => p.name === name) ?? null;
+  }
+
+  /** The panel shown, or null when the side is closed. */
+  get current(): Panel | null {
+    return this.shown;
+  }
+
+  /** The panel the side shows when it opens. */
+  get next(): Panel {
+    return this.shown ?? this.last;
+  }
+
+  /** Shows the panel `name`. */
+  show(name: string, focus = false, keep = true): void {
+    const p = this.find(name);
+    if (p === null) return;
+    if (this.shown !== p) {
+      this.shown?.unmount();
+      if (this.shown !== null) this.shown.element.hidden = true;
+      this.shown = p;
+      this.last = p;
+      p.element.hidden = false;
+      p.mount(focus);
+    } else if (focus) p.mount(true);
+    if (keep) remember(KEY, p.name);
+    this.update();
+  }
+
+  /** Closes the side (the editor takes the room). */
+  close(keep = true): void {
+    if (this.shown !== null) {
+      this.shown.unmount();
+      this.shown.element.hidden = true;
+      this.shown = null;
+    }
+    if (keep) remember(KEY, "closed");
+    this.update();
+  }
+
+  /** Opens the side with its last panel, or closes it. */
+  toggle(focus = false): void {
+    if (this.shown === null) this.show(this.last.name, focus);
+    else this.close();
+  }
+
+  /** Shows the panel `name`, or closes the side if it shows it already:
+   * the panel's command. */
+  toggleWith(name: string): void {
+    if (this.shown?.name === name) this.close();
+    else this.show(name, true);
+  }
+
+  /** The panels' commands (`view.NAME`) and the side's (`view.right`). */
+  commands(): Record<string, () => boolean> {
+    const out: Record<string, () => boolean> = {
+      "view.right": () => {
+        this.toggle(true);
+        return true;
+      },
+    };
+    for (const p of this.panels) {
+      out[`view.${p.name}`] = () => {
+        this.toggleWith(p.name);
+        return true;
+      };
+    }
+    return out;
+  }
+
+  private update(): void {
+    this.body.dataset["right"] = this.shown?.name ?? "closed";
+    for (const b of this.head.querySelectorAll<HTMLElement>("button[data-panel]")) {
+      b.setAttribute("aria-pressed", String(b.dataset["panel"] === this.shown?.name));
+    }
+    this.onChange();
+  }
+}

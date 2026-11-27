@@ -1,13 +1,16 @@
-// The page's layout. On a wide screen three columns: the menu (the files,
-// which can be hidden), the editor and the preview. Under 720 px one pane
-// at a time, writing or reading (the switch in the bar), and the menu a
-// drawer from the left over a scrim. The mark is the menu's button in
-// both. The page's height is kept to what the on-screen keyboard leaves
+// The page's layout. On a wide screen three columns: the left side (the
+// files, which can be hidden), the editor, and the right side (panels.ts,
+// which can be closed). Under 720 px one pane at a time, writing or the
+// right side's panel (the switch in the bar), and the files a drawer from
+// the left over a scrim. The Files button in the bar shows or hides them
+// in both. The page's height is kept to what the on-screen keyboard leaves
 // visible (`visualViewport`), so that the line being typed is not hidden
 // behind it.
 
-import { remember, recall } from "./memory";
+import { recall, remember, watch } from "./memory";
 
+/** On a narrow screen, the pane shown: the editor, or the right side's
+ * panel ("preview" whichever panel it is). */
 export type Pane = "editor" | "preview";
 
 /** The width under which one pane is shown at a time (style.css has the
@@ -20,11 +23,15 @@ export class Layout {
   private drawer = false;
   /** What a change of the layout tells (look.ts: the grounds follow). */
   onChange: () => void = () => {};
+  /** Called before the right side's pane is shown on a narrow screen (it
+   * opens, if it was closed). */
+  onRead: () => void = () => {};
 
   constructor(
     private readonly body: HTMLElement,
     private readonly panes: HTMLElement,
-    private readonly mark: HTMLButtonElement,
+    /** The Files button: it shows or hides the files. */
+    private readonly opener: HTMLButtonElement,
     private readonly menu: HTMLElement,
     private readonly scrim: HTMLElement,
     /** Called when the visible area changes size (the keyboard came or
@@ -41,7 +48,7 @@ export class Layout {
       const b = (e.target as Element).closest<HTMLElement>("button[data-pane]");
       if (b !== null) this.show(b.dataset["pane"] as Pane);
     });
-    mark.addEventListener("click", () => this.toggleMenu());
+    opener.addEventListener("click", () => this.toggleMenu());
     scrim.addEventListener("click", () => this.closeMenu());
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && this.drawer && !e.defaultPrevented && document.querySelector("dialog[open]") === null) {
@@ -50,8 +57,13 @@ export class Layout {
       }
     });
     // the files are shown at first on a screen wide enough for three panes
-    const shown = recall("sidebar") ?? (innerWidth >= 1000 ? "shown" : "hidden");
+    const shown = recall("left") ?? (innerWidth >= 1000 ? "shown" : "hidden");
     this.body.dataset["sidebar"] = shown === "shown" ? "shown" : "hidden";
+    // (the core's value, once it answers)
+    watch("left", (v) => {
+      this.body.dataset["sidebar"] = v === "shown" ? "shown" : "hidden";
+      this.update();
+    });
     this.narrowQuery.addEventListener("change", () => {
       // a drawer open on a phone turned to a wide screen: just the column
       this.setDrawer(false, false);
@@ -74,6 +86,7 @@ export class Layout {
   show(pane: Pane): void {
     const from = this.pane;
     const switched = this.narrow && from !== pane;
+    if (pane === "preview" && this.narrow) this.onRead();
     if (switched) this.switching.leaving(from);
     this.body.dataset["pane"] = pane;
     if (switched) this.switching.shown(pane);
@@ -91,7 +104,14 @@ export class Layout {
     else this.setColumn(true);
   }
 
-  /** On a narrow screen, closes the drawer, the focus back on the mark. */
+  /** Shows or hides the files: the drawer on a narrow screen, the column
+   * on a wide one (`view.files`). */
+  toggleFiles(): void {
+    this.toggleMenu();
+  }
+
+  /** On a narrow screen, closes the drawer, the focus back on the Files
+   * button. */
   closeMenu(): void {
     if (this.narrow && this.drawer) this.setDrawer(false, true);
   }
@@ -103,7 +123,7 @@ export class Layout {
 
   private setColumn(shown: boolean): void {
     this.body.dataset["sidebar"] = shown ? "shown" : "hidden";
-    remember("sidebar", shown ? "shown" : "hidden");
+    remember("left", shown ? "shown" : "hidden");
     this.update();
   }
 
@@ -114,7 +134,7 @@ export class Layout {
     if (!moveFocus) return;
     // (not into the filter: that would raise a phone's keyboard)
     if (open) this.menu.focus();
-    else this.mark.focus();
+    else this.opener.focus();
   }
 
   /** Puts the attributes where the style sheet and assistive technology
@@ -123,14 +143,14 @@ export class Layout {
     const drawer = this.narrow && this.drawer;
     this.body.toggleAttribute("data-drawer", drawer);
     this.scrim.hidden = !drawer;
-    this.mark.setAttribute("aria-expanded", String(this.menuShown));
+    this.opener.setAttribute("aria-expanded", String(this.menuShown));
     for (const b of this.panes.querySelectorAll<HTMLElement>("button[data-pane]")) {
       b.setAttribute("aria-pressed", String(b.dataset["pane"] === this.pane));
     }
-    // while the drawer is open, the rest of the page is out of reach (the
-    // mark stays: it closes the drawer)
+    // while the drawer is open, the rest of the page is out of reach (but
+    // the dialogs and the menus, menu.ts's)
     for (const e of this.body.children) {
-      if (e === this.menu || e === this.mark || e === this.scrim || e.tagName === "DIALOG" || e.tagName === "SCRIPT") continue;
+      if (e === this.menu || e === this.scrim || e.tagName === "DIALOG" || e.tagName === "SCRIPT" || e.classList.contains("pd-menu")) continue;
       (e as HTMLElement).inert = drawer;
     }
     this.onChange();

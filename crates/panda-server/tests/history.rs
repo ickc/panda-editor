@@ -239,6 +239,7 @@ async fn serve_in_process(vault: &Path, data: &Path) -> std::net::SocketAddr {
         debounce: Duration::from_millis(20),
         watch: true,
         settings: None,
+        memory: true,
     })
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

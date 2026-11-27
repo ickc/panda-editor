@@ -8,7 +8,7 @@ if (!process.env.PANDA_URL || !process.env.PANDA_VAULT) {
 }
 
 /** The tests of the projects that run last (below). */
-const LAST = ["settings.spec.ts", "shots.spec.ts"];
+const LAST = ["settings.spec.ts", "memory.spec.ts", "shots.spec.ts"];
 
 export default defineConfig({
   testDir: "tests",
@@ -39,11 +39,13 @@ export default defineConfig({
     // After all the others, in WebKit alone: the tests that write the
     // person's settings file, which changes the look of every page of the
     // one server (a font size would move the scroll tests' lines), and
-    // the screenshots of the look, made while nothing else runs.
+    // what the page remembers, which a server keeps for all its pages (the
+    // one under a secret path); and the screenshots of the look, made
+    // while nothing else runs.
     {
       name: "settings",
       use: { ...devices["Desktop Safari"] },
-      testMatch: "settings.spec.ts",
+      testMatch: ["settings.spec.ts", "memory.spec.ts"],
       dependencies: ["webkit", "chromium", "firefox", "iphone", "ipad"],
     },
     // and after it, when the settings file is gone again

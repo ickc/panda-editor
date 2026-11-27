@@ -61,7 +61,7 @@ export function recording(): boolean {
 }
 
 /** Turns the record on (a new, empty one) or off (what it held is
- * forgotten). (main.ts remembers it for this browser.) */
+ * forgotten). (main.ts has it remembered: memory.ts.) */
 export function setRecording(value: boolean): void {
   on = value;
   since = Date.now();

@@ -6,9 +6,11 @@
    `ground` written on it). The seal is for trouble only, with words.
 
    On a wide screen three columns, each with a header of one height: the
-   menu (the files; it can be hidden), the editor, the preview. Under
-   720 px (layout.ts has the same width) one bar, one pane at a time, and
-   the menu a drawer over a scrim. The mark is the menu's button in both.
+   left side (the files; it can be hidden), the editor, the right side (the
+   preview or the history; it can be closed, and the editor takes the
+   room). Under 720 px (layout.ts has the same width) one bar, one pane at
+   a time, and the files a drawer over a scrim. The mark is Panda's menu
+   in both; the Files button shows the files.
    The page's height is the visible area's (--app-height, set from
    visualViewport), so that an on-screen keyboard does not cover the
    editor. */
@@ -47,6 +49,13 @@ body {
 }
 body[data-sidebar="hidden"] {
   grid-template-columns: [mark] var(--mark-col) [side] 0 [write] minmax(0, calc(50% - var(--mark-col))) [read] minmax(0, 1fr);
+}
+/* the right side closed: the editor takes its room */
+body[data-right="closed"] {
+  grid-template-columns: [mark] var(--mark-col) [side] calc(var(--side) - var(--mark-col)) [write] minmax(0, 1fr) [read] 0;
+}
+body[data-sidebar="hidden"][data-right="closed"] {
+  grid-template-columns: [mark] var(--mark-col) [side] 0 [write] minmax(0, 1fr) [read] 0;
 }
 ::selection {
   background: var(--selection);
@@ -125,8 +134,8 @@ input::placeholder {
 .mark[data-ground="ink"] img {
   filter: invert(1);
 }
-/* turned half round while the drawer is open */
-body[data-drawer] .mark img {
+/* turned half round while its menu is open */
+.mark[aria-expanded="true"] img {
   transform: rotate(180deg);
 }
 @media (prefers-reduced-motion: reduce) {
@@ -152,6 +161,18 @@ body[data-drawer] .mark img {
 body[data-sidebar="hidden"] #bar {
   grid-column: mark / read;
   padding-left: var(--mark-col);
+}
+/* the sides shown or hidden: Files at the left, the right side's panel at
+   the right; pressed (the other ground) while shown */
+.side-toggle {
+  flex: none;
+  padding: 0 0.6rem;
+  color: var(--muted);
+}
+.side-toggle[aria-expanded="true"],
+.side-toggle[aria-pressed="true"] {
+  color: var(--text);
+  border-color: var(--text);
 }
 #bar .doc {
   display: flex;
@@ -207,15 +228,32 @@ body[data-sidebar="hidden"] #bar {
   color: var(--seal);
   font-weight: 700;
 }
+/* the right side's header: its panels, the one shown pressed */
 #read-head {
   grid-column: read;
   grid-row: head;
   display: flex;
   align-items: center;
-  padding: env(safe-area-inset-top) 1.25rem 0;
+  gap: 0.25rem;
+  min-width: 0;
+  padding: env(safe-area-inset-top) 1rem 0;
   border-bottom: 1px solid var(--line);
   color: var(--muted);
   background: var(--ground);
+  overflow: hidden;
+}
+#read-head button {
+  border: 0;
+  padding: 0 0.6rem;
+}
+#read-head button[aria-pressed="true"] {
+  color: var(--text);
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 0.35em;
+}
+body[data-right="closed"] #read-head {
+  display: none;
 }
 #panes {
   display: none;
@@ -400,6 +438,12 @@ body[data-sidebar="hidden"] #sidebar {
 #tree .row:hover {
   background: var(--line);
 }
+/* (a long press opens the item's menu, not the browser's own) */
+#tree .row {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
 #tree [data-kind="folder"] > .row::before {
   content: "›";
   display: inline-block;
@@ -445,7 +489,7 @@ body[data-sidebar="hidden"] #sidebar {
   padding: 0 0.6rem;
 }
 #file-actions .prominent {
-  flex: 1 0 100%;
+  flex: 1 0 auto;
   border-color: var(--text);
   color: var(--ground);
   background: var(--text);
@@ -481,76 +525,6 @@ body[data-sidebar="hidden"] #sidebar {
 }
 #tree form.edit input[aria-invalid="true"] {
   border-color: var(--seal);
-}
-/* this note's and the view's entries, and where the settings are */
-.menu-more {
-  flex: none;
-  padding: 0.25rem 0.5rem max(0.75rem, env(safe-area-inset-bottom));
-  border-top: 1px solid var(--line);
-}
-.menu-more .section {
-  margin: 0.6rem 0.5rem 0.15rem;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 400;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-.menu-more .item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  width: 100%;
-  padding: 0 0.5rem;
-  border: 0;
-  text-align: left;
-}
-.menu-more .item:hover {
-  background: var(--line);
-}
-/* a switch: the knob's side and the fill say on or off */
-.switch .knob {
-  flex: none;
-  position: relative;
-  box-sizing: border-box;
-  width: 40px;
-  height: 24px;
-  border: 1.5px solid var(--muted);
-  border-radius: 12px;
-}
-.switch .knob::after {
-  content: "";
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 15px;
-  height: 15px;
-  border-radius: 50%;
-  background: var(--muted);
-  transition: transform 150ms ease;
-}
-.switch[aria-pressed="true"] .knob {
-  border-color: var(--text);
-  background: var(--text);
-}
-.switch[aria-pressed="true"] .knob::after {
-  background: var(--ground);
-  transform: translateX(16px);
-}
-@media (prefers-reduced-motion: reduce) {
-  .switch .knob::after {
-    transition: none;
-  }
-}
-.settings-file {
-  margin: 0.6rem 0.5rem 0;
-  color: var(--muted);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-.settings-file:empty {
-  display: none;
 }
 #scrim {
   display: none;
@@ -887,10 +861,81 @@ body[data-sidebar="hidden"] #work {
 #editor .ps-hard-break {
   background: var(--line);
 }
-#preview-pane {
+/* the right side's panels: one shows at a time, in its column */
+.panel {
   min-width: 0;
   min-height: 0;
   background: var(--ground);
+}
+body[data-right="closed"] #work {
+  grid-template-columns: minmax(0, 1fr);
+}
+/* The right side closed on a wide screen: the text keeps a measure to
+   read (80 of its characters, its margins besides), in the middle. */
+body[data-right="closed"] #editor .cm-content {
+  box-sizing: content-box;
+  width: 100%;
+  max-width: 80ch;
+  margin: 0 auto;
+}
+/* This note's versions: the list, then the text of the one chosen. */
+#history-pane:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  overflow: hidden;
+  color: var(--text);
+}
+#history-pane h2 {
+  margin: 0;
+  font-size: 1.05em;
+  overflow-wrap: anywhere;
+}
+#history-pane .summary {
+  margin: 0;
+}
+#history-pane ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 40%;
+  overflow: auto;
+  flex-shrink: 0;
+}
+#history-pane ul button {
+  width: 100%;
+  text-align: left;
+  border-width: 0 0 1px;
+  border-radius: 0;
+}
+#history-pane ul button[aria-pressed="true"] {
+  color: var(--ground);
+  background: var(--text);
+  font-weight: 650;
+}
+#history-pane pre {
+  flex: 1 1 auto;
+  margin: 0;
+  min-height: 3rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.5rem;
+  font-family: var(--mono);
+  background: var(--raised);
+}
+#history-pane pre:empty {
+  display: none;
+}
+#history-pane .restore {
+  align-self: flex-start;
+  color: var(--ground);
+  background: var(--text);
+  border-color: var(--text);
+  font-weight: 650;
 }
 /* the editor and the table editor over it share the writing side's place;
    the preview is beside them */
@@ -899,7 +944,7 @@ body[data-sidebar="hidden"] #work {
   grid-row: 1;
   grid-column: 1;
 }
-#preview-pane {
+.panel {
   grid-row: 1;
   grid-column: 2;
 }
@@ -1156,6 +1201,13 @@ body[data-sidebar="hidden"] #work {
   content: "✓";
   position: absolute;
   left: 0.5rem;
+}
+/* a line that is not a command (where the settings file is): wrapped */
+.pd-menu button[aria-disabled="true"] .label {
+  max-width: 20rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 12px;
 }
 .pd-menu .keys {
   font-size: 0.85em;
@@ -1427,8 +1479,13 @@ dialog::backdrop {
     line-height: 1.2;
     pointer-events: none;
   }
-  #read-head {
+  #read-head,
+  #right-toggle {
     display: none;
+  }
+  /* (a finger's size in the one bar) */
+  .side-toggle {
+    min-height: 44px;
   }
   #panes {
     flex: none;
@@ -1477,13 +1534,17 @@ dialog::backdrop {
     --pad-left: max(1rem, env(safe-area-inset-left));
     --pad-right: max(1rem, env(safe-area-inset-right));
   }
-  body[data-pane="editor"] #preview-pane,
+  body[data-pane="editor"] .panel,
   body[data-pane="preview"] #editor,
   body[data-pane="preview"] #table-editor {
-    display: none;
+    display: none !important;
   }
-  #preview-pane {
+  .panel {
     grid-column: 1;
+  }
+  /* (one pane: the text's measure is the phone's) */
+  body[data-right="closed"] #editor .cm-content {
+    max-width: none;
   }
   /* the drawer */
   #sidebar,
@@ -1507,8 +1568,13 @@ dialog::backdrop {
     transform: none;
     transition: transform 150ms ease;
   }
+  /* the drawer over the mark too: the scrim, Escape or a note chosen
+     closes it */
+  body[data-drawer] #sidebar {
+    z-index: 4;
+  }
   #sidebar .head {
-    padding-left: calc(var(--mark-col) + 0.1rem);
+    padding-left: max(1rem, env(safe-area-inset-left));
     font-size: 17px;
   }
   #scrim {

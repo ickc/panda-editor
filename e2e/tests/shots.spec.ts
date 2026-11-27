@@ -1,6 +1,8 @@
 // Screenshots of the look, for a person to see (not compared): a phone
-// writing, reading and with the menu open, under the system's light and
-// dark; an iPad upright; a wide screen with the files shown and hidden.
+// writing, reading, with the files' drawer and with Panda's menu open,
+// under the system's light and dark; an iPad upright; a wide screen with
+// the files shown and hidden, the right side closed, the history on it,
+// Panda's menu and the tree's menu open.
 // Written to e2e/test-results/look-shots/. In the project that runs last (after
 // the settings' tests), so that nothing else moves meanwhile; in a new browser, as a person's
 // (markup hidden).
@@ -74,6 +76,9 @@ test("the look, as pictures", async ({ browser }) => {
     await shot(browser, `phone-${colorScheme}-menu`, { ...phone, colorScheme }, async (page) => {
       await page.locator("#files-toggle").click();
     });
+    await shot(browser, `phone-${colorScheme}-panda-menu`, { ...phone, colorScheme }, async (page) => {
+      await page.locator("#mark").click();
+    });
   }
   const { defaultBrowserType: _, ...ipad } = devices["iPad Pro 11"];
   await shot(browser, "ipad-portrait", { ...ipad, colorScheme: "light" });
@@ -81,5 +86,22 @@ test("the look, as pictures", async ({ browser }) => {
   await shot(browser, "wide-files-shown", wide);
   await shot(browser, "wide-files-hidden", wide, async (page) => {
     await page.locator("#files-toggle").click();
+  });
+  await shot(browser, "wide-right-closed", wide, async (page) => {
+    await page.locator("#right-toggle").click();
+  });
+  await shot(browser, "wide-right-closed-files-hidden", wide, async (page) => {
+    await page.locator("#right-toggle").click();
+    await page.locator("#files-toggle").click();
+  });
+  await shot(browser, "wide-history", wide, async (page) => {
+    await page.locator("#read-head").getByRole("button", { name: "History" }).click();
+    await expect(page.locator("#history-pane li").first()).toBeVisible();
+  });
+  await shot(browser, "wide-panda-menu", { ...wide, colorScheme: "dark" }, async (page) => {
+    await page.locator("#mark").click();
+  });
+  await shot(browser, "wide-tree-menu", wide, async (page) => {
+    await page.locator('#tree [data-path="t/look/Bamboo.md"] > .row').click({ button: "right" });
   });
 });

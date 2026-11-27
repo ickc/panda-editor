@@ -25,13 +25,13 @@
 //   not collapsed is the person selecting text: left alone.
 // - A pane that is hidden (one pane at a time on a narrow screen) is never
 //   moved; switching panes lands on the place that matches the other's.
-// - Following can be switched off (remembered per browser); the cursor's
+// - Following can be switched off (remembered: memory.ts); the cursor's
 //   block is marked in the preview and clicks place the cursor either way.
 
 import { Transaction } from "@codemirror/state";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
 
-import { recall, remember } from "./memory";
+import { recall, remember, watch } from "./memory";
 import type { Pane } from "./layout";
 import type { Preview } from "./preview";
 
@@ -91,7 +91,7 @@ function visible(e: Element): boolean {
 export class Follow {
   private view: EditorView | null = null;
   private detach: () => void = () => {};
-  private on: boolean;
+  private on = true;
   private leader: "editor" | "preview" = "editor";
   /** The cursor has moved since the editor was last scrolled by itself:
    * its line is kept in the preview's view. */
@@ -113,16 +113,10 @@ export class Follow {
   constructor(
     private readonly preview: Preview,
     private readonly frame: HTMLIFrameElement,
-    private readonly toggle: HTMLButtonElement,
   ) {
-    this.on = recall("follow") !== "off";
-    this.showToggle();
-    toggle.addEventListener("click", () => {
-      this.on = !this.on;
-      remember("follow", this.on ? "on" : "off");
-      this.showToggle();
-      if (this.on) this.toPreview(false);
-    });
+    this.set(recall("follow") !== "off");
+    // (the core's value, once it answers)
+    watch("follow", (v) => this.set(v !== "off"));
     frame.addEventListener("pointerenter", () => {
       this.pointerIn = true;
       this.lead("preview");
@@ -137,8 +131,22 @@ export class Follow {
     );
   }
 
-  private showToggle(): void {
-    this.toggle.setAttribute("aria-pressed", String(this.on));
+  /** Whether following is on (Panda's menu shows it). */
+  get isOn(): boolean {
+    return this.on;
+  }
+
+  /** Turns following on or off (`view.follow`, Panda's menu). */
+  switch(): void {
+    this.set(!this.on);
+    remember("follow", this.on ? "on" : "off");
+    if (this.on) this.toPreview(false);
+  }
+
+  private set(on: boolean): void {
+    this.on = on;
+    // (on the page, as the sides are)
+    document.body.dataset["follow"] = on ? "on" : "off";
   }
 
   /** Follows this editor (a document was opened). */

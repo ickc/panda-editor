@@ -1,0 +1,208 @@
+// The sides by purpose (DESIGN, "The sides by purpose"; layout.ts,
+// panels.ts, popup.ts, fileops.ts): the right side closed and opened again
+// by its button, its key and its command, the editor taking the room with a
+// measure to read; Panda's menu (the mark's) with the view's switches and
+// the right side's panels, by pointer and by keyboard; the tree's menu by a
+// right click, the keyboard's menu key and "⋯", its focus given back; the
+// commands of the files' menu in the command list. In the three engines, on
+// a wide screen (small.spec.ts has the phone's).
+
+import { expect, type Page } from "@playwright/test";
+
+import { docName, editorText, fromMenu, hrefOf, menuItem, preview, test, writeDoc } from "./helpers";
+
+const WIDE = { width: 1280, height: 800 };
+
+async function open(page: Page, name: string, text: string): Promise<void> {
+  writeDoc(name, text);
+  await page.setViewportSize(WIDE);
+  await page.goto(hrefOf(name));
+  await expect.poll(() => editorText(page)).toBe(text);
+}
+
+/** The editor's text's width on the screen. */
+const textWidth = (page: Page) => page.locator(".cm-content").evaluate((c) => c.getBoundingClientRect().width);
+
+/** Runs a command from the command list by its name for people. */
+async function command(page: Page, title: string): Promise<void> {
+  await page.keyboard.press("F1");
+  await expect(page.locator("#quick-open")).toBeVisible();
+  await page.keyboard.type(title);
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#quick-open")).toBeHidden();
+}
+
+test("the right side closed and opened: its button, its key, its command", async ({ page }, info) => {
+  const long = "word ".repeat(300).trim();
+  await open(page, docName(info, "sides-right"), `# Wide\n\n${long}\n`);
+  const toggle = page.locator("#right-toggle");
+  await expect(toggle).toHaveText("Preview");
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#preview-pane")).toBeVisible();
+  const before = await textWidth(page);
+  // closed by its button: the editor takes the room, with a measure
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator("#preview-pane")).toBeHidden();
+  await expect(page.locator("#read-head")).toBeHidden();
+  await expect(page.locator("body")).toHaveAttribute("data-right", "closed");
+  const ch = await page.locator(".cm-content").evaluate((c) => {
+    const probe = document.createElement("span");
+    probe.textContent = "0".repeat(10);
+    c.append(probe);
+    const w = probe.getBoundingClientRect().width / 10;
+    probe.remove();
+    return w;
+  });
+  await expect.poll(() => textWidth(page)).toBeGreaterThan(before);
+  // (80 characters and the text's margins, at most)
+  expect(await textWidth(page)).toBeLessThanOrEqual(80 * ch + 1);
+  // in the middle of the room
+  const box = (await page.locator(".cm-content").boundingBox())!;
+  const room = (await page.locator("#editor").boundingBox())!;
+  expect(Math.abs(box.x - room.x - (room.x + room.width - box.x - box.width))).toBeLessThan(24);
+  // its key opens it again (Ctrl-Alt-B; Option-Command-B on a Mac), the
+  // preview where it was
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("Control+Alt+b");
+  await expect(page.locator("#preview-pane")).toBeVisible();
+  await expect(preview(page).locator("h1")).toHaveText("Wide");
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  // its command closes it
+  await command(page, "show or close the right side");
+  await expect(page.locator("#preview-pane")).toBeHidden();
+  // remembered (by this browser: the tests' server keeps nothing)
+  await page.reload();
+  await expect.poll(() => editorText(page)).toContain("# Wide");
+  await expect(page.locator("body")).toHaveAttribute("data-right", "closed");
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  // the preview's command opens it with the preview; again: closed
+  await command(page, "the preview on the right");
+  await expect(page.locator("#preview-pane")).toBeVisible();
+  await command(page, "the preview on the right");
+  await expect(page.locator("#preview-pane")).toBeHidden();
+  await toggle.click();
+  await expect(page.locator("#preview-pane")).toBeVisible();
+});
+
+test("Panda's menu: the right side's panels and the view's switches, by keyboard", async ({ page }, info) => {
+  await open(page, docName(info, "sides-menu"), "# Menu\n\n**strong**\n");
+  const mark = page.locator("#mark");
+  const menu = page.getByRole("menu", { name: "Panda" });
+  await mark.click();
+  await expect(menu).toBeVisible();
+  await expect(mark).toHaveAttribute("aria-expanded", "true");
+  // the focus on its first item, the panel shown checked; a click on the
+  // mark again closes it
+  await expect(menuItem(page, "Preview")).toBeFocused();
+  await expect(menuItem(page, "Preview")).toHaveAttribute("aria-checked", "true");
+  await expect(menuItem(page, "Hide markup")).toHaveAttribute("role", "menuitemcheckbox");
+  await mark.click();
+  await expect(menu).toHaveCount(0);
+  await expect(mark).toHaveAttribute("aria-expanded", "false");
+  // by keyboard: Enter on the mark, down, Escape gives the focus back
+  await mark.focus();
+  await page.keyboard.press("Enter");
+  await expect(menuItem(page, "Preview")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(menuItem(page, "History")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(mark).toBeFocused();
+  // History chosen by Enter: the right side shows it
+  await page.keyboard.press("Enter");
+  await expect(menuItem(page, "Preview")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(menu).toHaveCount(0);
+  await expect(page.locator("#history-pane")).toBeVisible();
+  await expect(page.locator("#right-toggle")).toHaveText("History");
+  await expect(page.locator('#read-head [data-panel="history"]')).toHaveAttribute("aria-pressed", "true");
+  // Hide markup, a switch of the menu (these tests' browsers show it)
+  await expect(page.locator("body")).toHaveAttribute("data-markup", "shown");
+  await fromMenu(page, "Hide markup");
+  await expect(page.locator("body")).toHaveAttribute("data-markup", "hidden");
+  await expect(page.locator(".cm-content")).not.toContainText("**");
+  await mark.click();
+  await expect(menuItem(page, "Hide markup")).toHaveAttribute("aria-checked", "true");
+  // a click elsewhere closes it, changing nothing
+  await page.locator("#editor").click({ position: { x: 300, y: 300 } });
+  await expect(menu).toHaveCount(0);
+  await expect(page.locator("body")).toHaveAttribute("data-markup", "hidden");
+  // every command, from the menu
+  await fromMenu(page, "Every command");
+  await expect(page.locator("#quick-open")).toBeVisible();
+  await page.keyboard.press("Escape");
+  // back to the preview
+  await fromMenu(page, "Preview");
+  await expect(page.locator("#preview-pane")).toBeVisible();
+});
+
+test("the tree's menu: a right click, the menu key, and ⋯", async ({ page }, info) => {
+  const dir = `t/${info.project.name}-sides-tree`;
+  writeDoc(`${dir}/other.md`, "# Other\n");
+  await open(page, `${dir}/note.md`, "# Note\n");
+  const item = (p: string) => page.locator(`#tree [role="treeitem"][data-path="${p}"]`);
+  const menu = page.getByRole("menu", { name: /^Notes and folders/ });
+  // the always-visible strip: New note and ⋯ only
+  await expect(page.locator("#file-actions button")).toHaveCount(2);
+  // a right click on another note: its menu, named after it
+  await item(`${dir}/other.md`).locator("> .row").click({ button: "right" });
+  await expect(page.getByRole("menu", { name: `Notes and folders: ${dir}/other.md` })).toBeVisible();
+  await expect(menuItem(page, "New note")).toBeFocused();
+  // Escape: the focus back on that item, and nothing opened
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(item(`${dir}/other.md`)).toBeFocused();
+  await expect(page.locator("#file")).toHaveText(`${dir}/note.md`);
+  // the keyboard's menu key (Shift-F10 is the same): Rename, in place
+  await page.keyboard.press("Shift+F10");
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("End");
+  await expect(menuItem(page, "Removed, renamed")).toBeFocused();
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect(menuItem(page, "Rename")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(menu).toHaveCount(0);
+  await expect(page.locator("#tree form.edit input")).toBeFocused();
+  await expect(page.locator("#tree form.edit input")).toHaveValue("other");
+  await page.keyboard.press("Escape");
+  // ⋯ opens it for the item the tree's focus is on, never over itself
+  await page.locator("#file-more").click();
+  await expect(menu).toBeVisible();
+  await expect(page.locator("#file-more")).toHaveAttribute("aria-expanded", "true");
+  const more = (await page.locator("#file-more").boundingBox())!;
+  const at = (await menu.boundingBox())!;
+  expect(at.y >= more.y + more.height - 1 || at.y + at.height <= more.y + 1).toBe(true);
+  // ⋯ again closes it
+  await page.locator("#file-more").click();
+  await expect(menu).toHaveCount(0);
+  await expect(page.locator("#file-more")).toHaveAttribute("aria-expanded", "false");
+});
+
+test("the files' commands, and the view's, in the command list", async ({ page }, info) => {
+  const dir = `t/${info.project.name}-sides-commands`;
+  await open(page, `${dir}/note.md`, "# Note\n");
+  // the files hidden; "rename" from the command list shows them, and
+  // renames the note open
+  await page.locator("#files-toggle").click();
+  await expect(page.locator("#sidebar")).toBeHidden();
+  await command(page, "Files: rename the chosen");
+  await expect(page.locator("#sidebar")).toBeVisible();
+  await expect(page.locator("#tree form.edit input")).toBeFocused();
+  await expect(page.locator("#tree form.edit input")).toHaveValue("note");
+  await page.keyboard.press("Escape");
+  // the files hidden and shown again by its command
+  await command(page, "show or hide the files");
+  await expect(page.locator("#sidebar")).toBeHidden();
+  await command(page, "show or hide the files");
+  await expect(page.locator("#sidebar")).toBeVisible();
+  // the history's command
+  await command(page, "this note’s history");
+  await expect(page.locator("#history-pane")).toBeVisible();
+  await expect(page.getByRole("region", { name: `History of ${dir}/note.md` })).toBeVisible();
+  await command(page, "this note’s history");
+  await expect(page.locator("body")).toHaveAttribute("data-right", "closed");
+});

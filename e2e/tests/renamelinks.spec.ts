@@ -7,10 +7,10 @@
 
 import { expect, type Page } from "@playwright/test";
 
-import { editorText, expectOnDisk, hrefOf, newContext, readDoc, test, toEnd, writeDoc } from "./helpers";
+import { editorText, expectOnDisk, fileAction, hrefOf, newContext, readDoc, test, toEnd, writeDoc } from "./helpers";
 
 const item = (page: Page, p: string) => page.locator(`#tree [role="treeitem"][data-path="${p}"]`);
-const action = (page: Page, name: string) => page.locator(`#file-actions button[data-action="${name}"]`);
+const action = fileAction;
 const field = (page: Page) => page.locator("#tree form.edit input");
 const dialog = (page: Page) => page.locator("dialog#links");
 const PHONE = { width: 390, height: 760 };

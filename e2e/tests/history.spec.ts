@@ -1,7 +1,7 @@
-// A file's history: its versions listed (time, origin, size), one shown,
-// and restored after a confirmation; the restore reaches the editor, the
-// preview and the disk, and can itself be undone by restoring the version
-// before it.
+// A file's history, a panel of the right side: its versions listed (time,
+// origin, size), one shown, and restored after a confirmation; the restore
+// reaches the editor, the preview and the disk, and can itself be undone
+// by restoring the version before it; the panel follows the note open.
 
 import { expect } from "@playwright/test";
 
@@ -19,9 +19,11 @@ test("versions listed, shown and restored", async ({ page }, info) => {
   await expectOnDisk(name, "First\nsecond third");
   await expectState(page, "saved");
 
-  await page.getByRole("button", { name: "History", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: `History of ${name}` });
+  // the right side's header: History beside Preview
+  await page.locator("#read-head").getByRole("button", { name: "History", exact: true }).click();
+  const dialog = page.getByRole("region", { name: `History of ${name}` });
   await expect(dialog).toBeVisible();
+  await expect(page.locator("#preview-pane")).toBeHidden();
   const versions = dialog.getByRole("list", { name: "Versions" }).getByRole("button");
   await expect(versions).toHaveCount(3);
   await expect(versions.nth(0)).toContainText("saved, 18 bytes");
@@ -39,14 +41,13 @@ test("versions listed, shown and restored", async ({ page }, info) => {
   await expect(dialog).toBeVisible();
   page.once("dialog", (d) => void d.accept());
   await dialog.getByRole("button", { name: /^Restore the version of/ }).click();
-  await expect(dialog).toBeHidden();
   await expect.poll(() => editorText(page)).toBe("First\n");
   await expect(preview(page).locator("p")).toHaveText("First");
   await expectOnDisk(name, "First\n");
   await expect(page.locator("#notice")).toContainText("was restored");
 
-  // the restore is a version too, and the text it replaced is kept
-  await page.getByRole("button", { name: "History", exact: true }).click();
+  // the restore is a version too, and the text it replaced is kept: the
+  // panel stays, its list again
   await expect(versions).toHaveCount(4);
   await expect(versions.nth(0)).toContainText("restored, 6 bytes");
   await versions.nth(1).click();
@@ -55,9 +56,14 @@ test("versions listed, shown and restored", async ({ page }, info) => {
   await dialog.getByRole("button", { name: /^Restore the version of/ }).click();
   await expectOnDisk(name, "First\nsecond third");
   await expect.poll(() => editorText(page)).toBe("First\nsecond third");
-  // Escape closes it
-  await page.getByRole("button", { name: "History", exact: true }).click();
-  await expect(dialog).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(dialog).toBeHidden();
+  // another note opened: the panel shows its versions
+  const other = docName(info, "history-other");
+  writeDoc(other, "Other\n");
+  await openDoc(page, other, "Other\n");
+  await expect(page.getByRole("region", { name: `History of ${other}` })).toBeVisible();
+  await expect(page.getByRole("region", { name: `History of ${other}` }).getByRole("list", { name: "Versions" }).getByRole("button")).toHaveCount(1);
+  // Preview again; remembered by this browser
+  await page.locator("#read-head").getByRole("button", { name: "Preview", exact: true }).click();
+  await expect(page.locator("#preview-pane")).toBeVisible();
+  await expect(page.locator("#history-pane")).toBeHidden();
 });

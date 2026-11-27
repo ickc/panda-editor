@@ -98,6 +98,7 @@ pub fn start(
                 debounce: DEBOUNCE,
                 watch: true,
                 settings,
+                memory: true,
             })
         })
         .map_err(StartError::Folder)?;

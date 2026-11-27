@@ -13,24 +13,33 @@
     <link rel="stylesheet" href="grounds.css" />
   </head>
   <body data-pane="editor">
-    <!-- The mark: the menu's button everywhere (the files and the settings;
-         on a wide screen it shows or hides the files' column). -->
-    <button id="files-toggle" class="mark" type="button" aria-label="Menu: files and settings" aria-controls="sidebar" aria-expanded="false">
+    <!-- The mark: Panda's menu (menu.ts; the right side, the view's
+         switches, the commands, where the settings are), the same
+         everywhere. -->
+    <button id="mark" class="mark" type="button" aria-label="Panda’s menu: the view, the commands, the settings" aria-haspopup="menu" aria-controls="pd-menu" aria-expanded="false">
       <img src="mark.svg" alt="" width="44" height="44" />
     </button>
     <!-- The writing side's header; on a narrow screen, the one bar. -->
     <header id="bar">
+      <!-- The left side: the files (a column, or a drawer on a narrow
+           screen), shown or hidden. -->
+      <button id="files-toggle" type="button" class="side-toggle" aria-controls="sidebar" aria-expanded="false" title="Show or hide the files">Files</button>
       <div class="doc">
         <button id="file" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+P Meta+P" aria-label="Open a file by name" title="Open a file by name (Ctrl-P or Cmd-P)"></button>
         <span id="status" role="status" data-state="connecting">Connecting…</span>
       </div>
-      <!-- On a narrow screen one pane at a time: writing or reading. -->
+      <!-- The right side (panels.ts) opened or closed, on a wide screen:
+           its name is the panel it shows. -->
+      <button id="right-toggle" type="button" class="side-toggle" aria-pressed="true">Preview</button>
+      <!-- On a narrow screen one pane at a time: writing, or the right
+           side's panel. -->
       <div id="panes" role="group" aria-label="Write or read">
         <button type="button" data-pane="editor" aria-pressed="true">Write</button>
         <button type="button" data-pane="preview" aria-pressed="false">Read</button>
       </div>
     </header>
-    <div id="read-head" aria-hidden="true">Preview</div>
+    <!-- The right side's header: a switch between its panels. -->
+    <div id="read-head" role="group" aria-label="The right side’s panel"></div>
     <div id="alert" role="alert" hidden></div>
     <!-- The messages (status.ts): what stays true for now, what happened
          to the notes (each until it is dismissed), and the answer to the
@@ -41,41 +50,22 @@
       <div class="events" role="log" aria-label="What happened to your notes"></div>
       <div class="answers" role="status" aria-label="The answer to the last command"></div>
     </div>
-    <!-- The menu: a drawer on a narrow screen, the files' column on a wide
-         one. -->
-    <nav id="sidebar" aria-label="Files and settings" tabindex="-1">
+    <!-- The left side, where: a drawer on a narrow screen, the files'
+         column on a wide one. -->
+    <nav id="sidebar" aria-label="Files" tabindex="-1">
       <div class="head"><strong id="vault">Panda</strong></div>
       <input id="filter" type="search" placeholder="Filter by path" aria-label="Filter files by path" />
       <p id="filter-summary" class="summary" aria-live="polite"></p>
       <ul id="matches" class="matches" aria-label="Matching files"></ul>
       <ul id="tree" aria-label="Files of the vault"></ul>
       <!-- They act on the tree's item with the focus (fileops.ts); their
-           names say which. -->
+           names say which. The rest is in the tree's menu (menu.ts): a
+           right click, a long press, the menu key, or "⋯". -->
       <div id="file-actions" role="group" aria-label="Notes and folders">
         <button type="button" data-action="note" class="prominent">New note</button>
-        <button type="button" data-action="folder">New folder</button>
-        <button type="button" data-action="rename" aria-keyshortcuts="F2">Rename</button>
-        <button type="button" data-action="move">Move</button>
-        <button type="button" data-action="remove" aria-keyshortcuts="Delete">Remove</button>
-        <button type="button" data-action="removed" aria-haspopup="dialog" title="The notes removed, to restore one, and the renames that changed links, to undo one">Removed, renamed…</button>
+        <button type="button" id="file-more" aria-haspopup="menu" aria-controls="tree-menu" aria-expanded="false">⋯</button>
       </div>
       <p id="file-error" role="alert" hidden></p>
-      <div class="menu-more">
-        <h2 class="section" id="this-note">This note</h2>
-        <div role="group" aria-labelledby="this-note">
-          <button id="history-button" class="item" type="button" aria-haspopup="dialog" title="The versions of this file, to see or restore one" disabled>History</button>
-        </div>
-        <h2 class="section" id="view-title">View</h2>
-        <div role="group" aria-labelledby="view-title">
-          <button id="markup-toggle" class="item switch" type="button" aria-pressed="true" title="Hide markup (the ** of strong, a link's address) away from the cursor">
-            <span>Hide markup</span><span class="knob" aria-hidden="true"></span>
-          </button>
-          <button id="follow-toggle" class="item switch" type="button" aria-pressed="true" title="Keep the editor and the preview at the same place">
-            <span>Reading follows writing</span><span class="knob" aria-hidden="true"></span>
-          </button>
-        </div>
-        <p id="settings-file" class="settings-file"></p>
-      </div>
     </nav>
     <div id="scrim" hidden></div>
     <main id="work">
@@ -83,11 +73,20 @@
       <!-- The table editor (grid.ts): over the editor's pane, the preview
            beside it. -->
       <section id="table-editor" aria-label="Table editor" hidden></section>
-      <section id="preview-pane" aria-label="Preview">
+      <!-- The right side's panels (panels.ts): one shows at a time. -->
+      <section id="preview-pane" class="panel" aria-label="Preview">
         <!-- The preview: scripts are off (no allow-scripts); same origin so
              that this page can fill it in place; its own policy (preview.html
              and the server's header) allows no script and no other host. -->
         <iframe id="preview" title="Preview" sandbox="allow-same-origin" src="preview.html"></iframe>
+      </section>
+      <!-- This note's versions (history.ts). -->
+      <section id="history-pane" class="panel" aria-labelledby="history-pane-title">
+        <h2 id="history-pane-title">History</h2>
+        <p class="summary" aria-live="polite"></p>
+        <ul aria-label="Versions"></ul>
+        <pre aria-label="The chosen version's text"></pre>
+        <button type="button" class="restore" hidden>Restore</button>
       </section>
     </main>
     <dialog id="quick-open" aria-label="Open a file">

@@ -100,6 +100,45 @@ export async function toStart(page: Page): Promise<void> {
 
 export const preview = (page: Page) => page.frameLocator("#preview");
 
+/** A menu's item (menu.ts) by the beginning of its words. */
+export function menuItem(page: Page, words: string): Locator {
+  const start = words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return page.locator('.pd-menu [role^="menuitem"]', { hasText: new RegExp(`^${start}`) });
+}
+
+/** Chooses `words` in Panda's menu, which the mark opens: the right
+ * side's panels ("History", "Right side closed"), the view's switches
+ * ("Hide markup", "Reading follows writing"), "Every command…". */
+export async function fromMenu(page: Page, words: string): Promise<void> {
+  await page.locator("#mark").click();
+  await expect(page.getByRole("menu", { name: "Panda" })).toBeVisible();
+  await menuItem(page, words).click();
+  await expect(page.locator(".pd-menu")).toHaveCount(0);
+}
+
+/** The tree's menu's words for each action (fileops.ts). */
+const ACTIONS: Record<string, string> = {
+  note: "New note",
+  folder: "New folder",
+  rename: "Rename…",
+  move: "Move…",
+  remove: "Remove…",
+  removed: "Removed, renamed…",
+};
+
+/** An action on notes and folders (fileops.ts): "note" under the tree,
+ * the others in the tree's menu, which "⋯" opens. */
+export function fileAction(page: Page, name: string): { click: () => Promise<void> } {
+  return {
+    click: async () => {
+      if (name === "note") return page.locator('#file-actions button[data-action="note"]').click();
+      await page.locator("#file-more").click();
+      await expect(page.getByRole("menu", { name: /^Notes and folders/ })).toBeVisible();
+      await menuItem(page, ACTIONS[name]!).click();
+    },
+  };
+}
+
 /** A target's height once it is drawn, to the pixel: an engine may give a
  * hair under the whole number while a drawer settles, and the tree is
  * drawn again whenever another test makes a note (no box for a moment). */

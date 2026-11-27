@@ -47,7 +47,8 @@ export class Look {
       mark: HTMLElement;
       menu: HTMLElement;
       readHead: HTMLElement;
-      previewPane: HTMLElement;
+      /** The right side's panels (panels.ts). */
+      panels: readonly HTMLElement[];
     },
   ) {
     this.dark.addEventListener("change", () => this.apply());
@@ -79,7 +80,7 @@ export class Look {
     this.els.bar.dataset["ground"] = bar;
     this.els.mark.dataset["ground"] = narrow && !this.layout.menuShown ? bar : write;
     this.els.readHead.dataset["ground"] = read;
-    this.els.previewPane.dataset["ground"] = read;
+    for (const p of this.els.panels) p.dataset["ground"] = read;
     side(root.style, "write", this.settings.write);
     this.preview.setRoot((frameRoot) => {
       frameRoot.dataset["ground"] = read;

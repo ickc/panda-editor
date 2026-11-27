@@ -1,11 +1,15 @@
-// A file's history: a dialog that lists its versions (when, why, how
-// large), shows the text of the one chosen, and restores it after a
-// confirmation. The restore is the core's: it arrives in every page as an
-// ordinary update, and the text it replaced stays in the history, so a
-// restore is undone by restoring the version before it. The same dialog
-// lists the notes removed (to the trash); choosing one shows its versions,
-// and restoring one makes the note again. With them, the renames that
-// changed links: choosing one undoes it.
+// A file's history: a list of its versions (when, why, how large), the
+// text of the one chosen, and a restore after a confirmation. The restore
+// is the core's: it arrives in every page as an ordinary update, and the
+// text it replaced stays in the history, so a restore is undone by
+// restoring the version before it.
+//
+// Two places show it. The open note's is a panel of the right side
+// (panels.ts; "History"), which follows the note open. The notes removed
+// (to the trash) and the renames that changed links are the vault's, a
+// dialog the files' menu opens ("Removed, renamed…"): choosing a removed
+// note shows its versions there, and restoring one makes the note again;
+// choosing a rename undoes it.
 
 import type { Connection } from "./connection";
 import { ProtocolError, type Removal, type RenameInfo, type VersionInfo } from "./protocol";
@@ -38,9 +42,12 @@ export class History {
   private path = "";
   private chosen: VersionInfo | null = null;
   private returnTo: HTMLElement | null = null;
+  /** The dialog, or null for the panel. */
+  private readonly dialog: HTMLDialogElement | null;
 
   constructor(
-    private readonly dialog: HTMLDialogElement,
+    /** The dialog, or the panel's element. */
+    private readonly root: HTMLElement,
     private readonly conn: Connection,
     /** Called with a sentence for the person. */
     private readonly notice: (text: string) => void,
@@ -48,8 +55,11 @@ export class History {
      * removed note made again). */
     private readonly restored: (path: string) => void = () => {},
   ) {
-    this.part("button.close").addEventListener("click", () => dialog.close());
+    this.dialog = root instanceof HTMLDialogElement ? root : null;
     this.part("button.restore").addEventListener("click", () => void this.restore());
+    const dialog = this.dialog;
+    if (dialog === null) return;
+    this.part("button.close").addEventListener("click", () => dialog.close());
     dialog.addEventListener("close", () => {
       this.returnTo?.focus();
       this.returnTo = null;
@@ -60,13 +70,32 @@ export class History {
   }
 
   private part<T extends HTMLElement>(selector: string): T {
-    const e = this.dialog.querySelector<T>(selector);
-    if (e === null) throw new Error(`the history dialog has no ${selector}`);
+    const e = this.root.querySelector<T>(selector);
+    if (e === null) throw new Error(`#${this.root.id} has no ${selector}`);
     return e;
   }
 
-  /** Opens the dialog on `path`'s versions. */
-  async show(path: string): Promise<void> {
+  private openDialog(): void {
+    if (this.dialog !== null && !this.dialog.open) {
+      this.returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      this.dialog.showModal();
+    }
+  }
+
+  /** The panel with no note open. */
+  empty(): void {
+    this.path = "";
+    this.chosen = null;
+    this.part("h2").textContent = "History";
+    this.part("ul").replaceChildren();
+    this.part(".summary").textContent = "Open a note to see its versions.";
+    this.part("pre").textContent = "";
+    this.part("button.restore").hidden = true;
+  }
+
+  /** Shows `path`'s versions (the dialog opens); `focus`: the first of
+   * them takes the focus (the dialog's always does). */
+  async show(path: string, focus = true): Promise<void> {
     this.path = path;
     this.chosen = null;
     this.part("h2").textContent = `History of ${path}`;
@@ -76,17 +105,17 @@ export class History {
     summary.textContent = "Loading…";
     this.part("pre").textContent = "";
     this.part("button.restore").hidden = true;
-    if (!this.dialog.open) {
-      this.returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      this.dialog.showModal();
-    }
+    this.openDialog();
     let versions: VersionInfo[];
     try {
       versions = (await this.conn.request({ t: "versions", path })).versions;
     } catch (e) {
-      summary.textContent = `The history could not be read: ${e instanceof Error ? e.message : String(e)}`;
+      if (this.path === path) summary.textContent = `The history could not be read: ${e instanceof Error ? e.message : String(e)}`;
       return;
     }
+    // (another note was asked for meanwhile)
+    if (this.path !== path) return;
+    list.replaceChildren();
     summary.textContent =
       versions.length === 0
         ? "No version is recorded yet."
@@ -103,7 +132,7 @@ export class History {
       li.append(b);
       list.append(li);
     }
-    list.querySelector("button")?.focus();
+    if (focus || this.dialog !== null) list.querySelector("button")?.focus();
   }
 
   /** Opens the dialog on the notes removed and the renames that changed
@@ -119,10 +148,7 @@ export class History {
     summary.textContent = "Loading…";
     this.part("pre").textContent = "";
     this.part("button.restore").hidden = true;
-    if (!this.dialog.open) {
-      this.returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      this.dialog.showModal();
-    }
+    this.openDialog();
     let removals: Removal[];
     let renames: RenameInfo[];
     try {
@@ -173,7 +199,7 @@ export class History {
     if (!ok) return;
     try {
       const a = await this.conn.request({ t: "undo-rename", n: r.n });
-      this.dialog.close();
+      this.dialog?.close();
       const c = a.changed;
       const kept = c?.kept ? ` ${c.kept} note${c.kept === 1 ? "" : "s"} kept a line changed since.` : "";
       const skipped = c?.skipped ? ` ${c.skipped} note${c.skipped === 1 ? "" : "s"} could not be changed.` : "";
@@ -185,7 +211,7 @@ export class History {
   }
 
   private async choose(v: VersionInfo, button: HTMLButtonElement): Promise<void> {
-    for (const b of this.dialog.querySelectorAll("ul button")) b.setAttribute("aria-pressed", "false");
+    for (const b of this.root.querySelectorAll("ul button")) b.setAttribute("aria-pressed", "false");
     button.setAttribute("aria-pressed", "true");
     const pre = this.part("pre");
     const restore = this.part<HTMLButtonElement>("button.restore");
@@ -211,9 +237,12 @@ export class History {
     if (!ok) return;
     try {
       await this.conn.request({ t: "restore", path: this.path, n: v.n });
-      this.dialog.close();
-      this.notice(`${this.path}: the version of ${when(v.time)} was restored.`);
-      this.restored(this.path);
+      const path = this.path;
+      this.notice(`${path}: the version of ${when(v.time)} was restored.`);
+      if (this.dialog !== null) this.dialog.close();
+      // (the panel stays, its list with the restore in it)
+      else void this.show(path);
+      this.restored(path);
     } catch (e) {
       const why = e instanceof ProtocolError || e instanceof Error ? e.message : String(e);
       this.part(".summary").textContent = `Not restored: ${why}`;

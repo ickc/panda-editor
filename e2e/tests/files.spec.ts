@@ -251,7 +251,7 @@ test("landmarks, labels and a visible focus", async ({ page }, info) => {
   await page.goto(hrefOf(name));
   await expect.poll(() => editorText(page)).toBe("# A11y\n");
   await expect(page.getByRole("banner")).toBeVisible();
-  await expect(page.getByRole("navigation", { name: "Files and settings" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Files" })).toBeVisible();
   await expect(page.getByRole("main")).toBeVisible();
   await expect(page.getByRole("tree", { name: "Files of the vault" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Editor" })).toBeVisible();

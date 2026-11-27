@@ -11,7 +11,7 @@
 
 import { expect, type Page } from "@playwright/test";
 
-import { docName, hrefOf, preview, summary, test, toEnd, writeDoc } from "./helpers";
+import { docName, fromMenu, hrefOf, preview, summary, test, toEnd, writeDoc } from "./helpers";
 
 /** A long document: sections with prose, tables, display formulas, code
  * and images of known height. Returns its text and each heading's line. */
@@ -436,10 +436,10 @@ test("footnotes, metadata and CRLF on disk: the same lines", async ({ page }, in
 test("following switched off, remembered, and without storage", async ({ page }, info) => {
   const name = docName(info, "follow-off");
   const headings = await open(page, name, 30);
-  const toggle = page.locator("#follow-toggle");
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  const toggle = page.locator("body");
+  await expect(toggle).toHaveAttribute("data-follow", "on");
+  await fromMenu(page, "Reading follows writing");
+  await expect(toggle).toHaveAttribute("data-follow", "off");
   await wheel(page, "editor", 100);
   await editorTo(page, "Section 20", headings);
   await page.waitForTimeout(200);
@@ -447,9 +447,9 @@ test("following switched off, remembered, and without storage", async ({ page },
   // remembered by this browser
   await page.reload();
   await expect(preview(page).locator("h2")).toHaveCount(30);
-  await expect(page.locator("#follow-toggle")).toHaveAttribute("aria-pressed", "false");
-  await page.locator("#follow-toggle").click();
-  await expect(page.locator("#follow-toggle")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("body")).toHaveAttribute("data-follow", "off");
+  await fromMenu(page, "Reading follows writing");
+  await expect(page.locator("body")).toHaveAttribute("data-follow", "on");
 
   // storage refused: it still switches, it is simply not remembered
   const other = await page.context().newPage();
@@ -463,16 +463,16 @@ test("following switched off, remembered, and without storage", async ({ page },
   await other.goto(hrefOf(name));
   await expect(preview(other).locator("h2")).toHaveCount(30);
   // (as a new browser it hides markup; `editorTo` knows the lines as typed)
-  await other.locator("#markup-toggle").click();
-  await expect(other.locator("#markup-toggle")).toHaveAttribute("aria-pressed", "false");
+  await fromMenu(other, "Hide markup");
+  await expect(other.locator("body")).toHaveAttribute("data-markup", "shown");
   await settled(other);
-  const t2 = other.locator("#follow-toggle");
-  await expect(t2).toHaveAttribute("aria-pressed", "true");
+  const t2 = other.locator("body");
+  await expect(t2).toHaveAttribute("data-follow", "on");
   await wheel(other, "editor", 100);
   await editorTo(other, "Section 10", headings);
   await expect.poll(async () => Math.abs(await previewTop(other, "#section-10"))).toBeLessThan(3);
-  await t2.click();
-  await expect(t2).toHaveAttribute("aria-pressed", "false");
+  await fromMenu(other, "Reading follows writing");
+  await expect(t2).toHaveAttribute("data-follow", "off");
   await other.close();
 });
 

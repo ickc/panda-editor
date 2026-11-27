@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use panda_core::protocol::{self, Answer, ErrorCode, Message, PROTOCOL, Request};
-use panda_core::style;
+use panda_core::{memory, style};
 
 use crate::AppState;
 use crate::docs::{ConnId, Doc, Outbox, Refusal};
@@ -140,6 +140,17 @@ impl Conn {
                 self.greeted = true;
                 self.state.docs.register(self.id, &self.tx);
                 let (settings, about) = self.state.user.current();
+                // (the device's file is read again: another vault's server
+                // may have written it)
+                let state = self.state.clone();
+                let memory = blocking(move || {
+                    Ok(state
+                        .memory
+                        .as_ref()
+                        .map(|m| m.lock().unwrap_or_else(|e| e.into_inner()).values()))
+                })
+                .await
+                .unwrap_or_default();
                 let answer = Answer::Hello {
                     protocol: PROTOCOL,
                     vault: self.state.docs.vault().name(),
@@ -149,6 +160,7 @@ impl Conn {
                     settings_notes: about,
                     styles: style::STYLES.to_vec(),
                     settings: Some(Box::new(settings)),
+                    memory,
                 };
                 self.send(Message::ok(id, answer));
             }
@@ -331,6 +343,32 @@ impl Conn {
                         more: f.more,
                         skipped: f.skipped,
                     },
+                )
+                .await;
+            }
+            Request::Remember { id, key, value } => {
+                self.run(
+                    id,
+                    move |state| {
+                        let refused = |e: std::io::Error| match e.kind() {
+                            std::io::ErrorKind::InvalidInput => {
+                                (ErrorCode::BadRequest, e.to_string())
+                            }
+                            _ => (ErrorCode::Io, format!("not remembered: {e}")),
+                        };
+                        match &state.memory {
+                            Some(m) => m
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remember(&key, &value)
+                                .map_err(refused),
+                            // (kept by the browser: checked all the same)
+                            None => memory::check(&key, &value)
+                                .map(|_| ())
+                                .map_err(|m| (ErrorCode::BadRequest, m)),
+                        }
+                    },
+                    |()| Answer::Done {},
                 )
                 .await;
             }

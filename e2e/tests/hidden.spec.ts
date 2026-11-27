@@ -8,7 +8,7 @@
 
 import { expect, type Page, test } from "@playwright/test";
 
-import { docName, expectOnDisk, expectState, hrefOf, readDoc, writeDoc } from "./helpers";
+import { docName, expectOnDisk, expectState, fromMenu, hrefOf, readDoc, writeDoc } from "./helpers";
 
 /** The editor's lines as drawn. */
 function drawn(page: Page): Promise<string[]> {
@@ -64,7 +64,7 @@ const HIDDEN = [
 async function open(page: Page, name: string, text: string, lines: string[]): Promise<void> {
   writeDoc(name, text);
   await page.goto(hrefOf(name));
-  await expect(page.locator("#markup-toggle")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("body")).toHaveAttribute("data-markup", "hidden");
   await expect.poll(() => drawn(page)).toEqual(lines);
 }
 
@@ -136,21 +136,21 @@ test("the switch: on at first, remembered, and without storage", async ({ page }
   const name = docName(info, "hidden-switch");
   // (a new browser hides markup)
   await open(page, name, DOC, HIDDEN);
-  const toggle = page.locator("#markup-toggle");
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  const toggle = page.locator("body");
+  await fromMenu(page, "Hide markup");
+  await expect(toggle).toHaveAttribute("data-markup", "shown");
   await expect.poll(() => drawn(page)).toEqual(DOC.split("\n"));
   // remembered by this browser, either way
   await page.reload();
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(toggle).toHaveAttribute("data-markup", "shown");
   await expect.poll(() => drawn(page)).toEqual(DOC.split("\n"));
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await fromMenu(page, "Hide markup");
+  await expect(toggle).toHaveAttribute("data-markup", "hidden");
   await expect.poll(() => drawn(page)).toEqual(HIDDEN);
   await page.reload();
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(toggle).toHaveAttribute("data-markup", "hidden");
   await expect.poll(() => drawn(page)).toEqual(HIDDEN);
-  await toggle.click();
+  await fromMenu(page, "Hide markup");
   await expect.poll(() => drawn(page)).toEqual(DOC.split("\n"));
 
   // storage refused: as a new browser (though this one remembers markup
@@ -164,11 +164,11 @@ test("the switch: on at first, remembered, and without storage", async ({ page }
     });
   });
   await other.goto(hrefOf(name));
-  await expect(other.locator("#markup-toggle")).toHaveAttribute("aria-pressed", "true");
+  await expect(other.locator("body")).toHaveAttribute("data-markup", "hidden");
   await expect.poll(() => drawn(other)).toEqual(HIDDEN);
-  await other.locator("#markup-toggle").click();
+  await fromMenu(other, "Hide markup");
   await expect.poll(() => drawn(other)).toEqual(DOC.split("\n"));
-  await other.locator("#markup-toggle").click();
+  await fromMenu(other, "Hide markup");
   await expect.poll(() => drawn(other)).toEqual(HIDDEN);
   await other.close();
 });

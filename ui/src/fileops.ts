@@ -1,11 +1,15 @@
 // Making, renaming, moving and removing notes and folders from the page
-// (DESIGN.md, "Notes and folders"). The buttons under the tree, and F2 and
-// Delete in it, act on the tree's item with the focus: a new note or
-// folder goes in its folder (in it, for a folder); a name or a path is
-// typed in place, in the tree. The rules for names are the core's: the
-// page shows what the core says, under the field where the name was typed.
+// (DESIGN.md, "Notes and folders"; "The sides by purpose"). "New note"
+// under the tree, the tree's menu (a right click, a long press, the
+// keyboard's menu key or Shift-F10 on an item, or the "⋯" beside New
+// note), F2 and Delete in the tree, and the commands `files.*` act on the
+// tree's item with the focus: a new note or folder goes in its folder (in
+// it, for a folder); a name or a path is typed in place, in the tree. The
+// rules for names are the core's: the page shows what the core says, under
+// the field where the name was typed.
 
 import type { Connection } from "./connection";
+import { closeMenu, showMenu } from "./menu";
 import { baseName, dirOf } from "./paths";
 import type { LinkCount } from "./protocol";
 import { collator, type FileTree, shownName, type Target } from "./tree";
@@ -45,8 +49,10 @@ export class FileActions {
   private target: Target | null = null;
 
   constructor(
-    /** The buttons, each with its `data-action`. */
+    /** The strip under the tree: New note (its `data-action`). */
     private readonly bar: HTMLElement,
+    /** "⋯": it opens the tree's menu. */
+    private readonly more: HTMLButtonElement,
     /** Where a refusal that has no text field is said. */
     private readonly error: HTMLElement,
     private readonly tree: FileTree,
@@ -66,7 +72,39 @@ export class FileActions {
       const b = (e.target as Element).closest<HTMLButtonElement>("button[data-action]");
       if (b !== null) this.run(b.dataset["action"] ?? "");
     });
+    more.setAttribute("aria-expanded", "false");
+    more.addEventListener("click", () => {
+      if (more.getAttribute("aria-expanded") === "true") closeMenu();
+      else this.openMenu(more);
+    });
     this.setTarget(null);
+  }
+
+  /** Opens the tree's menu (menu.ts) for the tree's chosen item: under
+   * "⋯", or at a point or an item's row (a right click, a long press, the
+   * menu key; the tree gave the item the focus, which comes back to it
+   * when the menu closes). */
+  openMenu(at: HTMLElement | { x: number; y: number }): void {
+    const t = this.target;
+    const none = t === null;
+    const run = (action: string) => () => this.run(action);
+    const fromMore = at === this.more;
+    if (fromMore) this.more.setAttribute("aria-expanded", "true");
+    showMenu(
+      [
+        { label: "New note", keys: "", run: run("note") },
+        { label: "New folder", keys: "", run: run("folder") },
+        null,
+        { label: "Rename…", keys: "F2", disabled: none, run: run("rename") },
+        { label: "Move…", keys: "", disabled: none, run: run("move") },
+        { label: "Remove…", keys: "Delete", disabled: none, run: run("remove") },
+        null,
+        { label: "Removed, renamed…", keys: "", run: run("removed") },
+      ],
+      at,
+      t === null ? "Notes and folders" : `Notes and folders: ${t.path}`,
+      { opener: fromMore ? this.more : undefined, closed: () => this.more.setAttribute("aria-expanded", "false") },
+    );
   }
 
   /** The folder a new note or folder goes in. */
@@ -93,8 +131,10 @@ export class FileActions {
       if (label === undefined) continue;
       b.setAttribute("aria-label", label);
       b.title = label;
-      b.disabled = t === null && b.dataset["action"] !== "note" && b.dataset["action"] !== "folder";
     }
+    const more = t === null ? "More actions in the vault" : `More actions on ${t.path}`;
+    this.more.setAttribute("aria-label", more);
+    this.more.title = more;
   }
 
   /** Says why something was refused, or nothing (""). */

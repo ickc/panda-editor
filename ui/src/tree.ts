@@ -1,7 +1,8 @@
 // The vault's folders as a tree (WAI-ARIA's tree pattern): folders open
 // and close, the open file is shown and selected, and the keyboard alone
 // works it (arrows, Home, End, Enter, type a letter; F2 renames and Delete
-// removes the item with the focus). A folder's items are made the first
+// removes the item with the focus; the menu key or Shift-F10 opens the
+// item's menu, as a right click or a long press does). A folder's items are made the first
 // time it opens, so a vault of thousands of files costs only what is
 // shown. A name is edited in place (`edit`): a text field in the item's
 // row, or in a new row at the top of a folder.
@@ -80,10 +81,21 @@ export class FileTree {
     private readonly targetChanged: (t: Target | null) => void = () => {},
     /** F2 or Delete on an item. */
     private readonly action: (a: "rename" | "remove") => void = () => {},
+    /** The item's menu asked for (a right click, a long press, the menu
+     * key): at a point, or under the item's row. */
+    private readonly menu: (at: HTMLElement | { x: number; y: number }) => void = () => {},
   ) {
     tree.setAttribute("role", "tree");
     tree.addEventListener("click", (e) => this.click(e));
     tree.addEventListener("keydown", (e) => this.key(e));
+    tree.addEventListener("contextmenu", (e) => {
+      const item = (e.target as Element).closest<HTMLElement>('[role="treeitem"][data-path]');
+      if (item === null || this.editing !== null) return;
+      e.preventDefault();
+      this.focusItem(item);
+      this.menu({ x: e.clientX, y: e.clientY });
+    });
+    this.longPress();
     // A list that comes between a press and its release (a file made by
     // another program, at that moment) waits for the click: drawing again
     // would replace the item pressed, and the click would be lost.
@@ -145,6 +157,41 @@ export class FileTree {
     if (top !== undefined && now !== undefined) this.tree.scrollTop += now - top;
     if (focused !== undefined) this.itemOf(focused)?.focus({ preventScroll: true });
     this.targetChanged(this.target());
+  }
+
+  /** A long press of a finger on an item opens its menu (iOS's Safari
+   * sends no `contextmenu` for it); the click that ends it is not one. */
+  private longPress(): void {
+    let timer = 0;
+    let from: { x: number; y: number } | null = null;
+    const cancel = () => {
+      clearTimeout(timer);
+      from = null;
+    };
+    this.tree.addEventListener("pointerdown", (e) => {
+      const item = (e.target as Element).closest<HTMLElement>('[role="treeitem"][data-path]');
+      if (e.pointerType !== "touch" || item === null || this.editing !== null) return;
+      from = { x: e.clientX, y: e.clientY };
+      const at = from;
+      timer = window.setTimeout(() => {
+        from = null;
+        this.longPressed = Date.now();
+        this.focusItem(item);
+        this.menu(at);
+      }, 500);
+    });
+    this.tree.addEventListener("pointermove", (e) => {
+      if (from !== null && Math.hypot(e.clientX - from.x, e.clientY - from.y) > 10) cancel();
+    });
+    for (const t of ["pointerup", "pointercancel"]) this.tree.addEventListener(t, cancel);
+  }
+
+  /** When a long press last opened a menu. */
+  private longPressed = 0;
+
+  /** The element of `path`'s item, if it is drawn. */
+  itemElement(path: string): HTMLElement | null {
+    return this.itemOf(path);
   }
 
   /** The item actions apply to. */
@@ -397,6 +444,12 @@ export class FileTree {
   private click(e: MouseEvent): void {
     const item = (e.target as Element).closest<HTMLElement>('[role="treeitem"]');
     if (item === null) return;
+    // (the release of a long press that opened the menu)
+    if (Date.now() - this.longPressed < 1000) {
+      this.longPressed = 0;
+      e.preventDefault();
+      return;
+    }
     this.makeTabStop(item);
     if (item.dataset["kind"] === "folder") {
       this.toggle(item, item.getAttribute("aria-expanded") !== "true");
@@ -412,6 +465,12 @@ export class FileTree {
     if (e.key === "F2" || e.key === "Delete") {
       this.makeTabStop(item);
       this.action(e.key === "F2" ? "rename" : "remove");
+      e.preventDefault();
+      return;
+    }
+    if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+      this.makeTabStop(item);
+      this.menu(item.querySelector<HTMLElement>(":scope > .row") ?? item);
       e.preventDefault();
       return;
     }

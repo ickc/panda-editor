@@ -1,0 +1,333 @@
+//! What the page remembers (DESIGN.md, "What the page remembers"): a few
+//! values of the page's state (whether the files show, the right side's
+//! panel, the view's switches, the last note), kept by the core in the
+//! data folder of this device, never in the vault. Two files: the
+//! device's (`DATA/memory.json`, for every vault served from that data
+//! folder) and the vault's (`DATA/ID/memory.json`, the values that are
+//! the vault's own: the last note).
+//!
+//! The page is not trusted with arbitrary writes: only the keys below are
+//! kept, each value checked against its key, so that what the files can
+//! hold is bounded (a few kilobytes). Every write replaces its file
+//! atomically (`save::write_atomic`); the device's file is read again
+//! before each write, since the servers of other vaults (the macOS
+//! application keeps one per folder) write it too. A file that is bad JSON,
+//! too large, or holds a key or a value not allowed loses only what is
+//! wrong: these are conveniences, and nothing here may stop the server.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+use crate::save;
+
+/// The file's name, in the data folder and in the vault's folder there.
+pub const MEMORY_FILE: &str = "memory.json";
+
+/// A memory file larger than this is not read (its keys and values
+/// cannot add up to it).
+const FILE_MAX: u64 = 64 << 10;
+
+/// The longest value: a note's path.
+const VALUE_MAX: usize = 4096;
+
+/// Whose a value is: the device's (every vault), or this vault's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Device,
+    Vault,
+}
+
+/// What a key's value may be.
+#[derive(Clone, Copy, Debug)]
+enum Kind {
+    /// One of these words.
+    OneOf(&'static [&'static str]),
+    /// A panel's name (1 to 32 lower-case ASCII letters) or `closed`: the
+    /// right side's panels are the page's, and one added later needs no
+    /// change here.
+    Panel,
+    /// A note's path, or empty: at most `VALUE_MAX` bytes, no control
+    /// character. Only stored: the page opens it through `open`, which
+    /// confines it as every path.
+    Path,
+}
+
+/// The keys kept, whose each is, and what each value may be.
+const KEYS: &[(&str, Scope, Kind)] = &[
+    // the files (the left side) shown on a wide screen
+    ("left", Scope::Device, Kind::OneOf(&["shown", "hidden"])),
+    // the right side's panel, or `closed`
+    ("right", Scope::Device, Kind::Panel),
+    // markup hidden away from the cursor
+    ("markup", Scope::Device, Kind::OneOf(&["hidden", "shown"])),
+    // reading follows writing
+    ("follow", Scope::Device, Kind::OneOf(&["on", "off"])),
+    // the event record (record.ts)
+    ("record", Scope::Device, Kind::OneOf(&["on", "off"])),
+    // the note open last in this vault
+    ("last", Scope::Vault, Kind::Path),
+];
+
+/// Whether `value` may be kept under `key`, and whose it is; or why not,
+/// in a sentence.
+pub fn check(key: &str, value: &str) -> Result<Scope, String> {
+    let Some((_, scope, kind)) = KEYS.iter().find(|(k, _, _)| *k == key) else {
+        return Err(format!("{key:?} is not a value the page may remember"));
+    };
+    let ok = match kind {
+        Kind::OneOf(words) => words.contains(&value),
+        Kind::Panel => {
+            value == "closed"
+                || (!value.is_empty()
+                    && value.len() <= 32
+                    && value.bytes().all(|b| b.is_ascii_lowercase()))
+        }
+        Kind::Path => value.len() <= VALUE_MAX && !value.chars().any(char::is_control),
+    };
+    if ok {
+        Ok(*scope)
+    } else {
+        Err(format!("{value:?} is not a value of {key:?}"))
+    }
+}
+
+/// The values a file holds that [`check`] allows under `scope`; bad JSON,
+/// a file too large or missing, is none.
+fn read(path: &Path, scope: Scope) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let Ok(f) = fs::File::open(path) else {
+        return out;
+    };
+    let mut bytes = Vec::new();
+    if f.take(FILE_MAX + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > FILE_MAX {
+        return out;
+    }
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_slice(&bytes) else {
+        return out;
+    };
+    for (k, v) in map {
+        if let serde_json::Value::String(v) = v
+            && check(&k, &v) == Ok(scope)
+        {
+            out.insert(k, v);
+        }
+    }
+    out
+}
+
+fn write(path: &Path, values: &BTreeMap<String, String>) -> io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(values).map_err(io::Error::other)?;
+    save::write_atomic(path, &bytes)
+}
+
+/// The page's remembered values: the device's file and the vault's, or,
+/// where there is no data folder, this run's memory only.
+#[derive(Debug, Default)]
+pub struct Memory {
+    device_file: Option<PathBuf>,
+    vault_file: Option<PathBuf>,
+    device: BTreeMap<String, String>,
+    vault: BTreeMap<String, String>,
+}
+
+impl Memory {
+    /// Reads the files: `data` is the data folder (the device's file is
+    /// in it), `vault_dir` this vault's folder there. Either may be
+    /// `None` (no data folder could be used): its values are then kept
+    /// for this run only.
+    pub fn open(data: Option<&Path>, vault_dir: Option<&Path>) -> Memory {
+        let device_file = data.map(|d| d.join(MEMORY_FILE));
+        let vault_file = vault_dir.map(|d| d.join(MEMORY_FILE));
+        Memory {
+            device: device_file
+                .as_deref()
+                .map(|f| read(f, Scope::Device))
+                .unwrap_or_default(),
+            vault: vault_file
+                .as_deref()
+                .map(|f| read(f, Scope::Vault))
+                .unwrap_or_default(),
+            device_file,
+            vault_file,
+        }
+    }
+
+    /// Every value remembered, the device's and the vault's, for `hello`.
+    /// The device's file is read again first: another vault's server may
+    /// have written it since.
+    pub fn values(&mut self) -> BTreeMap<String, String> {
+        if let Some(f) = &self.device_file {
+            self.device = read(f, Scope::Device);
+        }
+        let mut all = self.device.clone();
+        all.extend(self.vault.iter().map(|(k, v)| (k.clone(), v.clone())));
+        all
+    }
+
+    /// Keeps `value` under `key` ([`check`]), and writes its file. A
+    /// value refused is `InvalidInput` with the sentence; a write that
+    /// failed keeps the value for this run and says why.
+    pub fn remember(&mut self, key: &str, value: &str) -> io::Result<()> {
+        let scope =
+            check(key, value).map_err(|m| io::Error::new(io::ErrorKind::InvalidInput, m))?;
+        let (values, file) = match scope {
+            Scope::Device => {
+                // (another vault's server may have written it since)
+                if let Some(f) = &self.device_file {
+                    self.device = read(f, Scope::Device);
+                }
+                (&mut self.device, &self.device_file)
+            }
+            Scope::Vault => (&mut self.vault, &self.vault_file),
+        };
+        if values.get(key).map(String::as_str) == Some(value) {
+            return Ok(());
+        }
+        values.insert(key.to_string(), value.to_string());
+        match file {
+            Some(f) => write(f, values),
+            None => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_keys_and_values_allowed() {
+        assert_eq!(check("left", "hidden"), Ok(Scope::Device));
+        assert_eq!(check("right", "preview"), Ok(Scope::Device));
+        assert_eq!(check("right", "outline"), Ok(Scope::Device));
+        assert_eq!(check("right", "closed"), Ok(Scope::Device));
+        assert_eq!(check("last", "a/b.md"), Ok(Scope::Vault));
+        assert_eq!(check("last", ""), Ok(Scope::Vault));
+        for (k, v) in [
+            ("left", "maybe"),
+            ("right", ""),
+            ("right", "Preview"),
+            ("right", "a-b"),
+            ("right", &"x".repeat(33)),
+            ("markup", "on"),
+            ("last", "a\nb.md"),
+            ("last", &"a".repeat(VALUE_MAX + 1)),
+            ("theme", "ink"),
+            ("", ""),
+        ] {
+            assert!(check(k, v).is_err(), "{k:?} {v:?}");
+        }
+    }
+
+    #[test]
+    fn kept_across_runs_in_two_files() {
+        let data = tempfile::tempdir().unwrap();
+        let vault_dir = data.path().join("abc");
+        fs::create_dir(&vault_dir).unwrap();
+        let mut m = Memory::open(Some(data.path()), Some(&vault_dir));
+        assert!(m.values().is_empty());
+        m.remember("left", "hidden").unwrap();
+        m.remember("right", "closed").unwrap();
+        m.remember("last", "notes/a.md").unwrap();
+        let mut again = Memory::open(Some(data.path()), Some(&vault_dir));
+        let v = again.values();
+        assert_eq!(v["left"], "hidden");
+        assert_eq!(v["right"], "closed");
+        assert_eq!(v["last"], "notes/a.md");
+        // the vault's value in the vault's file, the rest in the device's
+        let device = fs::read_to_string(data.path().join(MEMORY_FILE)).unwrap();
+        assert!(device.contains("left") && !device.contains("notes/a.md"));
+        let own = fs::read_to_string(vault_dir.join(MEMORY_FILE)).unwrap();
+        assert!(own.contains("notes/a.md") && !own.contains("left"));
+        // another vault of the same data folder shares the device's
+        let other = data.path().join("def");
+        fs::create_dir(&other).unwrap();
+        let v = Memory::open(Some(data.path()), Some(&other)).values();
+        assert_eq!(v.get("left").map(String::as_str), Some("hidden"));
+        assert_eq!(v.get("last"), None);
+    }
+
+    #[test]
+    fn refused_values_are_not_written() {
+        let data = tempfile::tempdir().unwrap();
+        let mut m = Memory::open(Some(data.path()), None);
+        let e = m.remember("theme", "ink").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert!(m.remember("left", "<script>").is_err());
+        assert!(!data.path().join(MEMORY_FILE).exists());
+        assert!(m.values().is_empty());
+    }
+
+    #[test]
+    fn two_servers_of_one_device_keep_each_others_values() {
+        let data = tempfile::tempdir().unwrap();
+        let mut a = Memory::open(Some(data.path()), None);
+        let mut b = Memory::open(Some(data.path()), None);
+        a.remember("left", "hidden").unwrap();
+        b.remember("markup", "shown").unwrap();
+        let v = Memory::open(Some(data.path()), None).values();
+        assert_eq!(v["left"], "hidden");
+        assert_eq!(v["markup"], "shown");
+        // and each sees the other's at its next hello
+        assert_eq!(a.values()["markup"], "shown");
+    }
+
+    #[test]
+    fn a_bad_file_loses_only_what_is_wrong() {
+        let data = tempfile::tempdir().unwrap();
+        let file = data.path().join(MEMORY_FILE);
+        fs::write(
+            &file,
+            r#"{"left":"hidden","theme":"ink","markup":7,"right":"BAD","last":"x.md"}"#,
+        )
+        .unwrap();
+        // (`last` is the vault's: not read from the device's file)
+        let v = Memory::open(Some(data.path()), None).values();
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v["left"], "hidden");
+        fs::write(&file, "not json").unwrap();
+        assert!(Memory::open(Some(data.path()), None).values().is_empty());
+        // too large: not read at all
+        let big = format!(
+            r#"{{"left":"hidden","pad":"{}"}}"#,
+            "x".repeat(FILE_MAX as usize)
+        );
+        fs::write(&file, big).unwrap();
+        assert!(Memory::open(Some(data.path()), None).values().is_empty());
+        // and a write replaces it with what is allowed
+        let mut m = Memory::open(Some(data.path()), None);
+        m.remember("follow", "off").unwrap();
+        let v = Memory::open(Some(data.path()), None).values();
+        assert_eq!(v.len(), 1);
+        assert_eq!(v["follow"], "off");
+    }
+
+    #[test]
+    fn without_a_data_folder_kept_for_the_run() {
+        let mut m = Memory::open(None, None);
+        m.remember("left", "hidden").unwrap();
+        m.remember("last", "a.md").unwrap();
+        let v = m.values();
+        assert_eq!((v["left"].as_str(), v["last"].as_str()), ("hidden", "a.md"));
+    }
+
+    #[test]
+    fn bounded() {
+        // every key at its longest value: a few kilobytes, far under what
+        // a file may be to be read
+        let longest = KEYS
+            .iter()
+            .map(|(k, _, kind)| {
+                k.len()
+                    + match kind {
+                        Kind::OneOf(w) => w.iter().map(|w| w.len()).max().unwrap_or(0),
+                        Kind::Panel => 32,
+                        Kind::Path => VALUE_MAX * 6, // escaped as \uXXXX at worst
+                    }
+            })
+            .sum::<usize>();
+        assert!((longest as u64) < FILE_MAX, "{longest}");
+    }
+}

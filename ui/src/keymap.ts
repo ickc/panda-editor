@@ -40,6 +40,9 @@ const COMMON: Block[] = [
       // for a private window on Linux and Windows; F1 is there for it)
       "secondary-shift-p": "commands.show",
       f1: "commands.show",
+      // the right side shown or closed: VS Code's key for its second side
+      // bar (Option-Command-B on a Mac; no text key of the system's)
+      "secondary-alt-b": "view.right",
       "secondary-shift-f": "note.search",
       "secondary-s": "note.save",
       "secondary-f": "find.open",

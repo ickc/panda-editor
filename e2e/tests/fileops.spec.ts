@@ -10,10 +10,16 @@ import * as path from "node:path";
 
 import { expect, type Page, type WebSocketRoute } from "@playwright/test";
 
-import { editorText, expectOnDisk, heightOf, hrefOf, newContext, readDoc, test, toEnd, vault, writeDoc } from "./helpers";
+import { editorText, expectOnDisk, fileAction, heightOf, menuItem, hrefOf, newContext, readDoc, test, toEnd, vault, writeDoc } from "./helpers";
 
 const item = (page: Page, p: string) => page.locator(`#tree [role="treeitem"][data-path="${p}"]`);
-const action = (page: Page, name: string) => page.locator(`#file-actions button[data-action="${name}"]`);
+/** An action chosen by pointer: New note, or the tree's menu's. */
+const action = fileAction;
+/** An action's button: New note under the tree, the others in its menu. */
+const button = (page: Page, name: string) =>
+  name === "note"
+    ? page.locator('#file-actions button[data-action="note"]')
+    : menuItem(page, { folder: "New folder", move: "Move…" }[name] ?? name);
 const field = (page: Page) => page.locator("#tree form.edit input");
 const PHONE = { width: 390, height: 760 };
 
@@ -43,9 +49,9 @@ test("a new note and a new folder, by keyboard alone", async ({ browser }, info)
   // from the open note's item, Tab reaches the buttons; their names say
   // where a new note goes
   await focusItem(a, `${dir}/first.md`);
-  await expect(action(a, "note")).toHaveAccessibleName(`New note in ${dir}`);
+  await expect(button(a, "note")).toHaveAccessibleName(`New note in ${dir}`);
   await a.keyboard.press("Tab");
-  await expect(action(a, "note")).toBeFocused();
+  await expect(button(a, "note")).toBeFocused();
   await a.keyboard.press("Enter");
   await expect(field(a)).toBeFocused();
   await expect(field(a)).toHaveAccessibleName(`Name of the new note in ${dir}`);
@@ -59,11 +65,14 @@ test("a new note and a new folder, by keyboard alone", async ({ browser }, info)
   await expectOnDisk(`${dir}/Fresh idea.md`, "typed at once");
   // the other page sees it
   await expect(item(b, `${dir}/Fresh idea.md`)).toBeAttached();
-  // a folder: it is shown, empty, and has the focus
+  // a folder, from the item's menu (Shift-F10): it is shown, empty, and
+  // has the focus
   await focusItem(a, `${dir}/first.md`);
-  await a.keyboard.press("Tab");
-  await a.keyboard.press("Tab");
-  await expect(action(a, "folder")).toBeFocused();
+  await a.keyboard.press("Shift+F10");
+  await expect(a.getByRole("menu", { name: `Notes and folders: ${dir}/first.md` })).toBeVisible();
+  await expect(menuItem(a, "New note")).toBeFocused();
+  await a.keyboard.press("ArrowDown");
+  await expect(button(a, "folder")).toBeFocused();
   await a.keyboard.press("Enter");
   await a.keyboard.type("box");
   await a.keyboard.press("Enter");
@@ -114,12 +123,10 @@ test("rename in place (F2) and move (the path), by keyboard; another page follow
   // a folder moved by its path: the note open in it follows
   await open(a, `${dir}/folder/inside.md`, "# Inside\n");
   await focusItem(a, `${dir}/folder`);
-  await a.keyboard.press("Tab");
-  await a.keyboard.press("Tab");
-  await a.keyboard.press("Tab");
-  await a.keyboard.press("Tab");
-  await expect(action(a, "move")).toBeFocused();
-  await expect(action(a, "move")).toHaveAccessibleName(`Move ${dir}/folder`);
+  await a.keyboard.press("Shift+F10");
+  for (let i = 0; i < 3; i++) await a.keyboard.press("ArrowDown");
+  await expect(button(a, "move")).toBeFocused();
+  await expect(a.getByRole("menu", { name: `Notes and folders: ${dir}/folder` })).toBeVisible();
   await a.keyboard.press("Enter");
   await expect(field(a)).toHaveValue(`${dir}/folder`);
   await a.keyboard.press("End");
@@ -312,7 +319,7 @@ test("a removed note goes to the trash, the other page is told, and it is restor
   expect(trashed.length).toBe(1);
   expect(fs.readFileSync(trashed[0]!, "utf8")).toBe("# Gone\nlast words");
   // the removed notes, its versions, restored
-  await a.locator('#file-actions button[data-action="removed"]').click();
+  await fileAction(a, "removed").click();
   const dialog = a.locator("#history");
   await expect(dialog.locator("h2")).toHaveText("Removed and renamed");
   await dialog.getByRole("button", { name: new RegExp(`^${dir}/gone\\.md, removed`) }).click();

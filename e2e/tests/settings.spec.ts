@@ -56,7 +56,9 @@ test("the file says where it is, and a ground it forces applies at once", async 
   expect(file).not.toBe("");
   fs.rmSync(file, { force: true });
   await openNote(page, docName(info, "settings-ground"));
-  await expect(page.locator("#settings-file")).toHaveText(`Settings: ${file}`);
+  await page.locator("#mark").click();
+  await expect(page.getByRole("menu", { name: "Panda" })).toContainText(`Settings: ${file}`);
+  await page.keyboard.press("Escape");
   await expect.poll(() => background(page, "#editor")).toBe("rgb(14, 14, 14)");
   settings(JSON.stringify({ write: { ground: "paper" }, read: { ground: "ink" } }));
   await expect.poll(() => background(page, "#editor")).toBe("rgb(255, 255, 255)");
