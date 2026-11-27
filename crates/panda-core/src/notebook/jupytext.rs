@@ -13,10 +13,17 @@ use super::meta::{self, Filter};
 use super::py::{self, Map, Val};
 use super::yaml;
 
-/// The Jupytext version Panda's texts say they were written by: the one
-/// whose rules are ported here (DESIGN: Jupytext accepts the file, and a
-/// later Jupytext reads it as it reads its own).
+/// The Jupytext version whose rules are ported here, and against which
+/// the tests' fixtures were made. Panda's texts do not name it: a header
+/// written here has no `jupytext_version` (Panda is
+/// not Jupytext, and a tool's version written here would be either a
+/// claim to be it or a number to keep up). What says what a text is is
+/// the format's own version, below.
 pub const JUPYTEXT_VERSION: &str = "1.19.7";
+/// The version of Jupytext's Markdown format that Panda writes, in the
+/// header's `format_version`: Jupytext's own measure of what it can read
+/// (it reads 1.0 to 1.3 of this format, and checks this and not its
+/// tool's version).
 pub const FORMAT_VERSION: &str = "1.3";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -397,7 +404,6 @@ pub fn write(metadata: &Map, cells: &[Cell]) -> Written {
             ("extension".into(), Val::Str(".md".into())),
             ("format_name".into(), Val::Str("markdown".into())),
             ("format_version".into(), Val::Str(FORMAT_VERSION.into())),
-            ("jupytext_version".into(), Val::Str(JUPYTEXT_VERSION.into())),
         ]),
     );
     let shown = meta::filter_metadata(
@@ -1422,7 +1428,7 @@ mod tests {
             cell(CellType::Code, ""),
         ];
         let w = write(&md, &cells);
-        let expected = "---\njupyter:\n  jupytext:\n    text_representation:\n      extension: .md\n      format_name: markdown\n      format_version: '1.3'\n      jupytext_version: 1.19.7\n  kernelspec:\n    display_name: Python 3\n    language: python\n    name: python3\n---\n\n# Title\n\nSome *prose*.\n\n<!-- #region -->\nA second cell.\n\n```python\nnot_a_cell = 1\n```\n<!-- #endregion -->\n\n```python tags=[\"parameters\"]\nimport math\nprint(math.pi)\n```\n\n````python\ns = '''\n```\n'''\n````\n\n<!-- #raw -->\n<b>raw</b>\n<!-- #endraw -->\n\n<!-- #region -->\ntwo blanks\n\n\ninside\n<!-- #endregion -->\n\n```python\n\n```\n";
+        let expected = "---\njupyter:\n  jupytext:\n    text_representation:\n      extension: .md\n      format_name: markdown\n      format_version: '1.3'\n  kernelspec:\n    display_name: Python 3\n    language: python\n    name: python3\n---\n\n# Title\n\nSome *prose*.\n\n<!-- #region -->\nA second cell.\n\n```python\nnot_a_cell = 1\n```\n<!-- #endregion -->\n\n```python tags=[\"parameters\"]\nimport math\nprint(math.pi)\n```\n\n````python\ns = '''\n```\n'''\n````\n\n<!-- #raw -->\n<b>raw</b>\n<!-- #endraw -->\n\n<!-- #region -->\ntwo blanks\n\n\ninside\n<!-- #endregion -->\n\n```python\n\n```\n";
         assert_eq!(w.text, expected);
         let r = read(&w.text, None);
         assert!(r.header_error.is_none());

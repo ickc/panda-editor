@@ -38,6 +38,20 @@ fn first_difference(a: &str, b: &str) -> String {
     format!("lengths {} != {}", a.lines().count(), b.lines().count())
 }
 
+/// Jupytext's text without the header's `jupytext_version` line.
+fn without_tool_version(text: &str) -> String {
+    let line = "      jupytext_version: 1.19.7\n";
+    match text.find(line) {
+        // (the header begins the text, in a comment when it is hidden)
+        Some(at) if text.starts_with("---\n") || text.starts_with("<!--\n") => {
+            let mut s = text.to_string();
+            s.replace_range(at..at + line.len(), "");
+            s
+        }
+        _ => text.to_string(),
+    }
+}
+
 #[test]
 fn the_text_is_jupytexts() {
     let mut agree = 0;
@@ -46,10 +60,15 @@ fn the_text_is_jupytexts() {
         let bytes = fs::read(cases().join(format!("{name}.ipynb"))).unwrap();
         let want = fs::read_to_string(cases().join(format!("{name}.md"))).unwrap();
         let nb = Notebook::read(bytes.clone()).unwrap_or_else(|e| panic!("{name}: {e}"));
-        if nb.text() == want {
+        // Jupytext's text but for the one line Panda does not write (its
+        // tool's version: `jupytext::JUPYTEXT_VERSION`)
+        if nb.text() == without_tool_version(&want) {
             agree += 1;
         } else {
-            bad.push(format!("{name}: {}", first_difference(nb.text(), &want)));
+            bad.push(format!(
+                "{name}: {}",
+                first_difference(nb.text(), &without_tool_version(&want))
+            ));
         }
         // the unedited text, and Jupytext's own, give the file back
         assert_eq!(
