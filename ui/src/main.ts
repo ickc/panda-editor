@@ -3,6 +3,7 @@
 // `#path` (with `#fragment` after it for a place in it), so that reload,
 // back and forward work and an address can be opened on another device.
 
+import { serverAddress } from "./address";
 import "./style.css";
 import "./drawn.css";
 
@@ -108,7 +109,9 @@ markupToggle.addEventListener("click", () => {
 });
 
 const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-const conn = new Connection(`${scheme}//${location.host}/ws`);
+const socket = serverAddress("ws");
+socket.protocol = scheme;
+const conn = new Connection(socket.href);
 const history = new History(
   element<HTMLDialogElement>("history"),
   conn,
@@ -584,7 +587,7 @@ function follow(link: LinkClick | EditorLink): void {
       go(target.path, target.fragment);
       break;
     case "asset":
-      openTab(new URL("/vault/" + hrefOf(target.path).slice(1), location.origin).href);
+      openTab(serverAddress("vault/" + hrefOf(target.path).slice(1)).href);
       break;
     case "external":
       openTab(target.url);

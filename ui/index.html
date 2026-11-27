@@ -10,13 +10,13 @@
     <meta name="theme-color" content="#0e0e0e" />
     <title>Panda</title>
     <!-- the two grounds' tokens, shared with the preview's frame -->
-    <link rel="stylesheet" href="/grounds.css" />
+    <link rel="stylesheet" href="grounds.css" />
   </head>
   <body data-pane="editor">
     <!-- The mark: the menu's button everywhere (the files and the settings;
          on a wide screen it shows or hides the files' column). -->
     <button id="files-toggle" class="mark" type="button" aria-label="Menu: files and settings" aria-controls="sidebar" aria-expanded="false">
-      <img src="/mark.svg" alt="" width="44" height="44" />
+      <img src="mark.svg" alt="" width="44" height="44" />
     </button>
     <!-- The writing side's header; on a narrow screen, the one bar. -->
     <header id="bar">
@@ -79,7 +79,7 @@
         <!-- The preview: scripts are off (no allow-scripts); same origin so
              that this page can fill it in place; its own policy (preview.html
              and the server's header) allows no script and no other host. -->
-        <iframe id="preview" title="Preview" sandbox="allow-same-origin" src="/preview.html"></iframe>
+        <iframe id="preview" title="Preview" sandbox="allow-same-origin" src="preview.html"></iframe>
       </section>
     </main>
     <dialog id="quick-open" aria-label="Open a file">
@@ -113,6 +113,6 @@
         </div>
       </form>
     </dialog>
-    <script type="module" src="/src/main.ts"></script>
+    <script type="module" src="./src/main.ts"></script>
   </body>
 </html>

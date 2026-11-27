@@ -12,6 +12,7 @@
 import { type Extension, StateEffect, StateField } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 
+import { serverAddress } from "./address";
 import { markdownLink } from "./paths";
 
 /** The most the server takes, in bytes (panda-core's `IMAGE_MAX`): the
@@ -78,7 +79,7 @@ async function upload(note: string, file: File, named: boolean): Promise<string>
   if (named && file.name !== "") query.set("name", file.name);
   let res: Response;
   try {
-    res = await fetch(`/attach?${query}`, { method: "POST", body: file, credentials: "same-origin" });
+    res = await fetch(serverAddress(`attach?${query}`), { method: "POST", body: file, credentials: "same-origin" });
   } catch {
     throw new Error("the server could not be reached");
   }

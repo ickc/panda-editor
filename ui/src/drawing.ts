@@ -377,7 +377,10 @@ export function imageAddress(destination: string, base: string): { src: string }
   let d = destination.trim();
   if (d.startsWith("<") && d.endsWith(">")) d = d.slice(1, -1);
   if (d === "" || base === "") return { why: "An image without an address" };
-  const root = new URL("/vault/", base);
+  // (the vault's root: `base` up to its first `/vault/`, which may come
+  // after a secret path)
+  const at = new URL(base);
+  const root = new URL(at.pathname.slice(0, at.pathname.indexOf("/vault/") + "/vault/".length), at);
   let url: URL;
   try {
     // (a leading `/` is the vault's root, as for links)

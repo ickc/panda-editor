@@ -25,6 +25,11 @@ unicode-normalization.workspace = true
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 
+# whether a process lives, by signal 0 (save::process_alive; macOS's
+# sandbox may not run the setuid `ps`)
+[target.'cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
 [dev-dependencies]
 proptest.workspace = true
 tempfile.workspace = true

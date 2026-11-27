@@ -21,6 +21,7 @@ import { search } from "@codemirror/search";
 import { type ChangeDesc, ChangeSet, Compartment, EditorState, type Extension, Text } from "@codemirror/state";
 import { drawSelection, EditorView, highlightSpecialChars, tooltips, type ViewUpdate } from "@codemirror/view";
 
+import { serverAddress } from "./address";
 import { closePairs, killBuffer, wrapSelection } from "./commands";
 import type { Connection } from "./connection";
 import { imageBase } from "./drawing";
@@ -200,7 +201,7 @@ export class Session {
     const dir = path.split("/").slice(0, -1).map(encodeURIComponent);
     return [
       EditorView.contentAttributes.of({ "aria-label": `Text of ${path}` }),
-      imageBase.of(new URL(["/vault", ...dir, ""].join("/"), location.origin).href),
+      imageBase.of(serverAddress(["vault", ...dir, ""].join("/")).href),
     ];
   }
 

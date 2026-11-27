@@ -156,22 +156,35 @@ pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
 /// Whether process `pid` still runs. When it cannot be known, yes: a
 /// temporary file is removed only when its process is surely gone.
 fn process_alive(pid: u32) -> bool {
-    if pid == std::process::id() {
+    pid == std::process::id() || other_process_alive(pid)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn other_process_alive(pid: u32) -> bool {
+    Path::new("/proc").join(pid.to_string()).exists()
+}
+
+/// Signal 0 tests without sending. Gone only on "no such process": a
+/// refusal (another user's process; or whatever macOS's sandbox answers,
+/// which will not run the setuid `ps` used before) means alive, or not
+/// known, so the file is kept.
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+fn other_process_alive(pid: u32) -> bool {
+    let Some(pid) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    else {
         return true;
-    }
-    if cfg!(target_os = "linux") {
-        return Path::new("/proc").join(pid.to_string()).exists();
-    }
-    if cfg!(unix) {
-        // (`ps -p` answers for another user's process too, unlike `kill -0`)
-        return std::process::Command::new("ps")
-            .args(["-p", &pid.to_string()])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map_or(true, |s| s.success());
-    }
-    // Windows: no portable way without code of our own that is unsafe
+    };
+    !matches!(
+        rustix::process::test_kill_process(pid),
+        Err(rustix::io::Errno::SRCH)
+    )
+}
+
+/// Windows: no portable way without code of our own that is unsafe.
+#[cfg(not(unix))]
+fn other_process_alive(_pid: u32) -> bool {
     true
 }
 

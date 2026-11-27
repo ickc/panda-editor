@@ -20,6 +20,7 @@
 // Where each block came from (blocks.ts): the HTML is filled with a comment
 // before each piece the core named, and `map()` finds them.
 
+import { serverAddress } from "./address";
 import { BlockMap, type Lines, markPieces } from "./blocks";
 import { blockOf, type Block, type Formula, Typesetter } from "./typesetter";
 
@@ -127,7 +128,7 @@ export class Preview {
     this.retry = Math.min(Math.max(this.retry * 2, 250), 5000);
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
-      if (!this.loaded()) this.frame.src = "/preview.html";
+      if (!this.loaded()) this.frame.src = serverAddress("preview.html").href;
     }, this.retry);
   }
 
@@ -142,7 +143,7 @@ export class Preview {
   private document(): Document | null {
     const doc = this.frame.contentDocument;
     if (doc === null || doc.readyState !== "complete") return null;
-    return new URL(doc.URL).pathname === "/preview.html" ? doc : null;
+    return new URL(doc.URL).pathname === serverAddress("preview.html").pathname ? doc : null;
   }
 
   /** Shows pandoc's HTML for the file at `path` (relative to the vault),
@@ -267,7 +268,7 @@ export class Preview {
     const wanted = "img[src], [*|href], base, input, table";
     const all = [root, ...root.querySelectorAll(wanted)].filter((e, i) => i > 0 || e.matches(wanted));
     // relative images are the vault's files, beside the document
-    const base = new URL(`/vault/${this.dir ? this.dir + "/" : ""}`, location.origin);
+    const base = serverAddress(`vault/${this.dir ? this.dir + "/" : ""}`);
     for (const e of all) {
       const tag = e.localName;
       const html = e.namespaceURI === "http://www.w3.org/1999/xhtml";

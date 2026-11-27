@@ -12,7 +12,7 @@ use std::process::ExitCode;
 
 use panda_core::history::History;
 use panda_core::{Vault, git_export, settings, user};
-use panda_server::{AppState, Config, DEBOUNCE, open};
+use panda_server::{AppState, Config, DEBOUNCE, open, stopped};
 
 const USAGE: &str =
     "usage: panda open PATH [--tailnet PORT] [--data DIR] [--port N] [--ui DIR] [--settings FILE]
@@ -334,33 +334,6 @@ async fn open_path(args: OpenArgs) -> std::io::Result<()> {
         eprintln!("panda: {e}: `tailscale serve --https={port} off` takes the port back");
     }
     served
-}
-
-/// Ctrl-C, or (on Unix) SIGTERM as a service manager sends it, or SIGHUP
-/// as a terminal that closes does (a connection by SSH that drops).
-async fn stopped() {
-    let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        match (
-            signal(SignalKind::terminate()),
-            signal(SignalKind::hangup()),
-        ) {
-            (Ok(mut term), Ok(mut hup)) => {
-                tokio::select! {
-                    () = ctrl_c => {}
-                    _ = term.recv() => {}
-                    _ = hup.recv() => {}
-                }
-            }
-            _ => ctrl_c.await,
-        }
-    }
-    #[cfg(not(unix))]
-    ctrl_c.await;
 }
 
 /// `panda export-git` (DESIGN, "Exporting the history to Git"). Reads the

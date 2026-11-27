@@ -6,6 +6,7 @@
 
 pub mod docs;
 pub mod open;
+pub mod shell;
 mod ui;
 mod user;
 mod watch;
@@ -254,6 +255,33 @@ impl AppState {
             _watcher: watcher,
         }))
     }
+}
+
+/// Ctrl-C, or (on Unix) SIGTERM as a service manager sends it, or SIGHUP
+/// as a terminal that closes does (a connection by SSH that drops).
+pub async fn stopped() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::hangup()),
+        ) {
+            (Ok(mut term), Ok(mut hup)) => {
+                tokio::select! {
+                    () = ctrl_c => {}
+                    _ = term.recv() => {}
+                    _ = hup.recv() => {}
+                }
+            }
+            _ => ctrl_c.await,
+        }
+    }
+    #[cfg(not(unix))]
+    ctrl_c.await;
 }
 
 /// Serves on `listener` until the process ends.

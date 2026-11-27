@@ -44,6 +44,9 @@ function shippedPackages(): Plugin {
 const panda = "http://127.0.0.1:7263";
 
 export default defineConfig({
+  // every address relative to the page's own, so that it works under a
+  // secret path too (the macOS application's window: src/address.ts)
+  base: "./",
   plugins: [shippedPackages()],
   resolve: {
     alias: [

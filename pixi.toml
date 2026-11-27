@@ -8,4 +8,9 @@ platforms = ["linux-64", "linux-aarch64", "osx-64", "osx-arm64", "win-64"]
 cargo-deny = "0.22.*"
 
 [tasks]
-deny = "cargo deny check licenses bans sources"
+# (and the macOS application's tree, a workspace of its own, for the Mac's
+# two targets: read from the crates' manifests, nothing built; with the
+# advisories too. Scoped to the Mac: across all targets the tree also holds
+# Linux's GTK crates, which the Mac build never has and whose advisories
+# (unmaintained) are not this build's)
+deny = "cargo deny check licenses bans sources && cargo deny --manifest-path crates/panda-app/Cargo.toml --target aarch64-apple-darwin --target x86_64-apple-darwin check advisories licenses bans sources"

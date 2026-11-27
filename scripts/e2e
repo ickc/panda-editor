@@ -41,10 +41,11 @@ cleanup() {
             kill -KILL "$(cat "$dir/control/pid")" 2>/dev/null || true
         fi
     done
-    if [ -n "$server" ]; then
-        kill "$server" 2>/dev/null || true
-        wait "$server" 2>/dev/null || true
-    fi
+    for pid in "$server" "${secret_server:-}"; do
+        [ -n "$pid" ] || continue
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    done
     case "$work" in
         */panda-e2e.*) rm -rf -- "$work" ;;
     esac
@@ -75,6 +76,29 @@ if [ -z "$url" ]; then
     exit 1
 fi
 echo "== server at $url, vault $work/vault"
+
+# A server under a secret path in the page's own address, as the macOS
+# application's window has it (e2e/tests/secretpath.spec.ts).
+mkdir -p "$work/secret/data"
+cp -R e2e/vault "$work/secret/vault"
+(umask 077 && head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/secret/secret")
+secret=$(cat "$work/secret/secret")
+target/release/panda serve "$work/secret/vault" --data "$work/secret/data" --port 0 --ui ui/dist \
+    --secret-file "$work/secret/secret" --settings "$work/config/settings.json" >"$work/secret/server.log" 2>&1 &
+secret_server=$!
+surl=""
+for _ in $(seq 100); do
+    surl=$(grep -o 'http://127\.0\.0\.1:[0-9]*' "$work/secret/server.log" | head -n 1 || true)
+    [ -n "$surl" ] && curl -fsS "$surl/$secret/healthz" >/dev/null 2>&1 && break
+    surl=""
+    sleep 0.1
+done
+if [ -z "$surl" ]; then
+    echo "the server under a secret path did not start:" >&2
+    cat "$work/secret/server.log" >&2
+    exit 1
+fi
+surl="$surl/$secret/"
 
 # Servers that a loop on the host kills and starts again, on the same
 # port: `supervise DIR` serves DIR/vault (or DIR/other while the file
@@ -150,6 +174,7 @@ status=0
 podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -v "$repo:/work" -v "$work/vault:$work/vault" -w /work/e2e \
     -v "$work/restart:$work/restart" -v "$work/soak:$work/soak" -v "$work/config:$work/config" \
+    -v "$work/secret/vault:$work/secret/vault" -e PANDA_SECRET_URL="$surl" -e PANDA_SECRET_VAULT="$work/secret/vault" \
     -e PANDA_URL="$url" -e PANDA_VAULT="$work/vault" -e CI=1 -e PANDA_SETTINGS="$work/config/settings.json" \
     -e PANDA_RESTART_URL="$rurl" -e PANDA_RESTART_VAULT="$work/restart/vault" -e PANDA_CONTROL="$work/restart/control" \
     -e PANDA_SOAK="$work/soak" -e SOAK_ENGINES="$soak_engines" -e SOAK_SEED="${SOAK_SEED:-}" -e SOAK_SECONDS="${SOAK_SECONDS:-}" -e SOAK_WITHOUT="${SOAK_WITHOUT:-}" \
