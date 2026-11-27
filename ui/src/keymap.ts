@@ -85,6 +85,9 @@ const COMMON: Block[] = [
       "secondary-shift-enter": "table.insert_row_above",
       "shift-alt-f": "table.realign",
       "secondary-alt-enter": "table.open_editor",
+      // the table editor's menu of a cell (Windows' and the web's key for
+      // a context menu; macOS's text keys do not use it)
+      "shift-f10": "table.menu",
       "alt-up": "line.move_up",
       "alt-down": "line.move_down",
       "shift-alt-up": "line.copy_up",

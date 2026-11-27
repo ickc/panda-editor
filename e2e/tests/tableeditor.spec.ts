@@ -75,6 +75,17 @@ const panel = (page: Page) => page.locator("#table-editor");
 const grid = (page: Page) => page.getByRole("grid", { name: "The table's cells" });
 const cell = (page: Page, r: number, c: number) => page.locator(`#table-editor [data-row="${r}"][data-col="${c}"]`);
 const tool = (page: Page, name: string) => panel(page).getByRole("button", { name, exact: true });
+const menu = (page: Page) => page.getByRole("menu", { name: "The table's commands" });
+/** An item of the open menu, by its words. */
+const item = (page: Page, label: string) => menu(page).locator("[role^=menuitem]").filter({ has: page.locator(".label").getByText(label, { exact: true }) });
+
+/** A command chosen in the line's "⋯" menu. */
+async function fromMenu(page: Page, label: string): Promise<void> {
+  await tool(page, "More of the table's commands").click();
+  await expect(menu(page)).toBeVisible();
+  await item(page, label).click();
+  await expect(menu(page)).toBeHidden();
+}
 
 /** The core's reading of the note's first table, polled until `check`. */
 async function expectTable(page: Page, name: string, check: (t: TableRead) => void): Promise<TableRead> {
@@ -205,52 +216,139 @@ test("arrows and Tab move; Tab in the last cell makes a row; rows and columns in
   await page.keyboard.type("h");
   await page.keyboard.press("Enter");
   await expectTable(page, name, (t) => expect(texts(t)).toEqual(["a", "b", "c", "d", "e", "f", "g", "h"]));
-  // a row above, a column right, deleted and moved
+  // a row above, a column right, deleted and moved: by the "⋯" menu
   await cell(page, 1, 0).click();
-  await tool(page, "Insert a row above").click();
+  await fromMenu(page, "Insert a row above");
   await expectTable(page, name, (t) => expect(texts(t)).toEqual(["a", "b", "", "", "c", "d", "e", "f", "g", "h"]));
   await expect(cell(page, 1, 0)).toBeFocused();
-  await tool(page, "Delete the row").click();
+  await fromMenu(page, "Delete the row");
   await expectTable(page, name, (t) => expect(t.rows).toBe(4));
-  await tool(page, "Insert a column right").click();
+  await fromMenu(page, "Insert a column right");
   await expectTable(page, name, (t) => expect(texts(t)).toEqual(["a", "", "b", "c", "", "d", "e", "", "f", "g", "", "h"]));
-  await tool(page, "Delete the column").click();
+  await fromMenu(page, "Delete the column");
   await expectTable(page, name, (t) => expect(t.columns.length).toBe(2));
   await cell(page, 1, 0).click();
-  await tool(page, "Move the row down").click();
+  await fromMenu(page, "Move the row down");
   await expectTable(page, name, (t) => expect(texts(t)).toEqual(["a", "b", "e", "f", "c", "d", "g", "h"]));
-  await tool(page, "Move the column right").click();
+  await fromMenu(page, "Move the column right");
   await expectTable(page, name, (t) => expect(texts(t)).toEqual(["b", "a", "f", "e", "d", "c", "h", "g"]));
   // the keys the text has for these (a row moved up with Option or Alt and up)
   await page.keyboard.press("Alt+ArrowUp");
   await expectTable(page, name, (t) => expect(texts(t)).toEqual(["b", "a", "d", "c", "f", "e", "h", "g"]));
-  // alignment
-  await panel(page).getByRole("combobox", { name: "The column's alignment" }).selectOption("right");
+  // alignment: a choice of the menu, the one that holds checked
+  await fromMenu(page, "Align the column right");
   await expectTable(page, name, (t) => expect(t.columns.map((c) => c.align)).toEqual(["default", "right"]));
   await expect(cell(page, 1, 1)).toHaveCSS("text-align", "right");
-  // the last row a foot row, then the second a head row
-  await cell(page, 3, 0).click();
-  const part = panel(page).getByRole("combobox", { name: "The row is in the table's" });
-  await part.selectOption("foot");
+  // the last row a foot row (by its own menu, a right-click), then the
+  // second a head row
+  await cell(page, 3, 0).click({ button: "right" });
+  await expect(item(page, "Make the row a body row")).toHaveAttribute("aria-checked", "true");
+  await item(page, "Make the row a foot row").click();
   await expectTable(page, name, (t) => expect(t.parts).toEqual([{ kind: "head", rows: 1 }, { kind: "body", rows: 2 }, { kind: "foot", rows: 1 }]));
   await expect(panel(page).locator("tfoot [data-row='3']")).toHaveCount(2);
   await cell(page, 1, 0).click();
-  await part.selectOption("head");
+  await fromMenu(page, "Make the row a head row");
   await expectTable(page, name, (t) => expect(t.parts).toEqual([{ kind: "head", rows: 2 }, { kind: "body", rows: 1 }, { kind: "foot", rows: 1 }]));
   await expect(panel(page).locator("thead th")).toHaveCount(4);
-  await part.selectOption("body");
+  await fromMenu(page, "Make the row a body row");
   await expectTable(page, name, (t) => expect(t.parts).toEqual([{ kind: "head", rows: 1 }, { kind: "body", rows: 2 }, { kind: "foot", rows: 1 }]));
-  // the caption: typed in its field, written as typed; taken away
+  // the caption, under the grid: "Add caption", typed in place, written
+  // as typed; taken away
   const caption = panel(page).getByRole("textbox", { name: "The table's caption" });
+  await expect(caption).toHaveAttribute("placeholder", "Add caption");
+  const [under, above] = [await caption.boundingBox(), await grid(page).boundingBox()];
+  expect(under!.y).toBeGreaterThanOrEqual(above!.y + above!.height - 1);
   await caption.fill("Letters");
   await expectTable(page, name, (t) => expect(t.caption).toEqual({ text: "Letters", before: false }));
   await expect.poll(() => readDoc(name).toString()).toContain("\n\nTable: Letters");
   await caption.fill("");
   await expectTable(page, name, (t) => expect(t.caption).toBeUndefined());
-  // what would be refused is disabled
+  // what would be refused is disabled in the menu; Split is not in the
+  // line on a cell that is not merged, nor Merge with one cell selected
   await cell(page, 0, 0).click();
-  await expect(tool(page, "Move the column left")).toBeDisabled();
-  await expect(tool(page, "Split the merged cell")).toBeDisabled();
+  await tool(page, "More of the table's commands").click();
+  await expect(item(page, "Move the column left")).toHaveAttribute("aria-disabled", "true");
+  await expect(item(page, "Split the merged cell")).toHaveAttribute("aria-disabled", "true");
+  await page.keyboard.press("Escape");
+  await expect(menu(page)).toBeHidden();
+  await expect(panel(page)).toBeVisible();
+  await expect(tool(page, "Split the merged cell")).toBeHidden();
+  await expect(tool(page, "Merge the selected cells")).toBeHidden();
+});
+
+test("the menu: by a right-click, the keyboard and the line's ⋯; each item a command with its key; operated by keys; Escape closes it alone", async ({ page }, info) => {
+  desktop(info);
+  const name = nameOf(info, "te-menu");
+  writeDoc(name, GRID);
+  await openDoc(page, name, GRID);
+  await cursorAt(page, "| a");
+  await openByKey(page);
+  const s = await secondary(page);
+  // a right-click on a cell outside the selection selects it, then the menu
+  await cell(page, 2, 1).click({ button: "right" });
+  await expect(menu(page)).toBeVisible();
+  await expect(cell(page, 2, 1)).toHaveAttribute("aria-selected", "true");
+  await expect(cell(page, 0, 0)).toHaveAttribute("aria-selected", "false");
+  // every item a command of the table, with its key where it has one
+  await expect(item(page, "Insert a row below").locator(".keys")).toHaveText(s === "Meta" ? "Cmd-Enter" : "Ctrl-Enter");
+  await expect(item(page, "Merge the selected cells")).toHaveAttribute("aria-disabled", "true");
+  await expect(menu(page).locator("[role^=menuitem]")).toHaveCount(19);
+  // the keys: the first item has the focus, Down, Enter runs it
+  await expect(item(page, "Insert a row above")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(item(page, "Insert a row below")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(menu(page)).toBeHidden();
+  await expectTable(page, name, (t) => expect(t.rows).toBe(4));
+  // (the new row's cell selected, as by the line's buttons before)
+  await expect(cell(page, 3, 1)).toBeFocused();
+  // Shift-F10 (the key of `table.menu`): the menu of the active cell;
+  // Escape closes the menu only, the focus back on the cell
+  await page.keyboard.press("Shift+F10");
+  await expect(menu(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu(page)).toBeHidden();
+  await expect(panel(page)).toBeVisible();
+  await expect(cell(page, 3, 1)).toBeFocused();
+  // the line's ⋯: the same menu, said open to a screen reader
+  const more = tool(page, "More of the table's commands");
+  await expect(more).toHaveAttribute("aria-haspopup", "menu");
+  await more.click();
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  await expect(menu(page).locator("[role^=menuitem]")).toHaveCount(19);
+  // a click elsewhere closes it, and a second click on ⋯ too
+  await cell(page, 0, 0).click();
+  await expect(menu(page)).toBeHidden();
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await more.click();
+  await expect(menu(page)).toBeVisible();
+  await more.click();
+  await expect(menu(page)).toBeHidden();
+  // in the command list too, with its key
+  await page.keyboard.press(`${s}+Shift+P`);
+  await page.keyboard.type("menu of the selected");
+  const listed = page.getByRole("dialog", { name: "Run a command" }).locator("[role=option]");
+  await expect(listed).toHaveCount(1);
+  await expect(listed.locator(".keys")).toHaveText("Shift-F10");
+  await page.keyboard.press("Enter");
+  await expect(menu(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu(page)).toBeHidden();
+  // Shift-Tab from the first cell: the line's ⋯; Tab, back to the cell
+  await cell(page, 0, 0).click();
+  await page.keyboard.press("Shift+Tab");
+  await expect(more).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(cell(page, 0, 0)).toBeFocused();
+  // down from the last row: the caption; up, back
+  await cell(page, 3, 0).click();
+  await page.keyboard.press("ArrowDown");
+  await expect(panel(page).getByRole("textbox", { name: "The table's caption" })).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(cell(page, 3, 0)).toBeFocused();
+  // Extend and Line are a phone's: not on a desktop
+  await expect(tool(page, "Extend the selection: taps add cells to it")).toBeHidden();
+  await expect(tool(page, "A new line in the cell being edited (Option-Enter, Alt-Enter)")).toBeHidden();
 });
 
 test("a line in a cell (Option-Enter, Alt-Enter) makes a pipe table a grid table; text typed fast is the cell's exactly", async ({ page }, info) => {
@@ -286,9 +384,9 @@ test("undo and redo walk back and forth through several operations, the grid fol
   await page.keyboard.type("1");
   await page.keyboard.press("Escape");
   await expectTable(page, name, (t) => expect(texts(t)[2]).toBe("c1"));
-  await tool(page, "Insert a row below").click();
+  await fromMenu(page, "Insert a row below");
   await expectTable(page, name, (t) => expect(t.rows).toBe(4));
-  await tool(page, "Insert a column left").click();
+  await fromMenu(page, "Insert a column left");
   await expectTable(page, name, (t) => expect(t.columns.length).toBe(3));
   // back, one operation at a time, the grid read again each time
   await cell(page, 0, 0).click();
@@ -422,7 +520,7 @@ test("the grid's roles and names", async ({ page }, info) => {
   await expect(grid(page).getByRole("gridcell", { name: "c" })).toHaveAttribute("aria-selected", "true");
   // one cell is reached by Tab (the active one)
   await expect(panel(page).locator("[data-row][tabindex='0']")).toHaveCount(1);
-  for (const label of ["Insert a row above", "Merge the selected cells", "Undo", "Close the table editor (Escape)"]) {
+  for (const label of ["Close the table editor (Escape)", "Undo", "Redo", "More of the table's commands"]) {
     await expect(tool(page, label)).toBeVisible();
   }
   await page.keyboard.press("F2");
@@ -499,7 +597,7 @@ test("a table of 200 rows by 8 columns: opening it and a cell's edit, timed", as
   await expect.poll(async () => (await tableRead(page, name, "|") as TableRead).cells[0]?.text).toBe(typed);
 });
 
-test("on a phone: a tap selects a cell, a second tap edits it, Extend and taps select cells to merge; the toolbar scrolls sideways", async ({ page }, info) => {
+test("on a phone: a tap selects a cell, a second tap edits it, Line in a cell, Extend and taps select cells to merge; a long press is the cell's menu; the line fits", async ({ page }, info) => {
   test.skip(info.project.name !== "iphone", "the phone's profile");
   const name = nameOf(info, "te-phone");
   writeDoc(name, PIPE);
@@ -512,9 +610,11 @@ test("on a phone: a tap selects a cell, a second tap edits it, Extend and taps s
   await button.tap();
   await expect(panel(page)).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
-  // the toolbar is one line that scrolls inside the panel
+  // the line fits the phone's width, Extend in it (touch), Line not yet
   const tools = panel(page).locator(".te-tools");
-  expect(await tools.evaluate((e) => e.scrollWidth > e.clientWidth)).toBe(true);
+  expect(await tools.evaluate((e) => e.scrollWidth - e.clientWidth)).toBe(0);
+  await expect(tool(page, "Extend the selection: taps add cells to it")).toBeVisible();
+  await expect(tool(page, "A new line in the cell being edited (Option-Enter, Alt-Enter)")).toBeHidden();
   await cell(page, 2, 0).tap();
   await expect(cell(page, 2, 0)).toHaveAttribute("aria-selected", "true");
   await expect(panel(page).locator("textarea")).toHaveCount(0);
@@ -533,6 +633,16 @@ test("on a phone: a tap selects a cell, a second tap edits it, Extend and taps s
   await expect(cell(page, 1, 1)).toHaveAttribute("aria-selected", "true");
   await tool(page, "Merge the selected cells").tap();
   await expectTable(page, name, (t) => expect(spans(t)).toContain("1,0 1x2"));
+  // a long press on a cell: its menu (the finger held, as WebKit tells it)
+  await tool(page, "Extend the selection: taps add cells to it").tap();
+  const box = (await cell(page, 2, 1).boundingBox())!;
+  const at = { pointerType: "touch", isPrimary: true, bubbles: true, clientX: box.x + 5, clientY: box.y + 5 };
+  await cell(page, 2, 1).dispatchEvent("pointerdown", at);
+  await expect(menu(page)).toBeVisible();
+  await cell(page, 2, 1).dispatchEvent("pointerup", at);
+  await expect(cell(page, 2, 1)).toHaveAttribute("aria-selected", "true");
+  await item(page, "Insert a row below").tap();
+  await expectTable(page, name, (t) => expect(t.rows).toBe(4));
   await tool(page, "Close the table editor (Escape)").tap();
   await expect(panel(page)).toBeHidden();
 });
@@ -544,9 +654,13 @@ test("Escape closes the editor wherever the focus is: after a button, a refusal,
   await openDoc(page, name, PIPE);
   const s = await secondary(page);
   const actions: [string, () => Promise<unknown>][] = [
-    ["a row below", () => tool(page, "Insert a row below").click()],
-    ["Extend", () => tool(page, "Extend the selection: taps add cells to it").click()],
-    ["an alignment", () => panel(page).getByRole("combobox", { name: "The column's alignment" }).selectOption("right")],
+    ["a row below, by the menu", () => fromMenu(page, "Insert a row below")],
+    ["the menu, closed by a click elsewhere", async () => {
+      await tool(page, "More of the table's commands").click();
+      await panel(page).locator(".te-scroll").click({ position: { x: 5, y: 5 } });
+      await expect(menu(page)).toBeHidden();
+    }],
+    ["an alignment, by the menu", () => fromMenu(page, "Align the column right")],
     // (nothing of the editor's to undo or redo: refused, in words)
     ["Undo refused", () => tool(page, "Undo").click()],
     ["Redo refused", () => tool(page, "Redo").click()],
@@ -558,7 +672,7 @@ test("Escape closes the editor wherever the focus is: after a button, a refusal,
     await openByKey(page);
     await act();
     // (the table's keys still act: the focus is the grid's)
-    if (what === "a row below") {
+    if (what === "a row below, by the menu") {
       await expectTable(page, name, (t) => expect(t.rows).toBe(4));
       await page.keyboard.press(`${s}+z`);
       await expectTable(page, name, (t) => expect(t.rows).toBe(3));
@@ -657,6 +771,48 @@ test("the preview: the caption below the table, the foot under a double rule", a
     };
   });
   expect(look).toEqual({ side: "bottom", below: true, rule: "double", body: "solid" });
+});
+
+test("the chrome: one line, at most 15% of the panel at 1280 by 720, never wrapping down to a phone's width", async ({ page }, info) => {
+  desktop(info);
+  const name = nameOf(info, "te-chrome");
+  writeDoc(name, PIPE);
+  // what is not the grid (its scrolled box, the caption in it) is chrome
+  const measure = () =>
+    panel(page).evaluate((p) => {
+      const total = p.getBoundingClientRect();
+      const grid = p.querySelector(".te-scroll")!.getBoundingClientRect();
+      return { width: Math.round(total.width), panel: Math.round(total.height), chrome: Math.round(total.height - grid.height) };
+    });
+  const seen: string[] = [];
+  for (const [w, h] of [
+    [1440, 900],
+    [1280, 720],
+    [375, 667],
+  ] as const) {
+    await page.setViewportSize({ width: w, height: h });
+    await openDoc(page, name, PIPE);
+    await cursorAt(page, "| c");
+    await openByKey(page);
+    const m = await measure();
+    const share = m.chrome / m.panel;
+    seen.push(`${w}x${h}: panel ${m.width}x${m.panel}, chrome ${m.chrome} px (${Math.round(share * 100)}%)`);
+    console.log(`chrome (${info.project.name}) ${seen.at(-1)}`);
+    if (w === 1280) expect(share, seen.at(-1)).toBeLessThanOrEqual(0.15);
+    // one line, all of it in view, Merge shown too (two cells selected)
+    await page.keyboard.press("Shift+ArrowRight");
+    await expect(tool(page, "Merge the selected cells")).toBeVisible();
+    const line = await panel(page)
+      .locator(".te-tools")
+      .evaluate((t) => ({
+        rows: new Set([...t.querySelectorAll("button")].filter((b) => b.offsetParent !== null).map((b) => Math.round(b.getBoundingClientRect().top))).size,
+        overflow: t.scrollWidth - t.clientWidth,
+      }));
+    expect(line, `${w}: the line`).toEqual({ rows: 1, overflow: 0 });
+    await page.keyboard.press("Escape");
+    await expect(panel(page)).toBeHidden();
+  }
+  info.annotations.push({ type: "chrome", description: seen.join("; ") });
 });
 
 test("a formula in a cell being edited is drawn under the cell while the caret is in it", async ({ page }, info) => {

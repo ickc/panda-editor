@@ -158,6 +158,7 @@ if (recall("record") === "on") setRecording(true);
 let session: Session | null = null;
 /** The table editor (grid.ts): a panel over the editor's pane. */
 const tableEditor = new TableEditor(element("table-editor"), {
+  keys: (name) => (keysOf(keys).get(name) ?? []).map((k) => shownKeys(k, apple)).join(", "),
   say: (t) => status.say(t),
   event: (t) => status.event(t),
   commandOf: (e) => editorCommandOf(keys, e),
@@ -186,6 +187,8 @@ const app: AppCommands = {
   "table.row_head": inTableEditor("table.row_head"),
   "table.row_body": inTableEditor("table.row_body"),
   "table.row_foot": inTableEditor("table.row_foot"),
+  // (in the text the key is the browser's: its own menu)
+  "table.menu": () => tableEditor.isOpen() && tableEditor.run("table.menu"),
   "commands.show": () => {
     quickOpen.show("commands");
     return true;

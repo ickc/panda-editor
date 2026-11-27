@@ -618,6 +618,7 @@ export const TITLES: Readonly<Record<string, string>> = {
   "table.row_head": "Table: make the row a head row",
   "table.row_body": "Table: make the row a body row",
   "table.row_foot": "Table: make the row a foot row",
+  "table.menu": "Table: the menu of the selected cells",
   "find.open": "Find in the note",
   "find.next": "Find the next",
   "find.previous": "Find the one before",

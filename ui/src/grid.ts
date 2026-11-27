@@ -12,8 +12,16 @@
 // leaves the cell and then the editor, Tab goes to the next cell (a new
 // row after the last). In a cell being edited the text area's keys are the
 // system's; Enter ends the edit, Option-Enter (Alt-Enter) is a line. On a
-// phone a tap selects a cell, a second tap edits it, and the toolbar's
+// phone a tap selects a cell, a second tap edits it, and the line's
 // "Extend" makes taps grow the selection.
+//
+// What it shows follows three levels (DESIGN, "The table editor"): one
+// line always (Close, Undo, Redo, "⋯"); Merge and Split when the selection
+// allows them, Extend and Line on touch; every table command in a menu (a
+// cell's, by a right-click, a long press or `table.menu`, and the "⋯"),
+// each with its key, and in the command list. The menu's items and the
+// line's buttons are the commands' names below; their words are the
+// command list's (`TITLES`).
 //
 // Escape is heard on the whole page while the editor is open (macOS's
 // WebKit gives a clicked button no focus, so the focus is often nowhere),
@@ -24,14 +32,47 @@ import { redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
 import { type EditorState, type Extension, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, type ViewUpdate, WidgetType } from "@codemirror/view";
 
+import { TITLES } from "./commands";
 import { type Formula, formulasOf, liveMath, math } from "./drawing";
+import { closeMenu, type MenuItems, type MenuPlace, menuOpen, showMenu } from "./menu";
 import type { TableAnswer, TableModel, TableOp } from "./protocol";
 import { record } from "./record";
 import { syntaxOf } from "./styling";
 import { ask, readTable, tableAt } from "./tables";
 
+/** The line's commands after Close, and their short words (each named in
+ * full by its title): Merge and Split only show when the selection allows
+ * them. */
+const LINE: readonly (readonly [string, string])[] = [
+  ["edit.undo", "Undo"],
+  ["edit.redo", "Redo"],
+  ["table.merge", "Merge"],
+  ["table.split", "Split"],
+];
+
+/** The menu (a cell's, and the line's "⋯"): every command of the table
+ * editor, in groups. */
+const MENU: readonly (readonly string[])[] = [
+  ["table.insert_row_above", "table.insert_row_below", "table.insert_column_left", "table.insert_column_right"],
+  ["table.move_row_up", "table.move_row_down", "table.move_column_left", "table.move_column_right"],
+  ["table.delete_row", "table.delete_column"],
+  ["table.merge", "table.split"],
+  ["table.row_head", "table.row_body", "table.row_foot"],
+  ["table.align_default", "table.align_left", "table.align_center", "table.align_right"],
+];
+
+/** A command's words in the table editor: the command list's, without
+ * its "Table: " ("Insert a row above"). */
+export function wordsOf(name: string): string {
+  const t = (TITLES[name] ?? name).replace(/^Table: /, "");
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
 /** What the table editor needs of the page. */
 export interface GridHost {
+  /** The keys of a command as the keyboard says them ("Shift-Cmd-Enter";
+   * "" for none). */
+  keys(name: string): string;
   /** An answer to what the person just did (status.ts's kinds). */
   say(text: string): void;
   /** Something that happened to the person's table or work that they did
@@ -162,10 +203,13 @@ export class TableEditor {
   private readonly scroll: HTMLElement;
   private readonly table: HTMLTableElement;
   private readonly captionField: HTMLInputElement;
+  /** The line's buttons, by the command's name (or `close`, `extend`,
+   * `line`, `more`). */
   private readonly buttons = new Map<string, HTMLButtonElement>();
-  private readonly alignChoice: HTMLSelectElement;
-  private readonly partChoice: HTMLSelectElement;
-  private readonly extendButton: HTMLButtonElement;
+  /** A finger held on a cell: the menu opens when it has stayed (a long
+   * press), and the tap that ends it does nothing more. */
+  private press: { timer: ReturnType<typeof setTimeout>; x: number; y: number } | null = null;
+  private pressed = false;
 
   constructor(
     private readonly panel: HTMLElement,
@@ -175,95 +219,55 @@ export class TableEditor {
     // (a click on its empty space gives it the focus, where its keys are
     // heard, rather than to nothing)
     panel.tabIndex = -1;
+    // The one line (DESIGN, "The table editor": always shown only what is
+    // always needed; the rest in context, in the menu and in the command
+    // list). After a button (done or refused) the focus is the active
+    // cell's: macOS's WebKit gives a clicked button none.
     this.tools = el("div", { className: "te-tools" }, { role: "toolbar", "aria-label": "The table's commands" });
-    // after a button (done or refused), the focus is the active cell's:
-    // macOS's WebKit gives a clicked button none, which left it nowhere
-    const button = (name: string, text: string, label: string, run: () => void) => {
-      const b = el("button", { type: "button", textContent: text }, { "aria-label": label, title: label, "data-command": name });
+    const button = (name: string, text: string, label: string, run: () => void, className = "") => {
+      const b = el("button", { type: "button", textContent: text, className }, { "aria-label": label, "data-command": name });
       b.addEventListener("click", () => {
         run();
         this.refocus();
       });
       this.buttons.set(name, b);
+      this.tools.append(b);
       return b;
     };
-    const group = (label: string, ...items: HTMLElement[]) => {
-      const g = el("div", { className: "te-group" }, { role: "group", "aria-label": label });
-      g.append(...items);
-      return g;
-    };
-    const cmd = (name: string) => () => this.run(name);
-    this.extendButton = button("extend", "Extend", "Extend the selection: taps add cells to it", () => {
-      this.extending = !this.extending;
-      this.extendButton.setAttribute("aria-pressed", String(this.extending));
-    });
-    this.extendButton.setAttribute("aria-pressed", "false");
-    const line = button("line", "Line", "A new line in the cell being edited (Option-Enter, Alt-Enter)", () => this.newLine());
-    this.alignChoice = el("select", {}, { "aria-label": "The column's alignment", title: "The column's alignment" });
-    for (const [v, t] of [
-      ["default", "Align: default"],
-      ["left", "Align: left"],
-      ["center", "Align: centre"],
-      ["right", "Align: right"],
-    ] as const) {
-      this.alignChoice.append(el("option", { value: v, textContent: t }));
-    }
-    this.alignChoice.addEventListener("change", () => {
-      this.run(`table.align_${this.alignChoice.value}`);
-      this.refocus();
-    });
-    this.partChoice = el("select", {}, { "aria-label": "The row is in the table's", title: "The row is in the table's head, body or foot" });
-    for (const [v, t] of [
-      ["head", "Row: head"],
-      ["body", "Row: body"],
-      ["foot", "Row: foot"],
-    ] as const) {
-      this.partChoice.append(el("option", { value: v, textContent: t }));
-    }
-    this.partChoice.addEventListener("change", () => {
-      this.run(`table.row_${this.partChoice.value}`);
-      this.refocus();
-    });
-    this.tools.append(
-      group(
-        "Rows",
-        button("table.insert_row_above", "+ Row above", "Insert a row above", cmd("table.insert_row_above")),
-        button("table.insert_row_below", "+ Row below", "Insert a row below", cmd("table.insert_row_below")),
-        button("table.move_row_up", "Row ↑", "Move the row up", cmd("table.move_row_up")),
-        button("table.move_row_down", "Row ↓", "Move the row down", cmd("table.move_row_down")),
-        button("table.delete_row", "Delete row", "Delete the row", cmd("table.delete_row")),
-        this.partChoice,
-      ),
-      group(
-        "Columns",
-        button("table.insert_column_left", "+ Column left", "Insert a column left", cmd("table.insert_column_left")),
-        button("table.insert_column_right", "+ Column right", "Insert a column right", cmd("table.insert_column_right")),
-        button("table.move_column_left", "Column ←", "Move the column left", cmd("table.move_column_left")),
-        button("table.move_column_right", "Column →", "Move the column right", cmd("table.move_column_right")),
-        button("table.delete_column", "Delete column", "Delete the column", cmd("table.delete_column")),
-        this.alignChoice,
-      ),
-      group(
-        "Cells",
-        this.extendButton,
-        line,
-        button("table.merge", "Merge", "Merge the selected cells", cmd("table.merge")),
-        button("table.split", "Split", "Split the merged cell", cmd("table.split")),
-      ),
-      group(
-        "The table",
-        button("edit.undo", "Undo", "Undo", cmd("edit.undo")),
-        button("edit.redo", "Redo", "Redo", cmd("edit.redo")),
-        button("close", "Close", "Close the table editor (Escape)", () => void this.close()),
-      ),
+    button("close", "Close", "Close the table editor (Escape)", () => void this.close());
+    for (const [name, text] of LINE) button(name, text, wordsOf(name), () => this.run(name));
+    // a phone's substitutes for Shift and Option-Enter, on touch only (the
+    // style sheet): Extend while no cell is edited, Line while one is
+    const extend = button(
+      "extend",
+      "Extend",
+      "Extend the selection: taps add cells to it",
+      () => {
+        this.extending = !this.extending;
+        extend.setAttribute("aria-pressed", String(this.extending));
+      },
+      "te-touch",
     );
-    this.captionField = el("input", { type: "text", className: "te-caption", placeholder: "Caption (none)", spellcheck: true }, { "aria-label": "The table's caption" });
+    extend.setAttribute("aria-pressed", "false");
+    button("line", "Line", "A new line in the cell being edited (Option-Enter, Alt-Enter)", () => this.newLine(), "te-touch");
+    // every table command, in the menu that is also the cell's own
+    const more = el("button", { type: "button", textContent: "⋯", className: "te-more" }, { "aria-label": "More of the table's commands", "aria-haspopup": "menu", "aria-expanded": "false", "data-command": "more" });
+    more.addEventListener("click", () => {
+      if (menuOpen()) closeMenu();
+      else this.openMenu(more);
+    });
+    this.buttons.set("more", more);
+    this.tools.append(more);
+    // the caption, part of the table: under the grid, where the preview
+    // shows it, edited in place
+    this.captionField = el("input", { type: "text", className: "te-caption", placeholder: "Add caption", spellcheck: true }, { "aria-label": "The table's caption" });
     this.captionField.addEventListener("input", () => {
       this.endEdit();
       this.typed(this.captionTyping(), this.captionField.value);
     });
     this.captionField.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" || e.key === "Enter") {
+      if (e.isComposing) return;
+      if (e.key === "Escape" || e.key === "Enter" || e.key === "ArrowUp") {
         e.preventDefault();
         e.stopPropagation();
         this.focusActive();
@@ -271,8 +275,10 @@ export class TableEditor {
     });
     this.table = el("table", {}, { role: "grid", "aria-label": "The table's cells", "aria-multiselectable": "true" });
     this.scroll = el("div", { className: "te-scroll" });
-    this.scroll.append(this.table);
-    panel.append(this.tools, this.captionField, this.scroll);
+    const sheet = el("div", { className: "te-sheet" });
+    sheet.append(this.table, this.captionField);
+    this.scroll.append(sheet);
+    panel.append(this.tools, this.scroll);
     this.table.addEventListener("keydown", (e) => this.key(e));
     this.table.addEventListener("click", (e) => this.click(e));
     this.table.addEventListener("pointerdown", (e) => {
@@ -298,6 +304,37 @@ export class TableEditor {
       this.showSelection();
     });
     window.addEventListener("pointerup", () => (this.dragging = false));
+    // the cell's menu: a right-click (or the browser's menu key), a long
+    // press on touch; the cell joins the selection first (as a
+    // spreadsheet's), and a cell's text area keeps the system's menu
+    this.table.addEventListener("contextmenu", (e) => {
+      const p = this.cellOf(e.target);
+      if (p === null || (this.editing !== null && e.target === this.editing.area)) return;
+      e.preventDefault();
+      this.cancelPress();
+      if (menuOpen()) return;
+      this.menuOn(p, e.clientX, e.clientY);
+    });
+    this.table.addEventListener("pointerdown", (e) => {
+      const p = this.cellOf(e.target);
+      this.cancelPress();
+      this.pressed = false;
+      if (e.pointerType !== "touch" || p === null || (this.editing !== null && same(this.editing.cell, p))) return;
+      const { clientX: x, clientY: y } = e;
+      this.press = {
+        x,
+        y,
+        timer: setTimeout(() => {
+          this.press = null;
+          this.pressed = true;
+          this.menuOn(p, x, y);
+        }, 500),
+      };
+    });
+    this.table.addEventListener("pointermove", (e) => {
+      if (this.press !== null && Math.hypot(e.clientX - this.press.x, e.clientY - this.press.y) > 10) this.cancelPress();
+    });
+    for (const name of ["pointerup", "pointercancel"]) this.table.addEventListener(name, () => this.cancelPress());
     // the text's keys for the table's commands (undo, a row moved) act from
     // a cell, a button or the panel, not where something is typed (Escape
     // is the page's while the editor is open: `escape`)
@@ -354,7 +391,14 @@ export class TableEditor {
     this.unwritten.clear();
     this.warnedUnwritten = false;
     this.extending = false;
-    this.extendButton.setAttribute("aria-pressed", "false");
+    this.buttons.get("extend")?.setAttribute("aria-pressed", "false");
+    // (the keys in the names: a person's keymap may have changed)
+    for (const [name] of LINE) {
+      const k = this.keysOf(name);
+      this.buttons.get(name)?.setAttribute("title", k === "" ? wordsOf(name) : `${wordsOf(name)} (${k})`);
+    }
+    const k = this.host.keys("table.menu");
+    this.buttons.get("more")?.setAttribute("title", k === "" ? "More of the table's commands" : `More of the table's commands (${k})`);
     this.undoBase = undoDepth(view.state);
     this.redoBase = redoDepth(view.state);
     this.lines = null;
@@ -378,7 +422,7 @@ export class TableEditor {
     if (e.key !== "Escape" || e.isComposing || e.defaultPrevented || this.view === null) return;
     const t = e.target instanceof Element ? e.target : null;
     if (t !== null && (t === this.captionField || t === this.editing?.area)) return;
-    if (document.querySelector("dialog[open]") !== null) return;
+    if (document.querySelector("dialog[open]") !== null || menuOpen()) return;
     e.preventDefault();
     e.stopPropagation();
     void this.close();
@@ -447,6 +491,7 @@ export class TableEditor {
    * record says when there is no `why`. Whether it was open. */
   dismiss(why?: string, reason = "dismissed"): boolean {
     const was = this.view !== null;
+    if (was) closeMenu();
     this.view = null;
     this.model = null;
     this.editing = null;
@@ -490,6 +535,13 @@ export class TableEditor {
     if (view === null) return false;
     if (name === "table.open_editor") {
       this.focusActive();
+      return true;
+    }
+    if (name === "table.menu") {
+      this.endEdit();
+      const p = this.activePoint();
+      const td = p === null ? null : this.tdOf(p);
+      if (td !== null) this.openMenu(td);
       return true;
     }
     if (name === "edit.undo" || name === "edit.redo") {
@@ -802,11 +854,7 @@ export class TableEditor {
     this.table.setAttribute("aria-rowcount", String(m.rows));
     this.table.setAttribute("aria-colcount", String(nc));
     this.table.replaceChildren(...sections);
-    // the caption, where the source has it (a new one goes below)
-    // (moved only when it changes sides: a field moved loses the focus)
-    const before = m.caption?.before === true;
-    if (before && this.captionField.nextSibling !== this.scroll) this.panel.insertBefore(this.captionField, this.scroll);
-    if (!before && this.scroll.nextSibling !== this.captionField) this.panel.append(this.captionField);
+    // the caption, under the grid wherever the source has it
     if (document.activeElement !== this.captionField) {
       this.captionField.value = m.caption?.text ?? "";
       this.caption = null;
@@ -858,30 +906,108 @@ export class TableEditor {
     this.refreshTools();
   }
 
-  /** What would be refused is disabled (the core says why for the rest). */
-  private refreshTools(): void {
+  /** Whether a command of the menu can act on the selection: what would
+   * be refused is disabled in the menu, and Merge and Split are shown in
+   * the line only when they can (the core says why for the rest). */
+  private can(name: string): boolean {
     const m = this.model;
     const c = this.activeCell();
-    if (m === null || c === null) return;
+    if (m === null || c === null) return false;
     const part = this.partOf(c.row);
     const r = this.rect();
-    const set = (name: string, ok: boolean) => {
+    switch (name) {
+      case "table.delete_row":
+        return m.rows > 1;
+      case "table.delete_column":
+        return m.columns.length > 1;
+      case "table.move_row_up":
+        return c.rows === 1 && part !== null && c.row > part.start;
+      case "table.move_row_down":
+        return c.rows === 1 && part !== null && c.row + 1 < part.start + part.rows;
+      case "table.move_column_left":
+        return c.cols === 1 && c.col > 0;
+      case "table.move_column_right":
+        return c.cols === 1 && c.col + 1 < m.columns.length;
+      case "table.merge": {
+        // several cells, in one part of the table
+        const one = this.cellAt([r.r0, r.c0]);
+        const single = one !== null && one.rows === r.r1 - r.r0 + 1 && one.cols === r.c1 - r.c0 + 1;
+        return !single && this.partOf(r.r0)?.start === this.partOf(r.r1)?.start;
+      }
+      case "table.split":
+        return c.rows > 1 || c.cols > 1;
+      default:
+        return true;
+    }
+  }
+
+  /** Which of a group of choices holds (a column's alignment, a row's
+   * part); undefined for a command that is no such choice. */
+  private checked(name: string): boolean | undefined {
+    const c = this.activeCell();
+    if (this.model === null || c === null) return undefined;
+    if (name.startsWith("table.align_")) return `table.align_${this.model.columns[c.col]?.align ?? "default"}` === name;
+    if (name.startsWith("table.row_")) return `table.row_${this.partOf(c.row)?.kind ?? "body"}` === name;
+    return undefined;
+  }
+
+  /** The line in context: Merge with several cells selected that can be
+   * merged, Split with one merged cell selected (so never both), Extend
+   * while no cell is edited, Line while one is (those two on touch only:
+   * the style sheet). */
+  private refreshTools(): void {
+    const c = this.activeCell();
+    if (this.model === null || c === null) return;
+    const r = this.rect();
+    const show = (name: string, on: boolean) => {
       const b = this.buttons.get(name);
-      if (b !== undefined) b.disabled = !ok;
+      if (b !== undefined && b.hidden === on) b.hidden = !on;
     };
-    set("table.delete_row", m.rows > 1);
-    set("table.delete_column", m.columns.length > 1);
-    set("table.move_row_up", c.rows === 1 && part !== null && c.row > part.start);
-    set("table.move_row_down", c.rows === 1 && part !== null && c.row + 1 < part.start + part.rows);
-    set("table.move_column_left", c.cols === 1 && c.col > 0);
-    set("table.move_column_right", c.cols === 1 && c.col + 1 < m.columns.length);
-    const one = this.cellAt([r.r0, r.c0]);
-    const single = one !== null && one.rows === r.r1 - r.r0 + 1 && one.cols === r.c1 - r.c0 + 1;
-    set("table.merge", !single && this.partOf(r.r0)?.start === this.partOf(r.r1)?.start);
-    set("table.split", c.rows > 1 || c.cols > 1);
-    set("line", this.editing !== null);
-    this.alignChoice.value = m.columns[c.col]?.align ?? "default";
-    this.partChoice.value = part?.kind ?? "body";
+    show("table.merge", this.can("table.merge"));
+    show("table.split", this.can("table.split") && r.r0 === c.row && r.c0 === c.col && r.r1 === c.row + c.rows - 1 && r.c1 === c.col + c.cols - 1);
+    show("extend", this.editing === null);
+    show("line", this.editing !== null);
+  }
+
+  /** A command's keys in the grid: its own, and those of the text's
+   * commands that do the same here (`line.new_below`'s for a row below). */
+  private keysOf(name: string): string {
+    const op = OPS[name];
+    const same = op === undefined ? [] : Object.keys(OPS).filter((n) => n !== name && JSON.stringify(OPS[n]) === JSON.stringify(op));
+    return [name, ...same]
+      .map((n) => this.host.keys(n))
+      .filter((k) => k !== "")
+      .join(", ");
+  }
+
+  /** The menu of every table command, at `place` (a cell, the "⋯"), the
+   * selection's: each command with its words and keys, what would be
+   * refused disabled, the alignment and the part checked. */
+  private openMenu(place: MenuPlace): void {
+    const items: MenuItems = MENU.flatMap((group, i) => [
+      ...(i > 0 ? [null] : []),
+      ...group.map((name) => ({
+        label: wordsOf(name),
+        keys: this.keysOf(name),
+        disabled: !this.can(name),
+        checked: this.checked(name),
+        run: () => {
+          this.run(name);
+          this.refocus();
+        },
+      })),
+    ]);
+    const more = this.buttons.get("more");
+    const fromMore = place === more;
+    if (fromMore) more?.setAttribute("aria-expanded", "true");
+    showMenu(items, place, "The table's commands", {
+      opener: fromMore ? more : undefined,
+      closed: (chosen) => {
+        more?.setAttribute("aria-expanded", "false");
+        // (closed with nothing chosen and the focus on nothing: the cell's)
+        if (!chosen && this.view !== null && (document.activeElement === null || document.activeElement === document.body)) this.focusActive();
+      },
+    });
   }
 
   /** Gives the active cell the focus (not while one is edited). */
@@ -929,7 +1055,12 @@ export class TableEditor {
       this.moveTo([next.row, next.col], false);
       return;
     }
-    if (!forward) return;
+    // Shift-Tab from the first cell: the line (its last button, "⋯"; Tab
+    // from there comes back to the cell)
+    if (!forward) {
+      this.buttons.get("more")?.focus();
+      return;
+    }
     // (the new row is the cell's row's next: its first cell)
     const below = c.row + c.rows;
     this.anchor = this.focus = [c.row, c.col];
@@ -1135,6 +1266,8 @@ export class TableEditor {
     if (arrow !== undefined && plain) {
       const p = this.beside(arrow[0], arrow[1]);
       if (p !== null) this.moveTo(p, e.shiftKey);
+      // (down from the last row: the caption, under the grid)
+      else if (arrow[0] > 0 && !e.shiftKey) this.captionField.focus();
     } else if ((e.key === "Enter" || e.key === "F2") && plain && !e.shiftKey) this.edit(false);
     else if (e.key === "Tab" && plain) this.step(!e.shiftKey);
     else if ((e.key === "Backspace" || e.key === "Delete") && plain) {
@@ -1156,7 +1289,32 @@ export class TableEditor {
     }
   }
 
+  /** The cell's menu, by the pointer or a finger at (x, y): a cell outside
+   * the selection is selected first. A menu asked for by the keyboard (no
+   * place, or one outside the cell) goes under the cell. */
+  private menuOn(p: Point, x: number, y: number): void {
+    this.endEdit();
+    const r = this.rect();
+    if (p[0] < r.r0 || p[0] > r.r1 || p[1] < r.c0 || p[1] > r.c1) this.moveTo(p, false);
+    const c = this.activeCell();
+    const td = c === null ? null : this.tdOf([c.row, c.col]);
+    if (td === null) return;
+    const box = td.getBoundingClientRect();
+    const inside = x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+    this.openMenu(inside ? { x, y } : td);
+  }
+
+  private cancelPress(): void {
+    if (this.press !== null) clearTimeout(this.press.timer);
+    this.press = null;
+  }
+
   private click(e: MouseEvent): void {
+    // (the tap that ends a long press: the menu is open)
+    if (this.pressed) {
+      this.pressed = false;
+      return;
+    }
     const p = this.cellOf(e.target);
     if (p === null) return;
     // (a tap in the text area being edited is the text area's)
