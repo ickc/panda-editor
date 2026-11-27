@@ -14,7 +14,9 @@
 // "The command list"): each by its name for people, its keys beside it,
 // the list narrowed by the words typed, Enter running the one chosen.
 
+import { fileIcon } from "./fileicons";
 import { here } from "./focus";
+import { icon } from "./icons";
 import { kindOfName, madeName } from "./kinds";
 import { filterPaths, rankPaths } from "./match";
 import { dirOf } from "./paths";
@@ -161,7 +163,8 @@ class Combobox {
         } else if (c.hit === undefined) {
           const name = document.createElement("span");
           name.className = "name";
-          name.textContent = shownName(c.path);
+          name.append(icon(fileIcon(c.path, kindOfName(c.path))), shownName(c.path));
+          li.classList.add("file");
           const dir = document.createElement("span");
           dir.className = "dir";
           dir.textContent = dirOf(c.path);

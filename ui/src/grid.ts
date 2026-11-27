@@ -34,6 +34,7 @@ import { Decoration, type DecorationSet, EditorView, type ViewUpdate, WidgetType
 
 import { TITLES } from "./commands";
 import { type Formula, formulasOf, liveMath, math } from "./drawing";
+import { type IconName, iconButton } from "./icons";
 import { closeMenu, type MenuItems, type MenuPlace, menuOpen, showMenu } from "./menu";
 import type { TableAnswer, TableModel, TableOp } from "./protocol";
 import { record } from "./record";
@@ -49,6 +50,13 @@ const LINE: readonly (readonly [string, string])[] = [
   ["table.merge", "Merge"],
   ["table.split", "Split"],
 ];
+
+/** The line's buttons drawn as an icon alone. */
+const LINE_ICONS: Readonly<Record<string, IconName>> = {
+  close: "x",
+  "edit.undo": "arrow-back-up",
+  "edit.redo": "arrow-forward-up",
+};
 
 /** The menu (a cell's, and the line's "⋯"): every command of the table
  * editor, in groups. */
@@ -226,6 +234,11 @@ export class TableEditor {
     this.tools = el("div", { className: "te-tools" }, { role: "toolbar", "aria-label": "The table's commands" });
     const button = (name: string, text: string, label: string, run: () => void, className = "") => {
       const b = el("button", { type: "button", textContent: text, className }, { "aria-label": label, "data-command": name });
+      // Close, Undo and Redo are icons alone (DESIGN, "Icons"), their
+      // words their names and tooltips; Merge, Split, Extend and Line
+      // keep their words
+      const drawn = LINE_ICONS[name];
+      if (drawn !== undefined) iconButton(b, drawn, label);
       b.addEventListener("click", () => {
         run();
         this.refocus();
@@ -251,7 +264,8 @@ export class TableEditor {
     extend.setAttribute("aria-pressed", "false");
     button("line", "Line", "A new line in the cell being edited (Option-Enter, Alt-Enter)", () => this.newLine(), "te-touch");
     // every table command, in the menu that is also the cell's own
-    const more = el("button", { type: "button", textContent: "⋯", className: "te-more" }, { "aria-label": "More of the table's commands", "aria-haspopup": "menu", "aria-expanded": "false", "data-command": "more" });
+    const more = el("button", { type: "button", className: "te-more" }, { "aria-haspopup": "menu", "aria-expanded": "false", "data-command": "more" });
+    iconButton(more, "dots", "More of the table's commands");
     more.addEventListener("click", () => {
       if (menuOpen()) closeMenu();
       else this.openMenu(more);

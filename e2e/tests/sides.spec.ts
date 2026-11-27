@@ -36,7 +36,7 @@ test("the right side closed and opened: its button, its key, its command", async
   const long = "word ".repeat(300).trim();
   await open(page, docName(info, "sides-right"), `# Wide\n\n${long}\n`);
   const toggle = page.locator("#right-toggle");
-  await expect(toggle).toHaveText("Preview");
+  await expect(toggle).toHaveAccessibleName("Preview");
   await expect(toggle).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("#preview-pane")).toBeVisible();
   const before = await textWidth(page);
@@ -116,7 +116,7 @@ test("Panda's menu: the right side's panels and the view's switches, by keyboard
   await page.keyboard.press("Enter");
   await expect(menu).toHaveCount(0);
   await expect(page.locator("#history-pane")).toBeVisible();
-  await expect(page.locator("#right-toggle")).toHaveText("History");
+  await expect(page.locator("#right-toggle")).toHaveAccessibleName("History");
   await expect(page.locator('#read-head [data-panel="history"]')).toHaveAttribute("aria-pressed", "true");
   // Hide markup, a switch of the menu (these tests' browsers show it)
   await expect(page.locator("body")).toHaveAttribute("data-markup", "shown");

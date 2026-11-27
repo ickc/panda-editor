@@ -21,6 +21,7 @@ import { followFocus } from "./focus";
 import { Follow } from "./follow";
 import { TableEditor, tableButton } from "./grid";
 import { History } from "./history";
+import { icon, iconButton } from "./icons";
 import { images, keepPageOnDrop } from "./images";
 import {
   type AppCommands,
@@ -67,10 +68,13 @@ const editorBox = element("editor");
 const vaultName = element("vault");
 const fileName = element("file");
 const status = new StatusLine(element("status"), element("notice"), element("alert"));
+// (an icon alone: "Files" its name, DESIGN, "Icons")
+const filesToggle = element<HTMLButtonElement>("files-toggle");
+iconButton(filesToggle, "layout-sidebar", "Files", "Show or hide the files");
 const layout = new Layout(
   document.body,
   element("panes"),
-  element<HTMLButtonElement>("files-toggle"),
+  filesToggle,
   element("sidebar"),
   element("scrim"),
   () => session?.keepCursorInView(),
@@ -213,6 +217,9 @@ function showNoteHistory(focus = false): void {
 }
 const rightSide = new RightSide(document.body, element("read-head"), [previewPanel, historyPanel]);
 const rightToggle = element<HTMLButtonElement>("right-toggle");
+// (an icon alone: its name is the panel it shows or would show, showRight)
+rightToggle.replaceChildren(icon("layout-sidebar-right"));
+rightToggle.classList.add("icon-only");
 rightToggle.addEventListener("click", () => rightSide.toggle());
 const readButton = element("panes").querySelector<HTMLButtonElement>('button[data-pane="preview"]')!;
 /** Panda's menu (the mark's, menu.ts): the right side's panel, the view's
@@ -259,7 +266,7 @@ mark.addEventListener("click", () => {
  * editor shown. */
 function showRight(): void {
   const open = rightSide.current;
-  rightToggle.textContent = rightSide.next.title;
+  rightToggle.setAttribute("aria-label", rightSide.next.title);
   rightToggle.setAttribute("aria-pressed", String(open !== null));
   readButton.textContent = rightSide.next === previewPanel ? "Read" : rightSide.next.title;
   if (open === null && layout.narrow && layout.pane === "preview") layout.show("editor");

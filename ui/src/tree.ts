@@ -7,6 +7,9 @@
 // shown. A name is edited in place (`edit`): a text field in the item's
 // row, or in a new row at the top of a folder.
 
+import { fileIcon, folderIcon } from "./fileicons";
+import { icon, markIcon } from "./icons";
+import { kindOfName } from "./kinds";
 import { baseName, hrefOf } from "./paths";
 
 interface Folder {
@@ -353,7 +356,10 @@ export class FileTree {
       const li = this.item(sub.path, "folder", level, ++i, count);
       const row = document.createElement("span");
       row.className = "row";
-      row.textContent = name;
+      // (the chevron and the folder, closed or open: `toggle` swaps it)
+      const chev = icon("chevron-right");
+      chev.classList.add("chev");
+      row.append(chev, icon(folderIcon(false)), name);
       li.append(row);
       li.setAttribute("aria-expanded", "false");
       out.push(li);
@@ -368,6 +374,8 @@ export class FileTree {
       a.className = "row";
       a.href = hrefOf(path);
       a.tabIndex = -1;
+      // (its icon the row's own `::before`: no element more a file)
+      markIcon(a, fileIcon(path, kindOfName(path)));
       a.textContent = shownName(path);
       a.title = path;
       li.append(a);
@@ -394,6 +402,7 @@ export class FileTree {
     const path = li.dataset["path"] ?? "";
     if (open === (li.getAttribute("aria-expanded") === "true")) return;
     li.setAttribute("aria-expanded", String(open));
+    li.querySelector(':scope > .row > [data-icon="folder"], :scope > .row > [data-icon="folder-open"]')?.replaceWith(icon(folderIcon(open)));
     let group = li.querySelector<HTMLElement>(':scope > [role="group"]');
     if (open) {
       this.expanded.add(path);

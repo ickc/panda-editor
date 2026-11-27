@@ -105,3 +105,100 @@ test("the look, as pictures", async ({ browser }) => {
     await page.locator('#tree [data-path="t/look/Bamboo.md"] > .row').click({ button: "right" });
   });
 });
+
+/** Files of every icon (DESIGN, "Icons"), made up. */
+const MIXED: Record<string, string> = {
+  "t/icons/Plans.md": "# Plans\n\n| Item | Cost |\n|------|-----:|\n| Paper | 3 |\n| Ink | 12 |\n",
+  "t/icons/Week.taskpaper": "Inbox:\n\t- call the printer @due(2026-11-30)\n\t- order ink @done(2026-11-20)\nGarden:\n\t- plant bulbs @due(2026-12-02)\n\tA note about soil.\n",
+  "t/icons/tool.py": "def main():\n    print('hello')\n\n\nif __name__ == '__main__':\n    main()\n",
+  "t/icons/main.rs": "fn main() {\n    println!(\"hello\");\n}\n",
+  "t/icons/app.ts": "export const x = 1;\n",
+  "t/icons/run.sh": "#!/bin/sh\necho hello\n",
+  "t/icons/data.csv": "a,b\n1,2\n",
+  "t/icons/data.json": "{\"a\": 1}\n",
+  "t/icons/config.yaml": "a: 1\n",
+  "t/icons/Cargo.toml": "[package]\nname = \"x\"\n",
+  "t/icons/page.html": "<p>hi</p>\n",
+  "t/icons/notes.txt": "plain\n",
+  "t/icons/parse.c": "int main(void) { return 0; }\n",
+  "t/icons/Dockerfile": "FROM scratch\n",
+  "t/icons/LICENSE": "Made up.\n",
+  "t/icons/drafts/Letter.md": "# Letter\n",
+};
+
+/** The page with the files shown, `t/icons/` open, on `name`. */
+async function iconPage(browser: Browser, options: BrowserContextOptions, name: string): Promise<{ page: Page; close: () => Promise<void> }> {
+  const context = await bareContext(browser, options);
+  const page = await context.newPage();
+  await page.goto(hrefOf(name));
+  await expect(page.locator("#status")).toHaveAttribute("data-state", "saved");
+  if (!(await page.locator("#tree").isVisible())) await page.locator("#files-toggle").click();
+  const drafts = page.locator('#tree [data-path="t/icons/drafts"]');
+  if ((await drafts.getAttribute("aria-expanded")) !== "true") await drafts.locator("> .row").click();
+  return { page, close: () => context.close() };
+}
+
+test("the icons, as pictures", async ({ browser }) => {
+  test.setTimeout(180_000);
+  fs.mkdirSync(out, { recursive: true });
+  for (const [name, text] of Object.entries(MIXED)) writeDoc(name, text);
+  const settings = process.env.PANDA_SETTINGS ?? "";
+  // writing on ink (the default), then on paper (the settings file, gone
+  // again after)
+  for (const ground of ["ink", "paper"] as const) {
+    if (ground === "paper") fs.writeFileSync(settings, JSON.stringify({ write: { ground: "paper" }, read: { ground: "ink" } }));
+    const wide = { viewport: { width: 1280, height: 800 }, colorScheme: "dark" as const };
+    const take = async (file: string, page: Page) => {
+      await expect(page.locator("#bar")).toHaveAttribute("data-ground", ground);
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: path.join(out, `icons-${ground}-${file}.png`) });
+    };
+    {
+      const { page, close } = await iconPage(browser, wide, "t/icons/Plans.md");
+      await take("note-both-sides", page);
+      await page.keyboard.press("Control+p");
+      await page.locator("#quick-input").fill("t/icons");
+      await take("quick-open", page);
+      await page.keyboard.press("Escape");
+      await page.locator(".cm-content").click();
+      await page.keyboard.press("Control+End");
+      await page.keyboard.press("ArrowUp");
+      const s = (await page.locator("html").getAttribute("data-keyboard")) === "apple" ? "Meta" : "Control";
+      await page.keyboard.press(`${s}+Alt+Enter`);
+      await expect(page.locator("#table-editor")).toBeVisible();
+      await take("table-editor", page);
+      await page.locator("#table-editor .te-more").click();
+      await take("table-menu", page);
+      await close();
+    }
+    {
+      const { page, close } = await iconPage(browser, wide, "t/icons/Week.taskpaper");
+      const s = (await page.locator("html").getAttribute("data-keyboard")) === "apple" ? "Meta" : "Control";
+      await page.locator(".cm-content").click();
+      await page.keyboard.press(`${s}+Alt+f`);
+      await page.keyboard.type("not @done");
+      await expect(page.locator(".tp-filter-count")).toHaveText(/item/);
+      await take("taskpaper-filter", page);
+      await close();
+    }
+    {
+      const { page, close } = await iconPage(browser, wide, "t/icons/tool.py");
+      await take("code", page);
+      await page.locator('#tree [data-path="t/icons/main.rs"] > .row').click({ button: "right" });
+      await take("tree-menu", page);
+      await close();
+    }
+    {
+      const phone = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: false, hasTouch: true, colorScheme: ground === "ink" ? ("dark" as const) : ("light" as const) };
+      const context = await bareContext(browser, phone);
+      const page = await context.newPage();
+      await page.goto(hrefOf("t/icons/Plans.md"));
+      await expect(page.locator("#status")).toHaveAttribute("data-state", "saved");
+      await take("phone", page);
+      await page.locator("#files-toggle").click();
+      await take("phone-files", page);
+      await context.close();
+    }
+  }
+  fs.rmSync(settings, { force: true });
+});

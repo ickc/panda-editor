@@ -106,6 +106,58 @@ input::placeholder {
   display: none !important;
 }
 
+/* ---- icons (icons.ts; DESIGN, "Icons") ----
+   Tabler's outlines in the text's own colour, one stroke (1.75 of 24):
+   an empty element, the drawing (icons.ts's rule for each, `--icon`) a
+   mask over `currentColor`. 16 px beside words (the tree, the lists, a
+   button's words), 20 px for a control that is an icon alone. They never
+   move the line: no baseline of their own, centred in their box. */
+.icon,
+#tree .row[data-icon]::before {
+  flex: none;
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  vertical-align: middle;
+  background-color: currentColor;
+  /* (longhands: the image is icons.ts's rule for each icon) */
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+}
+#tree .row[data-icon]::before {
+  content: "";
+  margin-right: 0.4rem;
+}
+/* (a high-contrast mode takes backgrounds away: the icon in its text) */
+@media (forced-colors: active) {
+  .icon,
+  #tree .row[data-icon]::before {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+  }
+}
+button.icon-only {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--target);
+  padding: 0;
+}
+button.icon-only .icon {
+  width: 20px;
+  height: 20px;
+}
+button.icon-words {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+}
+
 /* ---- the mark: the menu's button ---- */
 .mark {
   grid-area: 1 / 1;
@@ -444,20 +496,27 @@ body[data-sidebar="hidden"] #sidebar {
   -webkit-user-select: none;
   user-select: none;
 }
-#tree [data-kind="folder"] > .row::before {
-  content: "›";
-  display: inline-block;
+/* a folder's row: its chevron (muted, turned while open), its folder
+   closed or open, its name; a file's: its icon under the folder's, its
+   name (DESIGN, "Icons": 16 px, the text's colour) */
+#tree .row .icon {
+  margin-right: 0.4rem;
+}
+#tree .row .chev {
   width: 1em;
+  height: 1em;
+  margin-right: 0.15rem;
   color: var(--muted);
-  font-weight: 650;
-  text-align: center;
   transition: transform 0.1s;
 }
-#tree [data-kind="folder"][aria-expanded="true"] > .row::before {
+#tree [data-kind="folder"][aria-expanded="true"] > .row .chev {
   transform: rotate(90deg);
 }
+#tree [aria-selected="true"] > .row .chev {
+  color: inherit;
+}
 #tree [data-kind="file"] > .row {
-  padding-left: 1.4rem;
+  padding-left: calc(0.4rem + 1em + 0.15rem);
 }
 #tree [aria-selected="true"] > .row {
   color: var(--ground);
@@ -561,6 +620,18 @@ body[data-sidebar="hidden"] #sidebar {
 }
 .matches .dir:empty {
   display: none;
+}
+/* a file: its icon before its name, its folder under the name */
+.matches .file .name {
+  display: flex;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.matches .file .name .icon {
+  margin-right: 0.4rem;
+}
+.matches .file .dir {
+  padding-left: calc(16px + 0.4rem);
 }
 
 /* ---- the editor and the preview ---- */
@@ -1064,6 +1135,9 @@ body[data-right="closed"] #editor .cm-content {
   padding: 0 0.6rem;
   white-space: nowrap;
 }
+#table-editor .te-tools button.icon-only {
+  padding: 0;
+}
 #table-editor .te-tools button[hidden] {
   display: none;
 }
@@ -1279,13 +1353,20 @@ body[data-right="closed"] #editor .cm-content {
   background: transparent;
   cursor: default;
 }
-.pd-menu button[aria-checked="true"] {
+/* a choice's tick (Tabler's check), shown while it holds */
+.pd-menu button[aria-checked] {
   position: relative;
 }
-.pd-menu button[aria-checked="true"]::before {
-  content: "✓";
+.pd-menu .tick {
   position: absolute;
-  left: 0.5rem;
+  left: 0.45rem;
+  top: calc(50% - 7px);
+  width: 14px;
+  height: 14px;
+  visibility: hidden;
+}
+.pd-menu button[aria-checked="true"] .tick {
+  visibility: visible;
 }
 /* a line that is not a command (where the settings file is): wrapped */
 .pd-menu button[aria-disabled="true"] .label {

@@ -15,6 +15,7 @@
 //   kept beside, a removal, line endings changed): stays until it is
 //   acknowledged, and stacks; nothing overwrites or clears it.
 
+import { iconButton } from "./icons";
 import { record } from "./record";
 
 export type State = "connecting" | "idle" | "saved" | "saving" | "reconnecting" | "offline" | "failed";
@@ -162,9 +163,7 @@ export class StatusLine {
     if (key !== "") m.dataset["key"] = key;
     const ok = document.createElement("button");
     ok.type = "button";
-    ok.textContent = "×";
-    ok.title = "Seen: dismiss";
-    ok.setAttribute("aria-label", "Dismiss the notice");
+    iconButton(ok, "x", "Dismiss the notice", "Seen: dismiss");
     ok.addEventListener("click", () => {
       // the focus, if the button had it (the keyboard's, or an engine
       // that focuses a clicked button), is not lost with it: to the next

@@ -13,6 +13,7 @@
 
 import type { Connection } from "./connection";
 import { here } from "./focus";
+import { iconButton } from "./icons";
 import { ProtocolError, type Removal, type RenameInfo, type VersionInfo } from "./protocol";
 
 const ORIGINS: Record<VersionInfo["origin"], string> = {
@@ -60,7 +61,9 @@ export class History {
     this.part("button.restore").addEventListener("click", () => void this.restore());
     const dialog = this.dialog;
     if (dialog === null) return;
-    this.part("button.close").addEventListener("click", () => dialog.close());
+    const close = this.part("button.close");
+    iconButton(close, "x", "Close");
+    close.addEventListener("click", () => dialog.close());
     dialog.addEventListener("close", () => {
       this.returnTo?.focus();
       this.returnTo = null;

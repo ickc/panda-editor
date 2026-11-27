@@ -162,10 +162,12 @@ written and what is not.
 
 ### Notes and folders
 
-Under the files, buttons act on the tree's item with the focus: New
+Under the files, New note and "⋯" (the tree's menu, also a right click
+or a long press on an item) act on the tree's item with the focus: New
 note, New folder, Rename (F2), Move (the whole path), Remove (Delete),
 and Removed, renamed… (the notes removed, to see or restore one, and
-the renames that changed links, to undo one). A name is typed
+the renames that changed links, to undo one). Each file in the tree and
+the quick open has an icon of its type (DESIGN.md, "Icons"). A name is typed
 in place, in the tree; the quick-open (Ctrl-P) makes the note typed when
 no file matches. A removal moves the note or folder, with everything in
 it, to the vault's trash, `.panda/trash/` (nothing is deleted; emptying
@@ -231,7 +233,10 @@ decision 9). `pixi run deny` checks the Rust ones (`deny.toml`);
 `node scripts/check-js-licences.mjs` checks the JavaScript that ships in
 the page: the packages the build put in it (`ui/dist/shipped.json`, so
 build the interface first). The build also writes their licences' texts
-to `ui/dist/third-party-licences.txt`, served beside the page.
+to `ui/dist/third-party-licences.txt`, served beside the page. The icons are Tabler's
+(MIT): `node scripts/icons.mjs` writes those the page uses into
+`ui/src/icondata.ts` from the package, and the build counts the package as
+shipped.
 
 ## Licence
 

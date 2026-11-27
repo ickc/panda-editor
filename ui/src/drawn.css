@@ -52,6 +52,17 @@
 #editor .pd-outline-box {
   width: 2ch;
 }
+/* (its box a little smaller and at the left of the two, so that it does
+   not touch the task's first letter) */
+#editor .pd-outline-box::before {
+  left: 0;
+  width: 0.85em;
+  height: 0.85em;
+  margin: -0.425em 0 0 0;
+}
+#editor .pd-outline-box[aria-checked="true"]::after {
+  left: 0.425em;
+}
 /* a thematic break: a rule across the line, in the line's own height */
 #editor .pd-rule {
   display: inline-block;

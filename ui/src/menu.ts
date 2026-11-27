@@ -11,6 +11,7 @@
 // letter goes to the next item that begins with it.
 
 import { focusLost, here } from "./focus";
+import { icon } from "./icons";
 
 /** An item of a menu: a command's words, its keys as the keyboard says
  * them ("" for none), and what choosing it does. `checked` makes it one
@@ -93,6 +94,12 @@ export function showMenu(items: MenuItems, place: MenuPlace, label: string, opti
     keys.textContent = item.keys;
     // (the keys are read out after the words: "…, Shift-Cmd-Enter")
     if (item.keys !== "") b.setAttribute("aria-keyshortcuts", item.keys.replace(/-/g, "+").replace(/Cmd/g, "Meta").replace(/Ctrl/g, "Control").replace(/Option/g, "Alt"));
+    // a choice's tick, shown while it holds (the style sheet)
+    if (item.checked !== undefined) {
+      const tick = icon("check");
+      tick.classList.add("tick");
+      b.append(tick);
+    }
     b.append(words, keys);
     b.addEventListener("click", () => {
       if (item.disabled === true) return;

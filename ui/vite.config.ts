@@ -3,6 +3,13 @@ import { join } from "node:path";
 
 import { defineConfig, type Plugin } from "vite";
 
+/** Modules of the page generated from a package's files, and that
+ * package: what they carry of it ships, as if it were imported. */
+const GENERATED: Record<string, string> = {
+  // scripts/icons.mjs: the icons, from Tabler Icons
+  "src/icondata.ts": "node_modules/@tabler/icons",
+};
+
 /** Writes `dist/shipped.json`: the folders (as `node_modules/...`, the
  * lock file's keys) of the packages whose code is in the built page, for
  * scripts/check-js-licences.mjs. What a package lists as dependencies but
@@ -17,8 +24,12 @@ function shippedPackages(): Plugin {
       for (const file of Object.values(bundle)) {
         if (file.type !== "chunk") continue;
         for (const id of file.moduleIds) {
-          const m = /^.*\/(node_modules\/(?:@[^/]+\/)?[^/]+)\//.exec(id.replace(/\\/g, "/"));
+          const path = id.replace(/\\/g, "/");
+          const m = /^.*\/(node_modules\/(?:@[^/]+\/)?[^/]+)\//.exec(path);
           if (m) folders.add(m[1]!);
+          // a module generated from a package's files, committed in src/
+          const from = GENERATED[path.replace(/^.*\/src\//, "src/")];
+          if (from !== undefined) folders.add(from);
         }
       }
       const sorted = [...folders].sort();

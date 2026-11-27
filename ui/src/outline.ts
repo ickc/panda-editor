@@ -26,6 +26,7 @@ import {
 import { Decoration, type DecorationSet, EditorView, type Panel, showPanel, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 
 import { outlineBox } from "./drawing";
+import { icon } from "./icons";
 import { type OutlineAnswer, type OutlineOp, ProtocolError, type QueryAnswer } from "./protocol";
 import { spansIn } from "./spans";
 import { syntaxOf } from "./styling";
@@ -323,7 +324,8 @@ function filterPanel(view: EditorView): Panel {
   const row = document.createElement("div");
   row.className = "tp-filter-row";
   const label = document.createElement("label");
-  label.textContent = "Filter";
+  // (a filter's icon in place of the word: the field is named in full)
+  label.append(icon("filter"));
   const input = document.createElement("input");
   input.type = "text";
   input.spellcheck = false;
