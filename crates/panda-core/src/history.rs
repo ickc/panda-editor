@@ -15,7 +15,11 @@
 //!   version its replay starts from (`base`, whose text is `hash`), what
 //!   the file held before that (`previous`: a save is recorded before the
 //!   file is written, so after a crash the file holds one or the other),
-//!   and the updates (CodeMirror's change sets, as JSON) by version.
+//!   and the updates (CodeMirror's change sets, as JSON) by version. For
+//!   a notebook (DESIGN, "Notebooks in the editor"), whose text is not its
+//!   file, `hash` is the text's and `file` the file's at `base` (both in
+//!   `texts`); for every other kind `file` is empty and the text is the
+//!   file.
 //!
 //! Each change is one transaction; the database is in WAL mode with
 //! `synchronous = FULL`, so a commit that returned is on the disk (rule 3:
@@ -70,8 +74,9 @@ impl Origin {
 /// The schema's version (`PRAGMA user_version`): 0 before removals and
 /// renames were recorded, 1 since (the `versions` table's origins, the
 /// index by parent), 2 since renames that change links are recorded (the
-/// tables `renames` and `renamed_links`, added).
-const SCHEMA_VERSION: i64 = 2;
+/// tables `renames` and `renamed_links`, added), 3 since notebooks (the
+/// journal's `file`, added to `documents`).
+const SCHEMA_VERSION: i64 = 3;
 
 /// The `versions` table, under any name (made again by [`migrate`]).
 fn versions_table(name: &str) -> String {
@@ -103,7 +108,8 @@ CREATE TABLE IF NOT EXISTS documents (
     path TEXT PRIMARY KEY,
     base INTEGER NOT NULL,
     hash BLOB NOT NULL REFERENCES texts (hash),
-    previous BLOB NOT NULL REFERENCES texts (hash)
+    previous BLOB NOT NULL REFERENCES texts (hash),
+    file BLOB REFERENCES texts (hash)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS updates (
     path TEXT NOT NULL,
@@ -253,6 +259,16 @@ fn migrate(db: &mut Connection) -> Result<()> {
         tx.execute_batch(&versions_table("versions"))?;
     }
     tx.execute_batch(SCHEMA)?;
+    // (from 2: the journal's `file`, a column added to a table that was
+    // there; a table made just now has it)
+    let has_file: bool = tx.query_row(
+        "SELECT count(*) > 0 FROM pragma_table_info('documents') WHERE name = 'file'",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_file {
+        tx.execute_batch("ALTER TABLE documents ADD COLUMN file BLOB REFERENCES texts (hash);")?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
     db.pragma_update(None, "foreign_keys", "ON")
@@ -293,6 +309,9 @@ pub struct Journal {
     /// The version whose text is `bytes`; the replay starts there.
     pub base: u64,
     pub bytes: Vec<u8>,
+    /// A notebook's file at `base` (`bytes` is then its text): what a save
+    /// of `base` wrote, or the file read; `None` for every other kind.
+    pub file: Option<Vec<u8>>,
     /// The SHA-256 of what the file held before `base` was saved.
     pub previous: [u8; 32],
     /// The first version of `updates`.
@@ -547,16 +566,44 @@ impl History {
         origin: Origin,
         on_disk: &[u8],
     ) -> Result<i64> {
+        self.checkpoint_carried(path, version, bytes, None, origin, on_disk)
+    }
+
+    /// [`History::checkpoint`] for a document whose text is not its file (a
+    /// notebook): `file` is the version recorded (the file's bytes
+    /// exactly), and, when `text` is given, the journal's base is that
+    /// text, with `file` beside it ([`Journal::file`]).
+    pub fn checkpoint_carried(
+        &mut self,
+        path: &str,
+        version: u64,
+        file: &[u8],
+        text: Option<&[u8]>,
+        origin: Origin,
+        on_disk: &[u8],
+    ) -> Result<i64> {
         let tx = self.db.transaction()?;
-        let n = record(&tx, path, bytes, origin, now_ms())?;
+        let n = record(&tx, path, file, origin, now_ms())?;
         let before = hash(on_disk);
         tx.execute(
             "INSERT OR IGNORE INTO texts (hash, bytes) VALUES (?1, ?2)",
             params![before, on_disk],
         )?;
+        let (base, carried) = match text {
+            Some(text) => {
+                let h = hash(text);
+                tx.execute(
+                    "INSERT OR IGNORE INTO texts (hash, bytes) VALUES (?1, ?2)",
+                    params![h, text],
+                )?;
+                (h, Some(hash(file)))
+            }
+            None => (hash(file), None),
+        };
         tx.execute(
-            "INSERT OR REPLACE INTO documents (path, base, hash, previous) VALUES (?1, ?2, ?3, ?4)",
-            params![path, to_i64(version), hash(bytes), before],
+            "INSERT OR REPLACE INTO documents (path, base, hash, previous, file)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![path, to_i64(version), base, before, carried],
         )?;
         tx.commit()?;
         Ok(n)
@@ -590,16 +637,18 @@ impl History {
 
     /// The document's journal, if it has one that can be replayed.
     pub fn journal(&self, path: &str) -> Result<Option<Journal>> {
-        let row: Option<(i64, Vec<u8>, [u8; 32])> = self
+        type Row = (i64, Vec<u8>, [u8; 32], Option<Vec<u8>>);
+        let row: Option<Row> = self
             .db
             .query_row(
-                "SELECT d.base, t.bytes, d.previous FROM documents d
-                 JOIN texts t ON t.hash = d.hash WHERE d.path = ?1",
+                "SELECT d.base, t.bytes, d.previous, f.bytes FROM documents d
+                 JOIN texts t ON t.hash = d.hash LEFT JOIN texts f ON f.hash = d.file
+                 WHERE d.path = ?1",
                 [path],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        let Some((base, bytes, previous)) = row else {
+        let Some((base, bytes, previous, file)) = row else {
             return Ok(None);
         };
         let base = u64::try_from(base).unwrap_or(0);
@@ -639,6 +688,7 @@ impl History {
         Ok(Some(Journal {
             base,
             bytes,
+            file,
             previous,
             first,
             updates: kept.into_iter().map(|(_, u)| u).collect(),
@@ -986,6 +1036,28 @@ mod tests {
         assert_eq!((j.base, j.first, j.updates.len()), (2, 1, 2));
         assert_eq!(j.bytes, b"xy");
         assert_eq!(j.previous, hash(b""));
+        assert_eq!(j.file, None);
+    }
+
+    #[test]
+    fn a_notebooks_journal_has_its_text_and_its_file() {
+        let mut h = History::in_memory().unwrap();
+        let (file, text) = (br#"{"cells":[]}"#.as_slice(), b"# a\n".as_slice());
+        h.checkpoint_carried("n.ipynb", 4, file, Some(text), Origin::Saved, b"{}")
+            .unwrap();
+        let j = h.journal("n.ipynb").unwrap().unwrap();
+        assert_eq!(j.base, 4);
+        assert_eq!(j.bytes, text);
+        assert_eq!(j.file.as_deref(), Some(file));
+        assert_eq!(j.previous, hash(b"{}"));
+        // the version recorded is the file's bytes exactly
+        let v = h.versions("n.ipynb").unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!(h.fetch("n.ipynb", v[0].n).unwrap().unwrap(), file);
+        // a plain checkpoint after it has no file
+        h.checkpoint("n.ipynb", 5, b"x", Origin::Saved, file)
+            .unwrap();
+        assert_eq!(h.journal("n.ipynb").unwrap().unwrap().file, None);
     }
 
     fn origins(h: &History, path: &str) -> Vec<(String, String)> {

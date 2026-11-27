@@ -375,8 +375,8 @@ pub fn opens_alone(name: &str) -> bool {
 }
 
 /// Why a file is not opened alone, for the person.
-pub const NOT_OPENED_ALONE: &str = "only a Markdown file, a file of code or plain text Panda knows by its extension, or a \
-     folder is opened";
+pub const NOT_OPENED_ALONE: &str = "only a Markdown file, a Jupyter notebook, a file of code or plain text Panda knows by \
+     its extension, or a folder is opened";
 
 /// The extensions File > Open… offers: every kind's.
 pub fn open_extensions() -> Vec<String> {
@@ -398,6 +398,7 @@ pub fn save_filter(name: &str) -> Option<(&'static str, String)> {
         panda_core::Kind::Markdown => "Markdown",
         panda_core::Kind::Text => "Text",
         panda_core::Kind::TaskPaper => "TaskPaper",
+        panda_core::Kind::Notebook => "Jupyter notebook",
     };
     Some((what, ext.to_string()))
 }
@@ -683,19 +684,25 @@ mod tests {
 
     #[test]
     fn what_opens_alone() {
-        for name in ["a.md", "b.qmd", "c.py", "Makefile", "d.csv"] {
+        // (a notebook too, since 2026-11-27: DESIGN, "Notebooks in the
+        // editor")
+        for name in ["a.md", "b.qmd", "c.py", "Makefile", "d.csv", "e.ipynb"] {
             assert!(opens_alone(name), "{name}");
         }
-        for name in [".a.md", "x.png", "x.ipynb", "noext", ".py"] {
+        for name in [".a.md", "x.png", "x.ipynb.bak", "noext", ".py"] {
             assert!(!opens_alone(name), "{name}");
         }
         let exts = open_extensions();
-        for e in ["md", "markdown", "qmd", "rmd", "py", "txt", "json"] {
+        for e in ["md", "markdown", "qmd", "rmd", "py", "txt", "json", "ipynb"] {
             assert!(exts.iter().any(|x| x == e), "{e}");
         }
         assert_eq!(save_filter("a.md"), Some(("Markdown", "md".into())));
         assert_eq!(save_filter("x/a.Rmd"), Some(("Markdown", "Rmd".into())));
         assert_eq!(save_filter("a.py"), Some(("Text", "py".into())));
+        assert_eq!(
+            save_filter("n.ipynb"),
+            Some(("Jupyter notebook", "ipynb".into()))
+        );
         assert_eq!(save_filter("Makefile"), None);
         assert_eq!(save_filter("a.png"), None);
     }

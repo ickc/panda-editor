@@ -11,12 +11,20 @@
 //! confined again (integrity rule 7). A file that is not UTF-8 or is
 //! larger than [`FILE_MAX`] is not searched, and counted. An open
 //! document is searched by its text in the core (what the pages show),
-//! not its file.
+//! not its file. A notebook is searched by its text (Jupytext's Markdown:
+//! DESIGN, "Notebooks in the editor"), so that a hit's line is the
+//! editor's. Made from its file, which holds its outputs too (images: a
+//! notebook is mostly bytes that are not its text), the text is kept
+//! between searches while the file's size and time are the same
+//! ([`NotebookTexts`]: a notebook's text is a small part of its file), so
+//! that a search costs a notebook's reading once.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
 
 use crate::encoding;
 use crate::protocol::SearchHit;
@@ -41,7 +49,8 @@ pub struct Found {
     pub hits: Vec<SearchHit>,
     /// More lines were found than [`HITS_MAX`] (the scan stopped there).
     pub more: bool,
-    /// The files that were not searched: not UTF-8, or too large.
+    /// The files that were not searched: not UTF-8, too large, or a
+    /// notebook that cannot be read.
     pub skipped: u32,
 }
 
@@ -94,14 +103,78 @@ pub fn search(
 }
 
 /// A file's text as the editor would have it (no byte order mark, `\n`
-/// only), or `None` when it is too large or not UTF-8.
+/// only; a notebook's text), or `None` when it is too large, not UTF-8 or
+/// a notebook that cannot be read.
 fn read_text(file: &Path) -> Option<Cow<'static, str>> {
+    let notebook = file
+        .file_name()
+        .and_then(|n| crate::kind::kind_of(&n.to_string_lossy()))
+        == Some(crate::kind::Kind::Notebook);
+    if notebook {
+        return NotebookTexts::text(file).map(|t| Cow::Owned(t.to_string()));
+    }
     let bytes = crate::vault::read_capped(file).ok()?;
     let plain = !bytes.contains(&b'\r') && !bytes.starts_with("\u{feff}".as_bytes());
     if plain {
         String::from_utf8(bytes).ok().map(Cow::Owned)
     } else {
         encoding::decode(&bytes).ok().map(|(t, _)| Cow::Owned(t))
+    }
+}
+
+/// The texts of the notebooks searched, kept while their files' size and
+/// time are the same, up to [`NotebookTexts::MAX`] bytes of text (then
+/// forgotten all at once: the next search reads them again).
+pub struct NotebookTexts;
+
+type Stamped = (u64, Option<SystemTime>, Arc<str>);
+
+impl NotebookTexts {
+    /// The most text kept, in bytes.
+    pub const MAX: usize = 32 << 20;
+
+    fn kept() -> &'static Mutex<(usize, HashMap<PathBuf, Stamped>)> {
+        static KEPT: OnceLock<Mutex<(usize, HashMap<PathBuf, Stamped>)>> = OnceLock::new();
+        KEPT.get_or_init(Default::default)
+    }
+
+    /// The text of the notebook `file` (`None`: too large, or not a
+    /// notebook Panda can read): the one kept when the file's size and
+    /// time are those it was read at, else read now.
+    fn text(file: &Path) -> Option<Arc<str>> {
+        let stamp = std::fs::metadata(file)
+            .ok()
+            .map(|m| (m.len(), m.modified().ok()));
+        let kept = Self::kept().lock().unwrap_or_else(|e| e.into_inner());
+        if let (Some((len, time)), Some((l, t, text))) = (stamp, kept.1.get(file))
+            && (len, time) == (*l, *t)
+        {
+            return Some(text.clone());
+        }
+        drop(kept);
+        let bytes = crate::vault::read_capped(file).ok()?;
+        // (read since the size and time were taken: a file changed
+        // meanwhile is kept under the older stamp, and read again next time)
+        let stamp = stamp.filter(|(len, _)| *len == bytes.len() as u64);
+        let text: Arc<str> = Arc::from(crate::notebook::Notebook::read(bytes).ok()?.text());
+        if let Some((len, time)) = stamp {
+            let mut kept = Self::kept().lock().unwrap_or_else(|e| e.into_inner());
+            if kept.0 + text.len() > Self::MAX {
+                *kept = Default::default();
+            }
+            kept.0 += text.len();
+            kept.1.insert(file.to_path_buf(), (len, time, text.clone()));
+        }
+        Some(text)
+    }
+
+    /// Whether the text of `file` is kept now (for the tests).
+    pub fn is_kept(file: &Path) -> bool {
+        Self::kept()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .contains_key(file)
     }
 }
 

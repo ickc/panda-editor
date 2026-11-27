@@ -373,6 +373,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/healthz", get(|| async { "ok\n" }))
         .route("/ws", get(websocket))
         .route("/vault/{*path}", get(vault_file))
+        .route("/output/{*path}", get(output_image))
         .route("/attach", post(attach))
         .fallback(ui_file)
         .layer(middleware::from_fn_with_state(state.clone(), guard))
@@ -723,6 +724,58 @@ async fn vault_file(
         Ok(file) => file_response(&file, Some(VAULT_CSP)).await,
         Err(e) => refusal(&e),
     }
+}
+
+/// `GET /output/PATH?cell=N&output=M&type=png&hash=H`: an image of the
+/// outputs of the notebook `PATH` (added 2026-11-27; DESIGN, "Notebooks in
+/// the editor"), read only, from the notebook as the core holds it (it
+/// must be open): only when its cell `N`'s output `M` is there with the
+/// hash `H` and has an image of that type, one of `png`, `jpeg`, `gif`,
+/// `webp`, `svg` (served as an image's type only, so that it can only ever
+/// be an image), with the vault's files' headers (a sandbox), and kept by
+/// the browser for good: the hash names its bytes.
+async fn output_image(
+    State(state): State<Arc<AppState>>,
+    UrlPath(path): UrlPath<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let number = |k: &str| query.get(k).and_then(|v| v.parse::<usize>().ok());
+    let (Some(cell), Some(output), Some(mime), Some(hash)) = (
+        number("cell"),
+        number("output"),
+        query
+            .get("type")
+            .and_then(|t| panda_core::shown::image_type(t)),
+        query.get("hash").cloned(),
+    ) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let file = match state.docs.vault().resolve_document(&path) {
+        Ok((file, panda_core::Kind::Notebook)) => file,
+        Ok(_) => return StatusCode::NOT_FOUND.into_response(),
+        Err(e) => return refusal(&e),
+    };
+    let docs = state.docs.clone();
+    let image =
+        tokio::task::spawn_blocking(move || docs.output_image(&file, cell, output, mime, &hash))
+            .await
+            .ok()
+            .flatten();
+    let Some(bytes) = image else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut res = axum::body::Body::from(bytes).into_response();
+    let h = res.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(VAULT_CSP),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=31536000, immutable"),
+    );
+    res
 }
 
 /// `GET /` and the interface's files.

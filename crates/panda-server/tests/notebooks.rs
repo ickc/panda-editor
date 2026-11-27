@@ -1,0 +1,811 @@
+//! Notebooks in the editor (DESIGN, "Notebooks in the editor"): an
+//! `.ipynb` opened as its text (Jupytext's Markdown), styled and rendered
+//! cell by cell, its outputs shown and never run, its images served by
+//! address; and every integrity rule for this kind: the file untouched
+//! when not edited, an edit changing only its cell, the journal and a
+//! restart, a kill between the journal and the save, a change from
+//! outside (outputs, sources, a conflict), the history's versions the
+//! file's bytes, restore, rename, removal, the Git export. Every notebook
+//! here is made by the test.
+
+mod common;
+
+use std::path::Path;
+use std::time::Duration;
+
+use common::*;
+use panda_core::notebook::Notebook;
+use serde_json::{Value, json};
+
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+/// A 1×1 PNG.
+const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+/// A notebook as Jupyter writes it (one space of indentation, sources as
+/// lists of lines, keys sorted): a Markdown cell, a code cell with a
+/// stream, an image and an HTML result, a second code cell.
+fn notebook(stdout: &str) -> String {
+    format!(
+        r##"{{
+ "cells": [
+  {{
+   "cell_type": "markdown",
+   "id": "aa11",
+   "metadata": {{}},
+   "source": [
+    "# Analysis\n",
+    "\n",
+    "Some *text*."
+   ]
+  }},
+  {{
+   "cell_type": "code",
+   "execution_count": 1,
+   "id": "bb22",
+   "metadata": {{}},
+   "outputs": [
+    {{
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "{stdout}\n"
+     ]
+    }},
+    {{
+     "data": {{
+      "image/png": "{PNG}",
+      "text/plain": [
+       "<Figure size 1x1>"
+      ]
+     }},
+     "metadata": {{}},
+     "output_type": "display_data"
+    }},
+    {{
+     "data": {{
+      "text/html": [
+       "<b>bold</b><script>alert(1)</script>"
+      ],
+      "text/plain": [
+       "bold"
+      ]
+     }},
+     "execution_count": 1,
+     "metadata": {{}},
+     "output_type": "execute_result"
+    }}
+   ],
+   "source": [
+    "x = 1\n",
+    "print(x + 1)"
+   ]
+  }},
+  {{
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "cc33",
+   "metadata": {{}},
+   "outputs": [],
+   "source": [
+    "y = 2"
+   ]
+  }}
+ ],
+ "metadata": {{
+  "kernelspec": {{
+   "display_name": "Python 3",
+   "language": "python",
+   "name": "python3"
+  }},
+  "language_info": {{
+   "name": "python"
+  }}
+ }},
+ "nbformat": 4,
+ "nbformat_minor": 5
+}}
+"##
+    )
+}
+
+/// Waits until the file holds `want` (5 s at most).
+async fn file_becomes(file: &Path, want: &[u8]) {
+    for _ in 0..100 {
+        if std::fs::read(file).ok().as_deref() == Some(want) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let now = std::fs::read(file).unwrap_or_default();
+    panic!(
+        "the file never held what was wanted; it holds:\n{}",
+        String::from_utf8_lossy(&now)
+    );
+}
+
+/// The changes replacing `from` by `to` in `text` (the first one).
+fn replace(text: &str, from: &str, to: &str) -> Value {
+    let at = text.find(from).expect(from);
+    let before = utf16_len(&text[..at]);
+    let after = utf16_len(&text[at + from.len()..]);
+    let mut inserted = vec![json!(utf16_len(from))];
+    inserted.extend(to.split('\n').map(|l| json!(l)));
+    json!([before, inserted, after])
+}
+
+async fn push(c: &mut Client, path: &str, version: u64, changes: Value) {
+    let r = c
+        .request(json!({"t": "push", "path": path, "version": version,
+            "updates": [{"client": "t", "changes": changes}]}))
+        .await;
+    assert_eq!(r["accepted"], true, "{r}");
+}
+
+#[tokio::test]
+async fn a_notebook_opens_styled_with_its_outputs() {
+    let s = start().await;
+    let bytes = notebook("2");
+    std::fs::write(s.file("n.ipynb"), &bytes).unwrap();
+    std::fs::write(s.file("m.ipynb"), &bytes).unwrap();
+    let mut c = Client::connect(&s).await;
+    let list = c.request(json!({"t": "list"})).await;
+    let entry = list["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == "n.ipynb")
+        .unwrap()
+        .clone();
+    assert_eq!(entry["kind"], "notebook");
+    let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
+    assert_eq!(a["kind"], "notebook", "{a}");
+    let nb = Notebook::read(bytes.clone().into_bytes()).unwrap();
+    assert_eq!(a["text"], nb.text());
+    // the outputs come before the styling that names them
+    let mut outputs = None;
+    let styled = loop {
+        let m = c.read().await;
+        match m["t"].as_str() {
+            Some("outputs") => outputs = Some(m),
+            Some("styled") => break m,
+            _ => {}
+        }
+    };
+    let outputs = outputs.expect("no outputs before the styling");
+    let hashes: Vec<String> = nb
+        .outputs(1)
+        .unwrap()
+        .outputs
+        .iter()
+        .map(|o| o.hash.clone())
+        .collect();
+    assert_eq!(
+        styled["cells"],
+        json!([{"n": 1, "count": 1, "outputs": hashes}]),
+        "{styled}"
+    );
+    let o = outputs["outputs"].as_array().unwrap();
+    assert_eq!(o.len(), 3);
+    assert_eq!(o[0]["kind"], "stream");
+    assert_eq!(o[0]["items"][0]["text"], "2");
+    assert_eq!(o[1]["items"][0]["how"], "image");
+    // an HTML output reaches the page as a kind, never as markup
+    assert_eq!(
+        o[2]["items"][0],
+        json!({"mime": "text/html", "how": "html"})
+    );
+    assert!(!outputs.to_string().contains("<script>"));
+    // the preview: the outputs after the cell, the HTML in an attribute
+    let r = c
+        .wait(|m| m["t"] == "rendered" && m["path"] == "n.ipynb")
+        .await;
+    let html = r["html"].as_str().unwrap();
+    assert!(html.contains("<div class=\"nb-outputs\">"), "{html}");
+    assert!(html.contains("data-panda-html=\"&lt;b&gt;bold"), "{html}");
+    assert!(!html.contains("<script>"), "{html}");
+    // the image, by its address
+    let address = format!(
+        "/output/n.ipynb?cell=1&output=1&type=png&hash={}",
+        hashes[1]
+    );
+    assert!(html.contains(&format!("../{}", address[1..].replace('&', "&amp;"))));
+    let (status, answer) = http_get(s.addr, &address, &[]).await;
+    assert_eq!(status, 200, "{answer}");
+    let lower = answer.to_ascii_lowercase();
+    for header in [
+        "content-type: image/png",
+        "content-security-policy: sandbox",
+        "x-content-type-options: nosniff",
+        "cross-origin-resource-policy: same-origin",
+        "cache-control: private, max-age=31536000, immutable",
+    ] {
+        assert!(lower.contains(header), "{header}: {answer}");
+    }
+    // nothing else is served: another hash, cell, output or type, a
+    // notebook not open, a note, a path out of the vault
+    for bad in [
+        format!(
+            "/output/n.ipynb?cell=1&output=1&type=png&hash={}",
+            hashes[0]
+        ),
+        format!(
+            "/output/n.ipynb?cell=1&output=0&type=png&hash={}",
+            hashes[0]
+        ),
+        format!(
+            "/output/n.ipynb?cell=0&output=1&type=png&hash={}",
+            hashes[1]
+        ),
+        format!(
+            "/output/n.ipynb?cell=1&output=1&type=html&hash={}",
+            hashes[1]
+        ),
+        format!(
+            "/output/n.ipynb?cell=1&output=1&type=svg&hash={}",
+            hashes[1]
+        ),
+        format!(
+            "/output/m.ipynb?cell=1&output=1&type=png&hash={}",
+            hashes[1]
+        ),
+        format!("/output/a.md?cell=1&output=1&type=png&hash={}", hashes[1]),
+        format!(
+            "/output/../n.ipynb?cell=1&output=1&type=png&hash={}",
+            hashes[1]
+        ),
+        "/output/n.ipynb".to_string(),
+    ] {
+        let (status, _) = http_get(s.addr, &bad, &[]).await;
+        assert!(status == 404 || status == 403, "{bad}: {status}");
+    }
+}
+
+#[tokio::test]
+async fn a_file_that_is_not_a_notebook_is_refused_in_words_and_untouched() {
+    let s = start().await;
+    let cases = [
+        ("broken.ipynb", "{\"cells\": [", "not valid JSON"),
+        (
+            "old.ipynb",
+            "{\"nbformat\": 3, \"nbformat_minor\": 0, \"worksheets\": []}",
+            "nbformat 3.0",
+        ),
+        (
+            "nocells.ipynb",
+            "{\"nbformat\": 4, \"nbformat_minor\": 5, \"metadata\": {}}",
+            "it has no `cells`",
+        ),
+    ];
+    let mut c = Client::connect(&s).await;
+    // not UTF-8 (rule 5): JSON is UTF-8, and so nbformat writes
+    std::fs::write(s.file("latin1.ipynb"), b"{\"cells\": [\"caf\xe9\"]}").unwrap();
+    let a = c
+        .request(json!({"t": "open", "path": "latin1.ipynb"}))
+        .await;
+    assert_eq!(a["code"], "notebook", "{a}");
+    assert_eq!(
+        std::fs::read(s.file("latin1.ipynb")).unwrap(),
+        b"{\"cells\": [\"caf\xe9\"]}"
+    );
+    for (name, bytes, said) in cases {
+        std::fs::write(s.file(name), bytes).unwrap();
+        let a = c.request(json!({"t": "open", "path": name})).await;
+        assert_eq!(a["code"], "notebook", "{a}");
+        assert!(a["message"].as_str().unwrap().contains(said), "{a}");
+        assert_eq!(std::fs::read_to_string(s.file(name)).unwrap(), bytes);
+        let v = c.request(json!({"t": "versions", "path": name})).await;
+        assert_eq!(v["versions"], json!([]), "{v}");
+    }
+}
+
+#[tokio::test]
+async fn an_edit_changes_only_its_cell_and_cells_come_and_go() {
+    let s = start().await;
+    let bytes = notebook("2");
+    std::fs::write(s.file("n.ipynb"), &bytes).unwrap();
+    let mut c = Client::connect(&s).await;
+    // opened and closed with no edit: untouched (rule 1)
+    c.request(json!({"t": "open", "path": "n.ipynb"})).await;
+    c.request(json!({"t": "close", "path": "n.ipynb"})).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(std::fs::read_to_string(s.file("n.ipynb")).unwrap(), bytes);
+    let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
+    let text = a["text"].as_str().unwrap().to_string();
+    let v = a["version"].as_u64().unwrap();
+    // one cell's source: the file differs in that value only
+    push(&mut c, "n.ipynb", v, replace(&text, "x = 1", "x = 10")).await;
+    let want = bytes.replace("\"x = 1\\n\"", "\"x = 10\\n\"");
+    assert_ne!(want, bytes);
+    file_becomes(&s.file("n.ipynb"), want.as_bytes()).await;
+    // a code cell typed at the end: a new cell, the others' bytes kept
+    let text = text.replace("x = 1", "x = 10");
+    push(
+        &mut c,
+        "n.ipynb",
+        v + 1,
+        json!([utf16_len(&text), [0, "", "", "```python", "z = 3", "```"]]),
+    )
+    .await;
+    c.saved_after(v + 1).await;
+    let now = std::fs::read_to_string(s.file("n.ipynb")).unwrap();
+    let j: Value = serde_json::from_str(&now).unwrap();
+    let cells = j["cells"].as_array().unwrap();
+    assert_eq!(cells.len(), 4, "{now}");
+    assert_eq!(cells[3]["source"], json!(["z = 3"]));
+    assert_eq!(cells[3]["outputs"], json!([]));
+    assert_eq!(cells[3]["execution_count"], Value::Null);
+    assert_eq!(cells[3]["id"].as_str().unwrap().len(), 8);
+    assert!(
+        now.starts_with(
+            &want[..want
+                .find("\n  {\n   \"cell_type\": \"code\",\n   \"execution_count\": null")
+                .unwrap()]
+        )
+    );
+    // the Markdown cell removed: gone, the outputs of the others kept
+    let text = format!("{text}\n\n```python\nz = 3\n```");
+    let md = "# Analysis\n\nSome *text*.\n\n";
+    push(&mut c, "n.ipynb", v + 2, replace(&text, md, "")).await;
+    c.saved_after(v + 2).await;
+    let now = std::fs::read_to_string(s.file("n.ipynb")).unwrap();
+    let j: Value = serde_json::from_str(&now).unwrap();
+    let cells = j["cells"].as_array().unwrap();
+    assert_eq!(cells.len(), 3, "{now}");
+    assert_eq!(cells[0]["id"], "bb22");
+    assert_eq!(cells[0]["outputs"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn a_fence_left_open_a_moment_loses_no_output() {
+    let s = start().await;
+    let bytes = notebook("2");
+    std::fs::write(s.file("n.ipynb"), &bytes).unwrap();
+    let mut c = Client::connect(&s).await;
+    let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
+    let text = a["text"].as_str().unwrap().to_string();
+    let v = a["version"].as_u64().unwrap();
+    // a fence opened in the Markdown cell: Jupytext reads the code cell
+    // after it into the Markdown cell, which would take its outputs away;
+    // that save waits for a long pause (30 of the server's pauses)
+    push(
+        &mut c,
+        "n.ipynb",
+        v,
+        replace(&text, "Some *text*.", "Some *text*.\n\n```text"),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(std::fs::read_to_string(s.file("n.ipynb")).unwrap(), bytes);
+    // the fence taken away again: nothing was lost, nothing to write
+    let typed = text.replace("Some *text*.", "Some *text*.\n\n```text");
+    push(&mut c, "n.ipynb", v + 1, replace(&typed, "\n\n```text", "")).await;
+    c.saved_after(v + 1).await;
+    assert_eq!(std::fs::read_to_string(s.file("n.ipynb")).unwrap(), bytes);
+    // a code cell with outputs removed on purpose: saved after the long
+    // pause, and at once when the page leaves
+    let cell = "```python\nx = 1\nprint(x + 1)\n```\n\n";
+    push(&mut c, "n.ipynb", v + 2, replace(&text, cell, "")).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(std::fs::read_to_string(s.file("n.ipynb")).unwrap(), bytes);
+    c.saved_after(v + 2).await;
+    let j: Value =
+        serde_json::from_str(&std::fs::read_to_string(s.file("n.ipynb")).unwrap()).unwrap();
+    assert!(
+        j["cells"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["id"] != "bb22"),
+        "{j}"
+    );
+}
+
+#[tokio::test]
+async fn a_change_from_outside_is_followed_or_merged() {
+    // saves only when asked: a change from outside meets unsaved typing
+    let s = start_with(Duration::from_secs(60), None).await;
+    std::fs::write(s.file("n.ipynb"), notebook("2")).unwrap();
+    let mut c = Client::connect(&s).await;
+    let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
+    let text = a["text"].as_str().unwrap().to_string();
+    c.wait(|m| m["t"] == "rendered").await;
+    // (a) Jupyter ran the cell again: new outputs, the same sources; the
+    // document follows (no update: the text is the same), the new output
+    // is sent, the cells name it, the preview shows it
+    std::fs::write(s.file("n.ipynb"), notebook("two")).unwrap();
+    let o = c
+        .wait(|m| m["t"] == "outputs" && m["outputs"][0]["items"][0]["text"] == "two")
+        .await;
+    assert_eq!(o["outputs"].as_array().unwrap().len(), 1, "{o}");
+    assert_eq!(o["outputs"][0]["items"][0]["text"], "two");
+    let st = c
+        .wait(|m| m["t"] == "styled" && m["cells"][0]["outputs"][0] == o["outputs"][0]["hash"])
+        .await;
+    assert_eq!(st["cells"][0]["n"], 1);
+    let r = c
+        .wait(|m| m["t"] == "rendered" && m["html"].as_str().unwrap_or("").contains("two"))
+        .await;
+    assert!(r.get("keep").is_none(), "a whole rendering: {r}");
+    let v = c
+        .request(json!({"t": "pull", "path": "n.ipynb", "version": 0}))
+        .await;
+    assert_eq!(v["updates"], json!([]), "{v}");
+    // (b) sources changed outside while the page typed elsewhere: merged,
+    // and the save writes both into the new file
+    push(&mut c, "n.ipynb", 0, replace(&text, "y = 2", "y = 20")).await;
+    std::fs::write(
+        s.file("n.ipynb"),
+        notebook("three").replace("Some *text*.", "Other *text*."),
+    )
+    .unwrap();
+    c.wait(|m| m["t"] == "updates" && m["updates"][0]["client"] == "disk")
+        .await;
+    c.request(json!({"t": "close", "path": "n.ipynb"})).await;
+    let want = notebook("three")
+        .replace("Some *text*.", "Other *text*.")
+        .replace("\"y = 2\"", "\"y = 20\"");
+    file_becomes(&s.file("n.ipynb"), want.as_bytes()).await;
+}
+
+#[tokio::test]
+async fn a_conflict_keeps_the_notebook_jupyter_wrote_beside_it() {
+    let s = start_with(Duration::from_secs(60), None).await;
+    std::fs::write(s.file("n.ipynb"), notebook("2")).unwrap();
+    let mut c = Client::connect(&s).await;
+    let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
+    let text = a["text"].as_str().unwrap().to_string();
+    push(&mut c, "n.ipynb", 0, replace(&text, "x = 1", "x = 'mine'")).await;
+    let theirs = notebook("theirs").replace("x = 1", "x = 'theirs'");
+    std::fs::write(s.file("n.ipynb"), &theirs).unwrap();
+    let m = c.event("conflict").await;
+    let copy = m["copy"].as_str().unwrap().to_string();
+    assert!(
+        copy.starts_with("n (conflict ") && copy.ends_with(").ipynb"),
+        "{copy}"
+    );
+    // the copy is the notebook Jupyter wrote, byte for byte
+    assert_eq!(std::fs::read_to_string(s.file(&copy)).unwrap(), theirs);
+    let a = c.request(json!({"t": "open", "path": &copy})).await;
+    assert_eq!(a["kind"], "notebook");
+    // the document kept its line; saved into Jupyter's notebook (its
+    // outputs)
+    c.request(json!({"t": "close", "path": "n.ipynb"})).await;
+    let want = theirs.replace("x = 'theirs'", "x = 'mine'");
+    file_becomes(&s.file("n.ipynb"), want.as_bytes()).await;
+}
+
+#[tokio::test]
+async fn a_pages_text_merged_with_a_conflict_is_kept_as_a_notebook() {
+    let s = start_with(Duration::from_secs(60), None).await;
+    std::fs::write(s.file("n.ipynb"), notebook("2")).unwrap();
+    let mut c = Client::connect(&s).await;
+    let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
+    let text = a["text"].as_str().unwrap().to_string();
+    push(&mut c, "n.ipynb", 0, replace(&text, "x = 1", "x = 'here'")).await;
+    // a page whose typing could not be pushed sends its text (kept typing)
+    let page = text.replace("x = 1", "x = 'there'");
+    let a = c
+        .request(json!({"t": "merge", "path": "n.ipynb", "base": text, "text": page}))
+        .await;
+    assert_eq!(a["clean"], false, "{a}");
+    let copy = a["copy"].as_str().unwrap().to_string();
+    assert!(copy.ends_with(".ipynb"), "{copy}");
+    // the page's text put into the notebook as it was: its outputs too
+    let kept = std::fs::read_to_string(s.file(&copy)).unwrap();
+    assert_eq!(kept, notebook("2").replace("x = 1", "x = 'there'"));
+}
+
+#[tokio::test]
+async fn the_journal_a_restart_and_a_kill_between_journal_and_save() {
+    let vault = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let file = vault.path().join("n.ipynb");
+    let f0 = notebook("2");
+    std::fs::write(&file, &f0).unwrap();
+    let (mut server, addr) = spawn_server(vault.path(), data.path(), 0);
+    let mut c = Client::connect_to(addr).await;
+    let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
+    let text = a["text"].as_str().unwrap().to_string();
+    // typed: a source, and fences Jupytext's text would not have
+    let typed = text.replace(
+        "```python\nx = 1\nprint(x + 1)\n```",
+        "````python\nx = 5\nprint(x + 1)\n````",
+    );
+    let nb0 = Notebook::read(f0.clone().into_bytes()).unwrap();
+    let f1 = String::from_utf8(nb0.with_text(&typed).unwrap().notebook.into_bytes()).unwrap();
+    // (Jupytext would write that file's text otherwise: what is kept is
+    // the person's)
+    assert_ne!(
+        Notebook::read(f1.clone().into_bytes()).unwrap().text(),
+        typed
+    );
+    let changes = serde_json::to_value(panda_core::merge::changes(&text, &typed)).unwrap();
+    push(&mut c, "n.ipynb", 0, changes).await;
+    // acknowledged, not yet saved (a notebook waits for a pause): killed
+    server.kill();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), f0);
+    let (mut server, addr) = spawn_server(vault.path(), data.path(), 0);
+    let mut c = Client::connect_to(addr).await;
+    let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
+    // the journal had it: the person's text, as typed (not as Jupytext
+    // would write it again)
+    assert_eq!(a["text"], typed.as_str());
+    assert_eq!(a["version"], 1);
+    c.saved_after(0).await;
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), f1);
+    // a kill between the journal and the save: the save of the base was
+    // recorded, the file still holds what it held before it
+    server.kill();
+    std::fs::write(&file, &f0).unwrap();
+    let (_server, addr) = spawn_server(vault.path(), data.path(), 0);
+    let mut c = Client::connect_to(addr).await;
+    let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
+    assert_eq!(a["text"], typed.as_str());
+    // the save was finished: the file holds it, nothing taken for a
+    // change from outside
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), f1);
+    let v = c.request(json!({"t": "versions", "path": "n.ipynb"})).await;
+    let origins: Vec<&str> = v["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["origin"].as_str().unwrap())
+        .collect();
+    assert_eq!(origins, ["saved", "opened"], "{v}");
+}
+
+#[tokio::test]
+async fn the_history_holds_the_files_bytes_and_restores_them() {
+    let s = start().await;
+    let f0 = notebook("2");
+    std::fs::write(s.file("n.ipynb"), &f0).unwrap();
+    let mut c = Client::connect(&s).await;
+    let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
+    let text = a["text"].as_str().unwrap().to_string();
+    push(&mut c, "n.ipynb", 0, replace(&text, "x = 1", "x = 7")).await;
+    c.saved_after(0).await;
+    let f1 = std::fs::read_to_string(s.file("n.ipynb")).unwrap();
+    let v = c.request(json!({"t": "versions", "path": "n.ipynb"})).await;
+    let versions = v["versions"].as_array().unwrap().clone();
+    assert_eq!(versions.len(), 2, "{v}");
+    assert_eq!(versions[0]["origin"], "saved");
+    assert_eq!(versions[0]["size"], f1.len());
+    assert_eq!(versions[1]["origin"], "opened");
+    assert_eq!(versions[1]["size"], f0.len());
+    // a version's text is the notebook's text of its bytes
+    let f = c
+        .request(json!({"t": "fetch", "path": "n.ipynb", "n": versions[1]["n"]}))
+        .await;
+    assert_eq!(f["text"], text.as_str());
+    // the bytes exactly, as the database holds them and the Git export
+    // writes them
+    let db = data_history(s.data.path(), s.vault.path());
+    let h = panda_core::history::History::open_read_only(&db).unwrap();
+    let mut held = Vec::new();
+    h.each_version(|v| -> Result<(), panda_core::history::Error> {
+        if v.path == "n.ipynb" {
+            held.push(v.bytes.to_vec());
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(held, [f0.as_bytes().to_vec(), f1.as_bytes().to_vec()]);
+    // restored: the file becomes the version's bytes exactly
+    let r = c
+        .request(json!({"t": "restore", "path": "n.ipynb", "n": versions[1]["n"]}))
+        .await;
+    assert_eq!(r["t"], "ok", "{r}");
+    file_becomes(&s.file("n.ipynb"), f0.as_bytes()).await;
+    // a version that is not a notebook (another program broke the file)
+    // is refused in words
+    std::fs::write(s.file("n.ipynb"), "{not json").unwrap();
+    c.wait(|m| m["t"] == "conflict").await;
+    let v = c.request(json!({"t": "versions", "path": "n.ipynb"})).await;
+    let broken = v["versions"][0]["n"].clone();
+    let f = c
+        .request(json!({"t": "fetch", "path": "n.ipynb", "n": broken}))
+        .await;
+    assert_eq!(f["code"], "notebook", "{f}");
+    let r = c
+        .request(json!({"t": "restore", "path": "n.ipynb", "n": broken}))
+        .await;
+    assert_eq!(r["code"], "notebook", "{r}");
+}
+
+fn data_history(data: &Path, vault: &Path) -> std::path::PathBuf {
+    let id = panda_core::settings::peek(&vault.canonicalize().unwrap()).id;
+    data.join(id).join("history.sqlite")
+}
+
+#[tokio::test]
+async fn renamed_removed_restored_and_never_another_kind() {
+    let s = start().await;
+    let f0 = notebook("2");
+    std::fs::write(s.file("n.ipynb"), &f0).unwrap();
+    let mut c = Client::connect(&s).await;
+    c.request(json!({"t": "open", "path": "n.ipynb"})).await;
+    // renamed with no extension: it keeps its own, and stays open
+    let a = c
+        .request(json!({"t": "rename", "from": "n.ipynb", "to": "run"}))
+        .await;
+    assert_eq!(a["path"], "run.ipynb", "{a}");
+    let m = c.event("renamed").await;
+    assert_eq!(m["kind"], "notebook");
+    assert_eq!(std::fs::read_to_string(s.file("run.ipynb")).unwrap(), f0);
+    // never into another kind, nor a note into a notebook
+    for (from, to) in [("run.ipynb", "run.md"), ("a.md", "a.ipynb")] {
+        let a = c
+            .request(json!({"t": "rename", "from": from, "to": to}))
+            .await;
+        assert_eq!(a["code"], "bad-name", "{from} {to}: {a}");
+    }
+    assert!(s.file("run.ipynb").exists() && s.file("a.md").exists());
+    // removed: to the trash, in the removals, made again byte for byte
+    let a = c.request(json!({"t": "remove", "path": "run.ipynb"})).await;
+    let trash = a["trash"].as_str().unwrap().to_string();
+    assert_eq!(std::fs::read_to_string(s.file(&trash)).unwrap(), f0);
+    let a = c.request(json!({"t": "removals"})).await;
+    let n = a["removals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["path"] == "run.ipynb")
+        .unwrap()["n"]
+        .clone();
+    let a = c
+        .request(json!({"t": "restore", "path": "run.ipynb", "n": n}))
+        .await;
+    assert_eq!(a["t"], "ok", "{a}");
+    assert_eq!(std::fs::read_to_string(s.file("run.ipynb")).unwrap(), f0);
+}
+
+#[tokio::test]
+async fn a_copy_as_a_notebook_and_a_new_one() {
+    let s = start().await;
+    let mut c = Client::connect(&s).await;
+    let note = "# A note\n\nSome text.\n\n```python\nprint(1)\n```\n";
+    let a = c
+        .request(json!({"t": "create", "path": "copy.ipynb", "text": note}))
+        .await;
+    assert_eq!(a["path"], "copy.ipynb", "{a}");
+    let bytes = std::fs::read(s.file("copy.ipynb")).unwrap();
+    let j: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(j["nbformat"], 4);
+    let kinds: Vec<&str> = j["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["cell_type"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["markdown", "code"], "{j}");
+    let a = c.request(json!({"t": "open", "path": "copy.ipynb"})).await;
+    assert_eq!(a["kind"], "notebook");
+    assert!(
+        a["text"]
+            .as_str()
+            .unwrap()
+            .contains("```python\nprint(1)\n```")
+    );
+    // never over a file
+    let a = c
+        .request(json!({"t": "create", "path": "copy.ipynb", "text": note}))
+        .await;
+    assert_eq!(a["code"], "exists", "{a}");
+    // a header that cannot be read is said
+    let a = c
+        .request(json!({"t": "create", "path": "bad.ipynb", "text": "---\njupyter:\n  kernelspec: [\n---\n"}))
+        .await;
+    assert_eq!(a["code"], "notebook", "{a}");
+    assert!(!s.file("bad.ipynb").exists());
+    // a new, empty notebook
+    let a = c
+        .request(json!({"t": "create", "path": "new.ipynb", "text": ""}))
+        .await;
+    assert_eq!(a["path"], "new.ipynb", "{a}");
+    let a = c.request(json!({"t": "open", "path": "new.ipynb"})).await;
+    assert_eq!(a["kind"], "notebook", "{a}");
+}
+
+#[tokio::test]
+async fn a_header_that_cannot_be_read_is_said_once() {
+    let s = start().await;
+    std::fs::write(s.file("n.ipynb"), notebook("2")).unwrap();
+    let mut c = Client::connect(&s).await;
+    let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
+    let text = a["text"].as_str().unwrap().to_string();
+    let broken = "display_name: [";
+    push(
+        &mut c,
+        "n.ipynb",
+        0,
+        replace(&text, "display_name: Python 3", broken),
+    )
+    .await;
+    c.saved_after(0).await;
+    let n = c
+        .wait(|m| m["t"] == "error" && m["code"] == "notebook")
+        .await;
+    assert!(
+        n["message"]
+            .as_str()
+            .unwrap()
+            .contains("header could not be read"),
+        "{n}"
+    );
+    // typed again with the header still unreadable: not said again
+    let typed = text.replace("display_name: Python 3", broken);
+    push(&mut c, "n.ipynb", 1, replace(&typed, "y = 2", "y = 3")).await;
+    c.saved_after(1).await;
+    let again = tokio::time::timeout(
+        Duration::from_millis(300),
+        c.wait(|m| m["t"] == "error" && m["code"] == "notebook"),
+    )
+    .await;
+    assert!(again.is_err(), "said twice: {again:?}");
+    // the metadata is as it was, the cell is saved
+    let j: Value =
+        serde_json::from_str(&std::fs::read_to_string(s.file("n.ipynb")).unwrap()).unwrap();
+    assert_eq!(j["metadata"]["kernelspec"]["name"], "python3");
+    assert_eq!(j["cells"][2]["source"], json!(["y = 3"]));
+}
+
+#[tokio::test]
+async fn search_tables_images_and_the_cap() {
+    let s = start().await;
+    let nb = notebook("2").replace("Some *text*.", "| a | b |\\n|---|---|\\n| 1 | 2 |");
+    std::fs::write(s.file("n.ipynb"), &nb).unwrap();
+    let text = Notebook::read(nb.clone().into_bytes())
+        .unwrap()
+        .text()
+        .to_string();
+    let mut c = Client::connect(&s).await;
+    // found by its text: the line is the editor's
+    let a = c.request(json!({"t": "search", "query": "print(x"})).await;
+    let hit = &a["hits"][0];
+    assert_eq!(hit["path"], "n.ipynb", "{a}");
+    let line = text.lines().position(|l| l.contains("print(x")).unwrap() + 1;
+    assert_eq!(hit["line"], line);
+    // a table in a Markdown cell: the table's helpers work as in a note
+    let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
+    let at = text.find("| 1 |").unwrap();
+    let t = c
+        .request(json!({"t": "table", "path": "n.ipynb", "version": a["version"], "at": at, "op": {"do": "read"}}))
+        .await;
+    assert_eq!(t["t"], "ok", "{t}");
+    // an image kept beside it, as beside a note
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+    let made = s
+        .state
+        .docs
+        .attach("n.ipynb", Some("fig.png"), png)
+        .unwrap();
+    assert_eq!(made, "fig.png");
+    // larger than its cap: not opened, in words
+    let big = std::fs::File::create(s.file("big.ipynb")).unwrap();
+    big.set_len(panda_core::vault::NOTEBOOK_MAX + 1).unwrap();
+    let a = c.request(json!({"t": "open", "path": "big.ipynb"})).await;
+    assert!(
+        a["message"].as_str().unwrap().contains("larger than 64 MB"),
+        "{a}"
+    );
+}
+
+#[tokio::test]
+async fn a_notebook_of_crlf_lines_keeps_them() {
+    // the file's own formatting (rule 4's, for the JSON: the text has `\n`
+    // only) is the library's to keep: every byte not in the edited value
+    let s = start().await;
+    let crlf = notebook("2").replace('\n', "\r\n");
+    std::fs::write(s.file("w.ipynb"), &crlf).unwrap();
+    let mut c = Client::connect(&s).await;
+    let a = c.request(json!({"t": "open", "path": "w.ipynb"})).await;
+    let text = a["text"].as_str().unwrap().to_string();
+    assert!(!text.contains('\r'));
+    push(&mut c, "w.ipynb", 0, replace(&text, "x = 1", "x = 9")).await;
+    let want = crlf.replace("\"x = 1\\n\"", "\"x = 9\\n\"");
+    assert_ne!(want, crlf);
+    file_becomes(&s.file("w.ipynb"), want.as_bytes()).await;
+}

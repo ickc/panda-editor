@@ -141,26 +141,41 @@ fn is_plain(rel: &str) -> bool {
 /// The largest file Panda reads whole, in bytes: a note to open, a file to
 /// search, a file a removal or a rename copies into the history. A note is
 /// far smaller; a file of the vault larger than this is never read whole
-/// into memory (`/vault/` streams it).
+/// into memory (`/vault/` streams it). A notebook has its own cap,
+/// [`NOTEBOOK_MAX`].
 pub const FILE_MAX: u64 = 16 << 20;
 
-/// The bytes of `file` when it has at most [`FILE_MAX`]; a larger one is
-/// an error of kind [`io::ErrorKind::FileTooLarge`], read no further
-/// (bounded whatever its size said: it may grow meanwhile).
+/// The largest notebook Panda reads whole (DESIGN, "Notebooks in the
+/// editor": notebooks carry their outputs' images, and the library reads
+/// 50 MB in 30 ms; the cap and its memory are measured there).
+pub const NOTEBOOK_MAX: u64 = 64 << 20;
+
+/// The cap on reading the file `file` whole: [`NOTEBOOK_MAX`] for a
+/// notebook (by its name, as every kind), else [`FILE_MAX`].
+pub fn cap_of(file: &Path) -> u64 {
+    let notebook =
+        file.file_name().and_then(|n| kind_of(&n.to_string_lossy())) == Some(Kind::Notebook);
+    if notebook { NOTEBOOK_MAX } else { FILE_MAX }
+}
+
+/// The bytes of `file` when it has at most its cap ([`cap_of`]); a larger
+/// one is an error of kind [`io::ErrorKind::FileTooLarge`], read no
+/// further (bounded whatever its size said: it may grow meanwhile).
 pub fn read_capped(file: &Path) -> io::Result<Vec<u8>> {
+    let cap = cap_of(file);
     let too_large = || {
         io::Error::new(
             io::ErrorKind::FileTooLarge,
-            format!("it is larger than {} MB", FILE_MAX >> 20),
+            format!("it is larger than {} MB", cap >> 20),
         )
     };
     let f = fs::File::open(file)?;
-    if f.metadata()?.len() > FILE_MAX {
+    if f.metadata()?.len() > cap {
         return Err(too_large());
     }
     let mut bytes = Vec::new();
-    f.take(FILE_MAX + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > FILE_MAX {
+    f.take(cap + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > cap {
         return Err(too_large());
     }
     Ok(bytes)
@@ -695,12 +710,20 @@ mod tests {
     #[test]
     fn what_is_not_opened_alone() {
         let d = tempfile::tempdir().unwrap();
-        for name in [".hidden.md", ".hidden.py", "a.png", "a.ipynb", "noext"] {
+        for name in [
+            ".hidden.md",
+            ".hidden.py",
+            ".hidden.ipynb",
+            "a.png",
+            "noext",
+        ] {
             fs::write(d.path().join(name), "x").unwrap();
             assert!(Vault::open_lone(d.path().join(name)).is_err(), "{name}");
         }
         // a file of text is opened alone as a note is
-        for name in ["a.txt", "b.py", "Makefile", "c.qmd"] {
+        // (a notebook too: its name says a kind; its content is read when
+        // it is opened)
+        for name in ["a.txt", "b.py", "Makefile", "c.qmd", "d.ipynb"] {
             fs::write(d.path().join(name), "x").unwrap();
             let v = Vault::open_lone(d.path().join(name)).unwrap();
             assert_eq!(v.list().unwrap().files[0].path, name);

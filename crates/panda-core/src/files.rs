@@ -104,7 +104,7 @@ pub fn note_path(rel: &str) -> String {
 pub fn document_path(from: &str, to: &str) -> String {
     match kind_of(from) {
         Some(Kind::Markdown) => note_path(to),
-        Some(Kind::Text | Kind::TaskPaper) if kind_of(to).is_none() => {
+        Some(Kind::Text | Kind::TaskPaper | Kind::Notebook) if kind_of(to).is_none() => {
             let (_, name) = split(from);
             match name.rsplit_once('.') {
                 Some((stem, ext)) if !stem.is_empty() => format!("{to}.{ext}"),
@@ -113,6 +113,26 @@ pub fn document_path(from: &str, to: &str) -> String {
         }
         _ => to.to_string(),
     }
+}
+
+/// Why a file at `from` may not take the path `to` (after
+/// [`document_path`]): a notebook's file is JSON and a note's or a text's
+/// is its text, so a rename into or out of `.ipynb` would leave a file
+/// whose name says what it is not (DESIGN, "Notebooks in the editor").
+/// The copies make one from the other ("Save a copy as Markdown", "Save a
+/// copy as a notebook"). `None` when the rename may be made.
+pub fn kind_change_refused(from: &str, to: &str) -> Option<OpError> {
+    let (a, b) = (kind_of(from), kind_of(to));
+    let notebook = Some(Kind::Notebook);
+    if a == b || (a != notebook && b != notebook) {
+        return None;
+    }
+    let why = if a == notebook {
+        "A notebook keeps its .ipynb: its file is JSON. “Save a copy as Markdown” makes a note of its text."
+    } else {
+        "Only a notebook is named .ipynb: this file is not one. “Save a copy as a notebook” makes one of a note."
+    };
+    Some(OpError::new(ErrorCode::BadName, why.to_string()))
 }
 
 /// `dir/name`, or `name` when `dir` is empty (the vault's root), or `dir`
@@ -518,5 +538,24 @@ mod tests {
         assert_eq!(utc(0), "1970-01-01 00-00-00");
         assert_eq!(utc(951_782_400), "2000-02-29 00-00-00");
         assert_eq!(utc(1_795_352_707), "2026-11-22 13-05-07");
+    }
+
+    #[test]
+    fn a_notebook_stays_a_notebook() {
+        // renamed with no extension, it keeps its own
+        assert_eq!(document_path("d/run.ipynb", "d/go"), "d/go.ipynb");
+        assert_eq!(document_path("d/run.ipynb", "d/go.ipynb"), "d/go.ipynb");
+        for (from, to) in [
+            ("a.ipynb", "a.md"),
+            ("a.md", "a.ipynb"),
+            ("a.py", "a.ipynb"),
+            ("a.ipynb", "a.py"),
+        ] {
+            let e = kind_change_refused(from, to).expect(to);
+            assert_eq!(e.code, ErrorCode::BadName, "{from} {to}");
+        }
+        assert!(kind_change_refused("a.ipynb", "b.ipynb").is_none());
+        assert!(kind_change_refused("a.md", "a.py").is_none());
+        assert!(kind_change_refused("a.md", "b.md").is_none());
     }
 }

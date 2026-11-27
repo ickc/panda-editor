@@ -4,8 +4,8 @@
 //! answer. A kind decides what is listed and how the text is shown, never
 //! how it is kept: every integrity rule holds alike for every kind.
 //!
-//! A new kind (notebooks: a later step) is one more variant here and its
-//! names in [`kind_of`].
+//! A new kind is one more variant here and its names in [`kind_of`]; the
+//! newest is `notebook` (DESIGN, "Notebooks in the editor").
 
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -26,6 +26,11 @@ pub enum Kind {
     /// `taskpaper` spans, the outline as its preview, an outliner's keys.
     #[serde(rename = "taskpaper")]
     TaskPaper,
+    /// A Jupyter notebook (`.ipynb`; DESIGN, "Notebooks in the editor"):
+    /// its text is Jupytext's Markdown, made from the file and put back
+    /// into it at each save; styled and rendered cell by cell, its
+    /// outputs shown, never run.
+    Notebook,
 }
 
 impl Kind {
@@ -35,6 +40,7 @@ impl Kind {
             Kind::Markdown => "markdown",
             Kind::Text => "text",
             Kind::TaskPaper => "taskpaper",
+            Kind::Notebook => "notebook",
         }
     }
 }
@@ -45,6 +51,10 @@ pub const MARKDOWN_EXTENSIONS: &[&str] = &["md", "markdown", "qmd", "rmd"];
 
 /// TaskPaper's extension.
 pub const TASKPAPER_EXTENSIONS: &[&str] = &["taskpaper"];
+
+/// A Jupyter notebook's extension. (A Markdown file with Jupytext's
+/// header is a note: its kind is its name's.)
+pub const NOTEBOOK_EXTENSIONS: &[&str] = &["ipynb"];
 
 /// Folders of what a build makes or a package manager fetches: under a
 /// folder of one of these names, files of text are not listed (Markdown
@@ -109,6 +119,7 @@ pub fn kind_of(name: &str) -> Option<Kind> {
     match extension(name) {
         Some(ext) if MARKDOWN_EXTENSIONS.contains(&ext.as_str()) => Some(Kind::Markdown),
         Some(ext) if TASKPAPER_EXTENSIONS.contains(&ext.as_str()) => Some(Kind::TaskPaper),
+        Some(ext) if NOTEBOOK_EXTENSIONS.contains(&ext.as_str()) => Some(Kind::Notebook),
         Some(ext) if text_files().extensions.contains(&ext) => Some(Kind::Text),
         _ if text_files().names.contains(&name.to_ascii_lowercase()) => Some(Kind::Text),
         _ => None,
@@ -122,6 +133,7 @@ pub fn has_known_extension(name: &str) -> bool {
     extension(name).is_some_and(|ext| {
         MARKDOWN_EXTENSIONS.contains(&ext.as_str())
             || TASKPAPER_EXTENSIONS.contains(&ext.as_str())
+            || NOTEBOOK_EXTENSIONS.contains(&ext.as_str())
             || text_files().extensions.contains(&ext)
     })
 }
@@ -160,6 +172,14 @@ pub fn all_names() -> Vec<KindNames> {
         KindNames {
             kind: Kind::TaskPaper,
             extensions: TASKPAPER_EXTENSIONS
+                .iter()
+                .map(|e| (*e).to_string())
+                .collect(),
+            names: vec![],
+        },
+        KindNames {
+            kind: Kind::Notebook,
+            extensions: NOTEBOOK_EXTENSIONS
                 .iter()
                 .map(|e| (*e).to_string())
                 .collect(),
@@ -210,6 +230,13 @@ mod tests {
             assert_eq!(kind_of(name), Some(Kind::TaskPaper), "{name}");
         }
         assert_eq!(Kind::TaskPaper.name(), "taskpaper");
+        for name in ["a.ipynb", "d/Run.IPYNB"] {
+            assert_eq!(kind_of(name), Some(Kind::Notebook), "{name}");
+        }
+        assert_eq!(
+            serde_json::to_string(&Kind::Notebook).unwrap(),
+            r#""notebook""#
+        );
         assert_eq!(
             serde_json::to_string(&Kind::TaskPaper).unwrap(),
             r#""taskpaper""#
@@ -217,9 +244,9 @@ mod tests {
         for name in [
             "img.png",
             "a.pdf",
-            "x.ipynb",
             "x.svg",
             "a.zip",
+            "x.ipynb.bak",
             "noext",
             ".md",
             ".py",
@@ -240,6 +267,7 @@ mod tests {
         assert!(has_known_extension("a.md"));
         assert!(has_known_extension("x/a.Rmd"));
         assert!(has_known_extension("todo.taskpaper"));
+        assert!(has_known_extension("run.ipynb"));
         assert!(!has_known_extension("v1.2"));
         assert!(!has_known_extension("idea"));
         // a name, not an extension: a new note "Makefile" is a note

@@ -334,6 +334,49 @@ span.math-error {
   cursor: help;
 }
 
+/* A notebook's cells (DESIGN, "Notebooks in the editor"): a raw cell as
+   its text, quiet; a code cell's outputs after it, a rule on their left,
+   its count a quiet label, a stream on stderr and an error in the seal's
+   colour, what is not shown named quietly. An HTML output is in a shadow
+   root of its own (preview.ts). */
+pre.nb-raw {
+  color: var(--muted);
+  background: none;
+}
+.nb-outputs {
+  margin: -0.4rem 0 1rem;
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--line);
+}
+.nb-outputs pre {
+  margin: 0.3rem 0;
+  border: none;
+  background: none;
+  padding: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.nb-count {
+  color: var(--muted);
+  font-size: 0.8em;
+}
+pre.nb-stderr,
+pre.nb-error {
+  color: var(--seal);
+}
+.nb-cut,
+.nb-unshown {
+  margin: 0.2rem 0;
+  color: var(--muted);
+  font-size: 0.85em;
+}
+.nb-image {
+  margin: 0.3rem 0;
+}
+.nb-image img {
+  max-width: 100%;
+}
+
 /* the block the editor's cursor is in (follow.ts): a thin bar in the
    margin beside it, which takes no room (the first shadow, the page's
    colour, makes the gap) */

@@ -73,6 +73,18 @@
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
+			<string>Jupyter notebook</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>ipynb</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
 			<string>Quarto and R Markdown</string>
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>

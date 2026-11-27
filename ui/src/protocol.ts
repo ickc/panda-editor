@@ -13,8 +13,44 @@ export interface UpdateJSON {
 }
 
 /** A document's kind (DESIGN, "Kinds, and files of text"): the core's,
- * by the file's name. Absent from an older core: Markdown. */
-export type Kind = "markdown" | "text" | "taskpaper";
+ * by the file's name. Absent from an older core: Markdown. A notebook
+ * (`.ipynb`, since 2026-11-27: DESIGN, "Notebooks in the editor") is its
+ * text, Jupytext's Markdown. */
+export type Kind = "markdown" | "text" | "taskpaper" | "notebook";
+
+/** What is shown under a notebook's code cell (`styled`'s `cells`): the
+ * cell's place in the notebook, its execution count, its outputs by their
+ * hashes (`outputs` gives each). */
+export interface CellShown {
+  n: number;
+  count?: number;
+  outputs?: string[];
+}
+
+/** One output of a code cell, as the page shows it (never run): its
+ * kind (`stream`, `error`, `result`, `display`, `other`), a stream's or
+ * an unknown type's name, an error's name and value, its place among the
+ * cell's outputs, and its representations. */
+export interface ShownOutput {
+  hash: string;
+  kind: string;
+  name?: string;
+  ename?: string;
+  evalue?: string;
+  index: number;
+  items: ShownItem[];
+}
+
+/** One representation: `text` (cut for the editor: `more` when the whole
+ * is longer), `image` (by its address), `html` (the preview's only),
+ * `large` (too large to show), `none` (a type Panda does not show). */
+export interface ShownItem {
+  mime: string;
+  how: "text" | "image" | "html" | "large" | "none";
+  text?: string;
+  more?: boolean;
+  size?: number;
+}
 
 export interface FileEntry {
   path: string;
@@ -401,7 +437,13 @@ export type ServerEvent =
       /** Each code block's language (DESIGN, "Code coloured"); in a patch,
        * only when they changed. */
       languages?: string[];
+      /** A notebook's: what is shown under each `cell-code` span (null:
+       * nothing); in a patch, only when they changed. */
+      cells?: (CellShown | null)[];
     }
+  /** A notebook's outputs (never run), each once, before the `styled`
+   * that first names them. */
+  | { t: "outputs"; path: string; outputs: ShownOutput[] }
   | { t: "saved"; path: string; version: number; endings?: LineEnding }
   /** Files made, changed, removed or renamed (`gone`: with everything
    * under them; `folders`: folders there now, an empty one too). */

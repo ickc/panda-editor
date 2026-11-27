@@ -20,6 +20,16 @@
 // Code blocks are coloured by this page too (codepreview.ts), a block
 // when it is new.
 //
+// A notebook's HTML output (DESIGN, "Notebooks in the editor") comes as
+// an attribute of an empty `div` (`data-panda-html`), never as markup: it
+// is parsed here on its own, in a template of the frame's document (inert),
+// and put into a shadow root of that `div`, so that its markup cannot
+// reach the rest of the preview and its styles stay inside it. In it,
+// links lose their address (not followed), `<base>`, `<meta>`, `<link>`
+// and `<script>` are taken out, and images are the vault's, as the
+// preview's are; the frame's policy and sandbox hold for it as for the
+// rest (no script, nothing from another host, no form sent).
+//
 // Where each block came from (blocks.ts): the HTML is filled with a comment
 // before each piece the core named, and `map()` finds them.
 
@@ -281,7 +291,7 @@ export class Preview {
     if (node.nodeType !== Node.ELEMENT_NODE) return node;
     let top: ChildNode = node;
     const root = node as Element;
-    const wanted = "img[src], [*|href], base, input, table";
+    const wanted = "img[src], [*|href], base, input, table, div[data-panda-html]";
     const all = [root, ...root.querySelectorAll(wanted)].filter((e, i) => i > 0 || e.matches(wanted));
     // relative images are the vault's files, beside the document
     const base = serverAddress(`vault/${this.dir ? this.dir + "/" : ""}`);
@@ -302,6 +312,8 @@ export class Preview {
         if (e === root) top = box;
         else e.replaceWith(box);
         box.append(e);
+      } else if (html && tag === "div" && e.hasAttribute("data-panda-html")) {
+        contain(e, doc, base);
       } else if (html && tag === "input" && e.getAttribute("type") === "checkbox") {
         // a task list's box: the preview shows the source, it does not
         // change it
@@ -372,6 +384,37 @@ export class Preview {
     if (f.display || href === null) return;
     f.span.replaceChildren(this.activator({ href, wikilink: false }, Array.from(f.span.childNodes), doc));
   }
+}
+
+/** The look of an HTML output in its shadow root (the preview's style
+ * sheets do not reach in): the text's colour and font, tables ruled. */
+const OUTPUT_STYLE = `:host{display:block;overflow:auto;max-width:100%}
+table{border-collapse:collapse;font-size:0.9em}
+th,td{border:1px solid var(--line,#8884);padding:0.15em 0.5em;text-align:right}
+img,svg{max-width:100%}`;
+
+/** A notebook's HTML output (the attribute `data-panda-html` of `host`)
+ * parsed on its own and put into a shadow root of `host`. */
+function contain(host: Element, doc: Document, base: URL): void {
+  const source = host.getAttribute("data-panda-html") ?? "";
+  host.removeAttribute("data-panda-html");
+  const t = doc.createElement("template");
+  t.innerHTML = source;
+  for (const e of t.content.querySelectorAll("script, base, meta, link, [srcset], img[src], [*|href]")) {
+    const tag = e.localName;
+    if (tag === "script" || tag === "base" || tag === "meta" || tag === "link") {
+      e.remove();
+      continue;
+    }
+    e.removeAttribute("srcset");
+    if (tag === "img" && e.hasAttribute("src")) e.setAttribute("src", new URL(e.getAttribute("src") ?? "", base).href);
+    e.removeAttribute("href");
+    e.removeAttributeNS(XLINK, "href");
+  }
+  const root = host.attachShadow({ mode: "open" });
+  const style = doc.createElement("style");
+  style.textContent = OUTPUT_STYLE;
+  root.append(style, t.content);
 }
 
 /** A top-level node's key: its HTML as the core sent it. */

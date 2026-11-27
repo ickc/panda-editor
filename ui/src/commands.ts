@@ -570,8 +570,18 @@ export function outlineOnly(name: string): boolean {
  * (and following what is at the cursor for both: a link, a tag). */
 export function availableIn(name: string, kind: Kind): boolean {
   if (outlineOnly(name)) return kind === "taskpaper";
+  if (notebookOnly(name)) return kind === "notebook";
+  // (a note made a notebook: "Save a copy as a notebook")
+  if (name === "note.copy_notebook") return kind === "markdown";
   if (name === "link.follow" || name === "view.preview") return kind !== "text";
-  return kind === "markdown" || !markdownOnly(name);
+  // (a notebook's Markdown cells are Markdown: lists, formats, tables)
+  return kind === "markdown" || kind === "notebook" || !markdownOnly(name);
+}
+
+/** Whether the command `name` is a notebook's own (DESIGN, "Notebooks in
+ * the editor"). */
+export function notebookOnly(name: string): boolean {
+  return name.startsWith("notebook.");
 }
 
 /** The commands of a TaskPaper outline (DESIGN, "TaskPaper"): a file of
@@ -604,7 +614,7 @@ export const ALL_EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = { ..
 
 /** The editor's commands for a document of `kind`. */
 export function commandsOf(kind: Kind): Readonly<Record<string, EditorCommand>> {
-  return kind === "markdown" ? EDITOR_COMMANDS : kind === "taskpaper" ? OUTLINE_COMMANDS : TEXT_COMMANDS;
+  return kind === "markdown" || kind === "notebook" ? EDITOR_COMMANDS : kind === "taskpaper" ? OUTLINE_COMMANDS : TEXT_COMMANDS;
 }
 
 /** Every command's name for people, as the command list shows it (DESIGN,
@@ -719,6 +729,9 @@ export const TITLES: Readonly<Record<string, string>> = {
   "outline.filter": "Outline: filter by a query…",
   "outline.filter_tag": "Outline: filter by the tag at the cursor",
   "outline.copy_markdown": "Outline: save a copy as Markdown",
+  "notebook.new_cell": "Notebook: a new code cell below this cell",
+  "notebook.copy_markdown": "Notebook: save a copy as Markdown",
+  "note.copy_notebook": "Save a copy as a notebook",
   "commands.show": "Show every command",
   "debug.record": "Turn the event record on or off",
   "debug.report": "Save a report (for an issue)",

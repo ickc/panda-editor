@@ -133,9 +133,14 @@ interface Pending {
 
 const pending = new WeakMap<EditorView, Pending>();
 
-/** The span of a style that holds `pos`, in the editor's text. */
+/** The span of a style that holds `pos`, in the editor's text: its ends
+ * too (the cursor at the end of a table's last line is in it). */
 function spanAt(syn: Syntax, pos: number, name: string): { from: number; to: number } | null {
-  for (const i of spansIn(syn.table, syn.back.mapPos(pos, -1), syn.back.mapPos(pos, 1))) {
+  // (`spansIn` gives, of the spans that start before its `from`, those
+  // that end after it: asked from one place earlier, a span that ends at
+  // `pos` is among them, and the check below keeps it)
+  const at = syn.back.mapPos(pos, -1);
+  for (const i of spansIn(syn.table, Math.max(0, at - 1), syn.back.mapPos(pos, 1))) {
     if (syn.names[syn.table.style[i]!] !== name) continue;
     const from = syn.startOf(syn.table.start[i]!);
     const to = syn.endOf(syn.table.end[i]!);

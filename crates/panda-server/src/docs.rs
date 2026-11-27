@@ -14,6 +14,12 @@
 //! when a page opens a document whose file's size or time changed; what
 //! the core did not write is followed or merged (`outside`).
 //!
+//! A notebook (DESIGN, "Notebooks in the editor") is a document whose text
+//! is not its file: the notebook read from the file is kept beside the
+//! text (its carrier), each save puts the text into it, and the bytes
+//! that gives are what is written, recorded and compared, as a note's
+//! bytes are; the journal keeps the text with the file.
+//!
 //! Notes and folders made, renamed, moved and removed by a page (`create`,
 //! `rename`, `remove`...): the file system's part is the core's
 //! (`panda_core::files`); here the open documents follow (a rename keeps
@@ -25,21 +31,23 @@
 //! only by an operation, in the order of their paths), its `state` (the
 //! same), then the database. A document's `place` is taken alone.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use panda_core::files::{self, OpError};
 use panda_core::history::{self, History, LinkedNote, Origin};
+use panda_core::notebook::Notebook;
 use panda_core::protocol::{
     Answer, ErrorCode, FileEntry, LinkCount, LinksChanged, LinksMode, Message, Removal, RenameInfo,
     Update, VersionInfo,
 };
 use panda_core::render::{self, Extensions};
+use panda_core::shown::{self, Shown};
 use panda_core::{Document, Kind, Vault, encoding, merge, save, vault};
 use panda_core::{links, outline, search, style, table};
 use tokio::sync::{Notify, mpsc};
@@ -246,6 +254,15 @@ pub struct Docs {
     searches: Gate,
 }
 
+/// How many times longer than a note's a notebook's save waits for a
+/// pause in the changes (DESIGN, "Notebooks in the editor").
+pub const NOTEBOOK_PAUSE: u32 = 4;
+
+/// How many times longer than a note's pause a notebook's save that would
+/// take a code cell's outputs away waits for the text to be quiet (9 s in
+/// the server; DESIGN, "Notebooks in the editor").
+pub const LOSSY_PAUSE: u32 = 30;
+
 /// How many searches scan the notes at once.
 pub const SEARCHES_AT_ONCE: usize = 2;
 
@@ -341,6 +358,36 @@ struct State {
     /// A page removed the file: the document is closed (no follower, no
     /// save, no render), its text in the trash and the history.
     trashed: bool,
+    /// A notebook's carrier: the notebook its file holds (read when the
+    /// document was loaded, after a change from outside, a restore; made
+    /// by each save), into which the next save puts the text. `None` for
+    /// every other kind.
+    carrier: Option<Arc<Notebook>>,
+    /// When the text last changed: a notebook's save that would take a
+    /// code cell's outputs away waits for a long pause ([`LOSSY_PAUSE`]).
+    changed_at: Instant,
+    /// A notebook's outputs as shown, of the carrier the last `styled`
+    /// was made with (for `open`'s `outputs`).
+    shown: Option<Arc<Shown>>,
+    /// The outputs every follower was sent (`outputs`), by hash.
+    sent: HashSet<String>,
+    /// What the last save of a notebook said (`Saved::notes`): each is
+    /// told once.
+    told: Vec<String>,
+    /// Why the last save of a notebook was refused (told once).
+    refused: Option<String>,
+}
+
+/// What a save writes: the file's bytes (in `snapshot`), and for a
+/// notebook its text, for the journal, what putting it back said, the
+/// notebook it makes (the next carrier), and whether it takes away a code
+/// cell that has outputs.
+struct Write {
+    snapshot: panda_core::document::Snapshot,
+    text: Option<Vec<u8>>,
+    notes: Vec<String>,
+    notebook: Option<Notebook>,
+    drops: bool,
 }
 
 struct Follower {
@@ -457,6 +504,15 @@ impl Docs {
             };
             tx.send(&Message::ok(id, answer));
             if let Some((version, tokens)) = &s.styled {
+                // (a notebook's outputs before the cells that name them)
+                if let Some(shown) = &s.shown
+                    && !tokens.cells.is_empty()
+                {
+                    tx.send(&Message::Outputs {
+                        path: path.to_string(),
+                        outputs: shown.for_page(hashes(&tokens.cells)),
+                    });
+                }
                 tx.send(&all_tokens(path, *version, tokens));
             }
             if let Some((version, r)) = &s.rendered {
@@ -496,7 +552,9 @@ impl Docs {
         self.shared.db(|h| h.versions(&key)).ok_or_else(db_failed)
     }
 
-    /// `fetch`: one version's text.
+    /// `fetch`: one version's text; a notebook's, the text of the
+    /// notebook that version's bytes are (refused in words when they are
+    /// not one).
     pub fn fetch(&self, path: &str, n: i64) -> Result<String, Refusal> {
         let key = self.key(path)?;
         let bytes = self
@@ -504,6 +562,16 @@ impl Docs {
             .db(|h| h.fetch(&key, n))
             .ok_or_else(db_failed)?
             .ok_or((ErrorCode::NotFound, format!("{path} has no version {n}")))?;
+        if panda_core::kind_of(&key) == Some(Kind::Notebook) {
+            return Notebook::read(bytes)
+                .map(|nb| nb.text().to_string())
+                .map_err(|e| {
+                    (
+                        ErrorCode::Notebook,
+                        format!("That version cannot be shown: {e}"),
+                    )
+                });
+        }
         String::from_utf8(bytes).map_err(|_| {
             (
                 ErrorCode::NotUtf8,
@@ -643,7 +711,15 @@ impl Docs {
         let rel = files::note_path(path);
         let t = self.vault().target(&rel, None).map_err(refusal)?;
         self.not_open_at(&t.path, &rel)?;
-        let rel = self.vault().create_note(&rel, text).map_err(refusal)?;
+        let rel = if panda_core::kind_of(&rel) == Some(Kind::Notebook) {
+            // a notebook whose text is `text` (Jupytext's `--to ipynb`):
+            // "Save a copy as a notebook", or a new one
+            let bytes = panda_core::notebook::text_to_ipynb(text)
+                .map_err(|e| (ErrorCode::Notebook, e.to_string()))?;
+            self.vault().create_file(&rel, &bytes).map_err(refusal)?
+        } else {
+            self.vault().create_note(&rel, text).map_err(refusal)?
+        };
         if let Some(key) = self.vault().key(&t.path) {
             // a journal left by an earlier file of that name is not this
             // one's
@@ -713,6 +789,11 @@ impl Docs {
         } else {
             files::document_path(from, to)
         };
+        if !item.folder
+            && let Some(e) = files::kind_change_refused(&item.rel, &to)
+        {
+            return Err(refusal(e));
+        }
         // (refused here as the move would refuse it, before the scan)
         let target = vault.target(&to, Some(&item)).map_err(refusal)?;
         self.not_open_at(&target.path, &target.rel)?;
@@ -932,6 +1013,12 @@ impl Docs {
         } else {
             files::document_path(from, to)
         };
+        // (a notebook stays one, and nothing else becomes one)
+        if !item.folder
+            && let Some(e) = files::kind_change_refused(&item.rel, &to)
+        {
+            return Err(refusal(e));
+        }
         let target = vault.target(&to, Some(&item)).map_err(refusal)?;
         self.not_open_at(&target.path, &target.rel)?;
         let docs = self.docs_under(&item.path);
@@ -1068,6 +1155,21 @@ impl Docs {
         search::search(self.vault(), query, open_text).map_err(|e| (ErrorCode::Io, e.to_string()))
     }
 
+    /// An image of the outputs of the open notebook whose file is `file`
+    /// (`GET /output/`): see [`Doc::output_image`]; `None` when it is not
+    /// open.
+    pub fn output_image(
+        &self,
+        file: &Path,
+        cell: usize,
+        output: usize,
+        mime: &str,
+        hash: &str,
+    ) -> Option<Vec<u8>> {
+        let doc = lock(&self.open).get(file).cloned()?;
+        doc.output_image(cell, output, mime, hash)
+    }
+
     /// The gate every search passes (for the tests: holding its places
     /// makes searches wait).
     pub fn searches(&self) -> &Gate {
@@ -1175,9 +1277,10 @@ fn history_copy(path: &Path, large: &mut usize) -> Option<Vec<u8>> {
 fn said_large(large: usize, to: &str, done: &str) {
     if large > 0 {
         eprintln!(
-            "panda: {large} Markdown files larger than {} MB were {done} ({to}) but not copied \
-             into the history",
-            vault::FILE_MAX >> 20
+            "panda: {large} files larger than {} MB ({} MB for a notebook) were {done} ({to}) \
+             but not copied into the history",
+            vault::FILE_MAX >> 20,
+            vault::NOTEBOOK_MAX >> 20
         );
     }
 }
@@ -1185,12 +1288,12 @@ fn said_large(large: usize, to: &str, done: &str) {
 /// Why the document must not be written over its file, from what reading
 /// the file found: another program made it larger than
 /// [`vault::FILE_MAX`], so it is neither read nor replaced.
-fn write_refused(read: &io::Result<Vec<u8>>) -> Option<io::Error> {
+fn write_refused(file: &Path, read: &io::Result<Vec<u8>>) -> Option<io::Error> {
     match read {
         Err(e) if e.kind() == io::ErrorKind::FileTooLarge => Some(io::Error::other(format!(
             "the file on disk is larger than {} MB now (another program changed it): Panda \
              neither reads nor replaces it",
-            vault::FILE_MAX >> 20
+            vault::cap_of(file) >> 20
         ))),
         _ => None,
     }
@@ -1225,22 +1328,32 @@ impl Doc {
                     ErrorCode::Io,
                     format!(
                         "{key} is larger than {} MB: it is not opened for editing",
-                        vault::FILE_MAX >> 20
+                        vault::cap_of(&file) >> 20
                     ),
                 )
             } else {
                 io_error(e)
             }
         })?;
+        let notebook = kind == Kind::Notebook;
         let journal = shared.db(|h| h.journal(&key)).flatten();
         let mut resumed = None;
         // a version never used before, if the journal cannot be replayed
         let mut fresh_at = 0;
         if let Some(j) = journal {
             fresh_at = j.first + j.updates.len() as u64 + 1;
-            let (base_bytes, previous) = (j.bytes.clone(), j.previous);
-            match Document::resume(&j.bytes, j.base, j.first, j.updates) {
-                Ok(d) => {
+            // (a notebook's journal has its text, and the file beside it;
+            // one without the file is not a notebook's: the file is read)
+            let base_file = match (notebook, j.file) {
+                (false, _) => Some(j.bytes.clone()),
+                (true, file) => file,
+            };
+            let previous = j.previous;
+            let replayed = base_file.ok_or(panda_core::ResumeError::Gap).and_then(|f| {
+                Document::resume(&j.bytes, j.base, j.first, j.updates).map(|d| (d, f))
+            });
+            match replayed {
+                Ok((d, base_bytes)) => {
                     let mut disk = base_bytes;
                     if bytes != disk && history::hash(&bytes) == previous {
                         // the save of the base was recorded, but the
@@ -1258,12 +1371,38 @@ impl Doc {
                 ),
             }
         }
-        let (doc, disk) = match resumed {
+        // a notebook's carrier: what the journal says the file holds (it
+        // is checked against the file below), else the file
+        let resumed = match resumed {
+            Some((d, disk)) if notebook => match Notebook::read(disk.clone()) {
+                Ok(nb) => Some((d, disk, Some(Arc::new(nb)))),
+                Err(e) => {
+                    eprintln!(
+                        "panda: {key}: the journal's notebook cannot be read ({e}); the file is loaded"
+                    );
+                    None
+                }
+            },
+            Some((d, disk)) => Some((d, disk, None)),
+            None => None,
+        };
+        let (doc, disk, carrier) = match resumed {
             Some(r) => r,
+            None if notebook => {
+                // refused in the library's words; the file is not touched
+                let nb = Notebook::read(bytes.clone())
+                    .map_err(|e| (ErrorCode::Notebook, e.to_string()))?;
+                let text = nb.text().as_bytes();
+                let d = Document::at(text, fresh_at).map_err(|_| not_utf8())?;
+                shared.db(|h| {
+                    h.checkpoint_carried(&key, fresh_at, &bytes, Some(text), Origin::Opened, &bytes)
+                });
+                (d, bytes, Some(Arc::new(nb)))
+            }
             None => {
                 let d = Document::at(&bytes, fresh_at).map_err(|_| not_utf8())?;
                 shared.db(|h| h.checkpoint(&key, fresh_at, &bytes, Origin::Opened, &bytes));
-                (d, bytes)
+                (d, bytes, None)
             }
         };
         let unsaved = doc.unsaved();
@@ -1279,6 +1418,12 @@ impl Doc {
                 stamp: None,
                 gone: false,
                 trashed: false,
+                carrier,
+                changed_at: Instant::now(),
+                shown: None,
+                sent: HashSet::new(),
+                told: Vec::new(),
+                refused: None,
             }),
             save: Notify::new(),
             flush: AtomicBool::new(false),
@@ -1314,7 +1459,9 @@ impl Doc {
     /// table) for a document of another kind.
     fn markdown_only(&self) -> Result<(), Refusal> {
         match self.kind() {
-            Kind::Markdown => Ok(()),
+            // (a notebook's Markdown cells are Markdown: a table there is
+            // found in its text as in a note's)
+            Kind::Markdown | Kind::Notebook => Ok(()),
             _ => Err((
                 ErrorCode::NotMarkdown,
                 format!(
@@ -1329,7 +1476,7 @@ impl Doc {
     /// none (a file of text).
     fn styled_kind(&self) -> Result<(), Refusal> {
         match self.kind() {
-            Kind::Markdown | Kind::TaskPaper => Ok(()),
+            Kind::Markdown | Kind::TaskPaper | Kind::Notebook => Ok(()),
             Kind::Text => Err((
                 ErrorCode::NotMarkdown,
                 format!(
@@ -1389,6 +1536,7 @@ impl Doc {
         let key = self.key();
         self.shared.db(|h| h.append(&key, version, &updates));
         s.doc.apply(text, updates.clone());
+        s.changed_at = Instant::now();
         if let Some((tx, id)) = answer {
             tx.send(&Message::ok(id, Answer::Push { accepted: true }));
         }
@@ -1539,6 +1687,9 @@ impl Doc {
             .db(|h| h.fetch(&key, n))
             .ok_or_else(db_failed)?
             .ok_or((ErrorCode::NotFound, format!("no version {n} of this file")))?;
+        if self.kind() == Kind::Notebook {
+            return self.restore_notebook(&key, bytes);
+        }
         let (text, _) = encoding::decode(&bytes).map_err(|_| {
             (
                 ErrorCode::NotUtf8,
@@ -1574,6 +1725,49 @@ impl Doc {
         Ok(())
     }
 
+    /// `restore` of a notebook's version (its `io` lock held): the version
+    /// is read as a notebook (refused in words when it is not one), the
+    /// current text saved first, then the document becomes the version's
+    /// text and the carrier the version's notebook, so that the save after
+    /// it writes the version's bytes exactly, outputs and all.
+    fn restore_notebook(&self, key: &str, bytes: Vec<u8>) -> Result<(), Refusal> {
+        let nb = Notebook::read(bytes.clone()).map_err(|e| {
+            (
+                ErrorCode::Notebook,
+                format!("That version cannot be restored: {e}"),
+            )
+        })?;
+        self.sync_locked(true).map_err(|e| {
+            (
+                ErrorCode::Io,
+                format!("the current text could not be saved first: {e}"),
+            )
+        })?;
+        let mut s = lock(&self.state);
+        let text = nb.text().to_string();
+        let version = s.doc.version();
+        if let Some(u) = s.doc.update_to(&text, "restore") {
+            let _ = self.change(&mut s, version, vec![u], None);
+        }
+        s.carrier = Some(Arc::new(nb));
+        let version = s.doc.version();
+        let on_disk = s.disk.clone();
+        self.shared.db(|h| {
+            h.checkpoint_carried(
+                key,
+                version,
+                &bytes,
+                Some(text.as_bytes()),
+                Origin::Restored,
+                &on_disk,
+            )
+        });
+        s.rendered = None;
+        self.render.notify_one();
+        self.save.notify_one();
+        Ok(())
+    }
+
     /// `merge` (off the async threads): a page's `text`, made from `base`,
     /// merged into the document; what cannot be merged is kept whole in a
     /// second file. Returns whether it merged with no conflict, and where
@@ -1591,21 +1785,33 @@ impl Doc {
         let version = s.doc.version();
         if let Some(u) = s.doc.update_to(&m.text, "merge") {
             let _ = self.change(&mut s, version, vec![u], None);
-            let snapshot = s.doc.snapshot();
             let on_disk = s.disk.clone();
             let key = self.key();
-            self.shared.db(|h| {
-                h.checkpoint(
-                    &key,
-                    snapshot.version,
-                    &snapshot.bytes,
-                    Origin::Merged,
-                    &on_disk,
-                )
-            });
+            // (a notebook's text that cannot be put back is recorded by its
+            // journal's updates only)
+            if let Ok(w) = self.to_file(&s) {
+                self.shared.db(|h| {
+                    h.checkpoint_carried(
+                        &key,
+                        w.snapshot.version,
+                        &w.snapshot.bytes,
+                        w.text.as_deref(),
+                        Origin::Merged,
+                        &on_disk,
+                    )
+                });
+            }
         }
         if !m.conflict {
             return Ok((true, None));
+        }
+        if let Some(carrier) = &s.carrier {
+            // the page's text put into the notebook as it is: a second
+            // notebook; or, if it cannot be, the text as Markdown
+            return Ok(match carrier.with_text(text) {
+                Ok(saved) => (false, self.keep_beside(&s, saved.notebook.bytes())),
+                Err(_) => (false, self.keep_beside_as(&s, text.as_bytes(), Some("md"))),
+            });
         }
         let format = s.doc.format();
         let ending = match format.endings {
@@ -1643,35 +1849,66 @@ impl Doc {
     }
 
     fn sync_locked(&self, save: bool) -> io::Result<()> {
+        self.sync_or_hold(save, false).map(|_| ())
+    }
+
+    /// The saver's save, after a pause: a notebook's save that would take a
+    /// code cell's outputs away (a cell removed, or a fence opened and not
+    /// yet closed, which reads the cells after it into it) waits until the
+    /// text has not changed for [`LOSSY_PAUSE`] times the pause, so that a
+    /// moment's typing (a fence being typed, a cell cut to be pasted
+    /// elsewhere) does not cost the file its outputs; a flush (the last
+    /// page left, the server stopping) and every operation save at once.
+    /// Returns how long it waits, when it does.
+    fn save_or_hold(&self, flushing: bool) -> io::Result<Option<Duration>> {
+        let _io = lock(&self.io);
+        self.sync_or_hold(true, !flushing)
+    }
+
+    fn sync_or_hold(&self, save: bool, may_hold: bool) -> io::Result<Option<Duration>> {
         // (the `io` lock is held: the place does not change meanwhile)
         let file = self.file();
         let (read, refused) = self.read_disk(&file);
         let mut s = lock(&self.state);
         if s.trashed {
-            return Ok(());
+            return Ok(None);
         }
         self.follow_disk(&mut s, read);
         s.stamp = stamp(&file);
         if !save {
-            return Ok(());
+            return Ok(None);
         }
-        let Some(snapshot) = self.to_write(&mut s) else {
-            return Ok(());
+        let w = match self.to_write(&mut s) {
+            Ok(Some(w)) => w,
+            Ok(None) => return Ok(None),
+            Err(why) => {
+                // a notebook's text that cannot be put back: nothing is
+                // written, the text stays (in the journal), the pages are
+                // told once; the next edit tries again
+                self.refuse_save(&mut s, why);
+                return Ok(None);
+            }
         };
+        let long = self.shared.debounce * LOSSY_PAUSE;
+        let quiet = s.changed_at.elapsed();
+        if may_hold && w.drops && quiet < long {
+            // the saver asks again when the text has been quiet that long
+            return Ok(Some(long - quiet));
+        }
         if let Some(why) = refused {
             // not written, not recorded: the pages are told, and keep
             // the text (the saver tries again)
-            return self.saved(&mut s, &file, snapshot, Err(why));
+            return self.saved(&mut s, &file, w, Err(why)).map(|()| None);
         }
         let on_disk = s.disk.clone();
         let gone = s.gone;
         drop(s);
         // recorded before the file is written: after a crash between the
         // two, the journal knows the file holds this or what it held
-        self.record_save(&snapshot, &on_disk);
-        let written = self.write(&file, &snapshot.bytes, gone);
+        self.record_save(&w, &on_disk);
+        let written = self.write(&file, &w.snapshot.bytes, gone);
         let mut s = lock(&self.state);
-        self.saved(&mut s, &file, snapshot, written)
+        self.saved(&mut s, &file, w, written).map(|()| None)
     }
 
     /// Before a page's operation moves the document's file (its `io` lock
@@ -1703,11 +1940,17 @@ impl Doc {
                 ),
             ));
         }
-        if let Some(snapshot) = self.to_write(&mut s) {
+        let w = self.to_write(&mut s).map_err(|why| {
+            (
+                ErrorCode::Notebook,
+                format!("{} could not be saved first: {why}", self.key()),
+            )
+        })?;
+        if let Some(w) = w {
             let on_disk = s.disk.clone();
-            self.record_save(&snapshot, &on_disk);
-            let written = self.write(&file, &snapshot.bytes, s.gone);
-            self.saved(&mut s, &file, snapshot, written).map_err(|e| {
+            self.record_save(&w, &on_disk);
+            let written = self.write(&file, &w.snapshot.bytes, s.gone);
+            self.saved(&mut s, &file, w, written).map_err(|e| {
                 (
                     ErrorCode::Io,
                     format!("{} could not be saved first: {e}", self.key()),
@@ -1734,7 +1977,7 @@ impl Doc {
             return (Err(gone), None);
         }
         let read = vault::read_capped(file);
-        let refused = write_refused(&read);
+        let refused = write_refused(file, &read);
         (read, refused)
     }
 
@@ -1757,35 +2000,108 @@ impl Doc {
         }
     }
 
+    /// What the file must hold for the document's text now: its bytes; a
+    /// notebook's, its text put into its carrier (`with_text`), or why it
+    /// could not be (in the library's words).
+    fn to_file(&self, s: &State) -> Result<Write, String> {
+        let snapshot = s.doc.snapshot();
+        let Some(carrier) = &s.carrier else {
+            return Ok(Write {
+                snapshot,
+                text: None,
+                notes: Vec::new(),
+                notebook: None,
+                drops: false,
+            });
+        };
+        // (the text of a document is UTF-8 with `\n` only: its snapshot is
+        // the text itself)
+        let text = String::from_utf8_lossy(&snapshot.bytes);
+        let saved = carrier.with_text(&text).map_err(|e| e.to_string())?;
+        // the code cells with outputs the text no longer has (a cell
+        // removed, or read into another: a fence opened and not closed yet)
+        let drops = saved.changed && {
+            let kept: HashSet<usize> = carrier
+                .layout(&text)
+                .cells
+                .iter()
+                .filter_map(|c| c.notebook_cell)
+                .collect();
+            (0..carrier.len())
+                .filter(|i| !kept.contains(i))
+                .any(|i| carrier.outputs(i).is_some_and(|o| !o.outputs.is_empty()))
+        };
+        Ok(Write {
+            snapshot: panda_core::document::Snapshot {
+                version: snapshot.version,
+                bytes: saved.notebook.bytes().to_vec(),
+                normalized: None,
+            },
+            notes: saved.notes,
+            text: Some(snapshot.bytes),
+            notebook: Some(saved.notebook),
+            drops,
+        })
+    }
+
     /// The document's bytes when the file must be written: when it does
     /// not hold them, and, for a removed file, only after an edit (it is
-    /// not brought back by itself).
-    fn to_write(&self, s: &mut State) -> Option<panda_core::document::Snapshot> {
-        let snapshot = s.doc.snapshot();
+    /// not brought back by itself). A notebook's text that cannot be put
+    /// back is an error, in words.
+    fn to_write(&self, s: &mut State) -> Result<Option<Write>, String> {
+        let w = self.to_file(s)?;
+        // what putting a notebook's text back said, each once (whether
+        // the file then changes or not)
+        // (as an error of the notebook's, without a request: the page
+        // shows it as something that happened to the text)
+        for note in w.notes.iter().filter(|n| !s.told.contains(n)) {
+            s.broadcast(|path| {
+                Message::error(None, ErrorCode::Notebook, format!("{path}: {note}"))
+            });
+        }
+        s.told.clone_from(&w.notes);
         let write = if s.gone {
             s.doc.unsaved()
         } else {
-            snapshot.bytes != s.disk
+            w.snapshot.bytes != s.disk
         };
         if !write && s.doc.unsaved() {
             // typed and undone: the file already holds it
-            s.doc.saved(&snapshot);
+            s.doc.saved(&w.snapshot);
             s.broadcast(|path| Message::Saved {
                 path: path.to_string(),
-                version: snapshot.version,
+                version: w.snapshot.version,
                 endings: None,
             });
         }
-        write.then_some(snapshot)
+        Ok(write.then_some(w))
     }
 
-    fn record_save(&self, snapshot: &panda_core::document::Snapshot, on_disk: &[u8]) {
+    /// A notebook's save refused (the text cannot be put back): the pages
+    /// are told, once for each reason.
+    fn refuse_save(&self, s: &mut State, why: String) {
+        if s.refused.as_deref() == Some(why.as_str()) {
+            return;
+        }
+        eprintln!("panda: saving {} refused: {why}", self.key());
+        s.broadcast(|path| {
+            Message::error(
+                None,
+                ErrorCode::Notebook,
+                format!("{path} was not saved: {why} Your text is kept, and saved at the next change that can be."),
+            )
+        });
+        s.refused = Some(why);
+    }
+
+    fn record_save(&self, w: &Write, on_disk: &[u8]) {
         let key = self.key();
         self.shared.db(|h| {
-            h.checkpoint(
+            h.checkpoint_carried(
                 &key,
-                snapshot.version,
-                &snapshot.bytes,
+                w.snapshot.version,
+                &w.snapshot.bytes,
+                w.text.as_deref(),
                 Origin::Saved,
                 on_disk,
             )
@@ -1793,14 +2109,15 @@ impl Doc {
     }
 
     /// After a save's write: the pages hear that it is saved, or that it
-    /// failed.
+    /// failed; what putting a notebook's text back said, each once.
     fn saved(
         &self,
         s: &mut State,
         file: &Path,
-        snapshot: panda_core::document::Snapshot,
+        w: Write,
         written: io::Result<()>,
     ) -> io::Result<()> {
+        let snapshot = w.snapshot;
         match written {
             Ok(()) => {
                 s.doc.saved(&snapshot);
@@ -1812,6 +2129,11 @@ impl Doc {
                     endings: snapshot.normalized,
                 });
                 s.disk = snapshot.bytes;
+                // the notebook now on disk is the next save's carrier
+                if let Some(nb) = w.notebook {
+                    s.carrier = Some(Arc::new(nb));
+                }
+                s.refused = None;
                 Ok(())
             }
             Err(e) => {
@@ -1867,6 +2189,9 @@ impl Doc {
     fn outside(&self, s: &mut State, bytes: Vec<u8>) {
         let key = self.key();
         self.shared.db(|h| h.record(&key, &bytes, Origin::Disk));
+        if s.carrier.is_some() {
+            return self.outside_notebook(s, bytes);
+        }
         let Ok((theirs, _)) = encoding::decode(&bytes) else {
             let _ = self.keep_beside(s, &bytes);
             s.disk = bytes;
@@ -1916,13 +2241,101 @@ impl Doc {
         self.render.notify_one();
     }
 
+    /// A notebook's file changed by something else (Jupyter saved it, with
+    /// new outputs or new sources): as [`Doc::outside`], with the texts
+    /// made from the files. The new file is read; its text merged with the
+    /// document's from the text of what the file held before (rule 6's
+    /// merge, lines changed on both sides keeping the document's); the
+    /// carrier replaced, so that the outputs shown are the new file's and
+    /// the next save puts the text into it. On a conflict the file's bytes,
+    /// whole, go beside the document (`name (conflict …).ipynb`: a notebook
+    /// Jupyter wrote, with its outputs). A file that is no longer a
+    /// notebook is kept beside it so too, and the document keeps its text
+    /// and its carrier.
+    fn outside_notebook(&self, s: &mut State, bytes: Vec<u8>) {
+        let key = self.key();
+        let Ok(new) = Notebook::read(bytes.clone()) else {
+            let _ = self.keep_beside(s, &bytes);
+            s.disk = bytes;
+            return;
+        };
+        let theirs = new.text().to_string();
+        let version = s.doc.version();
+        let (target, conflict) = if s.doc.unsaved() {
+            // what the file held, as a text (the carrier's when that is it)
+            let base = match &s.carrier {
+                Some(c) if c.bytes() == s.disk.as_slice() => c.text().to_string(),
+                _ => Notebook::read(s.disk.clone())
+                    .map(|nb| nb.text().to_string())
+                    .unwrap_or_default(),
+            };
+            let m = merge::merge3(&base, &s.doc.text(), &theirs);
+            (m.text, m.conflict)
+        } else {
+            (theirs.clone(), false)
+        };
+        if let Some(u) = s.doc.update_to(&target, "disk") {
+            let _ = self.change(s, version, vec![u], None);
+        }
+        let new = Arc::new(new);
+        s.carrier = Some(new.clone());
+        if target == theirs {
+            // the file holds the document
+            s.doc.mark_saved();
+            let version = s.doc.version();
+            self.shared.db(|h| {
+                h.checkpoint_carried(
+                    &key,
+                    version,
+                    &bytes,
+                    Some(theirs.as_bytes()),
+                    Origin::Disk,
+                    &bytes,
+                )
+            });
+            s.broadcast(|path| Message::Saved {
+                path: path.to_string(),
+                version,
+                endings: None,
+            });
+        } else if let Ok(merged) = new.with_text(&target) {
+            let version = s.doc.version();
+            self.shared.db(|h| {
+                h.checkpoint_carried(
+                    &key,
+                    version,
+                    merged.notebook.bytes(),
+                    Some(target.as_bytes()),
+                    Origin::Merged,
+                    &bytes,
+                )
+            });
+        }
+        if conflict {
+            let _ = self.keep_beside(s, &bytes);
+        }
+        s.disk = bytes;
+        // (shown again, its outputs too, even when the text is the same)
+        s.rendered = None;
+        self.render.notify_one();
+    }
+
     /// Writes `bytes` to a new file beside the document and tells the
     /// followers (rule 6: what cannot be merged is never dropped). Returns
     /// where it went. For a file opened alone, the file goes into Panda's
     /// own folder for copies (the application's Drafts), named as it
     /// would be beside it, made where nothing is.
     fn keep_beside(&self, s: &State, bytes: &[u8]) -> Option<Kept> {
-        let file = self.file();
+        self.keep_beside_as(s, bytes, None)
+    }
+
+    /// [`Doc::keep_beside`], the copy named with the extension `ext` (a
+    /// notebook's text that could not be put into a notebook: `md`).
+    fn keep_beside_as(&self, s: &State, bytes: &[u8], ext: Option<&str>) -> Option<Kept> {
+        let file = match ext {
+            Some(ext) => self.file().with_extension(ext),
+            None => self.file(),
+        };
         let (copy, written, kept) = match &self.shared.lone {
             Some(l) => {
                 let copy = conflict_path(&l.copies.join(file.file_name()?));
@@ -1984,14 +2397,25 @@ impl Doc {
     }
 
     async fn saver(self: Arc<Self>) {
-        let debounce = self.shared.debounce;
         loop {
             self.save.notified().await;
             if lock(&self.state).trashed {
                 return;
             }
+            // A notebook waits longer for a pause (its every save is the
+            // whole file in the history, and Jupyter may be reading it);
+            // the journal keeps the typing meanwhile (rule 3).
+            let debounce = match self.kind() {
+                Kind::Notebook => self.shared.debounce * NOTEBOOK_PAUSE,
+                _ => self.shared.debounce,
+            };
             // wait for a pause in the changes, unless asked to flush
-            while !self.flush.swap(false, Ordering::SeqCst) {
+            let mut flushing = false;
+            loop {
+                if self.flush.swap(false, Ordering::SeqCst) {
+                    flushing = true;
+                    break;
+                }
                 if tokio::time::timeout(debounce, self.save.notified())
                     .await
                     .is_err()
@@ -2000,8 +2424,16 @@ impl Doc {
                 }
             }
             let doc = self.clone();
-            let saved = tokio::task::spawn_blocking(move || doc.sync(true)).await;
-            if !matches!(saved, Ok(Ok(()))) {
+            let saved = tokio::task::spawn_blocking(move || doc.save_or_hold(flushing)).await;
+            if let Ok(Ok(Some(wait))) = saved {
+                // held (it would take outputs away): asked again after the
+                // text has been quiet long enough
+                let again = self.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(wait).await;
+                    again.save.notify_one();
+                });
+            } else if !matches!(saved, Ok(Ok(None))) {
                 // try again in a while, changes or not
                 let again = self.clone();
                 tokio::spawn(async move {
@@ -2014,9 +2446,12 @@ impl Doc {
 
     async fn renderer(self: Arc<Self>) {
         let extensions = self.shared.extensions;
+        // a notebook's outputs as shown, made once for each carrier and
+        // path (they do not change with typing)
+        let mut made: Option<(Arc<Notebook>, String, Arc<Shown>)> = None;
         loop {
             self.render.notified().await;
-            let (version, text) = {
+            let (version, text, carrier) = {
                 let s = lock(&self.state);
                 if s.trashed {
                     return;
@@ -2029,11 +2464,13 @@ impl Doc {
                 if self.kind() == Kind::Text {
                     continue;
                 }
-                (s.doc.version(), Arc::new(s.doc.text()))
+                (s.doc.version(), Arc::new(s.doc.text()), s.carrier.clone())
             };
             // (a TaskPaper outline is styled and rendered by pandadown's
-            // `taskpaper`: DESIGN, "TaskPaper")
+            // `taskpaper`: DESIGN, "TaskPaper"; a notebook cell by cell:
+            // DESIGN, "Notebooks in the editor")
             let outline = self.kind() == Kind::TaskPaper;
+            let path = self.key();
             // Changes that come meanwhile leave a wake-up behind, so the
             // loop renders again, from the newest text: versions between
             // are never rendered.
@@ -2041,13 +2478,26 @@ impl Doc {
             // The styling first: it is what the person typing looks at,
             // and takes less time than the preview.
             let read = text.clone();
-            let styling = match tokio::task::spawn_blocking(move || match outline {
-                true => style::taskpaper(&read),
-                false => style::styling(&read, extensions),
+            let was = made.take();
+            let made_now = tokio::task::spawn_blocking(move || {
+                let Some(nb) = carrier else {
+                    let styling = match outline {
+                        true => style::taskpaper(&read),
+                        false => style::styling(&read, extensions),
+                    };
+                    return (styling, None, was);
+                };
+                let shown = match was {
+                    Some((n, p, shown)) if Arc::ptr_eq(&n, &nb) && p == path => shown,
+                    _ => Arc::new(Shown::of(&nb)),
+                };
+                let layout = nb.layout(&read);
+                let styling = style::notebook(&read, &layout, &|n| shown.cell(n), extensions);
+                (styling, Some(layout), Some((nb, path, shown)))
             })
-            .await
-            {
-                Ok(styling) => styling,
+            .await;
+            let (styling, layout, now) = match made_now {
+                Ok(m) => m,
                 // the runtime is ending
                 Err(e) if e.is_cancelled() => return,
                 Err(_) => {
@@ -2055,34 +2505,72 @@ impl Doc {
                     continue;
                 }
             };
+            made = now;
+            let shown = made.as_ref().map(|(_, _, shown)| shown.clone());
             {
                 let mut s = lock(&self.state);
+                // A notebook's outputs the followers were not sent, before
+                // the cells that name them: each once.
+                if let Some(shown) = &shown {
+                    let new: Vec<&str> = hashes(&styling.cells)
+                        .filter(|h| !s.sent.contains(*h))
+                        .collect();
+                    if !new.is_empty() {
+                        let outputs = shown.for_page(new.into_iter());
+                        s.sent.extend(outputs.iter().map(|o| o.hash.clone()));
+                        s.broadcast(|path| Message::Outputs {
+                            path: path.to_string(),
+                            outputs: outputs.clone(),
+                        });
+                    }
+                }
                 // As the preview below: every follower was sent the last
                 // tokens, so what changed since is enough.
                 let patch = s.styled.as_ref().and_then(|(base, old)| {
                     style::patch(&old.tokens, &styling.tokens).map(|p| {
-                        // (the languages only when they changed)
+                        // (the languages and cells only when they changed)
                         let languages =
                             (old.languages != styling.languages).then(|| styling.languages.clone());
-                        (*base, p, languages)
+                        let cells = (old.cells != styling.cells).then(|| styling.cells.clone());
+                        (*base, p, languages, cells)
                     })
                 });
                 s.broadcast(|path| match &patch {
-                    Some((base, p, languages)) => Message::Styled {
+                    Some((base, p, languages, cells)) => Message::Styled {
                         path: path.to_string(),
                         version,
                         tokens: p.tokens.clone(),
                         base: Some(*base),
                         keep: Some(p.keep),
                         languages: languages.clone(),
+                        cells: cells.clone(),
                     },
                     None => all_tokens(path, version, &styling),
                 });
                 s.styled = Some((version, styling));
+                s.shown = shown.clone();
             }
-            let r = match tokio::task::spawn_blocking(move || match outline {
-                true => render::render_taskpaper(&text),
-                false => render::render(&text, extensions),
+            let path = self.key();
+            let r = match tokio::task::spawn_blocking(move || match (layout, shown) {
+                (Some(layout), Some(shown)) => {
+                    let mut budget = shown::PREVIEW_BUDGET;
+                    render::render_notebook(
+                        &text,
+                        &layout,
+                        &mut |n| {
+                            let html = shown.preview(n, &path, extensions)?;
+                            if html.len() > budget {
+                                budget = 0;
+                                return Some(shown::NOT_SHOWN.to_string());
+                            }
+                            budget -= html.len();
+                            Some(html.to_string())
+                        },
+                        extensions,
+                    )
+                }
+                _ if outline => render::render_taskpaper(&text),
+                _ => render::render(&text, extensions),
             })
             .await
             {
@@ -2117,6 +2605,25 @@ impl Doc {
             s.rendered = Some((version, r));
         }
     }
+
+    /// The bytes of an output's image (`GET /output/`): only when the
+    /// document is a notebook, its cell `cell`'s output `output` is there
+    /// with that hash, and has an image of the type `mime` (one of the
+    /// image types); decoded from the carrier, never from the disk.
+    pub fn output_image(
+        &self,
+        cell: usize,
+        output: usize,
+        mime: &str,
+        hash: &str,
+    ) -> Option<Vec<u8>> {
+        let carrier = lock(&self.state).carrier.clone()?;
+        let outputs = carrier.outputs(cell)?;
+        if outputs.outputs.get(output)?.hash != hash {
+            return None;
+        }
+        carrier.image(cell, output, mime)
+    }
 }
 
 /// All of a styling's tokens as their event.
@@ -2128,7 +2635,16 @@ fn all_tokens(path: &str, version: u64, styling: &style::Styling) -> Message {
         base: None,
         keep: None,
         languages: (!styling.languages.is_empty()).then(|| styling.languages.clone()),
+        cells: (!styling.cells.is_empty()).then(|| styling.cells.clone()),
     }
+}
+
+/// The outputs a notebook's cells name, in order.
+fn hashes(cells: &[Option<panda_core::protocol::CellShown>]) -> impl Iterator<Item = &str> {
+    cells
+        .iter()
+        .flatten()
+        .flat_map(|c| c.outputs.iter().map(String::as_str))
 }
 
 /// A whole rendering as its event.

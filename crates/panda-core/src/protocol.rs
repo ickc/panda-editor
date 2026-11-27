@@ -278,6 +278,22 @@ pub enum Message {
         /// when they are those of `base`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         languages: Option<Vec<String>>,
+        /// A notebook's code cells (added 2026-11-27; DESIGN, "Notebooks in
+        /// the editor"): for each `cell-code` span of `tokens`, in order,
+        /// what is shown under it (`null`: nothing), the nulls at the end
+        /// left out; absent when there is none. In a patch, absent when
+        /// they are those of `base`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cells: Option<Vec<Option<CellShown>>>,
+    },
+    /// A notebook's outputs, for the page to show under its code cells
+    /// (added 2026-11-27): each output once, by its hash, sent before the
+    /// `styled` that first names it to this document's followers. Only
+    /// text and what an image's address needs: an output's HTML is the
+    /// preview's (in `rendered`), never the page's.
+    Outputs {
+        path: String,
+        outputs: Vec<ShownOutput>,
     },
     /// The preview of a version, as pandoc's HTML, and where its
     /// top-level blocks came from (`render::Rendered::blocks`: for each
@@ -534,6 +550,58 @@ pub enum Answer {
     Done {},
 }
 
+/// What is shown under a notebook's code cell (`styled`'s `cells`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CellShown {
+    /// The cell's place in the notebook (from 0), for an image's address.
+    pub n: usize,
+    /// Its execution count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<i64>,
+    /// Its outputs' hashes, in order (`outputs` gives each).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<String>,
+}
+
+/// One output of a code cell, as the page shows it (`outputs`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShownOutput {
+    /// The library's SHA-256 of its bytes in the file.
+    pub hash: String,
+    /// `stream`, `error`, `result`, `display`, or `other` (a type
+    /// nbformat 4 does not have, named in `name`).
+    pub kind: String,
+    /// A stream's name (`stdout`, `stderr`), or the unknown type's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// An error's name and value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ename: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evalue: Option<String>,
+    /// Its place among the cell's outputs, for an image's address.
+    pub index: usize,
+    pub items: Vec<ShownItem>,
+}
+
+/// One representation of an output, by its MIME type.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShownItem {
+    pub mime: String,
+    /// `text` (`text`), `image` (fetched by its address), `html` (shown in
+    /// the preview only), `large` (too large to show: `size`), `none` (a
+    /// type Panda does not show).
+    pub how: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The text is cut: the whole is longer (the preview shows more).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
+    /// Its size in the file, in bytes (an image, one too large).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<usize>,
+}
+
 /// A version of a file in the history.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionInfo {
@@ -708,6 +776,10 @@ pub enum ErrorCode {
     /// or keeping an image beside it, is refused; the message says so and
     /// how to open its folder instead.
     Alone,
+    /// A notebook that cannot be read (not JSON, not nbformat 4), or a
+    /// text that cannot be put back into it (added 2026-11-27): the
+    /// library's sentence, for the person.
+    Notebook,
 }
 
 /// A file's line ending (integrity rule 4).
@@ -859,6 +931,7 @@ mod tests {
             base: None,
             keep: None,
             languages: None,
+            cells: None,
         };
         assert_eq!(
             m.to_json(),
@@ -1091,6 +1164,32 @@ mod tests {
                 base: Some(3),
                 keep: Some([1, 0]),
                 languages: Some(vec!["".into(), "python".into()]),
+                cells: Some(vec![
+                    None,
+                    Some(CellShown {
+                        n: 3,
+                        count: Some(5),
+                        outputs: vec!["ab".into()],
+                    }),
+                ]),
+            },
+            Message::Outputs {
+                path: "a.ipynb".into(),
+                outputs: vec![ShownOutput {
+                    hash: "ab".into(),
+                    kind: "stream".into(),
+                    name: Some("stdout".into()),
+                    ename: None,
+                    evalue: None,
+                    index: 0,
+                    items: vec![ShownItem {
+                        mime: "text/plain".into(),
+                        how: "text".into(),
+                        text: Some("<b>x</b>".into()),
+                        more: true,
+                        size: None,
+                    }],
+                }],
             },
             Message::ok(
                 1,

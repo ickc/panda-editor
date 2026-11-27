@@ -22,6 +22,7 @@ use pandadown::panir::Block;
 use pandadown::{Options, SpanKind};
 use serde::{Deserialize, Serialize};
 
+use crate::protocol::CellShown;
 use crate::render::Extensions;
 
 /// How the editor shows a style.
@@ -137,6 +138,12 @@ styles! {
     TpTag "tp-tag" Text,
     TpTagName "tp-tag-name" Text,
     TpTagValue "tp-tag-value" Text,
+    // A notebook's cells (DESIGN, "Notebooks in the editor"; added
+    // 2026-11-27): each cell's lines, around what reading it on its own
+    // gave; a raw cell has nothing inside (it is not Markdown)
+    CellMarkdown "cell-markdown" Line,
+    CellCode "cell-code" Line,
+    CellRaw "cell-raw" Line,
 }
 
 /// The style of a kind of span; `None` for the kinds that nothing is
@@ -271,6 +278,9 @@ pub struct Styling {
     /// indented block, a fence with no info string). The empty ones at the
     /// end are left out, so a text without a language has none.
     pub languages: Vec<String>,
+    /// A notebook's: for each `cell-code` span, in order, what is shown
+    /// under it; the `None`s at the end left out.
+    pub cells: Vec<Option<CellShown>>,
 }
 
 /// The longest language kept: a class longer than this names no language
@@ -306,80 +316,178 @@ pub fn tokens(text: &str, extensions: Extensions) -> Vec<u32> {
 /// The styling of `text`, read in the vault's format.
 pub fn styling(text: &str, extensions: Extensions) -> Styling {
     let opts = Options::new(extensions);
-    let spans = pandadown::source_spans(text, &opts);
-    // the grid tables that pandadown's table model reads, which the
-    // editor's helpers act in (`grid-table`, inside the table's span: not
-    // a crooked one, whose cells overlap; DESIGN, "Tables in the text")
-    let grids: Vec<usize> = match spans.iter().any(|s| s.kind == SpanKind::TableBorder) {
-        true => pandadown::table::tables(text, &opts)
-            .iter()
-            .filter(|t| t.kind == pandadown::table::TableKind::Grid)
-            .map(|t| t.table_range.start)
-            .collect(),
-        false => Vec::new(),
-    };
-    let mut out = Vec::with_capacity(4 * spans.len());
-    let mut units = Units {
-        text,
-        byte: 0,
-        units: 0,
-    };
-    let mut last = 0;
-    let mut token = |byte: usize, what: u32| {
-        let at = units.at(byte);
-        out.extend([at - last, what]);
-        last = at;
-    };
-    // where the open spans end
-    let mut open: Vec<usize> = Vec::new();
-    let mut languages: Vec<String> = Vec::new();
-    // (a document's blocks mostly share a few info strings)
-    let mut known: HashMap<&str, String> = HashMap::new();
-    for s in &spans {
-        let Some(id) = style(s.kind) else { continue };
-        while let Some(&end) = open.last()
-            && end <= s.range.start
-        {
-            token(end, 0);
-            open.pop();
+    let mut b = Builder::new(text);
+    b.read(0..text.len(), &opts);
+    b.finish()
+}
+
+/// Tokens made in the text's order, with the code blocks' languages and
+/// a notebook's cells.
+struct Builder<'a> {
+    text: &'a str,
+    units: Units<'a>,
+    out: Vec<u32>,
+    last: u32,
+    languages: Vec<String>,
+    cells: Vec<Option<CellShown>>,
+    /// The languages of the info strings met (a document's blocks mostly
+    /// share a few).
+    known: HashMap<String, String>,
+}
+
+impl<'a> Builder<'a> {
+    fn new(text: &'a str) -> Builder<'a> {
+        Builder {
+            text,
+            units: Units {
+                text,
+                byte: 0,
+                units: 0,
+            },
+            out: Vec::new(),
+            last: 0,
+            languages: Vec::new(),
+            cells: Vec::new(),
+            known: HashMap::new(),
         }
-        // (spans nest or are apart; one that crossed the span it is in
-        // would end with it)
-        let end = open.last().map_or(s.range.end, |&e| e.min(s.range.end));
-        if end <= s.range.start {
+    }
+
+    fn token(&mut self, byte: usize, what: u32) {
+        let at = self.units.at(byte);
+        self.out.extend([at - self.last, what]);
+        self.last = at;
+    }
+
+    /// The spans of `range` of the text, read on its own.
+    fn read(&mut self, range: std::ops::Range<usize>, opts: &Options) {
+        let text = self.text;
+        let part = &text[range.clone()];
+        let at = range.start;
+        let spans = pandadown::source_spans(part, opts);
+        // the grid tables that pandadown's table model reads, which the
+        // editor's helpers act in (`grid-table`, inside the table's span: not
+        // a crooked one, whose cells overlap; DESIGN, "Tables in the text")
+        let grids: Vec<usize> = match spans.iter().any(|s| s.kind == SpanKind::TableBorder) {
+            true => pandadown::table::tables(part, opts)
+                .iter()
+                .filter(|t| t.kind == pandadown::table::TableKind::Grid)
+                .map(|t| t.table_range.start)
+                .collect(),
+            false => Vec::new(),
+        };
+        // where the open spans end
+        let mut open: Vec<usize> = Vec::new();
+        for s in &spans {
+            let Some(id) = style(s.kind) else { continue };
+            while let Some(&end) = open.last()
+                && end <= s.range.start
+            {
+                self.token(at + end, 0);
+                open.pop();
+            }
+            // (spans nest or are apart; one that crossed the span it is in
+            // would end with it)
+            let end = open.last().map_or(s.range.end, |&e| e.min(s.range.end));
+            if end <= s.range.start {
+                continue;
+            }
+            self.token(at + s.range.start, id as u32 + 1);
+            open.push(end);
+            match s.kind {
+                SpanKind::CodeBlock => self.languages.push(String::new()),
+                // (inside the code block it belongs to, the last one)
+                SpanKind::InfoString => {
+                    if let Some(info) = part.get(s.range.clone()) {
+                        let language = self
+                            .known
+                            .entry(info.to_string())
+                            .or_insert_with(|| language(info, opts))
+                            .clone();
+                        if let Some(last) = self.languages.last_mut() {
+                            *last = language;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if s.kind == SpanKind::Table && grids.binary_search(&s.range.start).is_ok() {
+                self.token(at + s.range.start, Id::GridTable as u32 + 1);
+                open.push(end);
+            }
+        }
+        while let Some(end) = open.pop() {
+            self.token(at + end, 0);
+        }
+    }
+
+    fn finish(mut self) -> Styling {
+        while self.languages.last().is_some_and(String::is_empty) {
+            self.languages.pop();
+        }
+        while self.cells.last().is_some_and(Option::is_none) {
+            self.cells.pop();
+        }
+        Styling {
+            tokens: self.out,
+            languages: self.languages,
+            cells: self.cells,
+        }
+    }
+}
+
+/// The styling of a notebook's text (DESIGN, "Notebooks in the editor"),
+/// cell by cell as `layout` (`Notebook::layout`) has them: the header read
+/// on its own (a metadata block), and each cell in a span of its kind
+/// (`cell-markdown`, `cell-code`, `cell-raw`), a Markdown or a code cell
+/// read on its own, as Jupyter reads it (an emphasis or a fence left open
+/// in one cell does not reach the next; a code cell is a fenced block, so
+/// its code is coloured as a note's), a raw cell not read (it is not
+/// Markdown: its lines are quiet). For each code cell, what `shown` says
+/// is shown under it (by the notebook's cell it stands for).
+pub fn notebook(
+    text: &str,
+    layout: &crate::notebook::Layout,
+    shown: &dyn Fn(usize) -> Option<CellShown>,
+    extensions: Extensions,
+) -> Styling {
+    use crate::notebook::CellType;
+    let opts = Options::new(extensions);
+    let mut b = Builder::new(text);
+    let fits = |r: &std::ops::Range<usize>, from: usize| {
+        r.start >= from
+            && r.start <= r.end
+            && r.end <= text.len()
+            && text.is_char_boundary(r.start)
+            && text.is_char_boundary(r.end)
+    };
+    let mut from = 0;
+    if !layout.header.is_empty() && fits(&layout.header, 0) {
+        b.read(layout.header.clone(), &opts);
+        from = layout.header.end;
+    }
+    for cell in &layout.cells {
+        // (the library's cells are in order and apart; one that was not
+        // would be left unstyled)
+        if !fits(&cell.range, from) {
             continue;
         }
-        token(s.range.start, id as u32 + 1);
-        open.push(end);
-        match s.kind {
-            SpanKind::CodeBlock => languages.push(String::new()),
-            // (inside the code block it belongs to, the last one)
-            SpanKind::InfoString => {
-                if let (Some(last), Some(info)) = (languages.last_mut(), text.get(s.range.clone()))
-                {
-                    *last = known
-                        .entry(info)
-                        .or_insert_with(|| language(info, &opts))
-                        .clone();
-                }
-            }
-            _ => {}
+        from = cell.range.end;
+        let id = match cell.kind {
+            CellType::Markdown => Id::CellMarkdown,
+            CellType::Code => Id::CellCode,
+            CellType::Raw => Id::CellRaw,
+        };
+        b.token(cell.range.start, id as u32 + 1);
+        if cell.kind != CellType::Raw {
+            b.read(cell.range.clone(), &opts);
         }
-        if s.kind == SpanKind::Table && grids.binary_search(&s.range.start).is_ok() {
-            token(s.range.start, Id::GridTable as u32 + 1);
-            open.push(end);
+        b.token(cell.range.end, 0);
+        if cell.kind == CellType::Code {
+            let s = cell.notebook_cell.and_then(shown);
+            b.cells.push(s);
         }
     }
-    while let Some(end) = open.pop() {
-        token(end, 0);
-    }
-    while languages.last().is_some_and(String::is_empty) {
-        languages.pop();
-    }
-    Styling {
-        tokens: out,
-        languages,
-    }
+    b.finish()
 }
 
 /// The tokens of a TaskPaper outline (DESIGN, "TaskPaper"), from
@@ -474,6 +582,7 @@ pub fn taskpaper(text: &str) -> Styling {
     Styling {
         tokens: out,
         languages: Vec::new(),
+        cells: Vec::new(),
     }
 }
 
@@ -549,7 +658,7 @@ mod tests {
         assert_eq!(STYLES[Id::Heading1 as usize].name, "heading-1");
         assert_eq!(STYLES[Id::Emphasis as usize].name, "emphasis");
         assert_eq!(STYLES[Id::HtmlTag as usize].name, "html-tag");
-        assert_eq!(STYLES.len(), Id::TpTagValue as usize + 1);
+        assert_eq!(STYLES.len(), Id::CellRaw as usize + 1);
         // a name is a class of the page's style sheet, and names one style
         for (i, s) in STYLES.iter().enumerate() {
             assert!(

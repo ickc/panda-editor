@@ -163,7 +163,10 @@ impl Vault {
         }
         let kind = sniff(bytes)?;
         let item = self.item(note)?;
-        if item.folder || !is_markdown(note) {
+        // (a notebook's Markdown cells are Markdown: an image beside it is
+        // shown by Jupyter too, by its relative path)
+        let notebook = crate::kind::kind_of(note) == Some(crate::kind::Kind::Notebook);
+        if item.folder || !(is_markdown(note) || notebook) {
             return Err(OpError::new(
                 ErrorCode::NotMarkdown,
                 format!("{note} is not a note"),

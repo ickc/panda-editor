@@ -1,0 +1,251 @@
+// A notebook in the editor (DESIGN, "Notebooks in the editor"): its text
+// is Jupytext's Markdown, styled cell by cell by the core (the spans
+// `cell-markdown`, `cell-code`, `cell-raw`); under each code cell, after
+// its closing fence, what the core says is shown there (`styled`'s
+// `cells`): the execution count, as a quiet label, and the outputs the
+// page was sent (`outputs`), never run. Outputs are no part of the text:
+// a block drawn after the fence's line, which cannot be edited, selected
+// into the text, or typed in. Every string of an output reaches this page
+// as text only (set text, build nodes); an HTML output is the preview's
+// (a sandboxed frame), here it is its plain text or a line saying so.
+
+import { type EditorState, type Extension, Facet, type Range, StateEffect, StateField } from "@codemirror/state";
+import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
+
+import { serverAddress } from "./address";
+import "./notebook.css";
+import type { CellShown, ShownItem, ShownOutput } from "./protocol";
+import { spansOf, syntaxOf } from "./styling";
+
+/** The outputs this page was sent for the open notebook, by hash, and
+ * the notebook's path (for its images' addresses). */
+export interface OutputStore {
+  get(hash: string): ShownOutput | undefined;
+  path(): string;
+}
+
+/** Where the outputs come from (the session gives it). */
+export const outputStore = Facet.define<OutputStore, OutputStore | null>({ combine: (values) => values[0] ?? null });
+
+/** Outputs arrived: what is drawn is drawn again. */
+export const outputsArrived = StateEffect.define<null>();
+
+/** The image types of an output's address, by MIME type (the server's
+ * `output/` route serves these only). */
+const IMAGE_TYPES: Readonly<Record<string, string>> = {
+  "image/png": "png",
+  "image/jpeg": "jpeg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "image/svg+xml": "svg",
+};
+
+/** The address of an output's image: the server's `output/` route, which
+ * serves it only when the cell, the output and the hash agree. */
+export function outputAddress(path: string, cell: number, output: ShownOutput, mime: string): string {
+  const parts = path.split("/").map(encodeURIComponent).join("/");
+  const type = IMAGE_TYPES[mime] ?? "png";
+  return serverAddress(`output/${parts}?cell=${cell}&output=${output.index}&type=${type}&hash=${output.hash}`).href;
+}
+
+/** How large, in words. */
+function size(bytes: number): string {
+  return bytes >= 1 << 20 ? `${(bytes / (1 << 20)).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`;
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  e.className = className;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+/** A quiet line: what is not shown here, and why. */
+function note(text: string): HTMLElement {
+  return el("p", "pd-out-note", text);
+}
+
+/** Text, preformatted, with a line saying when there is more of it. */
+function pre(item: ShownItem, className: string): HTMLElement[] {
+  const out: HTMLElement[] = [el("pre", className, item.text ?? "")];
+  if (item.more === true) out.push(note("… more in the preview"));
+  return out;
+}
+
+/** One output's nodes. */
+function outputNodes(o: ShownOutput, cell: number, path: string): HTMLElement[] {
+  const text = o.items.find((i) => i.how === "text");
+  switch (o.kind) {
+    case "stream":
+      return text === undefined ? [] : pre(text, o.name === "stderr" ? "pd-out-text pd-out-stderr" : "pd-out-text");
+    case "error":
+      return text !== undefined && (text.text ?? "") !== ""
+        ? pre(text, "pd-out-text pd-out-error")
+        : [el("pre", "pd-out-text pd-out-error", `${o.ename ?? ""}: ${o.evalue ?? ""}`)];
+    case "result":
+    case "display": {
+      const image = o.items.find((i) => i.how === "image");
+      if (image !== undefined) {
+        const box = el("div", "pd-out-image");
+        const img = document.createElement("img");
+        img.alt = o.items.find((i) => i.mime === "text/plain")?.text ?? "";
+        img.decoding = "async";
+        img.draggable = false;
+        img.addEventListener("error", () => img.replaceWith(note("This image could not be shown.")), { once: true });
+        img.src = outputAddress(path, cell, o, image.mime);
+        box.append(img);
+        return [box];
+      }
+      const plain = o.items.find((i) => i.how === "text" && i.mime === "text/plain");
+      if (plain !== undefined) return pre(plain, "pd-out-text");
+      if (o.items.some((i) => i.how === "html")) return [note("An HTML output: shown in the preview.")];
+      if (text !== undefined) return pre(text, "pd-out-text");
+      const large = o.items.find((i) => i.how === "large");
+      if (large !== undefined) return [note(`An output of the type ${large.mime} of ${size(large.size ?? 0)}: too large to show.`)];
+      const first = o.items[0];
+      return first === undefined ? [] : [note(`An output of the type ${first.mime}: not shown.`)];
+    }
+    default:
+      return [note(`An output of the type ${o.name ?? "unknown"}: not shown.`)];
+  }
+}
+
+/** What is drawn under a code cell: its count and its outputs. */
+class OutputsWidget extends WidgetType {
+  constructor(
+    private readonly cell: CellShown,
+    private readonly shown: readonly (ShownOutput | undefined)[],
+    private readonly path: string,
+  ) {
+    super();
+  }
+
+  override eq(other: OutputsWidget): boolean {
+    return (
+      other.path === this.path &&
+      other.cell.n === this.cell.n &&
+      other.cell.count === this.cell.count &&
+      other.shown.length === this.shown.length &&
+      other.shown.every((o, i) => o === this.shown[i])
+    );
+  }
+
+  override toDOM(): HTMLElement {
+    const dom = el("div", "pd-outputs");
+    dom.setAttribute("role", "group");
+    dom.setAttribute("aria-label", "Outputs (not part of the text)");
+    const body = el("div", "pd-out-body");
+    if (this.cell.count !== undefined) body.append(el("span", "pd-out-count", `[${this.cell.count}]`));
+    for (const o of this.shown) {
+      if (o === undefined) continue;
+      body.append(...outputNodes(o, this.cell.n, this.path));
+    }
+    dom.append(body);
+    return dom;
+  }
+
+  override ignoreEvent(): boolean {
+    // (a click or a selection there is nothing of the text's)
+    return true;
+  }
+}
+
+/** The outputs drawn under the text's code cells, as the newest spans
+ * place them. */
+function outputsOf(state: EditorState): DecorationSet {
+  const syntax = syntaxOf(state);
+  const store = state.facet(outputStore);
+  const cells = syntax?.table.cells;
+  if (syntax === null || store === null || cells === undefined || cells.length === 0) return Decoration.none;
+  const code = syntax.names.indexOf("cell-code");
+  const out: Range<Decoration>[] = [];
+  let n = 0;
+  for (let i = 0; i < syntax.table.style.length && n < cells.length; i++) {
+    if (syntax.table.style[i] !== code) continue;
+    const cell = cells[n++];
+    if (cell == null) continue;
+    const end = syntax.endOf(syntax.table.end[i]!);
+    if (end > state.doc.length) continue;
+    const shown = (cell.outputs ?? []).map((h) => store.get(h));
+    const widget = new OutputsWidget(cell, shown, store.path());
+    out.push(Decoration.widget({ widget, block: true, side: 1 }).range(state.doc.lineAt(end).to));
+  }
+  return Decoration.set(out, true);
+}
+
+const drawn = StateField.define<DecorationSet>({
+  create: outputsOf,
+  update(value, tr) {
+    if (spansOf(tr.state) !== spansOf(tr.startState) || tr.reconfigured || tr.effects.some((e) => e.is(outputsArrived))) {
+      return outputsOf(tr.state);
+    }
+    return tr.docChanged ? value.map(tr.changes) : value;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+/** The extension: a notebook's outputs under its code cells. */
+export function notebookOutputs(store: OutputStore): Extension {
+  return [outputStore.of(store), drawn];
+}
+
+/** The language of the notebook's code cells: the first code cell's, as
+ * its fence names it, else the header's kernel's (`language:`), else
+ * Python. */
+function languageOf(state: EditorState): string {
+  const syntax = syntaxOf(state);
+  if (syntax !== null) {
+    const { table, names } = syntax;
+    const [cell, block] = [names.indexOf("cell-code"), names.indexOf("code-block")];
+    let n = 0;
+    for (let i = 0; i < table.style.length; i++) {
+      if (table.style[i] !== block) continue;
+      const language = table.languages?.[n++] ?? "";
+      const p = table.parent[i]!;
+      if (p >= 0 && table.style[p] === cell && language !== "") return language;
+    }
+  }
+  const header = /^---\n[\s\S]*?\n---\n/.exec(state.doc.sliceString(0, Math.min(state.doc.length, 1 << 16)));
+  const m = header === null ? null : /^\s+language:\s*([A-Za-z0-9_+#.-]+)\s*$/m.exec(header[0]);
+  return m?.[1] ?? "python";
+}
+
+/** "New code cell": a fenced block in the notebook's language after the
+ * cell the cursor is in (or after the cursor's line when it is in none),
+ * a blank line apart, the cursor inside it. */
+export function newCodeCell(view: EditorView): boolean {
+  const state = view.state;
+  const head = state.selection.main.head;
+  let at = state.doc.lineAt(head).to;
+  const syntax = syntaxOf(state);
+  if (syntax !== null) {
+    const { table, names } = syntax;
+    const cells = new Set(["cell-markdown", "cell-code", "cell-raw"].map((n) => names.indexOf(n)));
+    for (let i = 0; i < table.style.length; i++) {
+      if (!cells.has(table.style[i]!)) continue;
+      const [from, to] = [syntax.startOf(table.start[i]!), syntax.endOf(table.end[i]!)];
+      if (from <= head && head <= to) {
+        at = to;
+        break;
+      }
+    }
+  }
+  const fence = "```" + languageOf(state);
+  const before = at === 0 ? "" : "\n\n";
+  const insert = `${before}${fence}\n\n\`\`\``;
+  view.dispatch({
+    changes: { from: at, insert },
+    selection: { anchor: at + before.length + fence.length + 1 },
+    scrollIntoView: true,
+    userEvent: "input.cell",
+  });
+  return true;
+}
+
+/** The names a copy is tried under, beside the document at `path` with
+ * the extension `ext` (`run.ipynb` as Markdown: `run.md`, then
+ * `run 2.md`, …): `create` never writes over a file. */
+export function copyNames(path: string, ext: string, tries = 50): string[] {
+  const stem = path.replace(/\.[^./]*$/, "");
+  return Array.from({ length: tries }, (_, i) => (i === 0 ? `${stem}.${ext}` : `${stem} ${i + 1}.${ext}`));
+}

@@ -9,12 +9,13 @@ import { serverAddress } from "./address";
 import "./style.css";
 import "./drawn.css";
 
-import { availableIn, commandsOf, outlineOnly, TITLES } from "./commands";
+import { availableIn, commandsOf, notebookOnly, outlineOnly, TITLES } from "./commands";
 import { Connection } from "./connection";
 import { type Kept, keptIn, keptText, Session, sendKept } from "./editor";
 import { type EditorLink, followLinks, linkAtPos, noteCompletion } from "./editorlinks";
 import { askOutline } from "./outline";
 import { markdownNames } from "./outlinetext";
+import { copyNames, newCodeCell } from "./notebook";
 import { FileActions, nearest } from "./fileops";
 import { Filter, QuickOpen } from "./finder";
 import { followFocus } from "./focus";
@@ -343,6 +344,25 @@ const app: AppCommands = {
     void copyAsMarkdown(s.view, s.path);
     return true;
   },
+  // a notebook's (DESIGN, "Notebooks in the editor"): a code cell below
+  // the cursor's cell, and its text as a note; a note as a notebook
+  "notebook.new_cell": () => {
+    const s = session;
+    if (s === null || s.kind !== "notebook") return false;
+    return newCodeCell(s.view);
+  },
+  "notebook.copy_markdown": () => {
+    const s = session;
+    if (s === null || s.kind !== "notebook") return false;
+    void saveCopy(s.path, s.view.state.doc.toString(), "md", "Markdown");
+    return true;
+  },
+  "note.copy_notebook": () => {
+    const s = session;
+    if (s === null || s.kind !== "markdown") return false;
+    void saveCopy(s.path, s.view.state.doc.toString(), "ipynb", "a notebook");
+    return true;
+  },
   // the event record (record.ts): off until turned on here
   "debug.record": () => {
     setRecording(!recording());
@@ -416,6 +436,26 @@ async function copyAsMarkdown(view: EditorView, path: string): Promise<void> {
   status.say(`No free name for a copy of ${path} as Markdown beside it.`);
 }
 
+/** "Save a copy as Markdown" of a notebook (its text, a note) and "Save a
+ * copy as a notebook" of a note (the core makes a notebook of the text, as
+ * Jupytext does): a new file beside it (`name.md`, else `name 2.md`…:
+ * never over a file, `create` refuses one), which is then opened. */
+async function saveCopy(path: string, text: string, ext: string, what: string): Promise<void> {
+  for (const name of copyNames(path, ext)) {
+    try {
+      const made = await conn.request({ t: "create", path: name, text });
+      status.say(`A copy of ${path} as ${what}: ${made.path}.`);
+      go(made.path);
+      return;
+    } catch (e) {
+      if (e instanceof ProtocolError && e.code === "exists") continue;
+      status.say(e instanceof ProtocolError ? e.message : "The copy could not be made: the server is not reachable.");
+      return;
+    }
+  }
+  status.say(`No free name for a copy of ${path} as ${what} beside it.`);
+}
+
 /** Every command for the command list: the text's, then the page's, each
  * by its name for people with its keys beside it. */
 function listedCommands(): { name: string; title: string; keys: string }[] {
@@ -442,7 +482,9 @@ function runCommand(name: string): void {
       status.say(
         outlineOnly(name)
           ? `“${title}” is a TaskPaper outline’s: this file is not one.`
-          : `“${title}” is a note’s: this file is ${kind === "taskpaper" ? "a TaskPaper outline" : "code or plain text"}.`,
+          : notebookOnly(name)
+            ? `“${title}” is a notebook’s: this file is not one.`
+            : `“${title}” is a note’s: this file is ${kind === "taskpaper" ? "a TaskPaper outline" : kind === "notebook" ? "a notebook" : "code or plain text"}.`,
       );
       return false;
     }
@@ -886,8 +928,9 @@ async function openFromHash(again = false): Promise<void> {
       styles,
       hidesMarkup,
       editorKeys(keys, app, apple, kind),
-      // links, `[[`, images and tables are a note's
-      kind === "markdown"
+      // links, `[[`, images and tables are a note's (and a notebook's:
+      // its Markdown cells are Markdown)
+      kind === "markdown" || kind === "notebook"
         ? [
             followLinks(follow, apple),
             noteCompletion(() => notes, () => session?.path ?? path),
@@ -1140,6 +1183,14 @@ document.addEventListener("visibilitychange", () => {
 });
 
 conn.onEvent((e) => {
+  if (e.t === "error" && e.code === "notebook") {
+    // what happened to a notebook's text when it was put into its file (a
+    // header that could not be read, a save that could not be made): it
+    // stays until the person has seen it
+    status.event(e.message);
+    showStatus();
+    return;
+  }
   if (e.t === "error") {
     // a save that failed (it is tried again): impossible to miss
     status.fail(`${e.message}. Panda tries again every few seconds: keep this page open until it says Saved.`);
@@ -1174,7 +1225,7 @@ conn.onEvent((e) => {
         session.rename(e.to);
         window.history.replaceState(null, "", hrefOf(e.to));
         record("note", { renamed: alias(e.path), to: alias(e.to) });
-        const said = `${e.path} was renamed to ${e.to}, and opened again as ${e.kind === "markdown" ? "a note" : e.kind === "taskpaper" ? "a TaskPaper outline" : "a file of code or plain text"}.`;
+        const said = `${e.path} was renamed to ${e.to}, and opened again as ${e.kind === "markdown" ? "a note" : e.kind === "taskpaper" ? "a TaskPaper outline" : e.kind === "notebook" ? "a notebook" : "a file of code or plain text"}.`;
         void openFromHash(true).then(() => status.say(said));
         break;
       }
@@ -1211,9 +1262,12 @@ conn.onEvent((e) => {
       else void conn.request({ t: "render", path: e.path }).catch(() => {});
       break;
     }
+    case "outputs":
+      session.addOutputs(e.outputs);
+      break;
     case "styled": {
       const tokens = stylings.take(e);
-      if (tokens !== null) session.style(e.version, tableOf(tokens, stylings.languages));
+      if (tokens !== null) session.style(e.version, tableOf(tokens, stylings.languages, stylings.cells));
       // a patch of tokens this page does not have: all of them, then
       else void conn.request({ t: "style", path: e.path }).catch(() => {});
       break;

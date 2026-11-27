@@ -12,6 +12,8 @@
 // Only erasable TypeScript, so that Node can run the tests on this file as
 // it is.
 
+import type { CellShown } from "./protocol";
+
 /** A `styled` event's fields that matter here. */
 export interface StyledEvent {
   path: string;
@@ -22,6 +24,9 @@ export interface StyledEvent {
   /** The language of each code block, in order (DESIGN, "Code coloured";
    * in a patch, only when they changed). */
   languages?: string[];
+  /** A notebook's: what is shown under each code cell, in order (in a
+   * patch, only when they changed). */
+  cells?: (CellShown | null)[];
 }
 
 /** The spans of a text, in its order (an outer one before those in it). */
@@ -36,10 +41,13 @@ export interface SpanTable {
   /** The language of each `code-block` span, in order (`""`: none; those
    * past the end, none). */
   languages?: readonly string[];
+  /** A notebook's: what is shown under each `cell-code` span, in order
+   * (null: nothing; those past the end, nothing). */
+  cells?: readonly (CellShown | null)[];
 }
 
 export class Stylings {
-  private last: { path: string; version: number; tokens: number[]; languages: string[] } | null = null;
+  private last: { path: string; version: number; tokens: number[]; languages: string[]; cells: (CellShown | null)[] } | null = null;
 
   /** All the tokens after `e`; or null when `e` is a patch of tokens this
    * page does not have (the page then asks for them whole: the `style`
@@ -49,8 +57,14 @@ export class Stylings {
     if (tokens === null || tokens.length % 2 !== 0) return null;
     // (a patch without them keeps those of its base)
     const languages = e.languages ?? (e.keep === undefined ? [] : (this.last?.languages ?? []));
-    this.last = { path: e.path, version: e.version, tokens, languages };
+    const cells = e.cells ?? (e.keep === undefined ? [] : (this.last?.cells ?? []));
+    this.last = { path: e.path, version: e.version, tokens, languages, cells };
     return tokens;
+  }
+
+  /** A notebook's code cells of the tokens `take` gave last. */
+  get cells(): (CellShown | null)[] {
+    return this.last?.cells ?? [];
   }
 
   /** The code blocks' languages of the tokens `take` gave last. */
@@ -76,9 +90,10 @@ export class Stylings {
 /** The spans the tokens say. (Tokens that do not pair, which the core
  * never sends, are read as far as they make sense: an end with nothing
  * open is skipped, and what is left open ends at the last token.) */
-export function tableOf(tokens: number[], languages: readonly string[] = []): SpanTable {
+export function tableOf(tokens: number[], languages: readonly string[] = [], cells: readonly (CellShown | null)[] = []): SpanTable {
   const t: SpanTable = { start: [], end: [], style: [], parent: [] };
   if (languages.length > 0) t.languages = languages;
+  if (cells.length > 0) t.cells = cells;
   const open: number[] = [];
   let at = 0;
   for (let i = 0; i + 1 < tokens.length; i += 2) {

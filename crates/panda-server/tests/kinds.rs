@@ -114,6 +114,7 @@ async fn the_core_says_each_files_kind() {
             pair("paper.Rmd", "markdown"),
             pair("plan.qmd", "markdown"),
             pair("sub/b.md", "markdown"),
+            pair("x.ipynb", "notebook"),
         ]
     );
     // the folders are listed as before, those of dependencies too
@@ -138,8 +139,19 @@ async fn the_core_says_each_files_kind() {
         .request(json!({"t": "open", "path": "node_modules/pkg/lib/index.js"}))
         .await;
     assert_eq!(a["kind"], "text", "{a}");
+    // a notebook that is not one is refused in words (DESIGN, "Notebooks
+    // in the editor")
+    let a = c.request(json!({"t": "open", "path": "x.ipynb"})).await;
+    assert_eq!(a["code"], "notebook", "{a}");
+    assert!(
+        a["message"]
+            .as_str()
+            .unwrap()
+            .contains("not a Jupyter notebook"),
+        "{a}"
+    );
     // what has no kind is not opened (the code as before kinds)
-    for path in ["x.ipynb", "photo.png", "img.svg"] {
+    for path in ["photo.png", "img.svg"] {
         let a = c.request(json!({"t": "open", "path": path})).await;
         assert_eq!(
             (a["t"].as_str(), a["code"].as_str()),

@@ -222,3 +222,38 @@ fn time_of_a_search() {
         }
     }
 }
+
+/// A notebook of these Markdown cells' sources.
+fn notebook(sources: &[&str]) -> String {
+    let cells: Vec<serde_json::Value> = sources
+        .iter()
+        .map(|s| serde_json::json!({"cell_type": "markdown", "metadata": {}, "source": s}))
+        .collect();
+    serde_json::json!({"cells": cells, "metadata": {}, "nbformat": 4, "nbformat_minor": 4})
+        .to_string()
+}
+
+#[test]
+fn a_notebook_is_searched_by_its_text_kept_while_its_file_is_the_same() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("n.ipynb");
+    fs::write(&file, notebook(&["# One", "The Kalman filter."])).unwrap();
+    fs::write(d.path().join("broken.ipynb"), "{\"cells\": [").unwrap();
+    let v = Vault::open(d.path()).unwrap();
+    // the line is the text's (the editor's), not the JSON's
+    let text = panda_core::notebook::Notebook::read(fs::read(&file).unwrap())
+        .unwrap()
+        .text()
+        .to_string();
+    let line = text.lines().position(|l| l.contains("Kalman")).unwrap() as u32 + 1;
+    let f = found(&v, "kalman");
+    assert_eq!(places(&f), [("n.ipynb".into(), line)]);
+    // one that is not a notebook is counted, not searched
+    assert_eq!(f.skipped, 1);
+    let file = file.canonicalize().unwrap();
+    assert!(panda_core::search::NotebookTexts::is_kept(&file));
+    // changed (another size): read again
+    fs::write(&file, notebook(&["# One", "The Wiener filter, now."])).unwrap();
+    assert!(found(&v, "kalman").hits.is_empty());
+    assert_eq!(found(&v, "wiener").hits.len(), 1);
+}

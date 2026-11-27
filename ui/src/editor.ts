@@ -27,8 +27,18 @@ import { closePairs, killBuffer, wrapSelection } from "./commands";
 import type { Connection } from "./connection";
 import { imageBase } from "./drawing";
 import { isApple } from "./keymap";
+import { notebookOutputs, outputsArrived } from "./notebook";
 import { type OutlineHost, outlineMode } from "./outline";
-import { ConnectionLost, type HelloAnswer, type Kind, type OpenAnswer, ProtocolError, type Style, type UpdateJSON } from "./protocol";
+import {
+  ConnectionLost,
+  type HelloAnswer,
+  type Kind,
+  type OpenAnswer,
+  ProtocolError,
+  type ShownOutput,
+  type Style,
+  type UpdateJSON,
+} from "./protocol";
 import type { SpanTable } from "./spans";
 import { hideMarkup, showSpans, styling } from "./styling";
 import { type TableHost, tableHelpers, tableHost } from "./tables";
@@ -150,6 +160,8 @@ export class Session {
   readonly kind: Kind;
   /** A file of text's language and gutter. */
   private readonly text: TextMode | null;
+  /** A notebook's outputs this page was sent (`outputs`), by hash. */
+  private readonly outputs = new Map<string, ShownOutput>();
 
   constructor(
     parent: HTMLElement,
@@ -205,6 +217,11 @@ export class Session {
               tableHost.of(this.tables()),
               this.look.of([styling(this.styles), codeColours()]),
               this.hiding.of(hideMarkup.of(this.hidesMarkup)),
+              // a notebook is a note whose code cells have their outputs
+              // under them (notebook.ts)
+              this.kind === "notebook"
+                ? notebookOutputs({ get: (hash) => this.outputs.get(hash), path: () => this.path })
+                : [],
             ];
     return EditorState.create({
       doc,
@@ -292,6 +309,13 @@ export class Session {
       EditorView.contentAttributes.of({ "aria-label": `Text of ${path}` }),
       imageBase.of(serverAddress(["vault", ...dir, ""].join("/")).href),
     ];
+  }
+
+  /** A notebook's outputs arrived (`outputs`): drawn where the cells name
+   * them. */
+  addOutputs(outputs: readonly ShownOutput[]): void {
+    for (const o of outputs) this.outputs.set(o.hash, o);
+    this.view.dispatch({ effects: outputsArrived.of(null) });
   }
 
   /** Hides markup away from the cursor, or shows all of it (the switch). */

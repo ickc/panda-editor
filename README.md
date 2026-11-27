@@ -6,7 +6,8 @@ At its beginning: today a server that edits a folder of
 Markdown files in a browser, the folder's files of code and plain text
 beside them (coloured by their language, with no preview), and its
 TaskPaper outlines (an outliner's keys, a filter by TaskPaper's queries,
-the outline as the preview).
+the outline as the preview), and its Jupyter notebooks (edited as one
+text, Jupytext's Markdown, their outputs shown and never run).
 
 - [DESIGN.md](DESIGN.md): the decisions and the architecture.
 
@@ -18,7 +19,8 @@ the outline as the preview).
   through pandadown and the text's styling from its source spans,
   protocol 0's types, the rules for names and the
   operations on notes and folders (a trash, never an unlink), the
-  person's settings file.
+  person's settings file, Jupyter notebooks as Jupytext's Markdown
+  (`notebook`, a library) and their outputs as shown (`shown`).
 - `crates/panda-server`: the command `panda` (`panda serve`, `panda
   export-git`): HTTP and a WebSocket over the core, with axum and tokio;
   the journal before each acknowledgement, the watchers of the vault and
@@ -43,7 +45,14 @@ the outline as the preview).
   tasks' dashes drawn as boxes that mark them `@done`, with an
   outliner's Enter, Tab and moves (an item with its subtree), Command-D
   for done, a filter by TaskPaper 3's queries (`secondary-alt-f`) and
-  "Save a copy as Markdown" (DESIGN.md, "TaskPaper").
+  "Save a copy as Markdown" (DESIGN.md, "TaskPaper"); a Jupyter notebook
+  (`.ipynb`) opens as its text, Jupytext's Markdown, styled cell by cell
+  (each code cell a fenced block, coloured), each code cell's outputs
+  under it (text, errors, images) and in the preview (HTML in a shadow
+  root of the sandboxed frame), never run; a save puts the text back into
+  the file cell by cell; "a new code cell", "Save a copy as Markdown",
+  and on a note "Save a copy as a notebook" (DESIGN.md, "Notebooks: the
+  text and the file" and "Notebooks in the editor").
   DESIGN.md's "Architecture" lists its modules.
 - `e2e/`: the end-to-end tests (Playwright) and their small vault of
   invented text; `global-setup.ts` adds 3000 generated files to the

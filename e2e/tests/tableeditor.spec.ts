@@ -137,6 +137,40 @@ test("opens by its key and by its button, from a pipe table and from a grid tabl
   await expect(button).toHaveCount(0);
 });
 
+// (at the very end of a table's last
+// line the table was not found, `spansIn` giving of the spans before a
+// place only those that end after it; tables.ts's `spanAt` asks from one
+// place earlier)
+test("opens by its key and by its button with the cursor at the very end of a table's last line", async ({ page }, info) => {
+  desktop(info);
+  const button = page.getByRole("button", { name: "Open the table editor" });
+  for (const [stem, text, last] of [
+    ["te-end-note", "Before.\n\n| a | b |\n|---|---|\n| c | d |", 4],
+    ["te-end-para", PIPE, 5],
+    ["te-end-grid", `Before.\n\n${GRID}`, 8],
+  ] as const) {
+    const name = nameOf(info, stem);
+    writeDoc(name, text);
+    await openDoc(page, name, text);
+    const toEnd = async () => {
+      await page.locator(".cm-content .cm-line").nth(last).click();
+      await page.keyboard.press("End");
+    };
+    // the button, shown there
+    await toEnd();
+    await expect(button, stem).toHaveCount(1);
+    await button.click();
+    await expect(panel(page)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(panel(page)).toBeHidden();
+    // the key
+    await toEnd();
+    await openByKey(page);
+    await page.keyboard.press("Escape");
+    await expect(panel(page)).toBeHidden();
+  }
+});
+
 test("a cell edited is written to the document at once; a pipe table stays one, aligned; a merge makes it a grid table, said once", async ({ page }, info) => {
   desktop(info);
   const name = nameOf(info, "te-edit");

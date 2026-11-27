@@ -132,6 +132,83 @@ pub fn render_taskpaper(text: &str) -> Rendered {
     of_pieces(&pandadown::taskpaper::to_html_blocks(text))
 }
 
+/// A notebook's preview (DESIGN, "Notebooks in the editor"), cell by cell
+/// as `layout` has them: each Markdown and code cell read on its own (as
+/// its styling is), its pieces with their lines in the whole text, so that
+/// the preview follows the text as a note's does; a code cell's outputs
+/// (`outputs`, by the notebook's cell it stands for) after its block, in
+/// the same piece; a raw cell as its text, preformatted. The header is not
+/// shown. What has no lines (a cell's footnotes) goes with the piece before
+/// it.
+pub fn render_notebook(
+    text: &str,
+    layout: &crate::notebook::Layout,
+    outputs: &mut dyn FnMut(usize) -> Option<String>,
+    extensions: Extensions,
+) -> Rendered {
+    use crate::notebook::CellType;
+    let opts = Options::new(extensions);
+    // each byte's line, from 1: the lines before a place
+    let line_at = |byte: usize| {
+        text.as_bytes()[..byte]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count()
+            + 1
+    };
+    let mut pieces: Vec<pandadown::HtmlBlock> = Vec::new();
+    let mut from = 0;
+    for cell in &layout.cells {
+        let r = &cell.range;
+        if !(r.start >= from
+            && r.start < r.end
+            && r.end <= text.len()
+            && text.is_char_boundary(r.start)
+            && text.is_char_boundary(r.end))
+        {
+            continue;
+        }
+        from = r.end;
+        let first = line_at(r.start);
+        let last = first + text[r.clone()].matches('\n').count();
+        let mut own: Vec<pandadown::HtmlBlock> = match cell.kind {
+            CellType::Raw => {
+                let body: Vec<&str> = text[r.clone()]
+                    .lines()
+                    .filter(|l| !(l.starts_with("<!-- #raw") || l.starts_with("<!-- #endraw")))
+                    .collect();
+                vec![pandadown::HtmlBlock {
+                    html: format!(
+                        "<pre class=\"nb-raw\">{}</pre>\n",
+                        crate::shown::escape(&body.join("\n"))
+                    ),
+                    lines: Some((first, last)),
+                }]
+            }
+            _ => pandadown::markdown_to_html_blocks(&text[r.clone()], &opts)
+                .into_iter()
+                .map(|mut p| {
+                    p.lines = p.lines.map(|(a, b)| (a + first - 1, b + first - 1));
+                    p
+                })
+                .collect(),
+        };
+        if cell.kind == CellType::Code
+            && let Some(html) = cell.notebook_cell.and_then(&mut *outputs)
+        {
+            own.push(pandadown::HtmlBlock { html, lines: None });
+        }
+        for p in own {
+            match (p.lines, pieces.last_mut()) {
+                (None, Some(before)) => before.html.push_str(&p.html),
+                (None, None) if p.html.trim().is_empty() => {}
+                _ => pieces.push(p),
+            }
+        }
+    }
+    of_pieces(&pieces)
+}
+
 fn of_pieces(pieces: &[pandadown::HtmlBlock]) -> Rendered {
     let mut out = Rendered {
         html: String::with_capacity(pieces.iter().map(|p| p.html.len()).sum()),
