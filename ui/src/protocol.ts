@@ -59,8 +59,18 @@ export type Request =
   /** An operation on the table at `at` of the text at `version` (added
    * 2026-11-27): the edit it makes, for the page to apply as its own;
    * `bad-version` at another version, `table` (in words) when it cannot
-   * be done. */
-  | { t: "table"; path: string; version: number; at: number; cell?: [number, number]; op: TableOp };
+   * be done. The table editor's (2026-11-28) names the cell, keeps a pipe
+   * table one where it fits (`keep-pipe`) and has the table read after the
+   * edit (`read-after`). */
+  | ({ t: "table"; path: string; version: number; at: number; op: TableOp } & TableFlags);
+
+/** What the table editor asks besides an operation (the core's
+ * `table::Request`). */
+export interface TableFlags {
+  cell?: [number, number];
+  "keep-pipe"?: boolean;
+  "read-after"?: boolean;
+}
 
 /** An operation on a table (the core's `table.rs`). */
 export type TableOp =
@@ -80,7 +90,21 @@ export type TableOp =
   | { do: "set-text"; text: string }
   | { do: "merge"; rows: number; cols: number }
   | { do: "split" }
-  | { do: "new" };
+  | { do: "new" }
+  | { do: "part"; part: "head" | "body" | "foot" }
+  | { do: "caption"; text: string };
+
+/** A table as cells (`read`, or `read-after`). */
+export interface TableModel {
+  kind: "grid" | "pipe";
+  columns: { align: "default" | "left" | "center" | "right"; width: number }[];
+  parts: { kind: "head" | "body" | "foot"; rows: number }[];
+  rows: number;
+  cells: { row: number; col: number; rows: number; cols: number; text: string }[];
+  from: number;
+  to: number;
+  caption?: { text: string; before: boolean };
+}
 
 /** A table operation's answer: the edit (one range of the text at the
  * version asked, and what replaces it) and the cursor after it (in the
@@ -90,16 +114,12 @@ export interface TableAnswer {
   edit?: { from: number; to: number; insert: string };
   cursor: [number, number] | null;
   cell?: [number, number];
-  table?: {
-    kind: "grid" | "pipe";
-    columns: { align: string; width: number }[];
-    parts: { kind: "head" | "body" | "foot"; rows: number }[];
-    rows: number;
-    cells: { row: number; col: number; rows: number; cols: number; text: string }[];
-    from: number;
-    to: number;
-    misfit?: string;
-  };
+  table?: TableModel;
+  /** A pipe table written as a grid table (`keep-pipe`): what it could
+   * not hold, in words. */
+  "became-grid"?: string;
+  /** Then the cells whose text may read otherwise in a grid table. */
+  misfits?: [number, number][];
 }
 
 /** A style of the text: its name (the class `ps-` and the name, in the

@@ -1,0 +1,1027 @@
+// The table editor (DESIGN, "The table editor"): a panel over the editor's
+// pane that shows the table at the cursor as a grid of cells, merged cells
+// as cells that span rows and columns, each cell's Markdown source as plain
+// text. It holds no copy of the truth: every change is the core's `table`
+// request on the document (tables.ts's `ask`), applied as an edit of the
+// text, one step of the text's undo, and the grid is the core's reading of
+// the table after it. When the text changes by other means (undo, another
+// page) the grid reads the table again, or closes when it is gone.
+//
+// The keys are a spreadsheet's: the arrows move, Shift with them selects a
+// rectangle, Enter or F2 edits a cell, typing replaces its text, Escape
+// leaves the cell and then the editor, Tab goes to the next cell (a new
+// row after the last). In a cell being edited the text area's keys are the
+// system's; Enter ends the edit, Option-Enter (Alt-Enter) is a line. On a
+// phone a tap selects a cell, a second tap edits it, and the toolbar's
+// "Extend" makes taps grow the selection.
+
+import { redo, undo } from "@codemirror/commands";
+import { type EditorState, type Extension, StateField } from "@codemirror/state";
+import { Decoration, type DecorationSet, EditorView, type ViewUpdate, WidgetType } from "@codemirror/view";
+
+import type { TableAnswer, TableModel, TableOp } from "./protocol";
+import { ask, readTable, tableAt } from "./tables";
+
+/** What the table editor needs of the page. */
+export interface GridHost {
+  /** A sentence for the person (the status line's notice). */
+  say(text: string): void;
+  /** The command the text's keymap gives a key, if one (one keystroke). */
+  commandOf(e: KeyboardEvent): string | null;
+  /** Whether the page shows one pane at a time (a phone). */
+  narrow(): boolean;
+}
+
+type Cell = TableModel["cells"][number];
+type Point = [number, number];
+
+/** A rectangle of the grid: its first and last row and column. */
+interface Rect {
+  r0: number;
+  c0: number;
+  r1: number;
+  c1: number;
+}
+
+/** The commands of the keymap and of the command list that act on the
+ * grid while it is open, and what each does (the text's keys that would
+ * do the table's command in a grid table do it here too). */
+const OPS: Readonly<Record<string, TableOp>> = {
+  "table.insert_row_above": { do: "insert-row", below: false },
+  "table.insert_row_below": { do: "insert-row", below: true },
+  "line.new_below": { do: "insert-row", below: true },
+  "table.delete_row": { do: "delete-row" },
+  "delete.line": { do: "delete-row" },
+  "table.move_row_up": { do: "move-row", down: false },
+  "line.move_up": { do: "move-row", down: false },
+  "table.move_row_down": { do: "move-row", down: true },
+  "line.move_down": { do: "move-row", down: true },
+  "table.insert_column_left": { do: "insert-column", right: false },
+  "table.insert_column_right": { do: "insert-column", right: true },
+  "table.delete_column": { do: "delete-column" },
+  "table.move_column_left": { do: "move-column", right: false },
+  "line.outdent": { do: "move-column", right: false },
+  "table.move_column_right": { do: "move-column", right: true },
+  "line.indent": { do: "move-column", right: true },
+  "table.align_default": { do: "align", align: "default" },
+  "table.align_left": { do: "align", align: "left" },
+  "table.align_center": { do: "align", align: "center" },
+  "table.align_right": { do: "align", align: "right" },
+  "table.realign": { do: "realign" },
+  "table.split": { do: "split" },
+  "table.row_head": { do: "part", part: "head" },
+  "table.row_body": { do: "part", part: "body" },
+  "table.row_foot": { do: "part", part: "foot" },
+};
+
+/** A text being typed (a cell's, the caption's): written to the document
+ * as it is typed, one request at a time, the newest text each time. */
+interface Typing {
+  /** The cell typed in, or null for the caption. */
+  cell: Point | null;
+  /** The text typed, the newest. */
+  text: string;
+  /** The text the document has (as last written). */
+  written: string;
+  /** Whether a request for it is on its way. */
+  sending: boolean;
+  /** Whether the next write begins a new step of undo. */
+  first: boolean;
+  /** The core could not be reached: the text waits here. */
+  unwritten: boolean;
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}, attrs: Record<string, string> = {}): HTMLElementTagNameMap[K] {
+  const e = Object.assign(document.createElement(tag), props);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  return e;
+}
+
+export class TableEditor {
+  private view: EditorView | null = null;
+  private model: TableModel | null = null;
+  /** A place in the table, in the editor's text, followed through every
+   * change of the text: where the core is asked. */
+  private at = 0;
+  /** The selection: where it began and where it is (points of the grid,
+   * each covered by a cell). */
+  private anchor: Point = [0, 0];
+  private focus: Point = [0, 0];
+  /** The cell being edited, and its text area. */
+  private editing: { cell: Point; area: HTMLTextAreaElement; typing: Typing } | null = null;
+  private caption: Typing | null = null;
+  /** The table editor's requests, one after another. */
+  private queue: Promise<void> = Promise.resolve();
+  /** How many of its own edits are being applied (the text's changes then
+   * are not another's). */
+  private busy = 0;
+  /** A reading of the table is asked for. */
+  private reading = false;
+  /** Taps grow the selection (the toolbar's switch, for a phone). */
+  private extending = false;
+  /** A mouse button held down on a cell: the selection follows it; and
+  * whether it moved to another cell. */
+  private dragging = false;
+  private dragMoved = false;
+  /** The pointer went down on the cell that was selected alone: the tap
+   * (or click) edits it. */
+  private tapOnActive = false;
+  /** Texts typed that the core could not be given yet (offline). */
+  private readonly unwritten = new Set<Typing>();
+  /** Close was asked while a text could not be written. */
+  private warnedUnwritten = false;
+  /** Counts the openings: a close that waits for the core does not take
+   * the focus from an editor opened again meanwhile. */
+  private opened = 0;
+  /** Where the caret was in the cell's text area when it lost the focus
+   * (to the toolbar's "Line" button). */
+  private caret: [number, number] = [0, 0];
+
+  private readonly tools: HTMLElement;
+  private readonly scroll: HTMLElement;
+  private readonly table: HTMLTableElement;
+  private readonly captionField: HTMLInputElement;
+  private readonly buttons = new Map<string, HTMLButtonElement>();
+  private readonly alignChoice: HTMLSelectElement;
+  private readonly partChoice: HTMLSelectElement;
+  private readonly extendButton: HTMLButtonElement;
+
+  constructor(
+    private readonly panel: HTMLElement,
+    private readonly host: GridHost,
+  ) {
+    panel.replaceChildren();
+    this.tools = el("div", { className: "te-tools" }, { role: "toolbar", "aria-label": "The table's commands" });
+    const button = (name: string, text: string, label: string, run: () => void) => {
+      const b = el("button", { type: "button", textContent: text }, { "aria-label": label, title: label, "data-command": name });
+      b.addEventListener("click", run);
+      this.buttons.set(name, b);
+      return b;
+    };
+    const group = (label: string, ...items: HTMLElement[]) => {
+      const g = el("div", { className: "te-group" }, { role: "group", "aria-label": label });
+      g.append(...items);
+      return g;
+    };
+    const cmd = (name: string) => () => this.run(name);
+    this.extendButton = button("extend", "Extend", "Extend the selection: taps add cells to it", () => {
+      this.extending = !this.extending;
+      this.extendButton.setAttribute("aria-pressed", String(this.extending));
+    });
+    this.extendButton.setAttribute("aria-pressed", "false");
+    const line = button("line", "Line", "A new line in the cell being edited (Option-Enter, Alt-Enter)", () => this.newLine());
+    this.alignChoice = el("select", {}, { "aria-label": "The column's alignment", title: "The column's alignment" });
+    for (const [v, t] of [
+      ["default", "Align: default"],
+      ["left", "Align: left"],
+      ["center", "Align: centre"],
+      ["right", "Align: right"],
+    ] as const) {
+      this.alignChoice.append(el("option", { value: v, textContent: t }));
+    }
+    this.alignChoice.addEventListener("change", () => this.run(`table.align_${this.alignChoice.value}`));
+    this.partChoice = el("select", {}, { "aria-label": "The row is in the table's", title: "The row is in the table's head, body or foot" });
+    for (const [v, t] of [
+      ["head", "Row: head"],
+      ["body", "Row: body"],
+      ["foot", "Row: foot"],
+    ] as const) {
+      this.partChoice.append(el("option", { value: v, textContent: t }));
+    }
+    this.partChoice.addEventListener("change", () => this.run(`table.row_${this.partChoice.value}`));
+    this.tools.append(
+      group(
+        "Rows",
+        button("table.insert_row_above", "+ Row above", "Insert a row above", cmd("table.insert_row_above")),
+        button("table.insert_row_below", "+ Row below", "Insert a row below", cmd("table.insert_row_below")),
+        button("table.move_row_up", "Row ↑", "Move the row up", cmd("table.move_row_up")),
+        button("table.move_row_down", "Row ↓", "Move the row down", cmd("table.move_row_down")),
+        button("table.delete_row", "Delete row", "Delete the row", cmd("table.delete_row")),
+        this.partChoice,
+      ),
+      group(
+        "Columns",
+        button("table.insert_column_left", "+ Column left", "Insert a column left", cmd("table.insert_column_left")),
+        button("table.insert_column_right", "+ Column right", "Insert a column right", cmd("table.insert_column_right")),
+        button("table.move_column_left", "Column ←", "Move the column left", cmd("table.move_column_left")),
+        button("table.move_column_right", "Column →", "Move the column right", cmd("table.move_column_right")),
+        button("table.delete_column", "Delete column", "Delete the column", cmd("table.delete_column")),
+        this.alignChoice,
+      ),
+      group(
+        "Cells",
+        this.extendButton,
+        line,
+        button("table.merge", "Merge", "Merge the selected cells", cmd("table.merge")),
+        button("table.split", "Split", "Split the merged cell", cmd("table.split")),
+      ),
+      group(
+        "The table",
+        button("edit.undo", "Undo", "Undo", cmd("edit.undo")),
+        button("edit.redo", "Redo", "Redo", cmd("edit.redo")),
+        button("close", "Close", "Close the table editor (Escape)", () => void this.close()),
+      ),
+    );
+    this.captionField = el("input", { type: "text", className: "te-caption", placeholder: "Caption (none)", spellcheck: true }, { "aria-label": "The table's caption" });
+    this.captionField.addEventListener("input", () => {
+      this.endEdit();
+      this.typed(this.captionTyping(), this.captionField.value);
+    });
+    this.captionField.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" || e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        this.focusActive();
+      }
+    });
+    this.table = el("table", {}, { role: "grid", "aria-label": "The table's cells", "aria-multiselectable": "true" });
+    this.scroll = el("div", { className: "te-scroll" });
+    this.scroll.append(this.table);
+    panel.append(this.tools, this.captionField, this.scroll);
+    this.table.addEventListener("keydown", (e) => this.key(e));
+    this.table.addEventListener("click", (e) => this.click(e));
+    this.table.addEventListener("pointerdown", (e) => {
+      const p = this.cellOf(e.target);
+      this.dragMoved = false;
+      this.tapOnActive = false;
+      if (p === null || (this.editing !== null && same(this.editing.cell, p))) return;
+      const r = this.rect();
+      const active = this.activePoint();
+      const c = this.cellAt(p);
+      this.tapOnActive = r.r0 === r.r1 && r.c0 === r.c1 && active !== null && c !== null && same(active, [c.row, c.col]) && !this.extending && !e.shiftKey;
+      if (e.pointerType === "mouse" && e.button === 0 && !e.shiftKey && !this.extending && !this.tapOnActive) {
+        this.dragging = true;
+        this.endEdit();
+        this.moveTo(p, false);
+      }
+    });
+    this.table.addEventListener("pointerover", (e) => {
+      const p = this.cellOf(e.target);
+      if (!this.dragging || p === null || same(p, this.focus)) return;
+      this.dragMoved = true;
+      this.focus = p;
+      this.showSelection();
+    });
+    window.addEventListener("pointerup", () => (this.dragging = false));
+    // Escape anywhere in the panel (a button, the caption) closes it; the
+    // text's keys for the table's commands (undo, a row moved) act from a
+    // cell or a button, not where something is typed
+    panel.addEventListener("keydown", (e) => {
+      if (e.defaultPrevented || e.isComposing) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        void this.close();
+        return;
+      }
+      const at = e.target instanceof HTMLElement ? e.target : null;
+      if (at !== null && /^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName)) return;
+      const name = this.host.commandOf(e);
+      if (name !== null && this.run(name)) e.preventDefault();
+    });
+  }
+
+  isOpen(): boolean {
+    return this.view !== null;
+  }
+
+  /** Opens the table at the editor's cursor (a pipe table or a grid
+   * table), the cell the cursor is in selected. */
+  async open(view: EditorView): Promise<boolean> {
+    if (this.view === view) {
+      this.focusActive();
+      return true;
+    }
+    if (this.view !== null) this.dismiss();
+    const head = view.state.selection.main.head;
+    if (tableAt(view.state, head) === null) {
+      this.host.say("The cursor is not in a table: put it in one to open the table editor.");
+      return false;
+    }
+    const a = await readTable(view, head);
+    if (a === "offline") {
+      this.host.say("The table editor needs the server, which is not reachable.");
+      return false;
+    }
+    if (a === null || a === "refused" || a.table === undefined) {
+      this.host.say("This table cannot be read as cells (its lines do not line up): it stays as text.");
+      return false;
+    }
+    this.view = view;
+    this.opened++;
+    this.model = a.table;
+    this.at = a.table.from;
+    this.anchor = this.focus = a.cell ?? [0, 0];
+    this.editing = null;
+    this.caption = null;
+    this.unwritten.clear();
+    this.warnedUnwritten = false;
+    this.extending = false;
+    this.extendButton.setAttribute("aria-pressed", "false");
+    this.panel.hidden = false;
+    document.body.dataset["tableEditor"] = "";
+    this.render();
+    this.focusActive();
+    return true;
+  }
+
+  /** Closes it (Escape, Close): back to the text, the cursor at the end
+   * of the text of the cell that was selected. What is being typed is
+   * written first; what cannot be (offline) keeps the panel open once. */
+  async close(): Promise<void> {
+    const view = this.view;
+    if (view === null) return;
+    this.endEdit();
+    await this.queue;
+    if (this.unwritten.size > 0 && !this.warnedUnwritten) {
+      this.warnedUnwritten = true;
+      this.host.say("What you typed in the table is not written yet: the server is not reachable. It is written when the server is back; close again to leave it.");
+      return;
+    }
+    const cell = this.activeCell();
+    const at = this.at;
+    this.dismiss();
+    // the text has the focus at once (nothing typed is lost meanwhile);
+    // the cursor goes into the cell when the core says where, unless
+    // something was typed or the cursor moved before then
+    document.body.dataset["tableEditorClosing"] = "";
+    if (!this.host.narrow()) view.focus();
+    const before = view.state;
+    const opened = this.opened;
+    const a = cell === null ? null : await readTable(view, at, [cell.row, cell.col]);
+    delete document.body.dataset["tableEditorClosing"];
+    if (!view.dom.isConnected || this.opened !== opened) return;
+    if (view.state.doc !== before.doc || !view.state.selection.eq(before.selection)) return;
+    const pos = a !== null && typeof a === "object" && a.cursor !== null ? a.cursor[0] : Math.min(at, view.state.doc.length);
+    view.dispatch({ selection: { anchor: pos }, scrollIntoView: true });
+  }
+
+  /** Closes it at once, without going back to the text (another note). */
+  dismiss(): void {
+    this.view = null;
+    this.model = null;
+    this.editing = null;
+    this.caption = null;
+    this.unwritten.clear();
+    this.panel.hidden = true;
+    delete document.body.dataset["tableEditor"];
+    this.table.replaceChildren();
+  }
+
+  /** The editor's text changed: the place followed; a change that is not
+   * this editor's own reads the table again. */
+  editorUpdated(u: ViewUpdate): void {
+    if (this.view === null || u.view !== this.view || !u.docChanged) return;
+    this.at = u.changes.mapPos(this.at, 1);
+    if (this.busy === 0) this.readAgain();
+  }
+
+  /** Runs a command of the keymap or of the command list on the grid;
+   * false when it is not one of the grid's. */
+  run(name: string): boolean {
+    const view = this.view;
+    if (view === null) return false;
+    if (name === "table.open_editor") {
+      this.focusActive();
+      return true;
+    }
+    if (name === "edit.undo" || name === "edit.redo") {
+      this.endEdit();
+      // (after what is being written: the step it makes is undone too)
+      void this.enqueue(async () => {
+        (name === "edit.undo" ? undo : redo)(view);
+      });
+      return true;
+    }
+    if (name === "table.next_cell" || name === "table.previous_cell") {
+      this.step(name === "table.next_cell");
+      return true;
+    }
+    if (name === "table.merge") {
+      this.endEdit();
+      const r = this.rect();
+      if (r.r0 === r.r1 && r.c0 === r.c1) {
+        this.host.say("Select the cells to merge first: Shift with the arrows, or Extend and a tap.");
+        return true;
+      }
+      const cell = this.model?.cells.find((c) => c.row === r.r0 && c.col === r.c0) ?? null;
+      if (cell !== null && cell.rows === r.r1 - r.r0 + 1 && cell.cols === r.c1 - r.c0 + 1) {
+        this.host.say("The selection is one cell already.");
+        return true;
+      }
+      this.operate({ do: "merge", rows: r.r1 - r.r0 + 1, cols: r.c1 - r.c0 + 1 }, [r.r0, r.c0]);
+      return true;
+    }
+    const op = OPS[name];
+    if (op === undefined) return false;
+    this.endEdit();
+    this.operate(op);
+    return true;
+  }
+
+  // ---- the requests
+
+  private enqueue(job: () => Promise<void>): Promise<void> {
+    const next = this.queue.then(job).catch(() => {});
+    this.queue = next;
+    return next;
+  }
+
+  /** The table editor's flags for a cell. */
+  private flags(cell: Point) {
+    return { cell, "keep-pipe": true, "read-after": true } as const;
+  }
+
+  /** An operation on the selected cell (or `cell`): its edit applied as
+   * one step of undo, the grid the table after it. */
+  private operate(op: TableOp, cell?: Point): void {
+    void this.enqueue(async () => {
+      const view = this.view;
+      const c = cell ?? this.activePoint();
+      if (view === null || c === null) return;
+      this.busy++;
+      let r;
+      try {
+        r = await ask(view, this.at, op, { flags: this.flags(c), accept: (a) => this.accept(a) });
+      } finally {
+        this.busy--;
+      }
+      if (r === null || typeof r !== "object" || this.view !== view) return;
+      this.took(r.answer, r.moved);
+      if (r.answer.cell !== undefined) this.anchor = this.focus = r.answer.cell;
+      this.render();
+      this.focusActive();
+    });
+  }
+
+  /** The edit is to be applied: what a pipe table's conversion changes is
+   * said here (the one place where it could be asked first instead). */
+  private accept(a: TableAnswer): boolean {
+    const why = a["became-grid"];
+    if (why === undefined) return true;
+    let words = `The table is a grid table now: a pipe table cannot hold ${why}.`;
+    const odd = a.misfits ?? [];
+    if (odd.length > 0) {
+      const named = odd.map(([r, c]) => `row ${r + 1}, column ${c + 1}`).join("; ");
+      words += ` In a grid table ${odd.length === 1 ? "the cell" : "the cells"} at ${named} may not read as before (an image alone, --- alone, or HTML that begins a block): look at the preview.`;
+    }
+    this.host.say(words);
+    return true;
+  }
+
+  /** The table as the core read it after this editor's edit; read again
+   * when the text changed meanwhile by other means. */
+  private took(a: TableAnswer, moved: boolean): void {
+    if (a.table !== undefined && !moved) {
+      this.model = a.table;
+      this.at = a.table.from;
+    } else this.readAgain();
+  }
+
+  /** Reads the table again (the text changed by other means: undo,
+   * another page), after what waits. */
+  private readAgain(): void {
+    if (this.reading) return;
+    this.reading = true;
+    void this.enqueue(async () => {
+      this.reading = false;
+      const view = this.view;
+      if (view === null) return;
+      const at = () => Math.min(this.at, view.state.doc.length);
+      let a = await readTable(view, at);
+      // (once more, a moment later: another page's typing on its way)
+      if (a === "refused") {
+        await new Promise((r) => setTimeout(r, 200));
+        if (this.view === view) a = await readTable(view, at);
+      }
+      if (this.view !== view) return;
+      if (a === "offline" || a === null) return;
+      if (a === "refused" || a.table === undefined) {
+        this.dismiss();
+        this.host.say("The table is not in the note any more (it changed elsewhere, or was undone): the table editor closed.");
+        if (!this.host.narrow()) view.focus();
+        return;
+      }
+      this.model = a.table;
+      this.at = a.table.from;
+      this.render();
+    });
+  }
+
+  private captionTyping(): Typing {
+    if (this.caption === null) {
+      const now = this.model?.caption?.text ?? "";
+      this.caption = { cell: null, text: now, written: now, sending: false, first: true, unwritten: false };
+    }
+    return this.caption;
+  }
+
+  /** A text typed (a cell's, the caption's): written now, or after the
+   * request on its way, the newest text then. */
+  private typed(t: Typing, text: string): void {
+    t.text = text;
+    if (t.sending || text === t.written) return;
+    t.sending = true;
+    void this.enqueue(async () => {
+      const view = this.view;
+      try {
+        for (;;) {
+          const now = t.text;
+          if (view === null || this.view !== view || now === t.written) return;
+          const cell = t.cell ?? this.activePoint() ?? [0, 0];
+          const op: TableOp = t.cell === null ? { do: "caption", text: now } : { do: "set-text", text: now };
+          this.busy++;
+          let r;
+          try {
+            r = await ask(view, this.at, op, {
+              flags: this.flags(cell),
+              typing: "input.type",
+              isolate: t.first,
+              offline: "The server is not reachable: what you type in the table waits here and is written when it is back.",
+              accept: (a) => this.accept(a),
+            });
+          } finally {
+            this.busy--;
+          }
+          if (r === "offline") {
+            t.unwritten = true;
+            this.unwritten.add(t);
+            setTimeout(() => this.typed(t, t.text), 2000);
+            return;
+          }
+          t.unwritten = false;
+          this.unwritten.delete(t);
+          if (r === null || r === "refused") return;
+          t.first = false;
+          t.written = now;
+          this.took(r.answer, r.moved);
+          // (the cell's text area stays; the rest is drawn after the edit)
+        }
+      } finally {
+        t.sending = false;
+      }
+    });
+  }
+
+  // ---- the grid
+
+  /** The cell that covers a point. */
+  private cellAt(p: Point): Cell | null {
+    const [r, c] = p;
+    return this.model?.cells.find((x) => x.row <= r && r < x.row + x.rows && x.col <= c && c < x.col + x.cols) ?? null;
+  }
+
+  private activeCell(): Cell | null {
+    return this.cellAt(this.focus);
+  }
+
+  private activePoint(): Point | null {
+    const c = this.activeCell();
+    return c === null ? null : [c.row, c.col];
+  }
+
+  /** The selection's rectangle, grown until no cell is partly in it. */
+  private rect(): Rect {
+    const r: Rect = {
+      r0: Math.min(this.anchor[0], this.focus[0]),
+      r1: Math.max(this.anchor[0], this.focus[0]),
+      c0: Math.min(this.anchor[1], this.focus[1]),
+      c1: Math.max(this.anchor[1], this.focus[1]),
+    };
+    const cells = this.model?.cells ?? [];
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const c of cells) {
+        const meets = c.row <= r.r1 && r.r0 < c.row + c.rows && c.col <= r.c1 && r.c0 < c.col + c.cols;
+        if (!meets) continue;
+        const [a, b, x, y] = [Math.min(r.r0, c.row), Math.max(r.r1, c.row + c.rows - 1), Math.min(r.c0, c.col), Math.max(r.c1, c.col + c.cols - 1)];
+        if (a !== r.r0 || b !== r.r1 || x !== r.c0 || y !== r.c1) {
+          Object.assign(r, { r0: a, r1: b, c0: x, c1: y });
+          grew = true;
+        }
+      }
+    }
+    return r;
+  }
+
+  /** The part of the table a row is in. */
+  private partOf(row: number): { kind: "head" | "body" | "foot"; start: number; rows: number } | null {
+    let start = 0;
+    for (const p of this.model?.parts ?? []) {
+      if (row < start + p.rows) return { kind: p.kind, start, rows: p.rows };
+      start += p.rows;
+    }
+    return null;
+  }
+
+  /** Draws the grid (and the caption) from the model; the selection kept
+   * within it; a cell being edited keeps its text area. */
+  private render(): void {
+    const m = this.model;
+    if (m === null) return;
+    const nc = m.columns.length;
+    const clamp = (p: Point): Point => [Math.max(0, Math.min(p[0], m.rows - 1)), Math.max(0, Math.min(p[1], nc - 1))];
+    this.anchor = clamp(this.anchor);
+    this.focus = clamp(this.focus);
+    const byRow = new Map<number, Cell[]>();
+    for (const c of m.cells) {
+      const list = byRow.get(c.row) ?? [];
+      list.push(c);
+      byRow.set(c.row, list);
+    }
+    const sections: HTMLTableSectionElement[] = [];
+    let row = 0;
+    for (const part of m.parts) {
+      const sec = document.createElement(part.kind === "head" ? "thead" : part.kind === "foot" ? "tfoot" : "tbody");
+      sec.className = `te-${part.kind}`;
+      for (let r = row; r < row + part.rows; r++) {
+        const tr = el("tr", {}, { role: "row", "aria-rowindex": String(r + 1) });
+        for (const c of byRow.get(r) ?? []) {
+          const head = part.kind === "head";
+          const td = document.createElement(head ? "th" : "td");
+          td.setAttribute("role", head ? "columnheader" : "gridcell");
+          td.dataset["row"] = String(c.row);
+          td.dataset["col"] = String(c.col);
+          td.setAttribute("aria-colindex", String(c.col + 1));
+          if (c.rows > 1) td.rowSpan = c.rows;
+          if (c.cols > 1) td.colSpan = c.cols;
+          td.tabIndex = -1;
+          const align = m.columns[c.col]?.align ?? "default";
+          if (align !== "default") td.style.textAlign = align;
+          const text = el("span", { className: "te-text", textContent: c.text });
+          td.append(text);
+          tr.append(td);
+        }
+        sec.append(tr);
+      }
+      sections.push(sec);
+      row += part.rows;
+    }
+    // (the focus on a cell, which is drawn again, goes to its new one)
+    const onCell = document.activeElement instanceof HTMLElement && this.table.contains(document.activeElement) && document.activeElement.dataset["row"] !== undefined;
+    this.table.setAttribute("aria-rowcount", String(m.rows));
+    this.table.setAttribute("aria-colcount", String(nc));
+    this.table.replaceChildren(...sections);
+    // the caption, where the source has it (a new one goes below)
+    // (moved only when it changes sides: a field moved loses the focus)
+    const before = m.caption?.before === true;
+    if (before && this.captionField.nextSibling !== this.scroll) this.panel.insertBefore(this.captionField, this.scroll);
+    if (!before && this.scroll.nextSibling !== this.captionField) this.panel.append(this.captionField);
+    if (document.activeElement !== this.captionField) {
+      this.captionField.value = m.caption?.text ?? "";
+      this.caption = null;
+    }
+    // a cell being edited keeps its text area (and its caret)
+    const e = this.editing;
+    if (e !== null) {
+      const td = this.tdOf(e.cell);
+      if (td === null) this.editing = null;
+      else {
+        const { selectionStart, selectionEnd } = e.area;
+        const had = document.activeElement === e.area;
+        td.replaceChildren(e.area);
+        td.classList.add("te-editing");
+        if (had) {
+          e.area.focus();
+          e.area.setSelectionRange(selectionStart, selectionEnd);
+        }
+      }
+    }
+    this.showSelection();
+    if (onCell) this.focusActive();
+  }
+
+  private tdOf(p: Point): HTMLElement | null {
+    return this.table.querySelector<HTMLElement>(`[data-row="${p[0]}"][data-col="${p[1]}"]`);
+  }
+
+  private cellOf(target: EventTarget | null): Point | null {
+    const td = target instanceof Element ? target.closest<HTMLElement>("[data-row]") : null;
+    if (td === null || !this.table.contains(td)) return null;
+    return [Number(td.dataset["row"]), Number(td.dataset["col"])];
+  }
+
+  /** Marks the selected cells and the active one (the only one the Tab
+   * key reaches), and what the toolbar can do there. */
+  private showSelection(): void {
+    const r = this.rect();
+    const active = this.activePoint();
+    for (const td of this.table.querySelectorAll<HTMLElement>("[data-row]")) {
+      const row = Number(td.dataset["row"]);
+      const col = Number(td.dataset["col"]);
+      const on = row >= r.r0 && row <= r.r1 && col >= r.c0 && col <= r.c1;
+      td.setAttribute("aria-selected", String(on));
+      const is = active !== null && active[0] === row && active[1] === col;
+      td.tabIndex = is ? 0 : -1;
+      td.classList.toggle("te-active", is);
+    }
+    this.refreshTools();
+  }
+
+  /** What would be refused is disabled (the core says why for the rest). */
+  private refreshTools(): void {
+    const m = this.model;
+    const c = this.activeCell();
+    if (m === null || c === null) return;
+    const part = this.partOf(c.row);
+    const r = this.rect();
+    const set = (name: string, ok: boolean) => {
+      const b = this.buttons.get(name);
+      if (b !== undefined) b.disabled = !ok;
+    };
+    set("table.delete_row", m.rows > 1);
+    set("table.delete_column", m.columns.length > 1);
+    set("table.move_row_up", c.rows === 1 && part !== null && c.row > part.start);
+    set("table.move_row_down", c.rows === 1 && part !== null && c.row + 1 < part.start + part.rows);
+    set("table.move_column_left", c.cols === 1 && c.col > 0);
+    set("table.move_column_right", c.cols === 1 && c.col + 1 < m.columns.length);
+    const one = this.cellAt([r.r0, r.c0]);
+    const single = one !== null && one.rows === r.r1 - r.r0 + 1 && one.cols === r.c1 - r.c0 + 1;
+    set("table.merge", !single && this.partOf(r.r0)?.start === this.partOf(r.r1)?.start);
+    set("table.split", c.rows > 1 || c.cols > 1);
+    set("line", this.editing !== null);
+    this.alignChoice.value = m.columns[c.col]?.align ?? "default";
+    this.partChoice.value = part?.kind ?? "body";
+  }
+
+  /** Gives the active cell the focus (not while one is edited). */
+  private focusActive(): void {
+    if (this.editing !== null) {
+      this.editing.area.focus();
+      return;
+    }
+    const p = this.activePoint();
+    const td = p === null ? null : this.tdOf(p);
+    td?.focus({ preventScroll: true });
+    td?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  /** Moves the selection (Shift: its far end only). */
+  private moveTo(p: Point, extend: boolean): void {
+    this.focus = p;
+    if (!extend) this.anchor = p;
+    this.showSelection();
+    this.focusActive();
+  }
+
+  /** The point beside the active cell in a direction, or null at the
+   * grid's edge. */
+  private beside(dr: number, dc: number): Point | null {
+    const m = this.model;
+    const c = this.activeCell();
+    if (m === null || c === null) return null;
+    const [r, col] = this.focus;
+    if (dr > 0) return c.row + c.rows < m.rows ? [c.row + c.rows, col] : null;
+    if (dr < 0) return c.row > 0 ? [c.row - 1, col] : null;
+    if (dc > 0) return c.col + c.cols < m.columns.length ? [r, c.col + c.cols] : null;
+    return c.col > 0 ? [r, c.col - 1] : null;
+  }
+
+  /** Tab and Shift-Tab: the next cell in reading order, or the one before;
+   * Tab in the last makes a row. */
+  private step(forward: boolean): void {
+    const m = this.model;
+    const c = this.activeCell();
+    if (m === null || c === null) return;
+    const i = m.cells.indexOf(c);
+    const next = m.cells[i + (forward ? 1 : -1)];
+    if (next !== undefined) {
+      this.moveTo([next.row, next.col], false);
+      return;
+    }
+    if (!forward) return;
+    // (the new row is the cell's row's next: its first cell)
+    const below = c.row + c.rows;
+    this.anchor = this.focus = [c.row, c.col];
+    void this.enqueue(async () => {
+      const view = this.view;
+      if (view === null) return;
+      this.busy++;
+      let r;
+      try {
+        r = await ask(view, this.at, { do: "insert-row", below: true }, { flags: this.flags([c.row, c.col]), accept: (a) => this.accept(a) });
+      } finally {
+        this.busy--;
+      }
+      if (r === null || typeof r !== "object") return;
+      this.took(r.answer, r.moved);
+      this.anchor = this.focus = [below, 0];
+      this.render();
+      this.focusActive();
+    });
+  }
+
+  // ---- editing a cell
+
+  /** Edits the active cell: its text in a text area, the caret at its end
+   * (`replace`: the text emptied, as typing over a cell does). */
+  private edit(replace: boolean, initial = ""): void {
+    const p = this.activePoint();
+    const c = this.activeCell();
+    const td = p === null ? null : this.tdOf(p);
+    if (p === null || c === null || td === null || this.view === null) return;
+    this.anchor = this.focus = p;
+    this.showSelection();
+    const area = el("textarea", { className: "te-area", spellcheck: true }, { "aria-label": `The text of the cell at row ${p[0] + 1}, column ${p[1] + 1}`, autocapitalize: "off" });
+    area.value = replace ? initial : c.text;
+    const typing: Typing = { cell: p, text: area.value, written: c.text, sending: false, first: true, unwritten: false };
+    this.editing = { cell: p, area, typing };
+    td.replaceChildren(area);
+    td.classList.add("te-editing");
+    const fit = () => {
+      area.rows = Math.max(1, area.value.split("\n").length);
+      area.cols = Math.max(4, ...area.value.split("\n").map((l) => [...l].length + 1));
+    };
+    fit();
+    area.addEventListener("input", () => {
+      fit();
+      this.typed(typing, area.value);
+    });
+    area.addEventListener("keydown", (e) => this.areaKey(e));
+    area.addEventListener("blur", () => {
+      this.caret = [area.selectionStart, area.selectionEnd];
+    });
+    area.focus();
+    area.setSelectionRange(area.value.length, area.value.length);
+    this.refreshTools();
+    if (replace) this.typed(typing, area.value);
+  }
+
+  /** A line in the cell being edited, at its caret (the toolbar's "Line",
+   * for a keyboard without Option-Enter: a phone's). */
+  private newLine(): void {
+    const e = this.editing;
+    if (e === null) return;
+    const [a, b] = document.activeElement === e.area ? [e.area.selectionStart, e.area.selectionEnd] : this.caret;
+    e.area.setRangeText("\n", a, b, "end");
+    e.area.dispatchEvent(new Event("input"));
+    e.area.focus();
+  }
+
+  /** Ends the cell's editing, its text kept (and written). */
+  private endEdit(): void {
+    const e = this.editing;
+    if (e === null) return;
+    this.typed(e.typing, e.area.value);
+    // (the text area stays until its text is written, then the grid is
+    // drawn again: shown as the core read it)
+    const typing = e.typing;
+    this.editing = null;
+    const td = this.tdOf(e.cell);
+    const shown = el("span", { className: "te-text", textContent: e.area.value });
+    if (td !== null) {
+      td.classList.remove("te-editing");
+      td.replaceChildren(shown);
+    }
+    this.refreshTools();
+    void this.enqueue(async () => {
+      if (this.editing === null && !typing.unwritten) this.render();
+    });
+  }
+
+  private areaKey(e: KeyboardEvent): void {
+    const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (e.isComposing) return;
+    if (e.key === "Enter" && e.altKey && !e.ctrlKey && !e.metaKey) {
+      // Option-Enter, Alt-Enter: a line in the cell
+      const a = e.target as HTMLTextAreaElement;
+      a.setRangeText("\n", a.selectionStart, a.selectionEnd, "end");
+      a.dispatchEvent(new Event("input"));
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (e.key === "Enter" && plain) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.endEdit();
+      const p = this.beside(e.shiftKey ? -1 : 1, 0);
+      if (p !== null) this.moveTo(p, false);
+      else this.focusActive();
+      return;
+    }
+    if (e.key === "Tab" && plain) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.endEdit();
+      this.step(!e.shiftKey);
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      this.endEdit();
+      this.focusActive();
+    }
+    // every other key is the text area's (the system's text keys)
+  }
+
+  // ---- the grid's keys and taps
+
+  private key(e: KeyboardEvent): void {
+    if (this.editing !== null || e.isComposing) return;
+    if (!(e.target instanceof HTMLElement) || e.target.closest("[data-row]") === null) return;
+    const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
+    const arrows: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+    const arrow = arrows[e.key];
+    let done = true;
+    if (arrow !== undefined && plain) {
+      const p = this.beside(arrow[0], arrow[1]);
+      if (p !== null) this.moveTo(p, e.shiftKey);
+    } else if ((e.key === "Enter" || e.key === "F2") && plain && !e.shiftKey) this.edit(false);
+    else if (e.key === "Tab" && plain) this.step(!e.shiftKey);
+    else if (e.key === "Escape") void this.close();
+    else if ((e.key === "Backspace" || e.key === "Delete") && plain) {
+      // the cell's text emptied (the active cell's)
+      this.edit(true);
+      this.endEdit();
+    } else if (!e.ctrlKey && !e.metaKey && [...e.key].length === 1) {
+      // typing over the cell replaces its text (Option-letter types its
+      // character on a Mac)
+      this.edit(true, e.key);
+    } else if ((e.key === "Dead" || e.key === "Process") && !e.ctrlKey && !e.metaKey) {
+      // a dead key or an input method: their text goes to the text area
+      this.edit(true);
+      return;
+    } else done = false;
+    if (done) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }
+
+  private click(e: MouseEvent): void {
+    const p = this.cellOf(e.target);
+    if (p === null) return;
+    // (a tap in the text area being edited is the text area's)
+    if (this.editing !== null && same(this.editing.cell, p)) return;
+    this.dragging = false;
+    if (e.shiftKey || this.extending) {
+      this.endEdit();
+      this.focus = p;
+      this.showSelection();
+      this.focusActive();
+      return;
+    }
+    if (this.dragMoved) return;
+    // a second tap on the cell selected edits it
+    if (this.tapOnActive) {
+      this.edit(false);
+      return;
+    }
+    this.endEdit();
+    this.moveTo(p, false);
+  }
+}
+
+function same(a: Point, b: Point): boolean {
+  return a[0] === b[0] && a[1] === b[1];
+}
+
+/** The small button at the table's top right corner in the text, shown
+ * while the cursor is in a table (pipe or grid; after a tap in it on a
+ * phone, which puts the cursor there): it opens the table editor. It is a
+ * widget after the end of the table's first line, so that it covers no
+ * text (a tooltip above flipped below a table on the note's first line,
+ * over its second). */
+export function tableButton(open: (view: EditorView) => void, keys: () => string): Extension {
+  class Button extends WidgetType {
+    override eq(): boolean {
+      return true;
+    }
+    toDOM(view: EditorView): HTMLElement {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "pd-table-open";
+      // (its words drawn by the style sheet: the line's text, as read from
+      // the page, stays the note's)
+      const k = keys();
+      b.title = k === "" ? "Open the table editor" : `Open the table editor (${k})`;
+      b.setAttribute("aria-label", "Open the table editor");
+      b.addEventListener("mousedown", (e) => e.preventDefault());
+      b.addEventListener("click", (e) => {
+        e.preventDefault();
+        open(view);
+      });
+      return b;
+    }
+    override ignoreEvent(): boolean {
+      return true;
+    }
+  }
+  const place = (state: EditorState): number | null => {
+    const t = state.selection.ranges.length === 1 ? tableAt(state, state.selection.main.head) : null;
+    return t === null ? null : state.doc.lineAt(Math.min(t.from, state.doc.length)).to;
+  };
+  return StateField.define<{ pos: number | null; deco: DecorationSet }>({
+    create: (state) => {
+      const pos = place(state);
+      return { pos, deco: pos === null ? Decoration.none : Decoration.set([Decoration.widget({ widget: new Button(), side: 1 }).range(pos)]) };
+    },
+    update(value, tr) {
+      const pos = place(tr.state);
+      if (pos === value.pos && !tr.docChanged) return value;
+      return { pos, deco: pos === null ? Decoration.none : Decoration.set([Decoration.widget({ widget: new Button(), side: 1 }).range(pos)]) };
+    },
+    provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
+  });
+}

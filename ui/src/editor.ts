@@ -211,7 +211,7 @@ export class Session {
   private tables(): TableHost {
     return {
       view: () => this.view ?? null,
-      ask: (version, at, op) => this.conn.request({ t: "table", path: this.path, version, at, op }),
+      ask: (version, at, op, flags) => this.conn.request({ t: "table", path: this.path, version, at, op, ...flags }),
       synced: () => {
         if (sendableUpdates(this.view.state).length === 0) return Promise.resolve();
         if (!this.following || this.conn.status !== "open") return Promise.reject(new ConnectionLost());

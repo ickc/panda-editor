@@ -7,8 +7,10 @@
 //! replaces it, and where the cursor goes. Nothing here changes a
 //! document: the page applies the edit as one transaction of its own (one
 //! step of undo) and pushes it as any typing. The same requests serve the
-//! table editor to come: [`Op::Read`] gives the table as cells, and an
-//! operation can name its cell by row and column instead of by the cursor.
+//! table editor (DESIGN.md, "The table editor"): [`Op::Read`] gives the
+//! table as cells, an operation can name its cell by row and column instead
+//! of by the cursor, and with [`Request::keep_pipe`] a pipe table is
+//! changed too, written as a pipe table again where it still fits one.
 //!
 //! Places are bytes of the text here; [`answer`] takes and gives UTF-16
 //! code units, as the protocol does.
@@ -17,7 +19,7 @@ use std::ops::Range;
 
 use pandadown::Options;
 use pandadown::panir::Alignment;
-use pandadown::table::{self, Cell, PartKind, Table, TableError, TableKind};
+use pandadown::table::{self, Caption, Cell, Misfit, PartKind, Table, TableError, TableKind};
 use serde::{Deserialize, Serialize};
 
 use crate::render::Extensions;
@@ -117,6 +119,35 @@ pub enum Op {
     /// A new grid table of two columns, a head row and a body row, where
     /// the cursor is (not in a table); the cursor in its first cell.
     New,
+    /// The cell's row moved into the head (as its last row), the body or
+    /// the foot (as its first): the table editor's.
+    Part {
+        part: PartName,
+    },
+    /// The table's caption set (one line, without its `Table:`), or taken
+    /// away (empty): the table editor's. A new one goes after the table.
+    Caption {
+        text: String,
+    },
+}
+
+/// A part of a table as the protocol names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PartName {
+    Head,
+    Body,
+    Foot,
+}
+
+impl PartName {
+    fn kind(self) -> PartKind {
+        match self {
+            PartName::Head => PartKind::Head,
+            PartName::Body => PartKind::Body,
+            PartName::Foot => PartKind::Foot,
+        }
+    }
 }
 
 /// A request: the place, the cell (by its row and column, for a page
@@ -127,6 +158,26 @@ pub struct Request {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cell: Option<[usize; 2]>,
     pub op: Op,
+    /// The table editor's: the operations act on a pipe table too, which
+    /// is written as a pipe table again where it still fits one, and as a
+    /// grid table otherwise (the answer's `became-grid` says why).
+    #[serde(default, rename = "keep-pipe", skip_serializing_if = "is_false")]
+    pub keep_pipe: bool,
+    /// The answer holds the table as cells after the edit (`table`).
+    #[serde(default, rename = "read-after", skip_serializing_if = "is_false")]
+    pub read_after: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// What a request asks besides its operation ([`Request::keep_pipe`],
+/// [`Request::read_after`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Flags {
+    pub keep_pipe: bool,
+    pub read_after: bool,
 }
 
 /// One range of the text and what replaces it.
@@ -150,9 +201,17 @@ pub struct Model {
     /// Where the table (with its caption) is in the text.
     pub from: u32,
     pub to: u32,
-    /// Why it cannot be a pipe table, if it cannot (plain words).
+    /// Its caption, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub misfit: Option<String>,
+    pub caption: Option<ModelCaption>,
+}
+
+/// A caption as a page shows it: its text on one line, without its
+/// `Table:` or `:`, and whether it comes before the table.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelCaption {
+    pub text: String,
+    pub before: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +251,19 @@ pub struct Answer {
     pub cell: Option<[usize; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<Model>,
+    /// A pipe table written as a grid table by this edit (`keep-pipe`):
+    /// what the pipe table could not hold, in words ("merged cells").
+    #[serde(
+        default,
+        rename = "became-grid",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub became_grid: Option<String>,
+    /// Then, the cells (row, column) whose text may not read as it did
+    /// (pandadown's `grid_misfits`: an image alone, `---` alone, raw HTML
+    /// that begins a block).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub misfits: Vec<[usize; 2]>,
 }
 
 /// Why nothing was done, in words for the person (the status line).
@@ -213,12 +285,18 @@ pub fn answer(text: &str, ext: Extensions, req: &Request) -> Result<Answer, Refu
         } => ByteOp::Replace(byte(*from)?, byte(*to)?, t.clone()),
         op => ByteOp::Other(op.clone()),
     };
-    let done = apply(text, ext, at, req.cell, &op)?;
+    let flags = Flags {
+        keep_pipe: req.keep_pipe,
+        read_after: req.read_after,
+    };
+    let done = apply_with(text, ext, at, req.cell, &op, flags)?;
     let mut out = Answer {
         edit: None,
         cursor: None,
         cell: done.cell,
         table: done.table,
+        became_grid: done.became_grid,
+        misfits: done.misfits,
     };
     if let Some((range, insert)) = done.edit {
         let after = format!("{}{}{}", &text[..range.start], insert, &text[range.end..]);
@@ -265,6 +343,8 @@ pub struct Done {
     pub cursor: Option<[usize; 2]>,
     pub cell: Option<[usize; 2]>,
     pub table: Option<Model>,
+    pub became_grid: Option<String>,
+    pub misfits: Vec<[usize; 2]>,
 }
 
 /// The byte of a UTF-16 place, if it is one of the text's (not inside a
@@ -305,6 +385,18 @@ pub fn apply(
     cell: Option<[usize; 2]>,
     op: &ByteOp,
 ) -> Result<Done, Refused> {
+    apply_with(text, ext, at, cell, op, Flags::default())
+}
+
+/// [`apply`] with the table editor's [`Flags`].
+pub fn apply_with(
+    text: &str,
+    ext: Extensions,
+    at: usize,
+    cell: Option<[usize; 2]>,
+    op: &ByteOp,
+    flags: Flags,
+) -> Result<Done, Refused> {
     let opts = Options::new(ext);
     if let ByteOp::Other(Op::New) = op {
         return new_table(text, &opts, at);
@@ -324,16 +416,35 @@ pub fn apply(
             .ok_or_else(|| Refused("There is no table here that can be read as cells.".into()));
     };
     if let ByteOp::Other(Op::Read) = op {
-        let place = Layout::of(text, &t).and_then(|l| l.place(&t, at));
+        let layout = Layout::of(text, &t);
+        let place = match t.kind {
+            TableKind::Grid => layout.as_ref().and_then(|l| l.place(&t, at)),
+            TableKind::Pipe => Some(pipe_place(text, &t, at)),
+        };
+        // (a cell asked for: the cursor at its text's end, where the
+        // table editor leaves it when it closes)
+        let k = match cell {
+            Some([r, c]) => t.cell_covering(r, c),
+            None => place.map(|p| p.cell),
+        };
+        let cursor = match (cell, k) {
+            (Some(_), Some(k)) => cell_end(text, &t, layout.as_ref(), k).unwrap_or(at),
+            _ => at,
+        };
         return Ok(Done {
             table: Some(model(text, &t)),
-            cell: cell.or(place.map(|p| [t.cells[p.cell].row, t.cells[p.cell].col])),
-            cursor: Some([at, at]),
-            edit: None,
+            cell: k.map(|k| [t.cells[k].row, t.cells[k].col]),
+            cursor: Some([cursor, cursor]),
+            ..Done::default()
         });
     }
     let to_grid = matches!(op, ByteOp::Other(Op::ToGrid));
-    if t.kind == TableKind::Pipe && !to_grid {
+    // (converting is converting)
+    let flags = Flags {
+        keep_pipe: flags.keep_pipe && !to_grid,
+        ..flags
+    };
+    if t.kind == TableKind::Pipe && !to_grid && !flags.keep_pipe {
         return refuse(
             "This is a pipe table: the table's commands work in grid tables (convert it first).",
         );
@@ -374,6 +485,8 @@ pub fn apply(
     // (the text the cell is given, where the cursor's place is counted in
     // it: the reader would leave out a blank line typed at its end)
     let mut intended: Option<String> = None;
+    // (a caption set: the text it must read back with)
+    let mut caption: Option<String> = None;
     let (new, target, offset): (Table, (usize, usize), Option<usize>) = match op {
         ByteOp::Replace(from, to, insert) => {
             let Some(l) = &layout else {
@@ -400,6 +513,66 @@ pub fn apply(
         }
         ByteOp::Other(op) => match op {
             Op::Read | Op::New | Op::Replace { .. } => unreachable!(),
+            Op::Part { part } => {
+                let r = place.row;
+                let kind = part.kind();
+                let Some((k, _)) = t.part_of(r) else {
+                    return refuse("There is no row there.");
+                };
+                let from = t.parts[k].kind;
+                if from == kind {
+                    return refuse(match kind {
+                        PartKind::Head => "The row is a head row already.",
+                        PartKind::Body => "The row is a body row already.",
+                        PartKind::Foot => "The row is a foot row already.",
+                    });
+                }
+                let n = base.move_row_to(r, kind).map_err(|e| model_err(e, "row"))?;
+                // where the model puts it (its `move_row_to`)
+                let rows_of = |k: PartKind| -> usize {
+                    t.parts.iter().filter(|p| p.kind == k).map(|p| p.rows).sum()
+                };
+                let (head, foot) = (rows_of(PartKind::Head), rows_of(PartKind::Foot));
+                let to = match (from, kind) {
+                    (_, PartKind::Head) => head,
+                    (_, PartKind::Foot) => nrows - 1 - foot,
+                    (PartKind::Head, _) => head - 1,
+                    _ => nrows - foot,
+                };
+                (n, (to, c0), Some(place.offset))
+            }
+            Op::Caption { text: s } => {
+                let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+                let mut n = base;
+                match (&t.caption, s.is_empty()) {
+                    (None, true) => {
+                        return Ok(Done {
+                            cursor: Some([at, at]),
+                            cell: Some([r0, c0]),
+                            ..Done::default()
+                        });
+                    }
+                    (Some(_), true) => n.caption = None,
+                    (Some(c), false) => {
+                        n.caption = Some(Caption {
+                            text: format!("{}{s}", caption_marker(&c.text)),
+                            ..c.clone()
+                        });
+                    }
+                    (None, false) => {
+                        let le = &t.line_ending;
+                        let blank = t.prefix.trim_end();
+                        n.caption = Some(Caption {
+                            text: format!("Table: {s}"),
+                            range: 0..0,
+                            before: false,
+                            gap: format!("{le}{blank}{le}{}", t.prefix),
+                        });
+                    }
+                }
+                caption = Some(s);
+                (n, (r0, c0), Some(place.offset))
+            }
             Op::Next | Op::Previous => {
                 let i = place.cell;
                 let next = matches!(op, Op::Next);
@@ -519,7 +692,65 @@ pub fn apply(
         },
     };
     let _ = cs;
-    write(text, &t, &new, &opts, target, offset, intended.as_deref())
+    let want = Want {
+        target,
+        offset,
+        intended: intended.as_deref(),
+        caption: caption.as_deref(),
+        flags,
+    };
+    write(text, &t, &new, &opts, &want)
+}
+
+/// What a caption's text begins with: its `Table:` or `:` and the spaces
+/// after it (`Table: ` where it has neither).
+fn caption_marker(s: &str) -> String {
+    let lower = s.to_ascii_lowercase();
+    let n = if lower.starts_with("table:") {
+        6
+    } else if s.starts_with(':') {
+        1
+    } else {
+        return "Table: ".into();
+    };
+    let spaces = s[n..].len() - s[n..].trim_start_matches([' ', '\t']).len();
+    format!(
+        "{}{}",
+        &s[..n],
+        if spaces == 0 { " " } else { &s[n..n + spaces] }
+    )
+}
+
+/// A caption as a page shows it: without its marker, on one line.
+fn caption_text(t: &Table, c: &Caption) -> String {
+    let marker = caption_marker(&c.text);
+    let s = match c.text.starts_with(marker.trim_end()) {
+        true => &c.text[marker.trim_end().len()..],
+        false => c.text.as_str(),
+    };
+    let quote = t.prefix.trim_end();
+    s.lines()
+        .map(|l| l.trim().strip_prefix(quote).unwrap_or(l.trim()).trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Why a table cannot be a pipe table, in words for the person.
+fn misfit_words(m: &Misfit) -> String {
+    match m {
+        Misfit::Merged { .. } => "merged cells".into(),
+        Misfit::Lines { .. } => "a cell of more than one line".into(),
+        Misfit::NotInline { row, col } => format!(
+            "the cell in row {}, column {} (it is more than a line of text)",
+            row + 1,
+            col + 1
+        ),
+        Misfit::HeadRows(n) => format!("{n} head rows"),
+        Misfit::Foot => "a foot".into(),
+        Misfit::Bodies(n) => format!("{n} bodies"),
+        Misfit::Attributes => "attributes of a row or a part".into(),
+    }
 }
 
 /// Text typed in a cell as the cell is given it: a tab is spaces (the grid
@@ -892,35 +1123,94 @@ fn place_in(
     Some((base + off - start).min(side))
 }
 
+/// What [`write`] is asked besides the table: the cursor's cell
+/// (row, column) and its place in the cell's text (`None`: the text's
+/// end), the text the cell was given (where that place is counted), the
+/// caption the table must read back with, and the request's flags.
+struct Want<'a> {
+    target: (usize, usize),
+    offset: Option<usize>,
+    intended: Option<&'a str>,
+    caption: Option<&'a str>,
+    flags: Flags,
+}
+
 /// The edit that writes `new` where `old` is in `text`, with the cursor
-/// in cell `target` at `offset` of its text (its end by default).
+/// in the cell asked for: as a pipe table where `old` was one, the request
+/// keeps pipe tables, and `new` fits one; else as a grid table.
 fn write(
     text: &str,
     old: &Table,
     new: &Table,
     opts: &Options,
-    target: (usize, usize),
-    offset: Option<usize>,
-    intended: Option<&str>,
+    want: &Want,
 ) -> Result<Done, Refused> {
-    let written = new.to_grid();
     let range = old.range.clone();
-    let after = format!("{}{}{}", &text[..range.start], written, &text[range.end..]);
-    // read again: the cursor's place, and a check that it is a table
-    let Some(t2) = table::table_at(&after, range.start, opts) else {
-        return refuse(
-            "The table could not be written so that it reads back: nothing was changed.",
-        );
+    let splice =
+        |written: &str| format!("{}{}{}", &text[..range.start], written, &text[range.end..]);
+    let keep = want.flags.keep_pipe && old.kind == TableKind::Pipe;
+    // (why it is not a pipe table any more, when it was one)
+    let mut why: Option<String> = None;
+    let mut out: Option<(String, String, Table)> = None;
+    if keep {
+        match new.pipe_misfit() {
+            Some(m) => why = Some(misfit_words(&m)),
+            // (a pipe table's cells made blocks: `merge` of one cell)
+            None if new.kind == TableKind::Grid => why = Some("merged cells".into()),
+            None => {
+                // (written, it must read back as the same cells: a `|` in a
+                // cell's text would make two)
+                let pipe = new.to_pipe().ok().and_then(|w| {
+                    let after = splice(&w);
+                    let t2 = table::table_at(&after, range.start, opts)?;
+                    (t2.kind == TableKind::Pipe && same_cells(new, &t2)).then_some((w, after, t2))
+                });
+                match pipe {
+                    Some(p) => out = Some(p),
+                    None => why = Some("what this change made of a cell (a | in its text?)".into()),
+                }
+            }
+        }
+    }
+    let (written, after, t2) = match out {
+        Some(p) => p,
+        None => {
+            let written = new.to_grid();
+            let after = splice(&written);
+            // read again: the cursor's place, and a check that it is a table
+            let Some(t2) = table::table_at(&after, range.start, opts) else {
+                return refuse(
+                    "The table could not be written so that it reads back: nothing was changed.",
+                );
+            };
+            (written, after, t2)
+        }
     };
+    if let Some(c) = want.caption
+        && t2
+            .caption
+            .as_ref()
+            .map(|x| caption_text(&t2, x))
+            .unwrap_or_default()
+            != c
+    {
+        return refuse(
+            "The caption would not be read as the table's caption: nothing was changed.",
+        );
+    }
+    let target = want.target;
     let k = t2
         .cell_covering(
             target.0.min(t2.rows.len() - 1),
             target.1.min(t2.columns.len() - 1),
         )
         .unwrap_or(0);
-    let cursor = Layout::of(&after, &t2)
-        .and_then(|l| place_in(&after, &t2, &l, k, offset, intended))
-        .unwrap_or(range.start);
+    let cursor = match t2.kind {
+        TableKind::Grid => Layout::of(&after, &t2)
+            .and_then(|l| place_in(&after, &t2, &l, k, want.offset, want.intended)),
+        TableKind::Pipe => pipe_cursor(&after, &t2, k),
+    }
+    .unwrap_or(range.start);
     // the edit, as small as it can be: what differs between the old text
     // of the table and the new
     let old_s = &text[range.clone()];
@@ -930,12 +1220,74 @@ fn write(
         written[p..written.len() - s].to_owned(),
     );
     let c = &t2.cells[k];
+    let became = keep && t2.kind == TableKind::Grid;
     Ok(Done {
         edit: Some(edit),
         cursor: Some([cursor, cursor]),
         cell: Some([c.row, c.col]),
-        table: None,
+        table: want.flags.read_after.then(|| model(&after, &t2)),
+        became_grid: became.then(|| why.unwrap_or_else(|| "what this change made".into())),
+        misfits: match became {
+            true => old
+                .grid_misfits()
+                .into_iter()
+                .map(|(r, c)| [r, c])
+                .collect(),
+            false => Vec::new(),
+        },
     })
+}
+
+/// Whether a table written and read again has the cells it was written
+/// from (their places, spans and texts, the spaces around a text aside).
+fn same_cells(a: &Table, b: &Table) -> bool {
+    a.columns.len() == b.columns.len()
+        && a.cells.len() == b.cells.len()
+        && a.cells.iter().zip(&b.cells).all(|(x, y)| {
+            (x.row, x.col, x.row_span, x.col_span) == (y.row, y.col, y.row_span, y.col_span)
+                && x.text.trim() == y.text.trim()
+        })
+}
+
+/// The end of cell `k`'s text: where the table editor leaves the cursor.
+fn cell_end(text: &str, t: &Table, layout: Option<&Layout>, k: usize) -> Option<usize> {
+    match t.kind {
+        TableKind::Grid => place_in(text, t, layout?, k, None, None),
+        TableKind::Pipe => pipe_cursor(text, t, k),
+    }
+}
+
+/// The end of a pipe table's cell's text; for an empty cell, after the
+/// space after the `|` before it (its row's text read for its pipes).
+fn pipe_cursor(text: &str, t: &Table, k: usize) -> Option<usize> {
+    let c = &t.cells[k];
+    if let Some(r) = c.lines.first() {
+        return Some(r.end);
+    }
+    let rr = t.rows.get(c.row)?.range.clone()?;
+    let row = &text[rr.clone()];
+    // the row's unescaped pipes
+    let mut pipes = Vec::new();
+    let mut escaped = false;
+    for (i, b) in row.bytes().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match b {
+            b'\\' => escaped = true,
+            b'|' => pipes.push(i),
+            _ => {}
+        }
+    }
+    let leading = row.trim_start().starts_with('|');
+    let before = match (leading, c.col) {
+        (true, n) => pipes.get(n).copied(),
+        (false, 0) => return Some(rr.start),
+        (false, n) => pipes.get(n - 1).copied(),
+    }?;
+    let after = before + 1 + usize::from(row[before + 1..].starts_with(' '));
+    Some(rr.start + after.min(row.len()))
 }
 
 /// The lengths of the common start and end of two texts (on character
@@ -1015,7 +1367,10 @@ fn model(text: &str, t: &Table) -> Model {
             .collect(),
         from: units_of(text, t.range.start),
         to: units_of(text, t.range.end),
-        misfit: t.pipe_misfit().map(|m| format!("{m:?}")),
+        caption: t.caption.as_ref().map(|c| ModelCaption {
+            text: caption_text(t, c),
+            before: c.before,
+        }),
     }
 }
 
@@ -1102,7 +1457,7 @@ fn new_table(text: &str, opts: &Options, at: usize) -> Result<Done, Refused> {
         edit: Some((from..to, insert)),
         cursor: Some([first, first]),
         cell: Some([0, 0]),
-        table: None,
+        ..Done::default()
     })
 }
 

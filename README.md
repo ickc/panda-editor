@@ -103,6 +103,18 @@ and a new table are commands without a key (`table.insert_column_right`,
 `table.align_center`, `table.to_grid`, `table.insert`...: bind them in
 `keymap.json`). DESIGN.md, "Tables in the text", has them all.
 
+In any table (pipe or grid), `secondary-alt-enter` (Cmd-Option-Enter on
+a Mac) or the "Edit table" button at its corner opens the table editor:
+a grid of its cells over the editor, with a spreadsheet's keys (arrows,
+Shift to select, Enter or F2 or typing to edit, Option-Enter a line,
+Tab, Escape) and a toolbar (rows, columns, head, body and foot,
+alignment, merge, split, undo, the caption). Every change is written to
+the note at once; a pipe table stays one until it is given what it
+cannot hold. DESIGN.md, "The table editor", has it.
+
+`secondary-shift-p` (or F1) lists every command by its name, with its
+keys: type a few words, Enter runs it.
+
 The vault gets a small settings file, `.panda/vault.toml`: its identifier
 (keep it when the vault is copied or synced: it finds the history) and
 its reading format (`pfm`; for example `pfm+wikilinks_title_after_pipe`

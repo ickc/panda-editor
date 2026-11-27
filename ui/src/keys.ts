@@ -119,3 +119,16 @@ export function toCodeMirror(strokes: readonly Stroke[]): string {
     })
     .join(" ");
 }
+
+/** A sequence as a person reads it: on an Apple keyboard `Cmd-Shift-P`,
+ * `Option-Enter`; on another `Ctrl-Shift-P`, `Alt-Enter`. */
+export function shownKeys(strokes: readonly Stroke[], apple: boolean): string {
+  const names: Readonly<Record<string, string>> = { pageup: "Page Up", pagedown: "Page Down", space: "Space" };
+  return strokes
+    .map((s) => {
+      const key = names[s.key] ?? (s.key in NAMED ? s.key[0]!.toUpperCase() + s.key.slice(1) : s.key.toUpperCase());
+      const mods = [s.ctrl ? "Ctrl" : "", s.alt ? (apple ? "Option" : "Alt") : "", s.shift ? "Shift" : "", s.cmd ? (apple ? "Cmd" : "Win") : ""];
+      return [...mods.filter((m) => m !== ""), key].join("-");
+    })
+    .join(" ");
+}

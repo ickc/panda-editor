@@ -502,6 +502,8 @@ fn the_protocols_places_are_utf16() {
     let req = Request {
         at,
         cell: None,
+        keep_pipe: false,
+        read_after: false,
         op: Op::Replace {
             from: at,
             to: at,
@@ -528,6 +530,8 @@ fn the_protocols_places_are_utf16() {
     let req = Request {
         at,
         cell: None,
+        keep_pipe: false,
+        read_after: false,
         op: Op::Replace {
             from: at,
             to: at,
@@ -541,6 +545,8 @@ fn the_protocols_places_are_utf16() {
     let bad = Request {
         at: 1,
         cell: None,
+        keep_pipe: false,
+        read_after: false,
         op: Op::Realign,
     };
     assert!(answer(text, default_extensions(), &bad).is_err());
@@ -606,6 +612,394 @@ proptest::proptest! {
             let c3 = done.cursor.unwrap()[1];
             let l3 = Layout::of(&next, &m3[0]).unwrap();
             proptest::prop_assert!(l3.place(&m3[0], c3).is_some(), "the cursor at {} of {}", c3, next);
+        }
+    }
+}
+
+// ------------------------------------------------------- the table editor
+
+/// The table editor's request: `op` on the cell at (`row`, `col`), a pipe
+/// table kept, the table read after; the text after the edit and what
+/// was done.
+fn ed(text: &str, cell: [usize; 2], o: Op) -> Result<(String, Done), String> {
+    let flags = Flags {
+        keep_pipe: true,
+        read_after: true,
+    };
+    // (a place in the table: the cell is named)
+    let at = text.find(['+', '|']).unwrap_or(0);
+    let done =
+        apply_with(text, default_extensions(), at, Some(cell), &op(o), flags).map_err(|r| r.0)?;
+    let after = match &done.edit {
+        Some((range, insert)) => format!("{}{insert}{}", &text[..range.start], &text[range.end..]),
+        None => text.to_owned(),
+    };
+    // the table read after the edit is the one the text has
+    if let Some(m) = &done.table {
+        let at = m.from as usize;
+        let again = apply(&after, default_extensions(), at, None, &op(Op::Read)).unwrap();
+        assert_eq!(again.table.as_ref(), Some(m), "{after}");
+    }
+    Ok((after, done))
+}
+
+const PIPE: &str = "| a | b |\n|---|--:|\n| 1 | 2 |\n| 3 | 4 |\n";
+
+#[test]
+fn a_pipe_table_stays_one_where_it_fits() {
+    let (out, done) = ed(PIPE, [1, 0], Op::SetText { text: "one".into() }).unwrap();
+    assert_eq!(out, "| a   | b |\n|-----|--:|\n| one | 2 |\n| 3   | 4 |\n");
+    assert_eq!(done.became_grid, None);
+    assert_eq!(done.table.unwrap().kind, "pipe");
+    // the cursor at the end of the cell's text
+    assert_eq!(
+        &out[..done.cursor.unwrap()[0]],
+        "| a   | b |\n|-----|--:|\n| one"
+    );
+    let (out, _) = ed(&out, [2, 1], Op::InsertColumn { right: true }).unwrap();
+    assert_eq!(texts(&out), ["a", "b", "", "one", "2", "", "3", "4", ""]);
+    assert!(out.starts_with("| a   | b |   |\n"), "{out}");
+    let (out, _) = ed(&out, [2, 0], Op::MoveRow { down: false }).unwrap();
+    assert_eq!(texts(&out), ["a", "b", "", "3", "4", "", "one", "2", ""]);
+    let (out, _) = ed(&out, [0, 2], Op::DeleteColumn).unwrap();
+    let (out, done) = ed(
+        &out,
+        [0, 0],
+        Op::Align {
+            align: Align::Center,
+        },
+    )
+    .unwrap();
+    assert!(out.contains("|:---:|--:|"), "{out}");
+    assert_eq!(done.became_grid, None);
+    // the head row cannot move into the body by moving
+    assert!(ed(&out, [1, 0], Op::MoveRow { down: false }).is_err());
+}
+
+#[test]
+fn a_pipe_table_becomes_a_grid_table_where_it_must_and_says_why() {
+    let (out, done) = ed(PIPE, [1, 0], Op::Merge { rows: 1, cols: 2 }).unwrap();
+    assert_eq!(done.became_grid.as_deref(), Some("merged cells"));
+    assert_eq!(cells(&out)[2], (1, 0, 1, 2, "1\n\n2".into()));
+    assert_eq!(done.table.unwrap().kind, "grid");
+    let (out, done) = ed(
+        PIPE,
+        [2, 1],
+        Op::SetText {
+            text: "x\ny".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        done.became_grid.as_deref(),
+        Some("a cell of more than one line")
+    );
+    assert_eq!(texts(&out)[5], "x\ny");
+    let (_, done) = ed(
+        PIPE,
+        [1, 0],
+        Op::Part {
+            part: PartName::Head,
+        },
+    )
+    .unwrap();
+    assert_eq!(done.became_grid.as_deref(), Some("2 head rows"));
+    let (out, done) = ed(
+        PIPE,
+        [2, 0],
+        Op::Part {
+            part: PartName::Foot,
+        },
+    )
+    .unwrap();
+    assert_eq!(done.became_grid.as_deref(), Some("a foot"));
+    assert_eq!(
+        done.table
+            .unwrap()
+            .parts
+            .iter()
+            .map(|p| (p.kind.as_str(), p.rows))
+            .collect::<Vec<_>>(),
+        [("head", 1), ("body", 1), ("foot", 1)]
+    );
+    assert_eq!(done.cell, Some([2, 0]));
+    assert!(out.starts_with('+'), "{out}");
+    // a | in a cell's text would make two cells of a pipe table
+    let (out, done) = ed(
+        PIPE,
+        [1, 0],
+        Op::SetText {
+            text: "a | b".into(),
+        },
+    )
+    .unwrap();
+    assert!(done.became_grid.is_some());
+    assert_eq!(texts(&out)[2], "a | b");
+    // escaped, it stays in a pipe table
+    let (out, done) = ed(
+        PIPE,
+        [1, 0],
+        Op::SetText {
+            text: r"a \| b".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(done.became_grid, None);
+    assert!(out.contains(r"| a \| b |"), "{out}");
+}
+
+#[test]
+fn the_cells_that_would_read_otherwise_are_named() {
+    let t = "| a | b |\n|---|---|\n| --- | ![x](y.png) |\n| 1 | 2 |\n";
+    let (_, done) = ed(t, [2, 0], Op::Merge { rows: 1, cols: 2 }).unwrap();
+    assert_eq!(done.became_grid.as_deref(), Some("merged cells"));
+    assert_eq!(done.misfits, [[1, 0], [1, 1]]);
+    // a plain edit of the same table: nothing converted, nothing named
+    let (_, done) = ed(t, [2, 0], Op::SetText { text: "3".into() }).unwrap();
+    assert_eq!((done.became_grid, done.misfits.len()), (None, 0));
+}
+
+#[test]
+fn rows_go_into_the_head_body_and_foot() {
+    let (out, done) = ed(
+        SMALL.replace(CURSOR, "").as_str(),
+        [0, 0],
+        Op::Part {
+            part: PartName::Head,
+        },
+    )
+    .unwrap();
+    let m = done.table.unwrap();
+    assert_eq!(
+        m.parts.iter().map(|p| p.kind.as_str()).collect::<Vec<_>>(),
+        ["head", "body"]
+    );
+    assert!(out.contains("+===+===+"), "{out}");
+    let (out, done) = ed(
+        &out,
+        [1, 1],
+        Op::Part {
+            part: PartName::Foot,
+        },
+    )
+    .unwrap();
+    assert_eq!(done.cell, Some([1, 1]));
+    let m = done.table.unwrap();
+    assert_eq!(
+        m.parts
+            .iter()
+            .map(|p| (p.kind.as_str(), p.rows))
+            .collect::<Vec<_>>(),
+        [("head", 1), ("foot", 1)]
+    );
+    let (_, done) = ed(
+        &out,
+        [1, 0],
+        Op::Part {
+            part: PartName::Body,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        done.table
+            .unwrap()
+            .parts
+            .iter()
+            .map(|p| (p.kind.as_str(), p.rows))
+            .collect::<Vec<_>>(),
+        [("head", 1), ("body", 1)]
+    );
+    assert_eq!(
+        ed(
+            &out,
+            [1, 0],
+            Op::Part {
+                part: PartName::Foot
+            }
+        )
+        .unwrap_err(),
+        "The row is a foot row already."
+    );
+    // a cell spanning two rows: they go together or not at all
+    let rs = ROW_SPAN.replace(CURSOR, "");
+    assert!(
+        ed(
+            &rs,
+            [1, 0],
+            Op::Part {
+                part: PartName::Foot
+            }
+        )
+        .unwrap_err()
+        .contains("merged cell")
+    );
+}
+
+#[test]
+fn a_caption_set_changed_and_taken_away() {
+    let (out, done) = ed(
+        PIPE,
+        [0, 0],
+        Op::Caption {
+            text: "Sizes\nof things".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(out, format!("{PIPE}\nTable: Sizes of things\n"));
+    let m = done.table.unwrap();
+    assert_eq!(
+        m.caption,
+        Some(ModelCaption {
+            text: "Sizes of things".into(),
+            before: false
+        })
+    );
+    assert_eq!(m.kind, "pipe");
+    let (out, _) = ed(
+        &out,
+        [0, 0],
+        Op::Caption {
+            text: "Sizes".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(out, format!("{PIPE}\nTable: Sizes\n"));
+    let (out, _) = ed(
+        &out,
+        [0, 0],
+        Op::Caption {
+            text: String::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(out, PIPE);
+    // one before the table: kept there
+    let before = format!("Table: Before\n\n{}", SMALL.replace(CURSOR, ""));
+    let (out, done) = ed(
+        &before,
+        [0, 0],
+        Op::Caption {
+            text: "Above".into(),
+        },
+    )
+    .unwrap();
+    assert!(out.starts_with("Table: Above\n\n+---+"), "{out}");
+    assert!(done.table.unwrap().caption.unwrap().before);
+    // in a list item
+    let list = IN_LIST.replace(CURSOR, "");
+    let (out, _) = ed(
+        &list,
+        [0, 0],
+        Op::Caption {
+            text: "In a list".into(),
+        },
+    )
+    .unwrap();
+    assert!(
+        out.contains("  +---+---+\n\n  Table: In a list\n\n- another"),
+        "{out}"
+    );
+}
+
+#[test]
+fn read_with_a_cell_gives_the_end_of_its_text() {
+    let t = "| a | b |\n|---|---|\n| one |  |\n";
+    let done = apply(t, default_extensions(), 0, Some([1, 0]), &op(Op::Read)).unwrap();
+    assert_eq!(&t[..done.cursor.unwrap()[0]], "| a | b |\n|---|---|\n| one");
+    // an empty cell: after the space after its pipe
+    let done = apply(t, default_extensions(), 0, Some([1, 1]), &op(Op::Read)).unwrap();
+    assert_eq!(
+        &t[..done.cursor.unwrap()[0]],
+        "| a | b |\n|---|---|\n| one | "
+    );
+    // the cell of a place in a pipe table
+    let at = t.find("one").unwrap() + 1;
+    let done = apply(t, default_extensions(), at, None, &op(Op::Read)).unwrap();
+    assert_eq!(done.cell, Some([1, 0]));
+    let m = MERGED.replace(CURSOR, "");
+    let done = apply(&m, default_extensions(), 0, Some([1, 1]), &op(Op::Read)).unwrap();
+    assert_eq!(done.cell, Some([1, 0]));
+    assert!(m[..done.cursor.unwrap()[0]].ends_with("| wide"));
+}
+
+#[test]
+fn the_editors_request_in_json() {
+    let r: Request = serde_json::from_str(
+        r#"{"at":0,"cell":[1,2],"keep-pipe":true,"read-after":true,"op":{"do":"part","part":"foot"}}"#,
+    )
+    .unwrap();
+    assert!(r.keep_pipe && r.read_after);
+    assert_eq!(
+        r.op,
+        Op::Part {
+            part: PartName::Foot
+        }
+    );
+    let r: Request = serde_json::from_str(r#"{"at":0,"op":{"do":"caption","text":"x"}}"#).unwrap();
+    assert!(!r.keep_pipe && !r.read_after);
+    let a = answer(
+        PIPE,
+        default_extensions(),
+        &Request {
+            cell: Some([1, 0]),
+            keep_pipe: true,
+            ..r.clone()
+        },
+    )
+    .unwrap();
+    let json = serde_json::to_string(&a).unwrap();
+    assert!(
+        !json.contains("became-grid") && !json.contains("misfits"),
+        "{json}"
+    );
+    let merge = Request {
+        cell: Some([1, 0]),
+        keep_pipe: true,
+        read_after: false,
+        at: 0,
+        op: Op::Merge { rows: 1, cols: 2 },
+    };
+    let json = serde_json::to_string(&answer(PIPE, default_extensions(), &merge).unwrap()).unwrap();
+    assert!(json.contains(r#""became-grid":"merged cells""#), "{json}");
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(2000))]
+    /// The table editor's operations on any cell of a pipe table, a grid
+    /// table with merged cells and one in a list item, one after another:
+    /// each refused, or a table again whose reading is the one the answer
+    /// gives; a pipe table stays one unless the answer says it became a
+    /// grid table.
+    #[test]
+    fn the_editors_operations_keep_the_table(
+        which in 0usize..3,
+        steps in proptest::collection::vec((0usize..4, 0usize..4, 0usize..17, "[a-z |\n]{0,4}"), 1..5),
+    ) {
+        let tables = [PIPE.to_owned(), MERGED.replace(CURSOR, ""), IN_LIST.replace(CURSOR, "")];
+        let mut t = tables[which].clone();
+        let opts = Options::new(default_extensions());
+        for (r, c, o, s) in steps {
+            let before = table::tables(&t, &opts).remove(0);
+            let cell = [r % before.rows.len(), c % before.columns.len()];
+            let ops = [
+                Op::SetText { text: s.clone() }, Op::InsertRow { below: true }, Op::InsertRow { below: false },
+                Op::DeleteRow, Op::MoveRow { down: true }, Op::MoveRow { down: false },
+                Op::InsertColumn { right: true }, Op::InsertColumn { right: false }, Op::DeleteColumn,
+                Op::MoveColumn { right: true }, Op::Align { align: Align::Left }, Op::Merge { rows: 1, cols: 2 },
+                Op::Split, Op::Part { part: PartName::Head }, Op::Part { part: PartName::Foot },
+                Op::Part { part: PartName::Body }, Op::Caption { text: s.clone() },
+            ];
+            let Ok((after, done)) = ed(&t, cell, ops[o].clone()) else { continue };
+            let now = table::tables(&after, &opts);
+            proptest::prop_assert_eq!(now.len(), 1, "{}", after);
+            let kind = now[0].kind;
+            if before.kind == TableKind::Pipe && kind == TableKind::Grid {
+                proptest::prop_assert!(done.became_grid.is_some(), "{} -> {}", t, after);
+            }
+            if done.became_grid.is_some() {
+                proptest::prop_assert_eq!(kind, TableKind::Grid);
+            }
+            t = after;
         }
     }
 }

@@ -9,6 +9,10 @@
 // Cmd-Shift-F, or its "Text" switch): the files whose path holds the
 // phrase, then the lines found by the core (`search`), each a choice of
 // the same list, which opens the note at that line.
+//
+// And it lists the commands (Ctrl-Shift-P or Cmd-Shift-P, or F1: DESIGN,
+// "The command list"): each by its name for people, its keys beside it,
+// the list narrowed by the words typed, Enter running the one chosen.
 
 import { filterPaths, rankPaths } from "./match";
 import { dirOf } from "./paths";
@@ -32,10 +36,12 @@ interface Offer {
   run: () => void;
 }
 
-/** A choice of a list: a file, or a line found in one. */
+/** A choice of a list: a file, a line found in one, or a command (its
+ * name is the `path`). */
 export interface Choice {
   path: string;
   hit?: SearchHit;
+  command?: { title: string; keys: string };
 }
 
 const keyOf = (c: Choice) => (c.hit === undefined ? c.path : `${c.path}\n${c.hit.line}\n${c.hit.text}`);
@@ -141,7 +147,16 @@ class Combobox {
         li.setAttribute("aria-selected", "false");
         li.dataset["path"] = c.path;
         li.dataset["index"] = String(i);
-        if (c.hit === undefined) {
+        if (c.command !== undefined) {
+          const name = document.createElement("span");
+          name.className = "name";
+          name.textContent = c.command.title;
+          const keys = document.createElement("span");
+          keys.className = "dir keys";
+          keys.textContent = c.command.keys;
+          li.append(name, keys);
+          li.classList.add("command");
+        } else if (c.hit === undefined) {
           const name = document.createElement("span");
           name.className = "name";
           name.textContent = shownName(c.path);
@@ -265,8 +280,16 @@ export class Filter {
   }
 }
 
-/** What the quick-open finds: files by their names, or the notes' text. */
-export type Finding = "names" | "text";
+/** What the quick-open finds: files by their names, the notes' text, or
+ * the commands. */
+export type Finding = "names" | "text" | "commands";
+
+/** A command as the list shows it. */
+export interface Listed {
+  name: string;
+  title: string;
+  keys: string;
+}
 
 /** What the quick-open needs of the page. */
 export interface QuickOpenActions {
@@ -278,6 +301,10 @@ export interface QuickOpenActions {
   make: (name: string) => Promise<string | null>;
   /** Searches the notes' text (the core's `search`). */
   search: (query: string) => Promise<SearchAnswer>;
+  /** Every command, in the order listed. */
+  commands: () => Listed[];
+  /** Runs a command (the focus is back where it was). */
+  run: (name: string) => void;
 }
 
 /** The quick-open dialog. */
@@ -288,6 +315,8 @@ export class QuickOpen {
    * opening anything. */
   private returnTo: HTMLElement | null = null;
   private finding: Finding = "names";
+  /** The commands, as listed when the list opened. */
+  private listed: Listed[] = [];
   /** The search waiting for a pause in typing. */
   private timer: ReturnType<typeof setTimeout> | null = null;
   /** The newest search asked: an answer to an older one is dropped. */
@@ -298,7 +327,7 @@ export class QuickOpen {
   constructor(
     private readonly dialog: HTMLDialogElement,
     private readonly input: HTMLInputElement,
-    list: HTMLElement,
+    private readonly list: HTMLElement,
     summary: HTMLElement,
     private readonly textSwitch: HTMLButtonElement,
     private readonly actions: QuickOpenActions,
@@ -330,12 +359,14 @@ export class QuickOpen {
    * the field, selected. */
   show(finding: Finding = "names", query = ""): void {
     if (this.dialog.open) {
+      if (finding === "commands") this.listed = this.actions.commands();
       this.setFinding(finding);
       if (query !== "") this.fill(query);
       return;
     }
     this.returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     this.input.value = "";
+    if (finding === "commands") this.listed = this.actions.commands();
     this.box.clear();
     this.answer = null;
     this.dialog.showModal();
@@ -353,14 +384,26 @@ export class QuickOpen {
   private setFinding(finding: Finding): void {
     this.finding = finding;
     const text = finding === "text";
+    const commands = finding === "commands";
     this.textSwitch.setAttribute("aria-pressed", String(text));
-    this.dialog.setAttribute("aria-label", text ? "Search the notes’ text" : "Open a file");
-    this.input.setAttribute("aria-label", text ? "Words to find in the notes" : "File name or path");
-    this.input.placeholder = text ? "Type words to find in every note" : "Type part of a file’s name or path";
+    this.textSwitch.hidden = commands;
+    this.dialog.setAttribute("aria-label", commands ? "Run a command" : text ? "Search the notes’ text" : "Open a file");
+    this.input.setAttribute("aria-label", commands ? "Words of a command’s name" : text ? "Words to find in the notes" : "File name or path");
+    this.input.placeholder = commands ? "Type words of a command’s name" : text ? "Type words to find in every note" : "Type part of a file’s name or path";
+    this.list.setAttribute("aria-label", commands ? "Commands" : "Files");
     this.update();
   }
 
   private choose(c: Choice): void {
+    if (c.command !== undefined) {
+      // (the focus back where it was first, for the command to act there)
+      const back = this.returnTo;
+      this.returnTo = null;
+      this.dialog.close();
+      back?.focus();
+      this.actions.run(c.path);
+      return;
+    }
     this.returnTo = null;
     this.dialog.close();
     if (c.hit === undefined) this.actions.open(c.path);
@@ -368,6 +411,19 @@ export class QuickOpen {
   }
 
   private update(): void {
+    if (this.finding === "commands") {
+      this.stopSearch();
+      // every word typed in the name (or the command's own name)
+      const words = this.input.value.toLowerCase().split(/\s+/).filter((w) => w !== "");
+      const found = this.listed.filter((c) => words.every((w) => `${c.title} ${c.name}`.toLowerCase().includes(w)));
+      const q = words.join(" ");
+      this.box.showChoices(
+        found.map((c) => ({ path: c.name, command: { title: c.title, keys: c.keys } })),
+        found.length === 0 ? "No command’s name holds those words." : q === "" ? "" : `${found.length} of ${this.listed.length} commands.`,
+        q,
+      );
+      return;
+    }
     if (this.finding === "text") {
       this.updateText();
       return;

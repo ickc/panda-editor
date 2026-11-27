@@ -1063,6 +1063,16 @@ async fn a_tables_edit_is_of_the_version_asked() {
         a["table"]["cells"],
         json!([{"row": 0, "col": 0, "rows": 1, "cols": 1, "text": "abc"}])
     );
+    // the table editor's flags reach the core (DESIGN, "The table editor"):
+    // a cell by row and column, the table read after the edit
+    let a = c
+        .request(
+            json!({"t": "table", "path": "t.md", "version": 1, "at": 10, "cell": [0, 0],
+            "keep-pipe": true, "read-after": true, "op": {"do": "set-text", "text": "x"}}),
+        )
+        .await;
+    assert_eq!(a["t"], "ok", "{a}");
+    assert_eq!(a["table"]["cells"][0]["text"], "x");
     // not open: refused
     let mut other = Client::connect(&s).await;
     let a = other

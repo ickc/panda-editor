@@ -1,6 +1,7 @@
 //! Measurements of the tables in the text (DESIGN, "Tables in the text"):
 //! the styling of a note with a few grid tables and of one large table,
-//! and the core's answer to a key typed in a cell. Run by hand, in a
+//! and the core's answer to a key typed in a cell, and the table editor's
+//! reading and a cell's text set. Run by hand, in a
 //! release build:
 //!
 //!     cargo test --release -p panda-core --test tables -- --ignored --nocapture
@@ -89,6 +90,8 @@ fn time_of_tables() {
         let typed = Request {
             at: at16,
             cell: None,
+            keep_pipe: false,
+            read_after: false,
             op: Op::Replace {
                 from: at16,
                 to: at16,
@@ -102,14 +105,40 @@ fn time_of_tables() {
         let tab = Request {
             at: at16,
             cell: None,
+            keep_pipe: false,
+            read_after: false,
             op: Op::Next,
         };
         let next = median(|| {
             table::answer(&text, ext, &tab).unwrap();
         });
+        // the table editor's: the table read as cells, and a cell's text
+        // set with the table read after (DESIGN, "The table editor")
+        let read = Request {
+            at: at16,
+            cell: None,
+            keep_pipe: true,
+            read_after: false,
+            op: Op::Read,
+        };
+        let opened = median(|| {
+            table::answer(&text, ext, &read).unwrap();
+        });
+        let set = Request {
+            at: at16,
+            cell: Some([2, 1]),
+            keep_pipe: true,
+            read_after: true,
+            op: Op::SetText {
+                text: "a longer text in the cell".into(),
+            },
+        };
+        let edited = median(|| {
+            table::answer(&text, ext, &set).unwrap();
+        });
         println!(
             "{name} ({} KB): source_spans {spans:?}, the table model {models:?}, the styling's tokens {tokens:?}; \
-             a widening {replace:?}, Tab {next:?}",
+             a widening {replace:?}, Tab {next:?}; the table editor's read {opened:?}, a cell set and read after {edited:?}",
             text.len() / 1024
         );
     }

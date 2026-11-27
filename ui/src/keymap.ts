@@ -36,6 +36,10 @@ const COMMON: Block[] = [
   {
     bindings: {
       "secondary-p": "note.quick_open",
+      // the command list: VS Code's two keys (Firefox keeps Ctrl-Shift-P
+      // for a private window on Linux and Windows; F1 is there for it)
+      "secondary-shift-p": "commands.show",
+      f1: "commands.show",
       "secondary-shift-f": "note.search",
       "secondary-s": "note.save",
       "secondary-f": "find.open",
@@ -80,6 +84,7 @@ const COMMON: Block[] = [
       "secondary-enter": "line.new_below",
       "secondary-shift-enter": "table.insert_row_above",
       "shift-alt-f": "table.realign",
+      "secondary-alt-enter": "table.open_editor",
       "alt-up": "line.move_up",
       "alt-down": "line.move_down",
       "shift-alt-up": "line.copy_up",
@@ -292,6 +297,35 @@ function namesOf(e: KeyboardEvent): string[] {
   const letter = char && typed.toLowerCase() !== typed.toUpperCase();
   add(typed, e.shiftKey && (!char || letter));
   if (char && (e.ctrlKey || e.altKey || e.metaKey)) add(base[e.keyCode], e.shiftKey);
+  return out;
+}
+
+/** The command the text's keymap gives the key of `e` (one keystroke),
+ * if it gives one: the table editor's keys that are the text's (a row
+ * moved, undo). */
+export function editorCommandOf(keys: Keys, e: KeyboardEvent): string | null {
+  for (const name of namesOf(e)) {
+    const bound = keys.editor.get(name);
+    if (bound !== undefined) return bound.command;
+  }
+  return null;
+}
+
+/** The keystrokes bound to each command, in the text and in the page,
+ * for the command list. */
+export function keysOf(keys: Keys): Map<string, Stroke[][]> {
+  const out = new Map<string, Stroke[][]>();
+  const add = (command: string | null, strokes: Stroke[]) => {
+    if (command === null) return;
+    const list = out.get(command) ?? [];
+    list.push(strokes);
+    out.set(command, list);
+  };
+  for (const { strokes, command } of keys.editor.values()) add(command, strokes);
+  for (const [text, command] of keys.page) {
+    const strokes = parseKeys(text, false);
+    if (typeof strokes !== "string") add(command, strokes);
+  }
   return out;
 }
 

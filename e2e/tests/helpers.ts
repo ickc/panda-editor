@@ -162,11 +162,21 @@ export function summary(times: number[]): string {
   });
 }
 
+/** A table as the core reads it (the protocol's `read`). */
+export interface TableRead {
+  kind: "grid" | "pipe";
+  columns: { align: string }[];
+  parts: { kind: string; rows: number }[];
+  rows: number;
+  cells: { row: number; col: number; rows: number; cols: number; text: string }[];
+  caption?: { text: string; before: boolean };
+}
+
 /** The core's reading of a table of a note (the first, or the one at the
- * first `near` of its text), as cells' texts in reading order: pandadown's
- * table model, asked by a page of its own over the protocol (the tables'
- * tests' judge of "a table with these cells"). */
-export async function tableCells(page: Page, name: string, near = "+"): Promise<string[]> {
+ * first `near` of its text): pandadown's table model, asked by a page of
+ * its own over the protocol (the tables' tests' judge of "a table with
+ * these cells"); a string when there is none, with the note's text. */
+export async function tableRead(page: Page, name: string, near = "+"): Promise<TableRead | string> {
   const probe = await page.context().newPage();
   try {
     await probe.goto("/healthz");
@@ -188,14 +198,22 @@ export async function tableCells(page: Page, name: string, near = "+"): Promise<
       const opened = (await ask({ t: "open", path })) as { version: number; text: string };
       const at = opened.text.indexOf(near);
       const read = (await ask({ t: "table", path, version: opened.version, at, op: { do: "read" } })) as {
-        table?: { cells: { text: string }[] };
+        table?: TableRead;
         message?: string;
       };
       ws.close();
-      if (read.table === undefined) return [`no table: ${read.message ?? ""}`, opened.text];
-      return read.table.cells.map((c) => c.text);
+      if (read.table === undefined) return `no table: ${read.message ?? ""}\n${opened.text}`;
+      return read.table;
     }, [name, near] as const);
   } finally {
     await probe.close();
   }
+}
+
+/** The cells' texts of a table as the core reads it, in reading order
+ * (`tableRead`). */
+export async function tableCells(page: Page, name: string, near = "+"): Promise<string[]> {
+  const t = await tableRead(page, name, near);
+  if (typeof t === "string") return t.split("\n", 2);
+  return t.cells.map((c) => c.text);
 }

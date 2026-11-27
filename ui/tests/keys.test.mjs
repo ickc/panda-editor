@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { canonicalKeys, nameOfKey, parseKeys, toCodeMirror } from "../src/keys.ts";
+import { canonicalKeys, nameOfKey, parseKeys, shownKeys, toCodeMirror } from "../src/keys.ts";
 import { entered, leadOf, nextMarker, shift } from "../src/lists.ts";
 
 const canon = (text, apple = false) => {
@@ -138,4 +138,16 @@ test("an item goes in under the item before it, and out to its parent's level", 
   // a quote's items among themselves
   assert.equal(shift(item("> - b"), ["> - a"], true), 2);
   assert.equal(shift(item("> - b"), ["- outside"], true), 0);
+});
+
+test("a key as the command list shows it, in an Apple keyboard's words or another's", () => {
+  const shown = (text, apple) => shownKeys(parseKeys(text, apple), apple);
+  assert.equal(shown("secondary-shift-p", true), "Shift-Cmd-P");
+  assert.equal(shown("secondary-shift-p", false), "Ctrl-Shift-P");
+  assert.equal(shown("secondary-alt-enter", true), "Option-Cmd-Enter");
+  assert.equal(shown("secondary-alt-enter", false), "Ctrl-Alt-Enter");
+  assert.equal(shown("f1", true), "F1");
+  assert.equal(shown("secondary-]", true), "Cmd-]");
+  assert.equal(shown("ctrl-k ctrl-e", false), "Ctrl-K Ctrl-E");
+  assert.equal(shown("shift-pageup", false), "Shift-Page Up");
 });

@@ -7,15 +7,18 @@ import { serverAddress } from "./address";
 import "./style.css";
 import "./drawn.css";
 
+import { EDITOR_COMMANDS, TITLES } from "./commands";
 import { Connection } from "./connection";
 import { type Kept, keptText, Session, sendKept } from "./editor";
 import { type EditorLink, followLinks, linkAtPos, noteCompletion } from "./editorlinks";
 import { FileActions, nearest } from "./fileops";
 import { Filter, QuickOpen } from "./finder";
 import { Follow } from "./follow";
+import { TableEditor, tableButton } from "./grid";
 import { History } from "./history";
 import { images, keepPageOnDrop } from "./images";
-import { type AppCommands, defaults, editorKeys, isApple, type Keys, listenForKeys, resolve } from "./keymap";
+import { type AppCommands, defaults, editorCommandOf, editorKeys, isApple, type Keys, keysOf, listenForKeys, resolve } from "./keymap";
+import { shownKeys } from "./keys";
 import { Layout } from "./layout";
 import { onMathLoading, retryMath } from "./mathload";
 import { DEFAULT_LOOK, Look } from "./look";
@@ -71,6 +74,8 @@ const quickOpen = new QuickOpen(
     openAt: (hit) => openAt(hit),
     make: (name) => makeNote(name),
     search: (query) => conn.request({ t: "search", query }),
+    commands: () => listedCommands(),
+    run: (name) => runCommand(name),
   },
 );
 /** The rendering the page has, to put the core's patches into. */
@@ -135,9 +140,39 @@ actions = new FileActions(
 );
 
 let session: Session | null = null;
+/** The table editor (grid.ts): a panel over the editor's pane. */
+const tableEditor = new TableEditor(element("table-editor"), {
+  say: (t) => status.tell(t),
+  commandOf: (e) => editorCommandOf(keys, e),
+  narrow: () => layout.narrow,
+});
+/** The table editor's commands that only it does: in the text they say
+ * where they act. */
+function inTableEditor(name: string): () => boolean {
+  return () => {
+    if (tableEditor.isOpen()) return tableEditor.run(name);
+    status.tell(`“${TITLES[name] ?? name}” acts in the table editor: put the cursor in a table and open it (“Table: open the table editor”).`);
+    return true;
+  };
+}
 /** The page's commands that are not the text's, by name (the text's are
  * in commands.ts). */
 const app: AppCommands = {
+  "table.open_editor": () => {
+    const view = session?.view;
+    if (view === undefined) return false;
+    void tableEditor.open(view);
+    return true;
+  },
+  "table.merge": inTableEditor("table.merge"),
+  "table.split": inTableEditor("table.split"),
+  "table.row_head": inTableEditor("table.row_head"),
+  "table.row_body": inTableEditor("table.row_body"),
+  "table.row_foot": inTableEditor("table.row_foot"),
+  "commands.show": () => {
+    quickOpen.show("commands");
+    return true;
+  },
   "note.quick_open": () => {
     quickOpen.show("names");
     return true;
@@ -161,6 +196,37 @@ const app: AppCommands = {
     return true;
   },
 };
+/** Every command for the command list: the text's, then the page's, each
+ * by its name for people with its keys beside it. */
+function listedCommands(): { name: string; title: string; keys: string }[] {
+  const bound = keysOf(keys);
+  return [...Object.keys(EDITOR_COMMANDS), ...Object.keys(app)].map((name) => ({
+    name,
+    title: TITLES[name] ?? name,
+    keys: (bound.get(name) ?? []).map((k) => shownKeys(k, apple)).join(", "),
+  }));
+}
+
+/** Runs a command chosen in the command list: the table editor's while it
+ * is open and the command is one of its own, else the text's or the
+ * page's; one that does nothing there says so. */
+function runCommand(name: string): void {
+  if (tableEditor.isOpen() && tableEditor.run(name)) return;
+  const title = TITLES[name] ?? name;
+  const ours = EDITOR_COMMANDS[name];
+  if (ours !== undefined) {
+    const view = session?.view;
+    if (view === undefined) {
+      status.tell(`“${title}” acts in a note: open one first.`);
+      return;
+    }
+    if (!ours.run(view)) status.tell(`“${title}” does nothing where the cursor is.`);
+    return;
+  }
+  const page = app[name];
+  if (page !== undefined && !page()) status.tell(`“${title}” does nothing here.`);
+}
+
 /** Whether `secondary` is Command (an Apple keyboard) or Ctrl. */
 const apple = isApple();
 document.documentElement.dataset["keyboard"] = apple ? "apple" : "other";
@@ -381,6 +447,7 @@ function openMade(path: string): void {
  * beside it, which opens instead. */
 function closeRemoved(path: string, trash: string): void {
   const unsent = session?.unsent() ?? null;
+  tableEditor.dismiss();
   session?.close();
   session = null;
   historyButton.disabled = true;
@@ -501,6 +568,7 @@ async function openFromHash(): Promise<void> {
   // connection that looks open and carries nothing) is not dropped with
   // its editor: sent as kept typing is (found by the soak, seed 303).
   const left = session?.kept() ?? null;
+  tableEditor.dismiss();
   session?.close();
   session = null;
   if (left !== null) {
@@ -532,7 +600,15 @@ async function openFromHash(): Promise<void> {
       styles,
       hidesMarkup,
       editorKeys(keys, app, apple),
-      [followLinks(follow, apple), noteCompletion(() => files, () => session?.path ?? path), images(imageHooks)],
+      [
+        followLinks(follow, apple),
+        noteCompletion(() => files, () => session?.path ?? path),
+        images(imageHooks),
+        tableButton(
+          (view) => void tableEditor.open(view),
+          () => (keysOf(keys).get("table.open_editor") ?? []).map((k) => shownKeys(k, apple)).join(", "),
+        ),
+      ],
     );
     // what this tab's page before had typed in it and not sent
     const k = kept.find((x) => x.vault === vaultId && x.path === path);
@@ -543,7 +619,10 @@ async function openFromHash(): Promise<void> {
       s.adopt(k, lastHello).catch(() => {});
     }
     following.attach(session.view);
-    session.onUpdate = (u) => following.editorUpdated(u);
+    session.onUpdate = (u) => {
+      following.editorUpdated(u);
+      tableEditor.editorUpdated(u);
+    };
     if (focusNext === path) session.view.focus();
     goToPlace(path);
     focusNext = "";

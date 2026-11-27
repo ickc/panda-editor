@@ -824,6 +824,170 @@ body[data-sidebar="hidden"] #work {
   min-height: 0;
   background: var(--ground);
 }
+/* the editor and the table editor over it share the writing side's place;
+   the preview is beside them */
+#editor,
+#table-editor {
+  grid-row: 1;
+  grid-column: 1;
+}
+#preview-pane {
+  grid-row: 1;
+  grid-column: 2;
+}
+
+/* ---- the table editor (grid.ts) ----
+   A grid of the table's cells, each its Markdown source in the editor's
+   font. Head rows are bold over a double rule, foot rows slanted under
+   one; the selection is the other ground, the active cell outlined. */
+#table-editor {
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  color: var(--text);
+  background: var(--ground);
+}
+#table-editor .te-tools {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.75rem;
+  padding: 0.5rem var(--pad-right, 1rem) 0.5rem var(--pad-left, 1rem);
+  border-bottom: 1px solid var(--line);
+}
+#table-editor .te-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+#table-editor button,
+#table-editor select {
+  padding: 0 0.6rem;
+  white-space: nowrap;
+}
+#table-editor select {
+  font: inherit;
+  color: inherit;
+  min-height: var(--target);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--ground);
+}
+#table-editor button[aria-pressed="true"] {
+  color: var(--ground);
+  background: var(--text);
+}
+#table-editor button[data-command="close"] {
+  font-weight: 650;
+}
+#table-editor .te-caption {
+  flex: none;
+  width: auto;
+  margin: 0.5rem var(--pad-right, 1rem) 0.5rem var(--pad-left, 1rem);
+  font-style: italic;
+}
+#table-editor .te-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 0.5rem var(--pad-right, 1rem) 2rem var(--pad-left, 1rem);
+  -webkit-overflow-scrolling: touch;
+}
+#table-editor table {
+  border-collapse: collapse;
+  font-family: var(--write-font, var(--mono));
+  font-size: var(--write-size, 16px);
+  line-height: 1.45;
+}
+#table-editor td,
+#table-editor th {
+  min-width: 3ch;
+  max-width: 32ch;
+  height: calc(1.45em + 0.5rem);
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--line);
+  vertical-align: top;
+  text-align: left;
+  font-weight: 400;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: cell;
+}
+#table-editor thead th {
+  font-weight: 650;
+}
+#table-editor thead tr:last-child th {
+  border-bottom: 3px double var(--text);
+}
+#table-editor tfoot td {
+  font-style: italic;
+  color: var(--muted);
+}
+#table-editor tfoot tr:first-child td {
+  border-top: 3px double var(--text);
+}
+#table-editor [aria-selected="true"] {
+  color: var(--ground);
+  background: var(--text);
+}
+#table-editor .te-active {
+  outline: 2px solid var(--text);
+  outline-offset: -4px;
+}
+#table-editor [aria-selected="true"].te-active {
+  outline-color: var(--ground);
+}
+#table-editor :is(td, th):focus {
+  outline-width: 3px;
+}
+#table-editor .te-editing,
+#table-editor .te-editing[aria-selected="true"] {
+  padding: 0;
+  color: var(--text);
+  background: var(--ground);
+  outline: none;
+}
+#table-editor .te-area {
+  display: block;
+  box-sizing: border-box;
+  min-width: 100%;
+  margin: 0;
+  padding: 0.25rem 0.5rem;
+  font: inherit;
+  color: var(--text);
+  background: var(--ground);
+  border: 2px solid var(--text);
+  border-radius: 0;
+  resize: none;
+  overflow: hidden;
+  white-space: pre;
+}
+/* the button at a table's top right corner in the text */
+#editor .pd-table-open {
+  min-height: 0;
+  margin-left: 0.6rem;
+  padding: 0.1rem 0.5rem;
+  border: 0;
+  border-radius: 6px;
+  font-family: var(--ui-font);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.3;
+  vertical-align: 0.1em;
+  color: var(--ground);
+  background: var(--text);
+}
+#editor .pd-table-open::before {
+  content: "Edit table";
+}
+@media (pointer: coarse) {
+  #editor .pd-table-open {
+    padding: 0.35rem 0.7rem;
+    font-size: 14px;
+  }
+}
 #preview {
   display: block;
   width: 100%;
@@ -1109,8 +1273,20 @@ dialog::backdrop {
     --pad-right: max(1rem, env(safe-area-inset-right));
   }
   body[data-pane="editor"] #preview-pane,
-  body[data-pane="preview"] #editor {
+  body[data-pane="preview"] #editor,
+  body[data-pane="preview"] #table-editor {
     display: none;
+  }
+  #preview-pane {
+    grid-column: 1;
+  }
+  /* on a phone the toolbar is one line that scrolls sideways */
+  #table-editor .te-tools {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+  #table-editor .te-group {
+    flex-wrap: nowrap;
   }
   /* the drawer */
   #sidebar,

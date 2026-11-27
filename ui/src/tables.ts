@@ -30,7 +30,7 @@ import {
 import { EditorView } from "@codemirror/view";
 
 import { keepSides, type Sides, sidesAt } from "./cells";
-import { ProtocolError, type TableAnswer, type TableOp } from "./protocol";
+import { ProtocolError, type TableAnswer, type TableFlags, type TableOp } from "./protocol";
 import { spansIn } from "./spans";
 import { type Syntax, syntaxOf } from "./styling";
 
@@ -38,8 +38,9 @@ import { type Syntax, syntaxOf } from "./styling";
 export interface TableHost {
   /** The editor (a transaction's filter has none). */
   view(): EditorView | null;
-  /** Asks the core for an operation at `at` of the text at `version`. */
-  ask(version: number, at: number, op: TableOp): Promise<TableAnswer>;
+  /** Asks the core for an operation at `at` of the text at `version`
+   * (the table editor's with its flags). */
+  ask(version: number, at: number, op: TableOp, flags?: TableFlags): Promise<TableAnswer>;
   /** Resolves when everything typed is confirmed by the core; rejects
    * when that cannot be soon (offline). */
   synced(): Promise<void>;
@@ -192,21 +193,44 @@ function rebased(c: number, edit: { from: number; to: number; insert: string }, 
   return since.mapPos(before, 1) - to + from + len;
 }
 
+/** How an operation is asked of the core and its edit applied. */
+export interface AskOptions {
+  /** The table editor's (a cell named, a pipe table kept, the table read
+   * after). */
+  flags?: TableFlags;
+  /** The user's event the edit is applied as: typing groups in undo as
+   * typing does; null, the edit is one step of undo of its own. */
+  typing?: string | null;
+  /** With `typing`: a new step of undo begins with this edit. */
+  isolate?: boolean;
+  /** The change that waited for this, made as typed when the core cannot
+   * be reached (so that nothing is lost). */
+  typed?: { from: number; to: number; insert: string } | null;
+  /** Said when the core cannot be reached and nothing waited. */
+  offline?: string;
+  /** Whether the edit is to be applied, now that the core answered: the
+   * one place where a question could be asked first (the table editor's
+   * conversion of a pipe table that changes what a cell means). */
+  accept?: (a: TableAnswer) => boolean;
+}
+
+/** What came of asking: the answer (its edit applied; `moved` when the
+ * text changed meanwhile by other means, so that the answer's table is no
+ * longer the text's), a refusal (said), the core out of reach (said), or
+ * nothing (the note closed, or the edit not accepted). */
+export type Asked = { answer: TableAnswer; moved: boolean } | "refused" | "offline" | null;
+
 /** Asks the core and applies its edit: one transaction, one step of undo
  * (as typing, `typing` being its event, which undo groups as it groups
  * typing). Others' typing that came meanwhile is moved through; if it
  * touched the table's edit, the core is asked again. A change that waited
  * for this (`typed`) is made as typed when the core cannot be reached, so
  * that nothing is lost. */
-async function ask(
-  view: EditorView,
-  at: number,
-  op: TableOp,
-  typing: string | null,
-  typed: { from: number; to: number; insert: string } | null,
-): Promise<void> {
+export async function ask(view: EditorView, at: number, op: TableOp, o: AskOptions = {}): Promise<Asked> {
   const host = view.state.facet(tableHost);
-  if (host === null) return;
+  if (host === null) return null;
+  const typing = o.typing ?? null;
+  const typed = o.typed ?? null;
   const p: Pending = { since: ChangeSet.empty(view.state.doc.length), waiting: [] };
   pending.set(view, p);
   // (what `typed` is made of: the text when it was typed)
@@ -223,7 +247,7 @@ async function ask(
       let req = op;
       if (op.do === "replace") req = { ...op, from: now(op.from), to: now(op.to) };
       try {
-        a = await host.ask(version, now(at), req);
+        a = await host.ask(version, now(at), req, o.flags);
       } catch (e) {
         if (e instanceof ProtocolError && e.code === "bad-version" && attempt < 3) {
           // (others' typing on its way to this page)
@@ -232,7 +256,7 @@ async function ask(
         }
         if (e instanceof ProtocolError && e.code === "table") {
           host.say(e.message);
-          return;
+          return "refused";
         }
         throw e;
       }
@@ -241,14 +265,16 @@ async function ask(
       if (edit !== undefined && !since.empty && since.touchesRange(edit.from, edit.to)) {
         if (attempt < 3) continue;
         host.say("The table changed while it was being written: nothing was done.");
-        return;
+        return "refused";
       }
       // (the note was closed meanwhile)
-      if (!view.dom.isConnected || (a.cursor === null && edit === undefined)) return;
+      if (!view.dom.isConnected || (a.cursor === null && edit === undefined)) return null;
+      if (o.accept !== undefined && !o.accept(a)) return null;
       const [anchor, head] = a.cursor ?? [view.state.selection.main.anchor, view.state.selection.main.head];
+      const isolate = typing === null ? [isolateHistory.of("full")] : o.isolate === true ? [isolateHistory.of("before")] : [];
       const spec: TransactionSpec = {
         scrollIntoView: true,
-        annotations: [fromCore.of(true), ...(typing === null ? [isolateHistory.of("full")] : [])],
+        annotations: [fromCore.of(true), ...isolate],
         userEvent: typing ?? "input",
       };
       if (edit !== undefined) {
@@ -256,10 +282,10 @@ async function ask(
         spec.selection = { anchor: rebased(anchor, edit, since), head: rebased(head, edit, since) };
       } else spec.selection = { anchor: since.mapPos(anchor), head: since.mapPos(head) };
       view.dispatch(spec);
-      return;
+      return { answer: a, moved: !since.empty };
     }
   } catch {
-    if (!view.dom.isConnected) return;
+    if (!view.dom.isConnected) return null;
     if (typed !== null) {
       const map = sinceTyped.compose(p.since);
       view.dispatch({
@@ -268,10 +294,45 @@ async function ask(
         userEvent: typing ?? "input",
       });
       host.say("The table could not be aligned: the server is not reachable.");
-    } else host.say("The table's commands need the server, which is not reachable.");
+    } else host.say(o.offline ?? "The table's commands need the server, which is not reachable.");
+    return "offline";
   } finally {
     pending.delete(view);
     drain(view, p.waiting);
+  }
+}
+
+/** The table at `at` as cells (the core's `read`; with `cell`, the cursor
+ * at the end of that cell's text), of the text as the editor has it:
+ * "refused" when there is none there that the model reads, "offline" when
+ * the core cannot be reached, null without a core. `at` may be asked for
+ * when the request goes (a place followed through the text's changes).
+ * Nothing is changed. */
+export async function readTable(
+  view: EditorView,
+  at: number | (() => number),
+  cell?: [number, number],
+): Promise<TableAnswer | "refused" | "offline" | null> {
+  const host = view.state.facet(tableHost);
+  if (host === null) return null;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await host.synced();
+      const before = view.state.doc;
+      // (the place as it is once all typed is confirmed)
+      const place = typeof at === "number" ? at : at();
+      const a = await host.ask(getSyncedVersion(view.state), place, { do: "read" }, cell === undefined ? {} : { cell });
+      // (the text changed meanwhile: read again)
+      if (view.state.doc !== before && attempt < 3) continue;
+      return a;
+    } catch (e) {
+      if (e instanceof ProtocolError && e.code === "bad-version" && attempt < 3) {
+        await new Promise((r) => setTimeout(r, 30 * (attempt + 1)));
+        continue;
+      }
+      if (e instanceof ProtocolError && e.code === "table") return "refused";
+      return "offline";
+    }
   }
 }
 
@@ -349,7 +410,7 @@ function endComposition(view: EditorView): void {
     selection: { anchor: from },
     annotations: [fromCore.of(true), Transaction.addToHistory.of(false)],
   });
-  void ask(view, to, { do: "replace", from, to, text: insert }, "input.type", { from, to, insert });
+  void ask(view, to, { do: "replace", from, to, text: insert }, { typing: "input.type", typed: { from, to, insert } });
 }
 
 const compositionEnds = EditorView.domEventHandlers({
@@ -434,7 +495,7 @@ const typingInCells = EditorState.transactionFilter.of((tr) => {
   if (tr.newSelection.main.empty && inside >= 0 && inside < insert.length) op.cursor = inside;
   // (at once: what is typed next waits for it; `ask` changes nothing
   // before the core answers)
-  void ask(view, head, op, event, { from, to, insert });
+  void ask(view, head, op, { typing: event, typed: { from, to, insert } });
   return [];
 });
 
@@ -455,7 +516,7 @@ export const tableHelpers: Extension = [unsure, typingInCells, followChanges, co
 export function tableCommand(op: TableOp): (view: EditorView) => boolean {
   return (view) => {
     if (!inGridTable(view.state) || view.state.readOnly) return false;
-    void ask(view, view.state.selection.main.head, op, null, null);
+    void ask(view, view.state.selection.main.head, op);
     return true;
   };
 }
@@ -478,13 +539,20 @@ export function toGrid(view: EditorView): boolean {
     host?.say("The cursor is not in a pipe table.");
     return true;
   }
-  void ask(view, head, { do: "to-grid" }, null, null);
+  void ask(view, head, { do: "to-grid" });
   return true;
 }
 
 /** A new grid table at the cursor (not in a table). */
 export function newTable(view: EditorView): boolean {
   if (view.state.readOnly) return true;
-  void ask(view, view.state.selection.main.head, { do: "new" }, null, null);
+  void ask(view, view.state.selection.main.head, { do: "new" });
   return true;
+}
+
+/** The table (pipe or grid) that holds `pos`, as the spans say: its
+ * stretch of the text; null outside one. */
+export function tableAt(state: EditorState, pos: number): { from: number; to: number } | null {
+  const syn = syntaxOf(state);
+  return syn === null ? null : spanAt(syn, pos, "table");
 }
