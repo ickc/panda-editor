@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+# Builds of a commit, put on this repository's GitHub Releases (DESIGN,
+# "Releases").
+#
+#     scripts/release [--dry-run] [--pandadown REV] [COMMIT]
+#     scripts/release [--dry-run] --app ZIP COMMIT
+#
+# The first form, on Linux: `panda` and its `ui/` built from a
+# clean checkout of COMMIT (default: origin/main), which must be on
+# origin/main, beside a clean checkout of pandadown at REV (default:
+# pandadown's origin/main); packed as panda-SHORT-linux-x86_64.tar.gz.
+#
+# The second form uploads Panda.app, built on a Mac from COMMIT and zipped
+# there with ditto, which keeps what a bundle's signature needs.
+#
+# (On a Mac that has `gh` and this repository, a Panda.app folder may be
+# given instead of the zip: it is zipped with ditto.)
+#
+# Both upload to the pre-release `continuous` (made when missing), which
+# keeps the newest build of each platform: the one it replaces is deleted
+# (any build can be made again from its commit). SHA256SUMS covers what is there and goes up last; the
+# notes say, per platform, the commit, the date, how it was built and what
+# does not work. --dry-run builds and packs, and uploads nothing.
+#
+# Settings, all optional:
+#   PANDA_RELEASE_DIR  where to build and pack (default: a new folder
+#                      from mktemp); left in place, its path printed
+#   CARGO_TARGET_DIR   cargo's (default: the main checkout's target/,
+#                      so that the dependencies are not built again)
+#   PANDADOWN_REPO     pandadown's repository (default: the main
+#                      checkout's sibling)
+#
+# `gh` uses its own login; no token is read or written here.
+set -euo pipefail
+
+repo_slug=ickc/panda-editor
+tag=continuous
+
+die() {
+    echo "release: $*" >&2
+    exit 1
+}
+
+dry=0
+app=
+pandadown_rev=origin/main
+commit=
+while [ $# -gt 0 ]; do
+    case $1 in
+        --dry-run) dry=1 ;;
+        --app) [ $# -ge 2 ] || die "--app needs a path"; app=$2; shift ;;
+        --pandadown) [ $# -ge 2 ] || die "--pandadown needs a revision"; pandadown_rev=$2; shift ;;
+        -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+        -*) die "unknown option $1" ;;
+        *) [ -z "$commit" ] || die "one commit only"; commit=$1 ;;
+    esac
+    shift
+done
+
+here=$(cd "$(dirname "$0")/.." && pwd)
+# the script that runs is this checkout's: it must be what was committed
+[ -z "$(git -C "$here" status --porcelain)" ] ||
+    die "this checkout ($here) has changes: commit or stash them first"
+# The main checkout, whose target/ and sibling pandadown are used. Where
+# this repository is a submodule, its Git folder is under the other's
+# .git/modules and names the checkout as core.worktree.
+common=$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)
+if [ "$(basename "$common")" = .git ]; then
+    main=$(dirname "$common")
+elif wt=$(git --git-dir="$common" config core.worktree); then
+    main=$(cd "$common" && cd "$wt" && pwd)
+else
+    main=$here
+fi
+
+git -C "$here" fetch --quiet origin main
+if [ -n "$app" ]; then
+    [ -n "$commit" ] || die "--app needs the commit the app was built from"
+fi
+[ -n "$commit" ] || commit=origin/main
+sha=$(git -C "$here" rev-parse --verify --quiet "$commit^{commit}") ||
+    die "no such commit: $commit"
+git -C "$here" merge-base --is-ancestor "$sha" origin/main ||
+    die "$commit is not on origin/main"
+short=$(git -C "$here" rev-parse --short=9 "$sha")
+subject=$(git -C "$here" log -1 --format=%s "$sha")
+today=$(date -u +%Y-%m-%d)
+
+work=${PANDA_RELEASE_DIR:-}
+if [ -z "$work" ]; then
+    work=$(mktemp -d "${TMPDIR:-/tmp}/panda-release.XXXXXX")
+fi
+mkdir -p "$work"
+[ -z "$(ls -A "$work")" ] || die "$work is not empty"
+mkdir "$work/out"
+
+sum() {
+    # sha256sum on Linux, shasum on a stock macOS; same line format
+    if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+}
+
+if [ -z "$app" ]; then
+    platform=linux
+    [ "$(uname -sm)" = "Linux x86_64" ] || die "the Linux build is made on Linux x86-64"
+    asset=panda-$short-linux-x86_64.tar.gz
+    pattern='^panda-[0-9a-f]*-linux-x86_64\.tar\.gz$'
+    pandadown_repo=${PANDADOWN_REPO:-$main/../pandadown}
+    git -C "$pandadown_repo" fetch --quiet origin
+    pd_sha=$(git -C "$pandadown_repo" rev-parse --verify --quiet "$pandadown_rev^{commit}") ||
+        die "no such pandadown revision: $pandadown_rev"
+
+    # The clean checkouts, side by side (panda-core
+    # finds pandadown at ../../../pandadown); removed at the end.
+    src=$work/src
+    cleanup() {
+        git -C "$here" worktree remove --force "$src/panda-editor" 2>/dev/null || true
+        git -C "$pandadown_repo" worktree remove --force "$src/pandadown" 2>/dev/null || true
+    }
+    trap cleanup EXIT
+    git -C "$here" worktree add --quiet --detach "$src/panda-editor" "$sha"
+    git -C "$pandadown_repo" worktree add --quiet --detach "$src/pandadown" "$pd_sha"
+    pd_short=$(git -C "$pandadown_repo" rev-parse --short=9 "$pd_sha")
+
+    export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$main/target}
+    echo "== panda-editor $short, pandadown $pd_short; cargo's target $CARGO_TARGET_DIR"
+    (cd "$src/panda-editor" && cargo build --release --locked -p panda-server)
+    (cd "$src/panda-editor/ui" && npm ci --no-audit --no-fund && npm run build)
+    [ -z "$(git -C "$src/panda-editor" status --porcelain --untracked-files=no)" ] ||
+        die "the build changed tracked files"
+
+    name=panda-$short-linux-x86_64
+    pack=$work/pack/$name
+    mkdir -p "$pack/ui"
+    cp "$CARGO_TARGET_DIR/release/panda" "$pack/panda"
+    cp -R "$src/panda-editor/ui/dist/." "$pack/ui/"
+    cp "$src/panda-editor/LICENSE.md" "$pack/LICENSE.md"
+    [ -f "$pack/ui/third-party-licences.txt" ] || die "the page's licence texts are missing"
+    stamp=$(git -C "$here" log -1 --format=%ct "$sha")
+    tar -C "$work/pack" --sort=name --owner=0 --group=0 --numeric-owner \
+        --mtime="@$stamp" -czf "$work/out/$asset" "$name"
+
+    # the newest symbol version of glibc the program asks for
+    glibc=$(objdump -T "$pack/panda" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+    glibc=${glibc#GLIBC_}
+    rustc_v=$(rustc --version | cut -d' ' -f2)
+    node_v=$(node --version)
+    os=$(sed -n 's/^PRETTY_NAME="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /etc/os-release)
+    section="### Linux x86-64: \`$asset\`
+
+- Commit \`$short\` ($subject), built $today; pandadown \`$pd_short\`.
+- Built by \`scripts/release\` on Linux ($os): \`cargo build --release --locked -p panda-server\` (Rust $rustc_v), the page by \`npm ci && npm run build\` (Node $node_v), each from a clean checkout of its commit.
+- Needs glibc $glibc or newer (older distributions refuse it).
+- Unpack and run \`panda-$short-linux-x86_64/panda open FOLDER\` (the \`ui/\` beside the program is the page). \`panda --help\` says the rest.
+- Holds \`LICENSE.md\` and \`ui/third-party-licences.txt\` (the page's JavaScript). The Rust dependencies' notices are not gathered yet."
+else
+    platform=macos
+    asset=Panda-$short-macos-arm64.zip
+    pattern='^Panda-[0-9a-f]*-macos-arm64\.zip$'
+    case $app in
+        *.zip) cp "$app" "$work/out/$asset" ;;
+        *.app | *.app/)
+            command -v ditto >/dev/null || die "zip the app with ditto on the Mac (see the top of this script)"
+            ditto -c -k --keepParent "${app%/}" "$work/out/$asset" ;;
+        *) die "--app takes Panda.app or a zip of it made by ditto" ;;
+    esac
+    section="### macOS arm64: \`$asset\`
+
+- Commit \`$short\` ($subject), uploaded $today.
+- Built on a Mac with \`cargo tauri build --bundles app\`, zipped there with \`ditto -c -k --keepParent\`.
+- Ad hoc signed, hardened runtime, not notarized: a Mac that downloads it with a browser refuses to open it until System Settings > Privacy & Security > \"Open Anyway\" (once). Opening cleanly needs the Apple Developer Program."
+fi
+
+(cd "$work/out" && sum "$asset" >|"$asset.sha256")
+ls -l "$work/out"
+if [ "$dry" = 1 ]; then
+    echo "== dry run: nothing uploaded; the pack is in $work/out"
+    exit 0
+fi
+
+# The notes: a fixed head, then one section per platform; a run rewrites
+# its own and keeps the other's.
+head="Builds of Panda, an alpha. Made by \`scripts/release\` (DESIGN, \"Releases\"); the newest build of each platform is kept, the one before it deleted.
+
+Verify a download: \`gh release download $tag -R $repo_slug -p 'NAME' -p SHA256SUMS && sha256sum -c --ignore-missing SHA256SUMS\` (on a Mac, \`shasum -a 256 -c\`)."
+if gh release view "$tag" -R "$repo_slug" >/dev/null 2>&1; then
+    body=$(gh release view "$tag" -R "$repo_slug" --json body -q .body)
+else
+    body=
+    gh release create "$tag" -R "$repo_slug" --prerelease --title "$tag" \
+        --target main --notes "$head"
+fi
+part() {
+    # the text between <!-- $1 --> and <!-- /$1 --> in the old notes
+    printf '%s\n' "$body" | awk -v a="<!-- $1 -->" -v b="<!-- /$1 -->" \
+        '$0 == b { on = 0 } on { print } $0 == a { on = 1 }'
+}
+linux_part=$(part linux)
+macos_part=$(part macos)
+[ -n "$linux_part" ] || linux_part="### Linux x86-64: no build yet"
+[ -n "$macos_part" ] || macos_part="### macOS arm64: no build yet"
+if [ "$platform" = linux ]; then linux_part=$section; else macos_part=$section; fi
+
+gh release upload "$tag" -R "$repo_slug" "$work/out/$asset" --clobber
+names=$(gh release view "$tag" -R "$repo_slug" --json assets -q '.assets[].name')
+for old in $(printf '%s\n' "$names" | grep -E "$pattern" | grep -vxF "$asset" || true); do
+    gh release delete-asset "$tag" "$old" -R "$repo_slug" --yes
+done
+names=$(gh release view "$tag" -R "$repo_slug" --json assets -q '.assets[].name')
+
+# SHA256SUMS: the lines of the assets still there, and this one's
+(
+    cd "$work/out"
+    gh release download "$tag" -R "$repo_slug" -p SHA256SUMS -O SHA256SUMS.old 2>/dev/null ||
+        : >|SHA256SUMS.old
+    {
+        while read -r h n; do
+            [ "$n" != "$asset" ] && printf '%s\n' "$names" | grep -qxF "$n" && echo "$h  $n"
+        done <SHA256SUMS.old
+        cat "$asset.sha256"
+    } | sort -k2 >|SHA256SUMS
+)
+gh release upload "$tag" -R "$repo_slug" "$work/out/SHA256SUMS" --clobber
+
+notes="$head
+
+<!-- linux -->
+$linux_part
+<!-- /linux -->
+
+<!-- macos -->
+$macos_part
+<!-- /macos -->"
+printf '%s\n' "$notes" >|"$work/out/notes.md"
+gh release edit "$tag" -R "$repo_slug" --notes-file "$work/out/notes.md"
+echo "== uploaded $asset to $tag; the pack is in $work/out"
+gh release view "$tag" -R "$repo_slug" --json url -q .url

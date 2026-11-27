@@ -35,7 +35,8 @@ Markdown files in a browser.
   tests' copy of it.
 - `scripts/`: `ci-local` (everything), `e2e`, `check-js-licences.mjs`,
   `deploy-dev` (the working server on this machine, published to a
-  tailnet with `tailscale serve`).
+  tailnet with `tailscale serve`), `release` (builds put on the
+  repository's GitHub Releases).
 
 ## Build and run
 
@@ -163,6 +164,24 @@ characters and names, a final space or full stop, a hidden name, two
 names that differ only by case) are refused, and the page says why.
 DESIGN.md ("Notes and folders") has the rules and what each operation
 guarantees.
+
+### Builds on GitHub Releases
+
+The pre-release `continuous` holds the newest build of each platform,
+(no supported product): `panda` with
+its `ui/` for Linux x86-64 (glibc 2.39 or newer), and `Panda.app` for
+Apple-silicon Macs (ad hoc signed: "Open Anyway" in Privacy & Security
+the first time).
+
+```sh
+gh release download continuous -R ickc/panda-editor -p 'panda-*' -p SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf panda-*-linux-x86_64.tar.gz
+panda-*-linux-x86_64/panda open path/to/folder
+```
+
+`scripts/release` makes them (`--dry-run` builds and packs only);
+DESIGN.md, "Releases", says how.
 
 For work on the interface, `cd ui && npm run dev` serves it with Vite and
 sends `/ws` and `/vault` to a `panda serve` on port 7263.
