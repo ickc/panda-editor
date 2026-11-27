@@ -61,6 +61,16 @@ export default defineConfig({
     // the page's policy allows scripts from this server only: no inline
     // modulepreload polyfill
     modulePreload: { polyfill: false },
+    rolldownOptions: {
+      output: {
+        // a package's chunk named after it (`lang-python-….js`, not
+        // `dist-….js`): what the network tab and the tests can tell apart
+        chunkFileNames: (chunk) => {
+          const m = /node_modules\/(?:@[^/]+\/)?([^/]+)\/dist\/index\.js$/.exec((chunk.facadeModuleId ?? "").replace(/\\/g, "/"));
+          return `assets/${m?.[1] ?? "[name]"}-[hash].js`;
+        },
+      },
+    },
   },
   server: {
     proxy: {

@@ -26,9 +26,11 @@ Markdown files in a browser.
   filter and the quick-open (Ctrl-P or Cmd-P), the editor (its text
   styled by the reader that makes the preview; markup hidden and
   bullets, task boxes, formulas and images drawn in place, away from
-  the cursor), the preview in
+  the cursor; code blocks coloured by their language, as in the
+  preview), the preview in
   a sandboxed frame, the status line, one pane at a time on a phone with
-  the menu a drawer; the look is "ink and paper" (two grounds, no hue).
+  the menu a drawer; the look is "ink and paper" (two grounds, no hue;
+  code alone has a palette).
   DESIGN.md's "Architecture" lists its modules.
 - `e2e/`: the end-to-end tests (Playwright) and their small vault of
   invented text; `global-setup.ts` adds 3000 generated files to the

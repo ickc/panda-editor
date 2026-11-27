@@ -152,6 +152,12 @@ pre code {
   background: none;
   font-size: 1em;
 }
+/* code coloured (codepreview.ts): its lines in runs, each a block of its
+   own, so that the browser lays out again only the run typing changed */
+pre code.pd-runs,
+pre code.pd-runs > .pd-run {
+  display: block;
+}
 
 blockquote {
   padding: 0 1em;

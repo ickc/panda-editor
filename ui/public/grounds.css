@@ -14,7 +14,20 @@
    - seal: trouble only, always with words (a failed save, offline, an
      error)
 
-   A softer set (lower contrast) would be a third and fourth block here. */
+   A softer set (lower contrast) would be a third and fourth block here.
+
+   Code has a palette of its own (DESIGN, "Code coloured"): five muted
+   hues, each at least 4.5:1 on the raised ground code sits on, told apart
+   by lightness as much as by hue, so that none is told from another by
+   red and green alone, and none near the seal's red. Comments are muted,
+   not a hue.
+
+   - code-keyword: keywords, and what is the language's own machinery
+     (decorators, macros, preprocessor lines)
+   - code-string: strings, regular expressions, escapes
+   - code-literal: numbers, true and false, constants
+   - code-type: types, classes, namespaces
+   - code-name: a name where it is defined (a function's, a variable's) */
 [data-ground="ink"] {
   color-scheme: dark;
   --ground: #0e0e0e;
@@ -23,6 +36,11 @@
   --muted: #8f8f8f;
   --text: #ededed;
   --seal: #e5533d;
+  --code-keyword: #b096dc;
+  --code-string: #b6d68e;
+  --code-literal: #d6a95e;
+  --code-type: #4ccfc2;
+  --code-name: #5cc6fc;
 }
 [data-ground="paper"] {
   color-scheme: light;
@@ -32,6 +50,55 @@
   --muted: #5e5e5e;
   --text: #111111;
   --seal: #b3261e;
+  --code-keyword: #6f589e;
+  --code-string: #4a7046;
+  --code-literal: #6c4f1a;
+  --code-type: #00727a;
+  --code-name: #0b557c;
+}
+
+/* Code coloured, in the editor and in the preview alike: CodeMirror's
+   highlighter (@lezer/highlight's classHighlighter) names each token
+   `tok-` and its kind (code.ts). What has no rule here (a variable used,
+   a property, an operator, punctuation) is the text's colour. */
+.tok-keyword,
+.tok-meta,
+.tok-macroName {
+  color: var(--code-keyword);
+}
+.tok-string,
+.tok-string2 {
+  color: var(--code-string);
+}
+.tok-number,
+.tok-bool,
+.tok-atom,
+.tok-literal {
+  color: var(--code-literal);
+}
+.tok-typeName,
+.tok-className,
+.tok-namespace {
+  color: var(--code-type);
+}
+.tok-definition,
+.tok-variableName2,
+.tok-labelName {
+  color: var(--code-name);
+}
+.tok-comment {
+  color: var(--muted);
+}
+.tok-heading,
+.tok-strong {
+  font-weight: 700;
+}
+.tok-emphasis {
+  font-style: italic;
+}
+.tok-link,
+.tok-url {
+  text-decoration: underline;
 }
 
 /* Says that this file has loaded: the page checks it in the preview's

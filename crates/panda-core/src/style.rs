@@ -10,9 +10,15 @@
 //! place in the text: typing changes the tokens near it and the distance of
 //! the first token after it, and no other, so what follows a change is sent
 //! as the tokens between those that stayed ([`patch`]).
+//!
+//! Beside the tokens, the language of each code block (its first class, as
+//! the reader reads its info string), for the page to colour its code with
+//! (DESIGN.md, "Code coloured").
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 
+use pandadown::panir::Block;
 use pandadown::{Options, SpanKind};
 use serde::{Deserialize, Serialize};
 
@@ -239,8 +245,52 @@ impl Units<'_> {
     }
 }
 
+/// A text's styling: its tokens, and the language of each of its code
+/// blocks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Styling {
+    pub tokens: Vec<u32>,
+    /// For each `code-block` span of `tokens`, in order, its language: the
+    /// block's first class as the reader reads its info string (`python`
+    /// for ```` ```python ```` and ```` ``` {.python .numberLines} ````,
+    /// `{python}` for Quarto's ```` ```{python} ````), `""` for none (an
+    /// indented block, a fence with no info string). The empty ones at the
+    /// end are left out, so a text without a language has none.
+    pub languages: Vec<String>,
+}
+
+/// The longest language kept: a class longer than this names no language
+/// a page knows, and an untrusted text's would only make the event larger.
+const LANGUAGE_MAX: usize = 64;
+
+/// The first class of a fenced code block whose info string is `info`, as
+/// the reader reads it in the vault's format: the reader itself reads a
+/// block of that info string, so that the editor's block and the
+/// preview's (pandoc's `<pre class>`) always agree.
+fn language(info: &str, opts: &Options) -> String {
+    // (an info string with a backtick opened its block with tildes)
+    let fence = if info.contains('`') { "~~~" } else { "```" };
+    let doc = pandadown::parse_with(&format!("{fence}{info}\n{fence}\n"), opts);
+    match doc.blocks.first() {
+        Some(Block::CodeBlock(c)) => c
+            .attr
+            .classes
+            .first()
+            .map(|c| c.as_str())
+            .filter(|c| c.len() <= LANGUAGE_MAX)
+            .unwrap_or_default()
+            .to_string(),
+        _ => String::new(),
+    }
+}
+
 /// The tokens of `text`, read in the vault's format.
 pub fn tokens(text: &str, extensions: Extensions) -> Vec<u32> {
+    styling(text, extensions).tokens
+}
+
+/// The styling of `text`, read in the vault's format.
+pub fn styling(text: &str, extensions: Extensions) -> Styling {
     let opts = Options::new(extensions);
     let spans = pandadown::source_spans(text, &opts);
     // the grid tables that pandadown's table model reads, which the
@@ -268,6 +318,9 @@ pub fn tokens(text: &str, extensions: Extensions) -> Vec<u32> {
     };
     // where the open spans end
     let mut open: Vec<usize> = Vec::new();
+    let mut languages: Vec<String> = Vec::new();
+    // (a document's blocks mostly share a few info strings)
+    let mut known: HashMap<&str, String> = HashMap::new();
     for s in &spans {
         let Some(id) = style(s.kind) else { continue };
         while let Some(&end) = open.last()
@@ -284,6 +337,20 @@ pub fn tokens(text: &str, extensions: Extensions) -> Vec<u32> {
         }
         token(s.range.start, id as u32 + 1);
         open.push(end);
+        match s.kind {
+            SpanKind::CodeBlock => languages.push(String::new()),
+            // (inside the code block it belongs to, the last one)
+            SpanKind::InfoString => {
+                if let (Some(last), Some(info)) = (languages.last_mut(), text.get(s.range.clone()))
+                {
+                    *last = known
+                        .entry(info)
+                        .or_insert_with(|| language(info, &opts))
+                        .clone();
+                }
+            }
+            _ => {}
+        }
         if s.kind == SpanKind::Table && grids.binary_search(&s.range.start).is_ok() {
             token(s.range.start, Id::GridTable as u32 + 1);
             open.push(end);
@@ -292,7 +359,13 @@ pub fn tokens(text: &str, extensions: Extensions) -> Vec<u32> {
     while let Some(end) = open.pop() {
         token(end, 0);
     }
-    out
+    while languages.last().is_some_and(String::is_empty) {
+        languages.pop();
+    }
+    Styling {
+        tokens: out,
+        languages,
+    }
 }
 
 /// What turns one text's tokens into the next's: the tokens between those
@@ -519,6 +592,79 @@ mod tests {
             .map(|s| s.2)
             .collect();
         assert!(names.contains(&"table") && !names.contains(&"grid-table"));
+    }
+
+    #[test]
+    fn a_code_blocks_language_is_its_first_class() {
+        let languages = |text: &str| styling(text, default_extensions()).languages;
+        assert_eq!(languages("```python\nx = 1\n```\n"), ["python"]);
+        assert_eq!(
+            languages("``` {.python .numberLines}\nx\n```\n"),
+            ["python"]
+        );
+        assert_eq!(languages("~~~ {.haskell}\nx\n~~~\n"), ["haskell"]);
+        assert_eq!(languages("```rust title\nx\n```\n"), ["rust"]);
+        // Quarto's form: pandoc reads the class `{python}`; the page takes
+        // the name inside the braces
+        assert_eq!(languages("```{python}\nx\n```\n"), ["{python}"]);
+        // one for each code block, in order, none for an indented one; the
+        // empty ones at the end left out
+        assert_eq!(
+            languages("```\na\n```\n\n    b\n\n```js\nc\n```\n\n    d\n"),
+            ["", "", "js"]
+        );
+        assert!(languages("    indented\n").is_empty());
+        assert!(languages("plain\n").is_empty());
+        // in a list and in a quote
+        assert_eq!(
+            languages("- item\n\n  ```c\n  x\n  ```\n\n> ```lua\n> y\n> ```\n"),
+            ["c", "lua"]
+        );
+        // a raw block is no code block
+        assert!(languages("```{=html}\n<b>\n```\n").is_empty());
+        // an absurd class is none
+        let long = format!("```{}\nx\n```\n", "a".repeat(LANGUAGE_MAX + 1));
+        assert!(languages(&long).is_empty());
+    }
+
+    #[test]
+    fn the_language_is_the_previews_class() {
+        // what the page colours the editor's block by is the class of the
+        // preview's `<pre>`, for every info string
+        for info in [
+            "python",
+            " python ",
+            "{.python .numberLines}",
+            "{python}",
+            "{#id .r}",
+            "python {.numberLines}",
+            "{.numberLines}",
+            "c++",
+            "{.c++ startFrom=\"3\"}",
+            "`odd`",
+            "{ .a .b }",
+            "{=html}x",
+        ] {
+            for fence in ["```", "~~~"] {
+                if fence == "```" && info.contains('`') {
+                    continue;
+                }
+                let text = format!("{fence}{info}\nx\n{fence}\n");
+                let got = styling(&text, default_extensions()).languages;
+                let html = pandadown::markdown_to_html(&text, &Options::new(default_extensions()));
+                let tag = html.split('>').next().unwrap_or_default();
+                let class = tag
+                    .split_once(" class=\"")
+                    .and_then(|(_, h)| h.split(['"', ' ']).next())
+                    .map(|c| c.replace("&quot;", "\""))
+                    .unwrap_or_default();
+                assert_eq!(
+                    got.first().cloned().unwrap_or_default(),
+                    class,
+                    "{text:?}: {html:?}"
+                );
+            }
+        }
     }
 
     /// A patch applied as a page applies it.

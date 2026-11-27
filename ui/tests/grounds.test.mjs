@@ -2,6 +2,11 @@
 // ui/public/grounds.css: text on ground at least 7 (AAA), muted on ground
 // and on raised at least 4.5 (AA), seal on ground at least 4.5, and the
 // other ground (ground written on text: selected, pressed) at least 7.
+// And code's own palette (DESIGN, "Code coloured"): each of its colours at
+// least 4.5 on the raised ground code sits on; no two of them, nor one of
+// them and the text or the muted colour, told apart by red and green
+// alone (they stay apart as a person without red or green cones sees
+// them); none near the seal's red.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -33,12 +38,89 @@ function ratio(a, b) {
 
 const all = grounds();
 
-test("ink and paper, each with its six tokens", () => {
+const CODE = ["code-keyword", "code-literal", "code-name", "code-string", "code-type"];
+
+test("ink and paper, each with its six tokens and code's five colours", () => {
   assert.deepEqual(Object.keys(all).sort(), ["ink", "paper"]);
   for (const g of Object.values(all)) {
-    assert.deepEqual(Object.keys(g).sort(), ["ground", "line", "muted", "raised", "seal", "text"]);
+    assert.deepEqual(Object.keys(g).sort(), [...CODE, "ground", "line", "muted", "raised", "seal", "text"].sort());
   }
 });
+
+/** Linear RGB of a colour. */
+function linear(hex) {
+  return [1, 3, 5].map((i) => {
+    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+}
+
+/** How a colour looks without red cones (protan) or green cones
+ * (deutan): Machado, Oliveira and Fernandes 2009, severity 1. */
+const SIGHT = {
+  normal: [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ],
+  protan: [
+    [0.152286, 1.052583, -0.204868],
+    [0.114503, 0.786281, 0.099216],
+    [-0.003882, -0.048116, 1.051998],
+  ],
+  deutan: [
+    [0.367322, 0.860646, -0.227968],
+    [0.280085, 0.672501, 0.047413],
+    [-0.01182, 0.04294, 0.968881],
+  ],
+};
+
+/** CIELAB of linear RGB (D65). */
+function lab([r, g, b]) {
+  const f = (t) => (t > 216 / 24389 ? Math.cbrt(t) : (841 / 108) * t + 4 / 29);
+  const x = f((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047);
+  const y = f(0.2126 * r + 0.7152 * g + 0.0722 * b);
+  const z = f((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883);
+  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+
+function seen(hex, sight) {
+  const v = linear(hex);
+  return lab(SIGHT[sight].map((row) => Math.min(1, Math.max(0, row[0] * v[0] + row[1] * v[1] + row[2] * v[2]))));
+}
+
+/** How far apart two colours look (CIE76: about 2 is barely seen; 10 is
+ * plain side by side). */
+function apart(a, b, sight) {
+  const [p, q] = [seen(a, sight), seen(b, sight)];
+  return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+}
+
+/** A colour's hue in CIELCh, in degrees. */
+function hue(hex) {
+  const [, a, b] = seen(hex, "normal");
+  return ((Math.atan2(b, a) * 180) / Math.PI + 360) % 360;
+}
+
+for (const [name, t] of Object.entries(all)) {
+  test(`${name}: code's colours`, () => {
+    for (const c of CODE) {
+      const r = ratio(t[c], t.raised);
+      assert.ok(r >= 4.5, `${name}: ${c} on raised is ${r.toFixed(2)}, under 4.5`);
+      const h = Math.abs(hue(t[c]) - hue(t.seal));
+      assert.ok(Math.min(h, 360 - h) >= 30, `${name}: ${c} is within 30 degrees of the seal's hue`);
+    }
+    const others = [...CODE, "text", "muted"];
+    for (const sight of ["normal", "protan", "deutan"]) {
+      for (const [i, a] of CODE.entries()) {
+        for (const b of others.slice(i + 1)) {
+          const d = apart(t[a], t[b], sight);
+          assert.ok(d >= 10, `${name}: ${a} and ${b} are ${d.toFixed(1)} apart in ${sight} sight, under 10`);
+        }
+      }
+    }
+  });
+}
 
 for (const [name, t] of Object.entries(all)) {
   test(`${name}: contrast`, () => {

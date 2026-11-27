@@ -328,8 +328,8 @@ struct State {
     followers: HashMap<ConnId, Follower>,
     /// The newest preview made, and its version.
     rendered: Option<(u64, render::Rendered)>,
-    /// The newest styling made (`style::tokens`), and its version.
-    styled: Option<(u64, Vec<u32>)>,
+    /// The newest styling made (`style::styling`), and its version.
+    styled: Option<(u64, style::Styling)>,
     /// What the file holds, as far as the core knows: read when loaded,
     /// written by each save, read again after a change from outside.
     disk: Vec<u8>,
@@ -1910,35 +1910,43 @@ impl Doc {
             // The styling first: it is what the person typing looks at,
             // and takes less time than the preview.
             let read = text.clone();
-            let tokens =
-                match tokio::task::spawn_blocking(move || style::tokens(&read, extensions)).await {
-                    Ok(tokens) => tokens,
-                    // the runtime is ending
-                    Err(e) if e.is_cancelled() => return,
-                    Err(_) => {
-                        eprintln!("panda: styling {} failed", self.file().display());
-                        continue;
-                    }
-                };
+            let styling = match tokio::task::spawn_blocking(move || {
+                style::styling(&read, extensions)
+            })
+            .await
+            {
+                Ok(styling) => styling,
+                // the runtime is ending
+                Err(e) if e.is_cancelled() => return,
+                Err(_) => {
+                    eprintln!("panda: styling {} failed", self.file().display());
+                    continue;
+                }
+            };
             {
                 let mut s = lock(&self.state);
                 // As the preview below: every follower was sent the last
                 // tokens, so what changed since is enough.
-                let patch = s
-                    .styled
-                    .as_ref()
-                    .and_then(|(base, old)| style::patch(old, &tokens).map(|p| (*base, p)));
+                let patch = s.styled.as_ref().and_then(|(base, old)| {
+                    style::patch(&old.tokens, &styling.tokens).map(|p| {
+                        // (the languages only when they changed)
+                        let languages =
+                            (old.languages != styling.languages).then(|| styling.languages.clone());
+                        (*base, p, languages)
+                    })
+                });
                 s.broadcast(|path| match &patch {
-                    Some((base, p)) => Message::Styled {
+                    Some((base, p, languages)) => Message::Styled {
                         path: path.to_string(),
                         version,
                         tokens: p.tokens.clone(),
                         base: Some(*base),
                         keep: Some(p.keep),
+                        languages: languages.clone(),
                     },
-                    None => all_tokens(path, version, &tokens),
+                    None => all_tokens(path, version, &styling),
                 });
-                s.styled = Some((version, tokens));
+                s.styled = Some((version, styling));
             }
             let r = match tokio::task::spawn_blocking(move || render::render(&text, extensions))
                 .await
@@ -1977,13 +1985,14 @@ impl Doc {
 }
 
 /// All of a styling's tokens as their event.
-fn all_tokens(path: &str, version: u64, tokens: &[u32]) -> Message {
+fn all_tokens(path: &str, version: u64, styling: &style::Styling) -> Message {
     Message::Styled {
         path: path.to_string(),
         version,
-        tokens: tokens.to_vec(),
+        tokens: styling.tokens.clone(),
         base: None,
         keep: None,
+        languages: (!styling.languages.is_empty()).then(|| styling.languages.clone()),
     }
 }
 

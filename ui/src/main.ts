@@ -33,6 +33,7 @@ import {
 } from "./keymap";
 import { shownKeys } from "./keys";
 import { Layout } from "./layout";
+import { onCodeLoading, retryCode } from "./code";
 import { onMathLoading, retryMath } from "./mathload";
 import { DEFAULT_LOOK, Look } from "./look";
 import { connect as connectMemory, hello as memoryHello, recall, remember, watch } from "./memory";
@@ -1004,6 +1005,7 @@ conn.onReady((hello) => {
   // `resume`, sends the whole rendering)
   refreshList().catch(() => {});
   retryMath();
+  retryCode();
   sendKeptElsewhere();
   if (session !== null) {
     const s = session;
@@ -1040,9 +1042,23 @@ onMathLoading((state) => {
   if (state === "failed") status.raise("math", MATH_MISSING);
   else if (state === "arrived") status.clear("math");
 });
-window.addEventListener("online", retryMath);
+// The same for the code of a language (code.ts), told only when it stays
+// failed after its quick tries: the code shows uncoloured meanwhile.
+const CODE_MISSING =
+  "Code cannot be coloured yet: a language's code did not arrive (the network?). Panda tries again by itself; reloading the page works too.";
+onCodeLoading((state) => {
+  if (state === "failed") status.raise("code", CODE_MISSING);
+  else if (state === "arrived") status.clear("code");
+});
+window.addEventListener("online", () => {
+  retryMath();
+  retryCode();
+});
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") retryMath();
+  if (document.visibilityState === "visible") {
+    retryMath();
+    retryCode();
+  }
 });
 
 conn.onEvent((e) => {
@@ -1108,7 +1124,7 @@ conn.onEvent((e) => {
     }
     case "styled": {
       const tokens = stylings.take(e);
-      if (tokens !== null) session.style(e.version, tableOf(tokens));
+      if (tokens !== null) session.style(e.version, tableOf(tokens, stylings.languages));
       // a patch of tokens this page does not have: all of them, then
       else void conn.request({ t: "style", path: e.path }).catch(() => {});
       break;

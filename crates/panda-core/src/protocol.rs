@@ -243,6 +243,11 @@ pub enum Message {
         base: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         keep: Option<[u32; 2]>,
+        /// The language of each code block (`style::Styling::languages`):
+        /// in all the tokens, absent when there is none; in a patch, absent
+        /// when they are those of `base`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        languages: Option<Vec<String>>,
     },
     /// The preview of a version, as pandoc's HTML, and where its
     /// top-level blocks came from (`render::Rendered::blocks`: for each
@@ -779,6 +784,7 @@ mod tests {
             tokens: vec![0, 16, 3, 0],
             base: None,
             keep: None,
+            languages: None,
         };
         assert_eq!(
             m.to_json(),
@@ -961,6 +967,7 @@ mod tests {
                 tokens: vec![4, 0],
                 base: Some(3),
                 keep: Some([1, 0]),
+                languages: Some(vec!["".into(), "python".into()]),
             },
             Message::ok(
                 1,

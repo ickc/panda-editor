@@ -17,11 +17,15 @@
 // is a change of the DOM that a `MutationObserver` of this page sees in
 // every engine. The frame is never navigated: it has nothing to follow.
 //
+// Code blocks are coloured by this page too (codepreview.ts), a block
+// when it is new.
+//
 // Where each block came from (blocks.ts): the HTML is filled with a comment
 // before each piece the core named, and `map()` finds them.
 
 import { serverAddress } from "./address";
 import { BlockMap, type Lines, markPieces } from "./blocks";
+import { CodeColourer } from "./codepreview";
 import { blockOf, type Block, type Formula, Typesetter } from "./typesetter";
 
 export interface LinkClick {
@@ -56,6 +60,8 @@ export class Preview {
   /** A place to show once the document is shown. */
   private pending = "";
   private readonly typesetter: Typesetter;
+  /** Colours the code blocks (codepreview.ts). */
+  private readonly colourer = new CodeColourer();
   /** Each piece's lines (null: no map for this HTML), and the map of the
    * frame's content, found when first asked for. */
   private lines: Lines[] | null = null;
@@ -164,6 +170,7 @@ export class Preview {
   /** Empties the preview (another file is being opened). */
   clear(): void {
     this.typesetter.cancel();
+    this.colourer.cancel();
     this.blocks = [];
     this.html = "";
     this.lines = null;
@@ -237,6 +244,14 @@ export class Preview {
       endOld--;
       endNew--;
     }
+    // Typing in a coloured code block: its code changed in place (only
+    // what the change reached is laid out again; codepreview.ts)
+    if (endOld - start === 1 && endNew - start === 1 && this.colourer.patch(old[start]!.node, fresh[start]!)) {
+      this.blocks = [...old.slice(0, start), blockOf(keys[start]!, old[start]!.node), ...old.slice(endOld)];
+      this.blockMap = null;
+      this.changed();
+      return;
+    }
     const added: Block[] = [];
     for (let i = start; i < endNew; i++) {
       added.push(blockOf(keys[i]!, this.prepare(fresh[i]!, doc)));
@@ -246,6 +261,7 @@ export class Preview {
     for (const b of added) doc.body.insertBefore(b.node, after);
     this.blocks = [...old.slice(0, start), ...added, ...old.slice(endOld)];
     this.blockMap = null;
+    this.colourer.run(added.map((b) => b.node));
     void this.typesetter.run(this.blocks, doc);
     this.changed();
   }

@@ -19,6 +19,9 @@ export interface StyledEvent {
   tokens: number[];
   base?: number;
   keep?: [number, number];
+  /** The language of each code block, in order (DESIGN, "Code coloured";
+   * in a patch, only when they changed). */
+  languages?: string[];
 }
 
 /** The spans of a text, in its order (an outer one before those in it). */
@@ -30,10 +33,13 @@ export interface SpanTable {
   style: number[];
   /** The span it is in (-1: none). */
   parent: number[];
+  /** The language of each `code-block` span, in order (`""`: none; those
+   * past the end, none). */
+  languages?: readonly string[];
 }
 
 export class Stylings {
-  private last: { path: string; version: number; tokens: number[] } | null = null;
+  private last: { path: string; version: number; tokens: number[]; languages: string[] } | null = null;
 
   /** All the tokens after `e`; or null when `e` is a patch of tokens this
    * page does not have (the page then asks for them whole: the `style`
@@ -41,8 +47,15 @@ export class Stylings {
   take(e: StyledEvent): number[] | null {
     const tokens = e.keep === undefined ? e.tokens : this.patched(e);
     if (tokens === null || tokens.length % 2 !== 0) return null;
-    this.last = { path: e.path, version: e.version, tokens };
+    // (a patch without them keeps those of its base)
+    const languages = e.languages ?? (e.keep === undefined ? [] : (this.last?.languages ?? []));
+    this.last = { path: e.path, version: e.version, tokens, languages };
     return tokens;
+  }
+
+  /** The code blocks' languages of the tokens `take` gave last. */
+  get languages(): string[] {
+    return this.last?.languages ?? [];
   }
 
   /** Forgets the tokens (another document is opened). */
@@ -63,8 +76,9 @@ export class Stylings {
 /** The spans the tokens say. (Tokens that do not pair, which the core
  * never sends, are read as far as they make sense: an end with nothing
  * open is skipped, and what is left open ends at the last token.) */
-export function tableOf(tokens: number[]): SpanTable {
+export function tableOf(tokens: number[], languages: readonly string[] = []): SpanTable {
   const t: SpanTable = { start: [], end: [], style: [], parent: [] };
+  if (languages.length > 0) t.languages = languages;
   const open: number[] = [];
   let at = 0;
   for (let i = 0; i + 1 < tokens.length; i += 2) {
@@ -417,4 +431,120 @@ export function definitionsIn(t: SpanTable, names: readonly string[]): { label: 
  * do not count. */
 export function normalLabel(label: string): string {
   return label.trim().replace(/\s+/g, " ").toLowerCase().toUpperCase();
+}
+
+/** The lines of a text, as CodeMirror's `Text` gives them. */
+export interface TextLines {
+  readonly length: number;
+  readonly lines: number;
+  lineAt(pos: number): { from: number; to: number; number: number; text: string };
+  line(n: number): { from: number; to: number; number: number; text: string };
+}
+
+/** A code block with a language (DESIGN, "Code coloured"). */
+export interface CodeBlock {
+  /** Its span, and its language as the core named it (the block's first
+   * class: `python`, `{python}`). */
+  span: number;
+  language: string;
+  /** Its code's lines in the editor's text: where each starts and ends,
+   * without what belongs to the blocks it is in (a quote's `>`, a list
+   * item's indentation) and the fence's own indentation. */
+  lines: [number, number][];
+}
+
+/** Each `code-block` span's language (`t.languages` are in the order of
+ * those spans), made once for a table. */
+const languagesOf = new WeakMap<SpanTable, Map<number, string>>();
+
+function codeLanguages(t: SpanTable, names: readonly string[]): Map<number, string> {
+  let m = languagesOf.get(t);
+  if (m === undefined) {
+    m = new Map();
+    const languages = t.languages ?? [];
+    if (languages.length > 0) {
+      const code = names.indexOf("code-block");
+      let n = 0;
+      for (let i = 0; i < t.style.length && n < languages.length; i++) {
+        if (t.style[i] !== code) continue;
+        if (languages[n] !== "") m.set(i, languages[n]!);
+        n++;
+      }
+    }
+    languagesOf.set(t, m);
+  }
+  return m;
+}
+
+/** The code blocks with a language that reach into `shown` (spans of the
+ * lines on screen, `spansIn`'s), and their code's lines in `doc`, the
+ * editor's text (`startOf` and `endOf` move the spans' places into it).
+ * A block is fenced (an indented one has no language): its code is the
+ * lines between its fences, or to its end when it is not closed. Each
+ * line loses what is before its block (a quote's markers, by their
+ * spans) and as many spaces as the opening fence had there, as the
+ * reader does. A block whose fence is not in the editor's text where the
+ * spans say (they are a moment older) is left out. */
+export function codeBlocksIn(
+  t: SpanTable,
+  names: readonly string[],
+  shown: readonly number[],
+  doc: TextLines & { sliceString(from: number, to: number): string },
+  startOf: (pos: number) => number,
+  endOf: (pos: number) => number,
+): CodeBlock[] {
+  const languages = codeLanguages(t, names);
+  if (languages.size === 0) return [];
+  const [fenceStyle, quoteStyle] = [names.indexOf("code-marker"), names.indexOf("quote-marker")];
+  const out: CodeBlock[] = [];
+  for (const i of shown) {
+    const language = languages.get(i);
+    if (language === undefined) continue;
+    let open = -1;
+    let close = -1;
+    const quotes: number[] = [];
+    for (let j = i + 1; j < t.start.length && t.start[j]! < t.end[i]!; j++) {
+      if (t.style[j] === quoteStyle) quotes.push(endOf(t.end[j]!));
+      else if (t.style[j] === fenceStyle && t.parent[j] === i) {
+        if (open < 0) open = j;
+        else close = j;
+      }
+    }
+    if (open < 0) continue;
+    const fenceFrom = startOf(t.start[open]!);
+    const fenceTo = endOf(t.end[open]!);
+    if (fenceTo - fenceFrom < 3 || !/^(`+|~+)$/.test(doc.sliceString(fenceFrom, fenceTo))) continue;
+    const fenceLine = doc.lineAt(fenceFrom);
+    // the quotes' markers before the block on its fence's line
+    for (let j = i - 1; j >= 0 && startOf(t.start[j]!) >= fenceLine.from; j--) {
+      if (t.style[j] === quoteStyle) quotes.unshift(endOf(t.end[j]!));
+    }
+    // where a line's own text begins: after the quotes' markers on it and
+    // the space that may follow the last
+    let q = 0;
+    const contentStart = (line: { from: number; to: number; text: string }) => {
+      while (q < quotes.length && quotes[q]! < line.from) q++;
+      let at = line.from;
+      while (q < quotes.length && quotes[q]! <= line.to) at = Math.max(at, quotes[q++]!);
+      if (at > line.from && line.text.charCodeAt(at - line.from) === 32) at++;
+      return at;
+    };
+    const indent = fenceFrom - contentStart(fenceLine);
+    let last: number;
+    if (close >= 0) last = doc.lineAt(startOf(t.start[close]!)).number - 1;
+    else {
+      const end = Math.min(endOf(t.end[i]!), doc.length);
+      const line = doc.lineAt(end);
+      last = end === line.from ? line.number - 1 : line.number;
+    }
+    const lines: [number, number][] = [];
+    for (let n = fenceLine.number + 1; n <= last && n <= doc.lines; n++) {
+      const line = doc.line(n);
+      let from = contentStart(line);
+      for (let k = 0; k < indent && from < line.to && line.text.charCodeAt(from - line.from) === 32; k++) from++;
+      lines.push([from, line.to]);
+    }
+    out.push({ span: i, language, lines });
+  }
+  return out;
 }

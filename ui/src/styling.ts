@@ -102,6 +102,12 @@ export interface Syntax {
   current(from: number, to: number): boolean;
 }
 
+/** The spans the editor shows now (a new table whenever the core's
+ * answer is shown). */
+export function spansOf(state: EditorState): SpanTable | null {
+  return state.field(styled, false)?.table ?? null;
+}
+
 export function syntaxOf(state: EditorState): Syntax | null {
   const s = state.field(styled, false);
   if (s == null) return null;

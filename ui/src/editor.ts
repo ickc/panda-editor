@@ -22,6 +22,7 @@ import { type ChangeDesc, ChangeSet, Compartment, EditorState, type Extension, T
 import { drawSelection, EditorView, highlightSpecialChars, tooltips, type ViewUpdate } from "@codemirror/view";
 
 import { serverAddress } from "./address";
+import { codeColours } from "./codeblocks";
 import { closePairs, killBuffer, wrapSelection } from "./commands";
 import type { Connection } from "./connection";
 import { imageBase } from "./drawing";
@@ -195,7 +196,7 @@ export class Session {
         collab({ startVersion: version, clientID: this.conn.client }),
         tableHelpers,
         tableHost.of(this.tables()),
-        this.look.of(styling(this.styles)),
+        this.look.of([styling(this.styles), codeColours()]),
         this.hiding.of(hideMarkup.of(this.hidesMarkup)),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) this.push();
@@ -484,7 +485,7 @@ export class Session {
     const styles = hello.styles ?? [];
     if (JSON.stringify(styles) !== JSON.stringify(this.styles)) {
       this.styles = styles;
-      this.view.dispatch({ effects: this.look.reconfigure(styling(styles)) });
+      this.view.dispatch({ effects: this.look.reconfigure([styling(styles), codeColours()]) });
     }
     const opened = await this.conn.request({ t: "open", path: this.path });
     this.following = true;

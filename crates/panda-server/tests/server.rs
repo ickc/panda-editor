@@ -750,6 +750,40 @@ async fn a_styling_is_patched() {
     }
 }
 
+/// A code block's language comes with the tokens, and in a patch only
+/// when it changed (DESIGN, "Code coloured").
+#[tokio::test(flavor = "multi_thread")]
+async fn a_styling_names_the_code_blocks_languages() {
+    let s = start().await;
+    let text = "```py\nx = 1\n```\n\n    plain\n\nend\n";
+    std::fs::write(s.file("c.md"), text).unwrap();
+    let mut c = Client::connect(&s).await;
+    c.request(json!({"t": "hello", "protocol": 0, "client": "c"}))
+        .await;
+    c.request(json!({"t": "open", "path": "c.md"})).await;
+    let first = c.wait(|m| m["t"] == "styled").await;
+    assert_eq!(first["languages"], json!(["py"]), "{first}");
+    // typing in the code: the same language, not sent again
+    let pushed = c
+        .request(json!({"t": "push", "path": "c.md", "version": 0,
+        "updates": [{"client": "c", "changes": insert(text.len(), 6, "y")}]}))
+        .await;
+    assert_eq!(pushed["accepted"], true, "{pushed}");
+    let next = c.wait(|m| m["t"] == "styled" && m["version"] == 1).await;
+    assert!(
+        next.get("keep").is_some() && next.get("languages").is_none(),
+        "{next}"
+    );
+    // the language changed: sent
+    let pushed = c
+        .request(json!({"t": "push", "path": "c.md", "version": 1,
+        "updates": [{"client": "c", "changes": insert(text.len() + 1, 5, "thon")}]}))
+        .await;
+    assert_eq!(pushed["accepted"], true, "{pushed}");
+    let next = c.wait(|m| m["t"] == "styled" && m["version"] == 2).await;
+    assert_eq!(next["languages"], json!(["python"]), "{next}");
+}
+
 /// A page that does not read while its document changes is disconnected
 /// once its outbox holds more than the bound, rather than holding the
 /// server's memory (it reconnects and pulls).

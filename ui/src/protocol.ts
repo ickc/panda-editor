@@ -341,7 +341,17 @@ export type ServerEvent =
    * what (0 ends the span opened last; `n + 1` opens one of `hello`'s
    * style `n`). With `keep`, a patch of the `styled` of version `base`:
    * `keep[0]` of its tokens, then `tokens`, then its last `keep[1]`. */
-  | { t: "styled"; path: string; version: number; tokens: number[]; base?: number; keep?: [number, number] }
+  | {
+      t: "styled";
+      path: string;
+      version: number;
+      tokens: number[];
+      base?: number;
+      keep?: [number, number];
+      /** Each code block's language (DESIGN, "Code coloured"); in a patch,
+       * only when they changed. */
+      languages?: string[];
+    }
   | { t: "saved"; path: string; version: number; endings?: LineEnding }
   /** Files made, changed, removed or renamed (`gone`: with everything
    * under them; `folders`: folders there now, an empty one too). */
