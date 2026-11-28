@@ -2,7 +2,13 @@
 //! of Panda's SQL is in this module.
 //!
 //! - `texts`: every text kept, by the SHA-256 of its bytes (the file's
-//!   bytes exactly: line endings and byte order mark included).
+//!   bytes exactly: line endings and byte order mark included). A text of
+//!   up to [`WHOLE_MAX`] bytes is kept whole; a larger one (since schema
+//!   3) in pieces cut by its content (`pieces.rs`): its row in `texts`
+//!   holds its length, an integer, in place of the bytes, `text_pieces`
+//!   lists its pieces in order, and `pieces` keeps each piece once, by its
+//!   SHA-256. [`text`] gives a text's bytes either way, and every reader
+//!   goes through it; [`keep`] keeps one, and every writer does.
 //! - `versions`: a file's states, each with its parent (the file's previous
 //!   version), its time and its origin. A version is added when it differs
 //!   from the file's newest one. Kept so that it exports as Git commits
@@ -32,6 +38,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
 use crate::protocol::{Removal, RenameInfo, Update, VersionInfo};
+
+pub mod pieces;
 
 pub use rusqlite::Error;
 pub type Result<T> = rusqlite::Result<T>;
@@ -75,8 +83,20 @@ impl Origin {
 /// renames were recorded, 1 since (the `versions` table's origins, the
 /// index by parent), 2 since renames that change links are recorded (the
 /// tables `renames` and `renamed_links`, added), 3 since notebooks (the
-/// journal's `file`, added to `documents`).
-const SCHEMA_VERSION: i64 = 3;
+/// journal's `file`, added to `documents`), 4 since large texts are kept
+/// in pieces (the tables `pieces` and `text_pieces`, added; texts kept
+/// whole before stay whole).
+///
+/// A database of a later version is opened as this one: each version adds
+/// only what an older Panda can ignore, or fails to read in words (a text
+/// in pieces: its `bytes` is an integer, which `rusqlite` refuses as
+/// bytes), never what it would misread. DESIGN.md, "The history
+/// database", says what a Panda of version 2 or 3 does with a database of
+/// 4.
+const SCHEMA_VERSION: i64 = 4;
+
+/// The longest text kept whole: a larger one is kept in pieces.
+pub const WHOLE_MAX: usize = 256 << 10;
 
 /// The `versions` table, under any name (made again by [`migrate`]).
 fn versions_table(name: &str) -> String {
@@ -133,30 +153,156 @@ CREATE TABLE IF NOT EXISTS renamed_links (
     after BLOB NOT NULL REFERENCES texts (hash),
     PRIMARY KEY (rename, path)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS pieces (
+    hash BLOB PRIMARY KEY,
+    bytes BLOB NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS text_pieces (
+    text BLOB NOT NULL REFERENCES texts (hash),
+    i INTEGER NOT NULL,
+    piece BLOB NOT NULL REFERENCES pieces (hash),
+    PRIMARY KEY (text, i)
+) WITHOUT ROWID;
 ";
 
+/// A text's length in bytes, from its row in `texts` (as `t`): a text in
+/// pieces holds it, a whole one is it.
+const SIZE: &str = "iif(typeof(t.bytes) = 'integer', t.bytes, length(t.bytes))";
+
+/// Keeps `bytes` in `texts`, unless a text with its hash is there (whole
+/// or in pieces, as it was kept), within a transaction: whole up to
+/// `whole_max` bytes ([`WHOLE_MAX`]), in pieces beyond. Returns its hash.
+/// The text's row, its pieces and their list are written in the
+/// transaction of the version that needs them, so a kill leaves all or
+/// none.
+fn keep(tx: &rusqlite::Transaction, bytes: &[u8], whole_max: usize) -> Result<[u8; 32]> {
+    let h = hash(bytes);
+    let there: bool = tx
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM texts WHERE hash = ?1)")?
+        .query_row([h], |r| r.get(0))?;
+    if there {
+        return Ok(h);
+    }
+    if bytes.len() <= whole_max {
+        tx.prepare_cached("INSERT INTO texts (hash, bytes) VALUES (?1, ?2)")?
+            .execute(params![h, bytes])?;
+        return Ok(h);
+    }
+    // the row first: the list refers to it
+    tx.prepare_cached("INSERT INTO texts (hash, bytes) VALUES (?1, ?2)")?
+        .execute(params![h, to_i64(bytes.len() as u64)])?;
+    let mut piece =
+        tx.prepare_cached("INSERT OR IGNORE INTO pieces (hash, bytes) VALUES (?1, ?2)")?;
+    let mut list =
+        tx.prepare_cached("INSERT INTO text_pieces (text, i, piece) VALUES (?1, ?2, ?3)")?;
+    for (i, range) in pieces::CUTTER.cut(bytes).enumerate() {
+        let p = &bytes[range];
+        let ph = hash(p);
+        piece.execute(params![ph, p])?;
+        list.execute(params![h, to_i64(i as u64), ph])?;
+    }
+    Ok(h)
+}
+
+/// The bytes of the text whose hash is `h`: whole, or its pieces put
+/// together and checked against `h`. A text missing, or a piece missing or
+/// damaged, is an error that says so, never another text.
+pub(crate) fn text(db: &Connection, h: &[u8; 32]) -> Result<Vec<u8>> {
+    let row: Option<rusqlite::types::Value> = db
+        .prepare_cached("SELECT bytes FROM texts WHERE hash = ?1")?
+        .query_row([h], |r| r.get(0))
+        .optional()?;
+    match row {
+        Some(rusqlite::types::Value::Blob(bytes)) => Ok(bytes),
+        Some(rusqlite::types::Value::Integer(len)) => in_pieces(db, h, len),
+        Some(_) => Err(damaged(h, "its row holds neither bytes nor a length")),
+        None => Err(damaged(h, "it is missing")),
+    }
+}
+
+/// A text kept in pieces, `len` bytes long, put together and checked.
+fn in_pieces(db: &Connection, h: &[u8; 32], len: i64) -> Result<Vec<u8>> {
+    let len = usize::try_from(len).map_err(|_| damaged(h, "its length is negative"))?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(len)
+        .map_err(|_| damaged(h, &format!("its length ({len} bytes) cannot be held")))?;
+    let mut stmt = db.prepare_cached(
+        "SELECT l.i, p.bytes FROM text_pieces l LEFT JOIN pieces p ON p.hash = l.piece
+         WHERE l.text = ?1 ORDER BY l.i",
+    )?;
+    let mut rows = stmt.query([h])?;
+    let mut next = 0i64;
+    while let Some(r) = rows.next()? {
+        let i: i64 = r.get(0)?;
+        if i != next {
+            return Err(damaged(h, &format!("its piece {next} is not in its list")));
+        }
+        match r.get_ref(1)? {
+            rusqlite::types::ValueRef::Blob(piece) if bytes.len() + piece.len() <= len => {
+                bytes.extend_from_slice(piece);
+            }
+            rusqlite::types::ValueRef::Blob(_) => {
+                return Err(damaged(
+                    h,
+                    &format!("its pieces are longer than its {len} bytes"),
+                ));
+            }
+            _ => return Err(damaged(h, &format!("its piece {i} is missing"))),
+        }
+        next += 1;
+    }
+    if bytes.len() != len {
+        return Err(damaged(
+            h,
+            &format!(
+                "its {next} pieces make {} bytes, not its {len}",
+                bytes.len()
+            ),
+        ));
+    }
+    if hash(&bytes) != *h {
+        return Err(damaged(
+            h,
+            "its pieces put together are not its bytes (another SHA-256)",
+        ));
+    }
+    Ok(bytes)
+}
+
+/// The error for a text that cannot be read: the database is damaged.
+fn damaged(h: &[u8; 32], why: &str) -> Error {
+    let short: String = h[..6].iter().map(|b| format!("{b:02x}")).collect();
+    Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+        Some(format!(
+            "the history's text {short}… cannot be read: {why} (the database is damaged; \
+             nothing was read from it)"
+        )),
+    )
+}
+
 /// Adds a version, within a transaction (see [`History::record`]), at
-/// `time` (milliseconds since 1970).
+/// `time` (milliseconds since 1970). Returns the version's number and the
+/// text's hash.
 fn record(
     tx: &rusqlite::Transaction,
     path: &str,
     bytes: &[u8],
     origin: Origin,
     time: i64,
-) -> Result<i64> {
-    let h = hash(bytes);
-    tx.execute(
-        "INSERT OR IGNORE INTO texts (hash, bytes) VALUES (?1, ?2)",
-        params![h, bytes],
-    )?;
+    whole_max: usize,
+) -> Result<(i64, [u8; 32])> {
+    let h = keep(tx, bytes, whole_max)?;
     let head = head(tx, path)?;
     if let Some(head) = &head
         && head.hash == h
         && head.present
     {
-        return Ok(head.n);
+        return Ok((head.n, h));
     }
-    insert(tx, path, head.and_then(Head::parent), &h, time, origin)
+    let n = insert(tx, path, head.and_then(Head::parent), &h, time, origin)?;
+    Ok((n, h))
 }
 
 /// A path's newest version.
@@ -323,8 +469,13 @@ pub struct Journal {
 /// What the database holds, in sizes.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Sizes {
+    /// Texts, whole or in pieces.
     pub texts: u64,
+    /// The bytes of the texts kept whole.
     pub text_bytes: u64,
+    /// The pieces of the texts kept in pieces, each once, and their bytes.
+    pub pieces: u64,
+    pub piece_bytes: u64,
     pub versions: u64,
     pub updates: u64,
     pub file_bytes: u64,
@@ -374,6 +525,9 @@ pub struct RenameEntry {
 
 pub struct History {
     db: Connection,
+    /// The longest text kept whole ([`WHOLE_MAX`]; another only in tests
+    /// and measurements: [`History::keep_whole_up_to`]).
+    whole_max: usize,
 }
 
 impl History {
@@ -461,7 +615,19 @@ impl History {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         // the connection refuses any write, whatever a caller tries
         db.pragma_update(None, "query_only", "ON")?;
-        Ok(History { db })
+        Ok(History {
+            db,
+            whole_max: WHOLE_MAX,
+        })
+    }
+
+    /// Keeps texts of up to `n` bytes whole from now on, larger ones in
+    /// pieces: for the tests and the measurements only (`usize::MAX` keeps
+    /// every text whole, as schema 2 did). A database may hold both kinds
+    /// whatever the setting: each text is read as it was kept.
+    #[doc(hidden)]
+    pub fn keep_whole_up_to(&mut self, n: usize) {
+        self.whole_max = n;
     }
 
     fn setup(db: Connection) -> Result<History> {
@@ -482,7 +648,10 @@ impl History {
         }
         let mut db = db;
         migrate(&mut db)?;
-        let h = History { db };
+        let h = History {
+            db,
+            whole_max: WHOLE_MAX,
+        };
         if h.meta("instance")?.is_none() {
             let id = crate::settings::random_id().map_err(|e| {
                 Error::SqliteFailure(
@@ -548,7 +717,7 @@ impl History {
         time: i64,
     ) -> Result<i64> {
         let tx = self.db.transaction()?;
-        let n = record(&tx, path, bytes, origin, time)?;
+        let (n, _) = record(&tx, path, bytes, origin, time, self.whole_max)?;
         tx.commit()?;
         Ok(n)
     }
@@ -583,22 +752,11 @@ impl History {
         on_disk: &[u8],
     ) -> Result<i64> {
         let tx = self.db.transaction()?;
-        let n = record(&tx, path, file, origin, now_ms())?;
-        let before = hash(on_disk);
-        tx.execute(
-            "INSERT OR IGNORE INTO texts (hash, bytes) VALUES (?1, ?2)",
-            params![before, on_disk],
-        )?;
+        let (n, file_hash) = record(&tx, path, file, origin, now_ms(), self.whole_max)?;
+        let before = keep(&tx, on_disk, self.whole_max)?;
         let (base, carried) = match text {
-            Some(text) => {
-                let h = hash(text);
-                tx.execute(
-                    "INSERT OR IGNORE INTO texts (hash, bytes) VALUES (?1, ?2)",
-                    params![h, text],
-                )?;
-                (h, Some(hash(file)))
-            }
-            None => (hash(file), None),
+            Some(text) => (keep(&tx, text, self.whole_max)?, Some(file_hash)),
+            None => (file_hash, None),
         };
         tx.execute(
             "INSERT OR REPLACE INTO documents (path, base, hash, previous, file)
@@ -637,20 +795,20 @@ impl History {
 
     /// The document's journal, if it has one that can be replayed.
     pub fn journal(&self, path: &str) -> Result<Option<Journal>> {
-        type Row = (i64, Vec<u8>, [u8; 32], Option<Vec<u8>>);
+        type Row = (i64, [u8; 32], [u8; 32], Option<[u8; 32]>);
         let row: Option<Row> = self
             .db
             .query_row(
-                "SELECT d.base, t.bytes, d.previous, f.bytes FROM documents d
-                 JOIN texts t ON t.hash = d.hash LEFT JOIN texts f ON f.hash = d.file
-                 WHERE d.path = ?1",
+                "SELECT base, hash, previous, file FROM documents WHERE path = ?1",
                 [path],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        let Some((base, bytes, previous, file)) = row else {
+        let Some((base, h, previous, file)) = row else {
             return Ok(None);
         };
+        let bytes = text(&self.db, &h)?;
+        let file = file.map(|f| text(&self.db, &f)).transpose()?;
         let base = u64::try_from(base).unwrap_or(0);
         let mut stmt = self.db.prepare_cached(
             "SELECT version, client, changes FROM updates WHERE path = ?1 ORDER BY version",
@@ -700,7 +858,7 @@ impl History {
     /// rename too.
     pub fn versions(&self, path: &str) -> Result<Vec<VersionInfo>> {
         let mut stmt = self.db.prepare_cached(&format!(
-            "{CHAIN} SELECT v.n, v.path, v.time, v.origin, length(t.bytes) FROM chain
+            "{CHAIN} SELECT v.n, v.path, v.time, v.origin, {SIZE} FROM chain
              JOIN versions v ON v.n = chain.n JOIN texts t ON t.hash = v.hash ORDER BY v.n DESC"
         ))?;
         let rows = stmt.query_map([path], |r| {
@@ -718,16 +876,18 @@ impl History {
     /// The bytes of version `n` of `path`'s history (see
     /// [`History::versions`]).
     pub fn fetch(&self, path: &str, n: i64) -> Result<Option<Vec<u8>>> {
-        self.db
+        let h: Option<[u8; 32]> = self
+            .db
             .query_row(
                 &format!(
-                    "{CHAIN} SELECT t.bytes FROM chain JOIN versions v ON v.n = chain.n
-                     JOIN texts t ON t.hash = v.hash WHERE v.n = ?2"
+                    "{CHAIN} SELECT v.hash FROM chain JOIN versions v ON v.n = chain.n
+                     WHERE v.n = ?2"
                 ),
                 params![path, n],
                 |r| r.get(0),
             )
-            .optional()
+            .optional()?;
+        h.map(|h| text(&self.db, &h)).transpose()
     }
 
     /// Records that Panda renamed files: for each `(from, to, bytes)`,
@@ -754,11 +914,7 @@ impl History {
             if let Some(head) = head(&tx, &from)?
                 && let Some(bytes) = bytes
             {
-                let h = hash(&bytes);
-                tx.execute(
-                    "INSERT OR IGNORE INTO texts (hash, bytes) VALUES (?1, ?2)",
-                    params![h, bytes],
-                )?;
+                let h = keep(&tx, &bytes, self.whole_max)?;
                 insert(&tx, &to, Some(head.n), &h, time, Origin::Renamed)?;
             }
             for sql in [
@@ -789,11 +945,7 @@ impl History {
     ) -> Result<()> {
         let tx = self.db.transaction()?;
         for (path, bytes) in files {
-            let h = hash(&bytes);
-            tx.execute(
-                "INSERT OR IGNORE INTO texts (hash, bytes) VALUES (?1, ?2)",
-                params![h, bytes],
-            )?;
+            let h = keep(&tx, &bytes, self.whole_max)?;
             let parent = head(&tx, &path)?.and_then(Head::parent);
             insert(&tx, &path, parent, &h, time, Origin::Removed)?;
             forget(&tx, &path)?;
@@ -811,13 +963,13 @@ impl History {
 
     /// The notes whose newest version is a removal, newest first.
     pub fn removals(&self) -> Result<Vec<Removal>> {
-        let mut stmt = self.db.prepare_cached(
-            "SELECT v.path, v.n, v.time, length(t.bytes) FROM versions v
+        let mut stmt = self.db.prepare_cached(&format!(
+            "SELECT v.path, v.n, v.time, {SIZE} FROM versions v
              JOIN texts t ON t.hash = v.hash
              WHERE v.origin = 'removed'
                  AND v.n = (SELECT max(n) FROM versions w WHERE w.path = v.path)
-             ORDER BY v.n DESC",
-        )?;
+             ORDER BY v.n DESC"
+        ))?;
         let rows = stmt.query_map([], |r| {
             Ok(Removal {
                 path: r.get(0)?,
@@ -842,13 +994,8 @@ impl History {
         )?;
         let n = tx.last_insert_rowid();
         for note in notes {
-            let (before, after) = (hash(&note.before), hash(&note.after));
-            for (h, bytes) in [(before, &note.before), (after, &note.after)] {
-                tx.execute(
-                    "INSERT OR IGNORE INTO texts (hash, bytes) VALUES (?1, ?2)",
-                    params![h, bytes],
-                )?;
-            }
+            let before = keep(&tx, &note.before, self.whole_max)?;
+            let after = keep(&tx, &note.after, self.whole_max)?;
             tx.execute(
                 "INSERT OR REPLACE INTO renamed_links (rename, path, links, before, after)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -895,19 +1042,29 @@ impl History {
             return Ok(None);
         };
         let mut stmt = self.db.prepare_cached(
-            "SELECT l.path, l.links, b.bytes, a.bytes FROM renamed_links l
-             JOIN texts b ON b.hash = l.before JOIN texts a ON a.hash = l.after
-             WHERE l.rename = ?1 ORDER BY l.path",
+            "SELECT path, links, before, after FROM renamed_links
+             WHERE rename = ?1 ORDER BY path",
         )?;
-        let notes = stmt
+        let rows = stmt
             .query_map([n], |r| {
-                Ok(LinkedNote {
-                    path: r.get(0)?,
-                    links: r.get(1)?,
-                    before: r.get(2)?,
-                    after: r.get(3)?,
-                })
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, u32>(1)?,
+                    r.get::<_, [u8; 32]>(2)?,
+                    r.get::<_, [u8; 32]>(3)?,
+                ))
             })?
+            .collect::<Result<Vec<_>>>()?;
+        let notes = rows
+            .into_iter()
+            .map(|(path, links, before, after)| {
+                Ok(LinkedNote {
+                    path,
+                    links,
+                    before: text(&self.db, &before)?,
+                    after: text(&self.db, &after)?,
+                })
+            })
             .collect::<Result<Vec<_>>>()?;
         Ok(Some(RenameEntry { from, to, notes }))
     }
@@ -921,53 +1078,65 @@ impl History {
 
     /// Calls `f` with every version of every file, in the order they were
     /// recorded (`n`, which also puts each after its parent), with its
-    /// bytes. One statement reads them all, so `f` sees one consistent
-    /// state of the database even while a server writes to it, and only
-    /// one version's bytes are in memory at a time.
+    /// bytes. One read transaction reads them all, so `f` sees one
+    /// consistent state of the database even while a server writes to it,
+    /// and only one version's bytes are in memory at a time.
     pub fn each_version<E: From<Error>>(
         &self,
         mut f: impl FnMut(&VersionRecord<'_>) -> std::result::Result<(), E>,
     ) -> std::result::Result<(), E> {
-        let mut stmt = self.db.prepare(
-            "SELECT v.n, v.path, v.parent, p.path, v.time, v.origin, t.bytes FROM versions v
-             JOIN texts t ON t.hash = v.hash LEFT JOIN versions p ON p.n = v.parent
+        // (a read transaction: the texts read for each row see the state
+        // the rows do; it only reads, and ends with this function)
+        let tx = self.db.unchecked_transaction()?;
+        let mut stmt = tx.prepare(
+            "SELECT v.n, v.path, v.parent, p.path, v.time, v.origin, v.hash FROM versions v
+             LEFT JOIN versions p ON p.n = v.parent
              ORDER BY v.n",
         )?;
         let mut rows = stmt.query([])?;
         while let Some(r) = rows.next()? {
-            // (borrowed from the row: the bytes are not copied)
-            let text = |i| -> Result<&str> {
+            let bytes = text(&tx, &r.get(6)?)?;
+            // (the path and origin borrowed from the row)
+            let string = |i| -> Result<&str> {
                 r.get_ref(i)?.as_str().map_err(|e| {
                     Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, e.into())
                 })
             };
             let version = VersionRecord {
                 n: r.get(0)?,
-                path: text(1)?,
+                path: string(1)?,
                 parent: r.get(2)?,
                 parent_path: match r.get_ref(3)? {
                     rusqlite::types::ValueRef::Null => None,
-                    _ => Some(text(3)?),
+                    _ => Some(string(3)?),
                 },
                 time: r.get(4)?,
-                origin: text(5)?,
-                bytes: r.get_ref(6)?.as_blob().map_err(|e| {
-                    Error::FromSqlConversionFailure(6, rusqlite::types::Type::Blob, e.into())
-                })?,
+                origin: string(5)?,
+                bytes: &bytes,
             };
             f(&version)?;
         }
         Ok(())
     }
 
+    /// What the database holds. (Also of a database of an older schema
+    /// opened read only, which has no pieces.)
     pub fn sizes(&self) -> Result<Sizes> {
         let count = |sql: &str| -> Result<u64> {
             let n: i64 = self.db.query_row(sql, [], |r| r.get(0))?;
             Ok(u64::try_from(n).unwrap_or(0))
         };
+        let has_pieces =
+            count("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'pieces'")?
+                > 0;
+        let in_pieces = |sql: &str| if has_pieces { count(sql) } else { Ok(0) };
         Ok(Sizes {
             texts: count("SELECT count(*) FROM texts")?,
-            text_bytes: count("SELECT coalesce(sum(length(bytes)), 0) FROM texts")?,
+            text_bytes: count(
+                "SELECT coalesce(sum(length(bytes)), 0) FROM texts WHERE typeof(bytes) = 'blob'",
+            )?,
+            pieces: in_pieces("SELECT count(*) FROM pieces")?,
+            piece_bytes: in_pieces("SELECT coalesce(sum(length(bytes)), 0) FROM pieces")?,
             versions: count("SELECT count(*) FROM versions")?,
             updates: count("SELECT count(*) FROM updates")?,
             file_bytes: count(
@@ -1261,5 +1430,626 @@ mod tests {
             h.db.query_row("PRAGMA user_version", [], |r| r.get(0))
                 .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    /// Bytes that look random (as compressed data or an image's base64
+    /// do), the same at every run.
+    fn noise(len: usize, seed: u64) -> Vec<u8> {
+        let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect()
+    }
+
+    /// How the row in `texts` of `bytes` keeps them: `blob` (whole) or
+    /// `integer` (in pieces).
+    fn kept_as(h: &History, bytes: &[u8]) -> String {
+        h.db.query_row(
+            "SELECT typeof(bytes) FROM texts WHERE hash = ?1",
+            [hash(bytes)],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    fn pieces_of(h: &History, bytes: &[u8]) -> i64 {
+        h.db.query_row(
+            "SELECT count(*) FROM text_pieces WHERE text = ?1",
+            [hash(bytes)],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// The threshold's edges: [`WHOLE_MAX`] bytes are kept whole, one more
+    /// in pieces; both read back exactly, and their sizes are their
+    /// lengths.
+    #[test]
+    fn a_text_above_the_threshold_is_kept_in_pieces() {
+        let mut h = History::in_memory().unwrap();
+        let at = noise(WHOLE_MAX, 1);
+        let above = noise(WHOLE_MAX + 1, 2);
+        let empty: &[u8] = b"";
+        for (path, bytes) in [
+            ("at.md", &at[..]),
+            ("above.md", &above[..]),
+            ("e.md", empty),
+        ] {
+            h.record(path, bytes, Origin::Opened).unwrap();
+            let v = h.versions(path).unwrap();
+            assert_eq!(v[0].size, bytes.len() as i64);
+            assert_eq!(h.fetch(path, v[0].n).unwrap().unwrap(), bytes);
+        }
+        assert_eq!(kept_as(&h, &at), "blob");
+        assert_eq!(kept_as(&h, empty), "blob");
+        assert_eq!(kept_as(&h, &above), "integer");
+        assert!(pieces_of(&h, &above) >= 2);
+        let s = h.sizes().unwrap();
+        assert_eq!(s.texts, 3);
+        assert_eq!(s.text_bytes, WHOLE_MAX as u64);
+        assert_eq!(s.piece_bytes, above.len() as u64);
+        // a text already kept is not kept again, whatever the threshold
+        h.keep_whole_up_to(usize::MAX);
+        h.record("again.md", &above, Origin::Opened).unwrap();
+        assert_eq!(kept_as(&h, &above), "integer");
+        // and a database may hold both: a large text kept whole reads too
+        let whole = noise(WHOLE_MAX + 10, 3);
+        h.record("whole.md", &whole, Origin::Opened).unwrap();
+        assert_eq!(kept_as(&h, &whole), "blob");
+        h.keep_whole_up_to(WHOLE_MAX);
+        let n = h.versions("whole.md").unwrap()[0].n;
+        assert_eq!(h.fetch("whole.md", n).unwrap().unwrap(), whole);
+    }
+
+    /// A large file saved again with a small change adds a piece or two,
+    /// not its whole bytes; every version reads back exactly.
+    #[test]
+    fn saves_of_a_large_file_share_their_pieces() {
+        let mut h = History::in_memory().unwrap();
+        let mut bytes = noise(3 << 20, 4);
+        let mut texts = Vec::new();
+        for i in 0..5 {
+            let at = 400_000 * (i + 1);
+            bytes.splice(at..at, *b"a cell's new line\n");
+            h.record("n.ipynb", &bytes, Origin::Saved).unwrap();
+            texts.push(bytes.clone());
+        }
+        let first = pieces_of(&h, &texts[0]);
+        let s = h.sizes().unwrap();
+        // each save after the first: its changed piece, and perhaps the next
+        assert!(
+            s.pieces <= first as u64 + 4 * 2,
+            "{} pieces, {first} in one text",
+            s.pieces
+        );
+        assert!(s.piece_bytes < (texts[0].len() + 4 * 2 * pieces::MAX) as u64);
+        let v = h.versions("n.ipynb").unwrap();
+        assert_eq!(v.len(), 5);
+        for (info, want) in v.iter().rev().zip(&texts) {
+            assert_eq!(&h.fetch("n.ipynb", info.n).unwrap().unwrap(), want);
+            assert_eq!(info.size, want.len() as i64);
+        }
+    }
+
+    /// Every reader of texts on a large text: `fetch` (and a restore,
+    /// which is a fetch), the journal's base (its previous is a hash) and a
+    /// notebook's file beside it, a
+    /// removal's size and bytes, a rename's version, the links a rename
+    /// changed before and after, and the export's `each_version`.
+    #[test]
+    fn every_reader_reads_a_large_text() {
+        let mut h = History::in_memory().unwrap();
+        let (a, b, c) = (noise(600_000, 5), noise(700_000, 6), noise(800_000, 7));
+        h.checkpoint("a.ipynb", 3, &a, Origin::Opened, &b).unwrap();
+        let j = h.journal("a.ipynb").unwrap().unwrap();
+        assert_eq!((j.base, j.bytes == a, j.previous), (3, true, hash(&b)));
+        // a notebook's journal: its text, and its file in pieces beside it
+        h.checkpoint_carried("t.ipynb", 1, &c, Some(&a), Origin::Saved, &b)
+            .unwrap();
+        let j = h.journal("t.ipynb").unwrap().unwrap();
+        assert_eq!((j.bytes == a, j.file == Some(c.clone())), (true, true));
+        h.forget("t.ipynb").unwrap();
+        h.renamed([("a.ipynb".into(), "b.ipynb".into(), Some(b.clone()))])
+            .unwrap();
+        let v = h.versions("b.ipynb").unwrap();
+        assert_eq!(v[0].origin, "renamed");
+        assert_eq!(h.fetch("b.ipynb", v[0].n).unwrap().unwrap(), b);
+        assert_eq!(h.fetch("b.ipynb", v[1].n).unwrap().unwrap(), a);
+        assert_eq!(h.journal("b.ipynb").unwrap().unwrap().bytes, a);
+        h.removed([("b.ipynb".into(), c.clone())]).unwrap();
+        let r = h.removals().unwrap();
+        assert_eq!((r[0].size, r[0].path.as_str()), (c.len() as i64, "b.ipynb"));
+        assert_eq!(h.fetch("b.ipynb", r[0].n).unwrap().unwrap(), c);
+        // restored: the removal's bytes, fetched, recorded again
+        let back = h.fetch("b.ipynb", r[0].n).unwrap().unwrap();
+        h.record("b.ipynb", &back, Origin::Restored).unwrap();
+        let note = LinkedNote {
+            path: "x.md".into(),
+            links: 1,
+            before: a.clone(),
+            after: c.clone(),
+        };
+        let n = h
+            .record_rename("a.md", "b.md", std::slice::from_ref(&note))
+            .unwrap();
+        assert_eq!(h.rename_entry(n).unwrap().unwrap().notes, [note]);
+        let mut seen = Vec::new();
+        h.each_version(|v| -> Result<()> {
+            seen.push((v.origin.to_string(), v.bytes.to_vec()));
+            Ok(())
+        })
+        .unwrap();
+        let want = [
+            ("opened", &a),
+            ("saved", &c),
+            ("renamed", &b),
+            ("removed", &c),
+            ("restored", &c),
+        ];
+        assert_eq!(seen.len(), want.len());
+        for ((origin, bytes), (o, w)) in seen.iter().zip(want) {
+            assert_eq!((origin.as_str(), bytes == w), (o, true));
+        }
+        assert_eq!(h.sizes().unwrap().text_bytes, 0);
+    }
+
+    /// A piece missing, damaged, out of order or out of its list, and a
+    /// text's row missing: each read is an error that says so, never a
+    /// text, and the other texts still read.
+    #[test]
+    fn a_damaged_or_missing_piece_is_an_error_not_a_text() {
+        let big = noise(1 << 20, 8);
+        let other = noise(400_000, 9);
+        let fresh = || {
+            let mut h = History::in_memory().unwrap();
+            h.checkpoint("a.ipynb", 0, &big, Origin::Opened, &big)
+                .unwrap();
+            h.record("o.ipynb", &other, Origin::Opened).unwrap();
+            h.db.pragma_update(None, "foreign_keys", "OFF").unwrap();
+            h
+        };
+        let nth_piece = |h: &History, i: i64| -> Vec<u8> {
+            h.db.query_row(
+                "SELECT piece FROM text_pieces WHERE text = ?1 AND i = ?2",
+                params![hash(&big), i],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        type Damage<'a> = (&'a str, &'a dyn Fn(&History));
+        let damages: [Damage; 7] = [
+            ("its piece 1 is missing", &|h| {
+                let p = nth_piece(h, 1);
+                h.db.execute("DELETE FROM pieces WHERE hash = ?1", [p])
+                    .unwrap();
+            }),
+            ("another SHA-256", &|h| {
+                let p = nth_piece(h, 2);
+                h.db.execute(
+                    "UPDATE pieces SET bytes = zeroblob(length(bytes)) WHERE hash = ?1",
+                    [p],
+                )
+                .unwrap();
+            }),
+            ("another SHA-256", &|h| {
+                // two pieces swapped in the list: the same length
+                let (p0, p1) = (nth_piece(h, 0), nth_piece(h, 1));
+                h.db.execute(
+                    "UPDATE text_pieces SET piece = iif(i = 0, ?2, ?1) WHERE text = ?3 AND i < 2",
+                    params![p0, p1, hash(&big)],
+                )
+                .unwrap();
+            }),
+            ("its piece 3 is not in its list", &|h| {
+                h.db.execute(
+                    "DELETE FROM text_pieces WHERE text = ?1 AND i = 3",
+                    [hash(&big)],
+                )
+                .unwrap();
+            }),
+            ("not its 1048576", &|h| {
+                h.db.execute(
+                    "DELETE FROM text_pieces WHERE text = ?1 AND i = (SELECT max(i) FROM \
+                     text_pieces WHERE text = ?1)",
+                    [hash(&big)],
+                )
+                .unwrap();
+            }),
+            ("longer than its", &|h| {
+                h.db.execute(
+                    "UPDATE texts SET bytes = 1000 WHERE hash = ?1",
+                    [hash(&big)],
+                )
+                .unwrap();
+            }),
+            ("it is missing", &|h| {
+                h.db.execute("DELETE FROM texts WHERE hash = ?1", [hash(&big)])
+                    .unwrap();
+            }),
+        ];
+        for (why, damage) in damages {
+            let h = fresh();
+            damage(&h);
+            let n = h.versions("o.ipynb").unwrap()[0].n;
+            assert_eq!(h.fetch("o.ipynb", n).unwrap().unwrap(), other);
+            let fetched = h.fetch("a.ipynb", 1);
+            let journal = h.journal("a.ipynb");
+            let exported = h.each_version(|_| -> Result<()> { Ok(()) });
+            for e in [fetched.err(), journal.err(), exported.err()] {
+                let e = e.unwrap_or_else(|| panic!("{why}: read without an error"));
+                let text = e.to_string();
+                assert!(text.contains(why), "{why}: {text}");
+                assert!(text.contains("cannot be read"), "{text}");
+                assert_eq!(
+                    e.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseCorrupt)
+                );
+            }
+        }
+    }
+
+    /// What a Panda of schema 2 or 3 does with a database of schema 4: it
+    /// opens it (it knows no later version, and takes it for its own), reads and
+    /// writes texts kept whole as before, and fails in words on a text in
+    /// pieces, whose `bytes` is an integer that `rusqlite` refuses as
+    /// bytes; never another text. Its queries, exactly, on this schema.
+    #[test]
+    fn a_panda_of_schema_2_or_3_cannot_misread_a_text_in_pieces() {
+        let mut h = History::in_memory().unwrap();
+        let big = noise(1 << 20, 10);
+        h.checkpoint("a.ipynb", 0, &big, Origin::Opened, &big)
+            .unwrap();
+        h.record("b.md", b"small", Origin::Opened).unwrap();
+        // versions 2's and 3's fetch, journal and export read `t.bytes` as
+        // bytes
+        let old_fetch = |n: i64| -> Result<Vec<u8>> {
+            h.db.query_row(
+                "SELECT t.bytes FROM versions v JOIN texts t ON t.hash = v.hash WHERE v.n = ?1",
+                [n],
+                |r| r.get(0),
+            )
+        };
+        assert_eq!(old_fetch(2).unwrap(), b"small");
+        let e = old_fetch(1).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                Error::InvalidColumnType(0, _, rusqlite::types::Type::Integer)
+            ),
+            "{e}"
+        );
+        let journal: Result<(i64, Vec<u8>)> = h.db.query_row(
+            "SELECT d.base, t.bytes FROM documents d JOIN texts t ON t.hash = d.hash \
+             WHERE d.path = 'a.ipynb'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        );
+        assert!(journal.is_err());
+        // version 3's journal (a notebook's text and its file): the file
+        // in pieces is refused too, never taken for no file
+        h.checkpoint_carried("n.ipynb", 0, &big, Some(b"text"), Origin::Saved, b"")
+            .unwrap();
+        let journal: Result<(Vec<u8>, Option<Vec<u8>>)> = h.db.query_row(
+            "SELECT t.bytes, f.bytes FROM documents d
+             JOIN texts t ON t.hash = d.hash LEFT JOIN texts f ON f.hash = d.file
+             WHERE d.path = 'n.ipynb'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        );
+        let e = journal.unwrap_err();
+        assert!(
+            matches!(
+                e,
+                Error::InvalidColumnType(1, _, rusqlite::types::Type::Integer)
+            ),
+            "{e}"
+        );
+        let mut stmt = h
+            .db
+            .prepare("SELECT t.bytes FROM versions v JOIN texts t ON t.hash = v.hash ORDER BY v.n")
+            .unwrap();
+        let mut rows = stmt.query([]).unwrap();
+        let r = rows.next().unwrap().unwrap();
+        assert!(r.get_ref(0).unwrap().as_blob().is_err());
+        drop(rows);
+        drop(stmt);
+        // its writes: `INSERT OR IGNORE` of a text kept in pieces leaves
+        // the pieces; a large text it keeps whole reads here
+        h.db.execute(
+            "INSERT OR IGNORE INTO texts (hash, bytes) VALUES (?1, ?2)",
+            params![hash(&big), big],
+        )
+        .unwrap();
+        assert_eq!(kept_as(&h, &big), "integer");
+        assert_eq!(h.fetch("a.ipynb", 1).unwrap().unwrap(), big);
+    }
+
+    /// Schema 2, exactly as it was (the versions' table and the rest).
+    const SCHEMA_2: &str = "
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE texts (hash BLOB PRIMARY KEY, bytes BLOB NOT NULL) WITHOUT ROWID;
+        CREATE TABLE versions (
+            n INTEGER PRIMARY KEY,
+            path TEXT NOT NULL,
+            parent INTEGER REFERENCES versions (n),
+            hash BLOB NOT NULL REFERENCES texts (hash),
+            time INTEGER NOT NULL,
+            origin TEXT NOT NULL CHECK (origin IN
+                ('opened', 'saved', 'disk', 'merged', 'restored', 'removed', 'renamed'))
+        );
+        CREATE INDEX versions_by_path ON versions (path, n);
+        CREATE INDEX versions_by_parent ON versions (parent);
+        CREATE TABLE documents (
+            path TEXT PRIMARY KEY,
+            base INTEGER NOT NULL,
+            hash BLOB NOT NULL REFERENCES texts (hash),
+            previous BLOB NOT NULL REFERENCES texts (hash)
+        ) WITHOUT ROWID;
+        CREATE TABLE updates (
+            path TEXT NOT NULL,
+            version INTEGER NOT NULL,
+            client TEXT NOT NULL,
+            changes TEXT NOT NULL,
+            PRIMARY KEY (path, version)
+        ) WITHOUT ROWID;
+        CREATE TABLE renames (
+            n INTEGER PRIMARY KEY,
+            time INTEGER NOT NULL,
+            from_path TEXT NOT NULL,
+            to_path TEXT NOT NULL,
+            undone INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE renamed_links (
+            rename INTEGER NOT NULL REFERENCES renames (n),
+            path TEXT NOT NULL,
+            links INTEGER NOT NULL,
+            before BLOB NOT NULL REFERENCES texts (hash),
+            after BLOB NOT NULL REFERENCES texts (hash),
+            PRIMARY KEY (rename, path)
+        ) WITHOUT ROWID;
+        INSERT INTO meta VALUES ('instance', 'two');
+        PRAGMA user_version = 2;
+    ";
+
+    /// Schema 3 (notebooks), exactly: schema 2 with the journal's `file`.
+    fn schema_3() -> String {
+        SCHEMA_2
+            .replace(
+                "previous BLOB NOT NULL REFERENCES texts (hash)\n",
+                "previous BLOB NOT NULL REFERENCES texts (hash),\n            \
+                 file BLOB REFERENCES texts (hash)\n",
+            )
+            .replace("user_version = 2", "user_version = 3")
+            .replace("'two'", "'three'")
+    }
+
+    /// A database of schema 2, and one of 3, each made with its own
+    /// schema and holding a large text kept whole as they kept them (a
+    /// notebook's file, in 3 the journal's `file` too), is brought to 4:
+    /// the tables added, nothing of the old schema changed (but 2's
+    /// `documents`, which takes 3's column), the whole text still whole
+    /// and read through every reader, a new large text kept in pieces.
+    #[test]
+    fn a_database_of_schema_2_or_3_is_brought_to_4() {
+        for (old, schema, instance) in [(2, SCHEMA_2.to_string(), "two"), (3, schema_3(), "three")]
+        {
+            let d = tempfile::tempdir().unwrap();
+            let file = d.path().join("h.sqlite");
+            let big = noise(WHOLE_MAX * 2, 11);
+            let text = b"# a notebook's text\n".to_vec();
+            {
+                let db = Connection::open(&file).unwrap();
+                db.execute_batch(&schema).unwrap();
+                for t in [&big, &text] {
+                    db.execute("INSERT INTO texts VALUES (?1, ?2)", params![hash(t), t])
+                        .unwrap();
+                }
+                db.execute(
+                    "INSERT INTO versions VALUES (1, 'a.ipynb', NULL, ?1, 1000, 'opened')",
+                    [hash(&big)],
+                )
+                .unwrap();
+                if old == 2 {
+                    db.execute(
+                        "INSERT INTO documents VALUES ('a.ipynb', 4, ?1, ?1)",
+                        [hash(&big)],
+                    )
+                    .unwrap();
+                } else {
+                    db.execute(
+                        "INSERT INTO documents VALUES ('a.ipynb', 4, ?1, ?2, ?2)",
+                        [hash(&text), hash(&big)],
+                    )
+                    .unwrap();
+                }
+            }
+            let before: Vec<(String, Option<String>)> = {
+                let db = Connection::open(&file).unwrap();
+                let mut stmt = db
+                    .prepare("SELECT name, sql FROM sqlite_master ORDER BY name")
+                    .unwrap();
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .unwrap()
+                    .collect::<Result<_>>()
+                    .unwrap()
+            };
+            let mut h = History::open(&file).unwrap();
+            let version: i64 =
+                h.db.query_row("PRAGMA user_version", [], |r| r.get(0))
+                    .unwrap();
+            assert_eq!(version, 4);
+            assert_eq!(h.instance().unwrap(), instance);
+            for (name, sql) in &before {
+                let now: Option<String> =
+                    h.db.query_row(
+                        "SELECT sql FROM sqlite_master WHERE name = ?1",
+                        [name],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                if old == 2 && name == "documents" {
+                    assert!(now.unwrap().contains("file BLOB REFERENCES texts (hash)"));
+                } else {
+                    assert_eq!(&now, sql, "{name} from {old}");
+                }
+            }
+            for table in ["pieces", "text_pieces"] {
+                assert!(!before.iter().any(|(n, _)| n == table));
+                let there: bool =
+                    h.db.query_row(
+                        "SELECT count(*) = 1 FROM sqlite_master WHERE name = ?1",
+                        [table],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert!(there, "{table} from {old}");
+            }
+            assert_eq!(kept_as(&h, &big), "blob");
+            assert_eq!(h.fetch("a.ipynb", 1).unwrap().unwrap(), big);
+            let j = h.journal("a.ipynb").unwrap().unwrap();
+            if old == 2 {
+                assert_eq!((j.bytes == big, j.file), (true, None));
+            } else {
+                assert_eq!((j.bytes, j.file == Some(big.clone())), (text.clone(), true));
+            }
+            // a notebook saved since: its file in pieces, in the version
+            // and beside the journal's text
+            let mut next = big.clone();
+            next.extend(b"\n");
+            h.checkpoint_carried("a.ipynb", 5, &next, Some(&text), Origin::Saved, &big)
+                .unwrap();
+            assert_eq!(kept_as(&h, &next), "integer");
+            assert_eq!(h.fetch("a.ipynb", 2).unwrap().unwrap(), next);
+            let j = h.journal("a.ipynb").unwrap().unwrap();
+            assert_eq!(
+                (j.bytes == text, j.file == Some(next.clone())),
+                (true, true)
+            );
+            let broken: i64 =
+                h.db.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(broken, 0);
+            // opened again: nothing to do
+            drop(h);
+            let h = History::open(&file).unwrap();
+            assert_eq!(h.versions("a.ipynb").unwrap().len(), 2);
+        }
+    }
+
+    /// Rule 3 against a kill while large texts are kept: a child process
+    /// saves a large file again and again (each save its text's row, its
+    /// pieces, their list and the version: many writes, with SQLite's cache
+    /// so small that they reach the WAL file before the commit), and is
+    /// killed (SIGKILL) at varied moments. After each kill the database
+    /// opens and checks, every save the child saw committed is there and
+    /// reads exactly, at most the one it was making besides, and nothing
+    /// is left of a save cut short: no piece outside a list, no text in
+    /// pieces without all of them.
+    #[test]
+    fn a_kill_while_large_texts_are_kept_leaves_a_database_that_reads() {
+        const ROUNDS: u64 = 20;
+        let text = |round: u64, i: u64| {
+            let mut t = noise(1 << 20, round);
+            let at = usize::try_from(i * 97_531 % (1 << 20)).unwrap();
+            t.splice(at..at, format!("save {i}\n").into_bytes());
+            t
+        };
+        if let Some(target) = std::env::var_os("PANDA_PIECES_LOOP") {
+            use std::io::Write as _;
+            let target = Path::new(&target);
+            let round: u64 = std::env::var("PANDA_PIECES_ROUND")
+                .unwrap()
+                .parse()
+                .unwrap();
+            let mut log = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(target.with_extension("log"))
+                .unwrap();
+            let mut h = History::open(target).unwrap();
+            h.db.pragma_update(None, "cache_size", 8).unwrap();
+            for i in 0.. {
+                let t = text(round, i);
+                writeln!(log, "begin {i}").unwrap();
+                h.record(&format!("r{round}.ipynb"), &t, Origin::Saved)
+                    .unwrap();
+                writeln!(log, "done {i}").unwrap();
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("h.sqlite");
+        let exe = std::env::current_exe().unwrap();
+        let mut inside = 0;
+        for round in 0..ROUNDS {
+            let mut child = std::process::Command::new(&exe)
+                .args([
+                    "history::tests::a_kill_while_large_texts_are_kept_leaves_a_database_that_reads",
+                    "--exact",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env("PANDA_PIECES_LOOP", &target)
+                .env("PANDA_PIECES_ROUND", round.to_string())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(150 + (round * 89) % 400));
+            child.kill().unwrap();
+            child.wait().unwrap();
+            let log = std::fs::read_to_string(target.with_extension("log")).unwrap_or_default();
+            std::fs::remove_file(target.with_extension("log")).ok();
+            let done = log.lines().filter(|l| l.starts_with("done")).count();
+            if log.lines().last().is_some_and(|l| l.starts_with("begin")) {
+                inside += 1;
+            }
+            let h = History::open(&target).unwrap();
+            let path = format!("r{round}.ipynb");
+            let v = h.versions(&path).unwrap();
+            assert!(
+                v.len() == done || v.len() == done + 1,
+                "round {round}: {} versions, {done} saves done",
+                v.len()
+            );
+            for (k, info) in v.iter().rev().enumerate() {
+                let want = text(round, k as u64);
+                assert!(
+                    h.fetch(&path, info.n).unwrap().unwrap() == want,
+                    "round {round}, save {k}"
+                );
+            }
+            let count = |sql: &str| -> i64 { h.db.query_row(sql, [], |r| r.get(0)).unwrap() };
+            assert_eq!(count("SELECT count(*) FROM pragma_foreign_key_check"), 0);
+            assert_eq!(
+                count(
+                    "SELECT count(*) FROM pieces WHERE hash NOT IN (SELECT piece FROM text_pieces)"
+                ),
+                0
+            );
+            assert_eq!(
+                count(
+                    "SELECT count(*) FROM texts WHERE typeof(bytes) = 'integer' AND hash NOT IN \
+                     (SELECT text FROM text_pieces)"
+                ),
+                0
+            );
+        }
+        // every text of every round, read and checked
+        let h = History::open(&target).unwrap();
+        let mut versions = 0;
+        h.each_version(|_| -> Result<()> {
+            versions += 1;
+            Ok(())
+        })
+        .unwrap();
+        eprintln!("{ROUNDS} kills, {inside} inside a save; {versions} versions kept");
+        assert!(inside > 0, "no kill came inside a save");
     }
 }

@@ -499,6 +499,59 @@ mod tests {
         assert_eq!(got, whole);
     }
 
+    /// A history with large files (kept in pieces) gives the stream, byte
+    /// for byte, that the same history kept whole gives (as schema 2 kept
+    /// every text), and each large version's bytes are in it exactly.
+    #[test]
+    fn large_files_in_pieces_give_the_same_stream_as_whole() {
+        let noise = |len: usize, seed: u64| -> Vec<u8> {
+            let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            (0..len)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    x as u8
+                })
+                .collect()
+        };
+        let mut big = noise(2 << 20, 1);
+        let other = noise(history::WHOLE_MAX + 1, 2);
+        let build = |whole_max: usize| {
+            let mut h = History::in_memory().unwrap();
+            h.keep_whole_up_to(whole_max);
+            let t = 1_790_000_000_000;
+            let mut big = big.clone();
+            h.record_at("n.ipynb", &big, Origin::Opened, t).unwrap();
+            h.record_at("a.md", b"# A\n", Origin::Opened, t + 1)
+                .unwrap();
+            h.record_at("o.bin", &other, Origin::Opened, t + 2).unwrap();
+            for i in 0..3 {
+                big.splice(500_000 * (i + 1)..500_000 * (i + 1), *b"x\n");
+                h.record_at("n.ipynb", &big, Origin::Saved, t + 10 + i as i64)
+                    .unwrap();
+            }
+            h.renamed_at(
+                [("n.ipynb".into(), "m.ipynb".into(), Some(big.clone()))],
+                t + 20,
+            )
+            .unwrap();
+            h.removed_at([("o.bin".into(), other.clone())], t + 30)
+                .unwrap();
+            h
+        };
+        let pieces = build(history::WHOLE_MAX);
+        let whole = build(usize::MAX);
+        assert!(pieces.sizes().unwrap().pieces > 0);
+        assert_eq!(whole.sizes().unwrap().pieces, 0);
+        let got = stream(&pieces, DEFAULT_IDENTITY);
+        assert!(got == stream(&whole, DEFAULT_IDENTITY));
+        big.splice(500_000..500_000, *b"x\n");
+        let mut want = format!("M 100644 inline n.ipynb\ndata {}\n", big.len()).into_bytes();
+        want.extend(&big);
+        assert!(got.windows(want.len()).any(|w| w == want));
+    }
+
     #[test]
     fn two_runs_give_the_same_bytes() {
         let h = small();

@@ -557,6 +557,105 @@ async fn the_journal_a_restart_and_a_kill_between_journal_and_save() {
     assert_eq!(origins, ["saved", "opened"], "{v}");
 }
 
+/// `notebook(stdout)` with an image of `len` base64 characters that look
+/// random (as a real image's do): a notebook the history keeps in pieces
+/// when `len` is above 256 KB.
+fn large_notebook(stdout: &str, len: usize) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    let image: String = (0..len / 4 * 4)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            char::from(A[(x % 64) as usize])
+        })
+        .collect();
+    notebook(stdout).replace(PNG, &image)
+}
+
+/// A notebook of 1.2 MB, whose file the history keeps in pieces (DESIGN,
+/// "The history database"), through the journal, a kill before the save,
+/// a restart, a save, a kill between the journal and the save, a restart,
+/// a restore and the Git export: every version and the journal's file
+/// read back byte for byte from their pieces.
+#[tokio::test]
+async fn a_large_notebook_kept_in_pieces_through_kills_and_restarts() {
+    let vault = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let file = vault.path().join("n.ipynb");
+    let f0 = large_notebook("2", 1_200_000);
+    assert!(f0.len() > panda_core::history::WHOLE_MAX * 4);
+    std::fs::write(&file, &f0).unwrap();
+    let (mut server, addr) = spawn_server(vault.path(), data.path(), 0);
+    let mut c = Client::connect_to(addr).await;
+    let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
+    let text = a["text"].as_str().unwrap().to_string();
+    push(&mut c, "n.ipynb", 0, replace(&text, "x = 1", "x = 5")).await;
+    // acknowledged, not yet saved: killed
+    server.kill();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), f0);
+    let typed = text.replace("x = 1", "x = 5");
+    let f1 = String::from_utf8(
+        Notebook::read(f0.clone().into_bytes())
+            .unwrap()
+            .with_text(&typed)
+            .unwrap()
+            .notebook
+            .into_bytes(),
+    )
+    .unwrap();
+    let (mut server, addr) = spawn_server(vault.path(), data.path(), 0);
+    let mut c = Client::connect_to(addr).await;
+    let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
+    // the journal's text, replayed on its file (read from its pieces)
+    assert_eq!(a["text"], typed.as_str());
+    c.saved_after(0).await;
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), f1);
+    // a kill between the journal and the save: the file put back as it
+    // was before the save, which the restart finishes
+    server.kill();
+    std::fs::write(&file, &f0).unwrap();
+    let (_server, addr) = spawn_server(vault.path(), data.path(), 0);
+    let mut c = Client::connect_to(addr).await;
+    let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
+    assert_eq!(a["text"], typed.as_str());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), f1);
+    let v = c.request(json!({"t": "versions", "path": "n.ipynb"})).await;
+    let versions = v["versions"].as_array().unwrap().clone();
+    let origins: Vec<&str> = versions
+        .iter()
+        .map(|v| v["origin"].as_str().unwrap())
+        .collect();
+    assert_eq!(origins, ["saved", "opened"], "{v}");
+    assert_eq!(versions[1]["size"], f0.len());
+    let f = c
+        .request(json!({"t": "fetch", "path": "n.ipynb", "n": versions[1]["n"]}))
+        .await;
+    assert_eq!(f["text"], text.as_str());
+    // the database holds them in pieces, and gives the bytes exactly
+    let db = data_history(data.path(), vault.path());
+    {
+        let h = panda_core::history::History::open_read_only(&db).unwrap();
+        let sizes = h.sizes().unwrap();
+        assert!(sizes.pieces > 0, "{sizes:?}");
+        assert!(sizes.text_bytes < 100_000, "{sizes:?}");
+        let mut held = Vec::new();
+        h.each_version(|v| -> Result<(), panda_core::history::Error> {
+            held.push(v.bytes.to_vec());
+            Ok(())
+        })
+        .unwrap();
+        assert!(held == [f0.as_bytes().to_vec(), f1.as_bytes().to_vec()]);
+    }
+    // restored: the file is the first version's bytes exactly
+    let r = c
+        .request(json!({"t": "restore", "path": "n.ipynb", "n": versions[1]["n"]}))
+        .await;
+    assert_eq!(r["t"], "ok", "{r}");
+    file_becomes(&file, f0.as_bytes()).await;
+}
+
 #[tokio::test]
 async fn the_history_holds_the_files_bytes_and_restores_them() {
     let s = start().await;
@@ -808,4 +907,114 @@ async fn a_notebook_of_crlf_lines_keeps_them() {
     let want = crlf.replace("\"x = 1\\n\"", "\"x = 9\\n\"");
     assert_ne!(want, crlf);
     file_becomes(&s.file("w.ipynb"), want.as_bytes()).await;
+}
+
+/// A notebook of 20 MB (100 code cells, each with an image of 200 KB as
+/// base64, and a Markdown cell), in Jupyter's formatting.
+fn twenty_mb_notebook() -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut cells = Vec::new();
+    for i in 0..100 {
+        let image: String = (0..200_000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                char::from(A[(x % 64) as usize])
+            })
+            .collect();
+        cells.push(format!(
+            "  {{\n   \"cell_type\": \"markdown\",\n   \"id\": \"m{i}\",\n   \"metadata\": {{}},\n   \
+             \"source\": [\n    \"## Figure {i}\\n\",\n    \"\\n\",\n    \"What it shows.\"\n   ]\n  }},\n  \
+             {{\n   \"cell_type\": \"code\",\n   \"execution_count\": {i},\n   \"id\": \"c{i}\",\n   \
+             \"metadata\": {{}},\n   \"outputs\": [\n    {{\n     \"data\": {{\n      \"image/png\": \
+             \"{image}\\n\",\n      \"text/plain\": [\n       \"<Figure size 640x480 with 1 Axes>\"\n      \
+             ]\n     }},\n     \"metadata\": {{}},\n     \"output_type\": \"display_data\"\n    }}\n   ],\n   \
+             \"source\": [\n    \"fig, ax = plt.subplots()\\n\",\n    \"ax.plot(x, y{i})\"\n   ]\n  }}"
+        ));
+    }
+    format!(
+        "{{\n \"cells\": [\n{}\n ],\n \"metadata\": {{\n  \"kernelspec\": {{\n   \"display_name\": \
+         \"Python 3\",\n   \"language\": \"python\",\n   \"name\": \"python3\"\n  }}\n }},\n \
+         \"nbformat\": 4,\n \"nbformat_minor\": 5\n}}\n",
+        cells.join(",\n")
+    )
+}
+
+/// The history's growth when a 20 MB notebook is saved 100 times through
+/// the server, one cell's source changed each time (DESIGN, "The history
+/// database"; run by hand, about three minutes: each save waits for the
+/// notebook's pause):
+///
+///     cargo build --release -p panda-server
+///     PANDA_MEASURE_BIN=$PWD/target/release/panda cargo test --release -p panda-server \
+///         --test notebooks -- --ignored --nocapture saved_100_times
+///
+/// `PANDA_MEASURE_BIN` names the `panda` to measure (an absolute path; another build, such
+/// as one of `main` before the pieces); without it, this build's.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn a_20_mb_notebook_saved_100_times() {
+    let bin = std::env::var("PANDA_MEASURE_BIN")
+        .unwrap_or_else(|_| env!("CARGO_BIN_EXE_panda").to_string());
+    let vault = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let f0 = twenty_mb_notebook();
+    std::fs::write(vault.path().join("n.ipynb"), &f0).unwrap();
+    let mut child = std::process::Command::new(&bin)
+        .args(["serve", vault.path().to_str().unwrap(), "--data"])
+        .arg(data.path())
+        .args(["--port", "0", "--ui", "/nonexistent"])
+        .args(["--settings", "/nonexistent/settings.json"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(child.stdout.take().unwrap()),
+        &mut line,
+    )
+    .unwrap();
+    let addr: std::net::SocketAddr = line
+        .rsplit("http://")
+        .next()
+        .unwrap()
+        .trim()
+        .trim_end_matches('/')
+        .parse()
+        .unwrap();
+    let mut server = Running(child);
+    let db = data_history(data.path(), vault.path());
+    let size = || {
+        let h = panda_core::history::History::open_read_only(&db).unwrap();
+        h.sizes().unwrap().file_bytes
+    };
+    let mut c = Client::connect_to(addr).await;
+    let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
+    let mut text = a["text"].as_str().unwrap().to_string();
+    let start = size();
+    let t = std::time::Instant::now();
+    for i in 0..100u64 {
+        let (from, to) = (format!("ax.plot(x, y{i})"), format!("ax.plot(x, y{i} * 2)"));
+        push(&mut c, "n.ipynb", i, replace(&text, &from, &to)).await;
+        text = text.replacen(&from, &to, 1);
+        c.saved_after(i).await;
+    }
+    let elapsed = t.elapsed();
+    let end = size();
+    server.kill();
+    let file = std::fs::read(vault.path().join("n.ipynb")).unwrap();
+    println!(
+        "{bin}: a notebook of {:.1} MB ({:.1} MB after), its history {:.1} MB after it was \
+         opened, {:.1} MB after 100 saves: {:.1} MB more, {:.1} KB a save; {:.1} s in all",
+        f0.len() as f64 / 1e6,
+        file.len() as f64 / 1e6,
+        start as f64 / 1e6,
+        end as f64 / 1e6,
+        (end - start) as f64 / 1e6,
+        (end - start) as f64 / 100.0 / 1e3,
+        elapsed.as_secs_f64(),
+    );
 }
