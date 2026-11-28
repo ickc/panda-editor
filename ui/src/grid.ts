@@ -33,6 +33,18 @@
 // "Show as text" (and Escape) where Close is, no caption, and only what a
 // CSV has (rows and columns; no merged cells, alignment or parts). Its
 // undo is the whole text's.
+//
+// A CSV file's grid is windowed (DESIGN, "A windowed grid"): the core
+// answers the head row and the rows and columns near the screen (the
+// answer's `window`), and the grid draws only those, a table placed in a
+// box as large as the whole table would be (each row as many lines high
+// as its cell of the most lines, each column as wide as its widest line,
+// both given by the core), so that the scroll bars are the table's. A
+// scroll that reaches past what is drawn asks for the part it shows. The
+// selection, the keys and the menu work on rows and columns (points), not
+// on what is drawn; a cell the keys reach that is not drawn is asked for
+// and then given the focus. The browser's own find sees only what is
+// drawn.
 
 import { redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
 import { type EditorState, type Extension, StateField } from "@codemirror/state";
@@ -42,7 +54,7 @@ import { TITLES } from "./commands";
 import { type Formula, formulasOf, liveMath, math } from "./drawing";
 import { type IconName, iconButton } from "./icons";
 import { closeMenu, type MenuItems, type MenuPlace, menuOpen, showMenu } from "./menu";
-import type { TableAnswer, TableModel, TableOp } from "./protocol";
+import type { TableAnswer, TableModel, TableOp, TableWindow, TableWindowAsk } from "./protocol";
 import { record } from "./record";
 import { syntaxOf } from "./styling";
 import { ask, readTable, tableAt } from "./tables";
@@ -100,6 +112,28 @@ export interface GridHost {
 
 type Cell = TableModel["cells"][number];
 type Point = [number, number];
+
+/** The tallest and widest a windowed grid's box is drawn: past it (a
+ * million rows) the scroll bar moves through the table faster than the
+ * box (Firefox draws no box taller than about 17.9 million pixels). */
+const BOX_MOST = 15_000_000;
+
+/** The most cells the core puts in an answer (csv.rs's
+ * `MAX_ANSWER_CELLS`): a request asks for no more. */
+const ANSWER_CELLS = 20_000;
+
+/** A windowed grid's measures, in pixels: a line of a row (a row of one
+ * line's height), the head row's height, a character's width, and where
+ * each column starts (one more than the columns: the last is the table's
+ * width). */
+interface Geometry {
+  line: number;
+  head: number;
+  ch: number;
+  x: Float64Array;
+  /** The widths the places were made of (a column's characters). */
+  widths: string;
+}
 
 /** A rectangle of the grid: its first and last row and column. */
 interface Rect {
@@ -214,9 +248,17 @@ export class TableEditor {
   private lines: { cell: Point; text: string; at: [number, number][] } | null = null;
   /** The formula at the caret of the cell being edited, drawn under it. */
   private readonly drawn = liveMath();
+  /** A windowed grid's measures (a CSV file's), and its asking: a part
+   * asked for, another to ask after it, the point to show when it comes. */
+  private geo: Geometry | null = null;
+  private fetching = false;
+  private fetchAgain = false;
+  private revealAfter: Point | null = null;
 
   private readonly tools: HTMLElement;
   private readonly scroll: HTMLElement;
+  private readonly sheet: HTMLElement;
+  private readonly probe: HTMLElement;
   private readonly table: HTMLTableElement;
   private readonly captionField: HTMLInputElement;
   /** The line's buttons, by the command's name (or `close`, `extend`,
@@ -298,11 +340,19 @@ export class TableEditor {
       }
     });
     this.table = el("table", {}, { role: "grid", "aria-label": "The table's cells", "aria-multiselectable": "true" });
+    // (the table's own focus: a windowed grid's active cell may not be
+    // drawn, and the keys are heard here meanwhile)
+    this.table.tabIndex = -1;
     this.scroll = el("div", { className: "te-scroll" });
-    const sheet = el("div", { className: "te-sheet" });
-    sheet.append(this.table, this.captionField);
-    this.scroll.append(sheet);
+    this.sheet = el("div", { className: "te-sheet" });
+    // (a windowed grid's measures: a character and a line of a row in the
+    // cells' font)
+    this.probe = el("span", { className: "te-probe", textContent: "0".repeat(10) }, { "aria-hidden": "true" });
+    this.sheet.append(this.table, this.captionField, this.probe);
+    this.scroll.append(this.sheet);
     panel.append(this.tools, this.scroll);
+    this.scroll.addEventListener("scroll", () => this.scrolled(), { passive: true });
+    new ResizeObserver(() => this.scrolled()).observe(this.scroll);
     this.table.addEventListener("keydown", (e) => this.key(e));
     this.table.addEventListener("click", (e) => this.click(e));
     this.table.addEventListener("pointerdown", (e) => {
@@ -550,6 +600,8 @@ export class TableEditor {
     document.removeEventListener("focusin", this.left, true);
     this.drawn.dom.remove();
     this.table.replaceChildren();
+    this.unwindow();
+    this.revealAfter = null;
     if (was) record("closed", { mode: "table-editor", why: why ?? reason });
     if (was && why !== undefined) this.host.event(`The table editor closed: ${why}.`);
     return was;
@@ -636,6 +688,12 @@ export class TableEditor {
     const op = OPS[name];
     if (op === undefined) return false;
     this.endEdit();
+    // (a CSV file's selection of several rows: they are deleted together)
+    const r = this.rect();
+    if (op.do === "delete-row" && this.csv && r.r1 > r.r0) {
+      this.operate({ do: "delete-rows", rows: r.r1 - r.r0 + 1 }, [r.r0, this.focus[1]]);
+      return true;
+    }
     this.operate(op);
     return true;
   }
@@ -650,7 +708,8 @@ export class TableEditor {
 
   /** The table editor's flags for a cell. */
   private flags(cell: Point) {
-    return { cell, "keep-pipe": true, "read-after": true } as const;
+    const window = this.wanted();
+    return { cell, "keep-pipe": true, "read-after": true, ...(window === undefined ? {} : { window }) } as const;
   }
 
   /** An operation on the selected cell (or `cell`): its edit applied as
@@ -734,11 +793,12 @@ export class TableEditor {
       const at = () => Math.min(this.at, view.state.doc.length);
       let why = "";
       let tooLarge = false;
-      let a = await readTable(view, at, undefined, (w, large) => ((why = w), (tooLarge = large)));
+      const window = () => this.wanted();
+      let a = await readTable(view, at, undefined, (w, large) => ((why = w), (tooLarge = large)), window);
       // (once more, a moment later: another page's typing on its way)
       if (a === "refused") {
         await new Promise((r) => setTimeout(r, 200));
-        if (this.view === view) a = await readTable(view, at, undefined, (w, large) => ((why = w), (tooLarge = large)));
+        if (this.view === view) a = await readTable(view, at, undefined, (w, large) => ((why = w), (tooLarge = large)), window);
       }
       if (this.view !== view) return;
       if (a === "offline" || a === null) return;
@@ -827,7 +887,12 @@ export class TableEditor {
   /** The cell that covers a point. */
   private cellAt(p: Point): Cell | null {
     const [r, c] = p;
-    return this.model?.cells.find((x) => x.row <= r && r < x.row + x.rows && x.col <= c && c < x.col + x.cols) ?? null;
+    const m = this.model;
+    const found = m?.cells.find((x) => x.row <= r && r < x.row + x.rows && x.col <= c && c < x.col + x.cols) ?? null;
+    // (a windowed grid's cell that is not drawn: every cell of a CSV file
+    // is one row and column)
+    if (found === null && m?.window !== undefined && r >= 0 && r < m.rows && c >= 0 && c < m.columns.length) return { row: r, col: c, rows: 1, cols: 1, text: "" };
+    return found;
   }
 
   private activeCell(): Cell | null {
@@ -847,7 +912,8 @@ export class TableEditor {
       c0: Math.min(this.anchor[1], this.focus[1]),
       c1: Math.max(this.anchor[1], this.focus[1]),
     };
-    const cells = this.model?.cells ?? [];
+    // (a CSV file has no merged cells)
+    const cells = this.csv ? [] : (this.model?.cells ?? []);
     for (let grew = true; grew; ) {
       grew = false;
       for (const c of cells) {
@@ -878,6 +944,11 @@ export class TableEditor {
   private render(): void {
     const m = this.model;
     if (m === null) return;
+    if (m.window !== undefined) {
+      this.renderWindow(m, m.window);
+      return;
+    }
+    this.unwindow();
     const nc = m.columns.length;
     const clamp = (p: Point): Point => [Math.max(0, Math.min(p[0], m.rows - 1)), Math.max(0, Math.min(p[1], nc - 1))];
     this.anchor = clamp(this.anchor);
@@ -926,24 +997,305 @@ export class TableEditor {
       this.captionField.value = m.caption?.text ?? "";
       this.caption = null;
     }
-    // a cell being edited keeps its text area (and its caret)
-    const e = this.editing;
-    if (e !== null) {
-      const td = this.tdOf(e.cell);
-      if (td === null) this.editing = null;
-      else {
-        const { selectionStart, selectionEnd } = e.area;
-        const had = document.activeElement === e.area;
-        td.replaceChildren(e.area);
-        td.classList.add("te-editing");
-        if (had) {
-          e.area.focus();
-          e.area.setSelectionRange(selectionStart, selectionEnd);
-        }
-      }
-    }
+    this.keepEditing();
     this.showSelection();
     if (onCell) this.focusActive();
+  }
+
+  /** A cell being edited keeps its text area (and its caret) when the
+   * grid is drawn again; one that is not drawn any more (a windowed grid
+   * scrolled away from it) ends, what was typed written already. */
+  private keepEditing(): void {
+    const e = this.editing;
+    if (e === null) return;
+    const td = this.tdOf(e.cell);
+    if (td === null) {
+      this.editing = null;
+      return;
+    }
+    const { selectionStart, selectionEnd } = e.area;
+    const had = document.activeElement === e.area;
+    td.replaceChildren(e.area);
+    td.classList.add("te-editing");
+    if (had) {
+      e.area.focus();
+      e.area.setSelectionRange(selectionStart, selectionEnd);
+    }
+  }
+
+  // ---- a windowed grid (a CSV file's: DESIGN, "A windowed grid")
+
+  /** Back to a grid drawn whole (a note's table). */
+  private unwindow(): void {
+    this.panel.classList.remove("te-windowed");
+    this.geo = null;
+    this.table.removeAttribute("style");
+    this.sheet.removeAttribute("style");
+  }
+
+  /** The measures of a windowed grid of `m`: a character and a line from
+   * the probe (a line of a row is the line, its padding and its border;
+   * the drawing corrects it), the columns' places from their widths (a
+   * column's widest line, 3 to 32 characters, with its padding). */
+  private measure(m: TableModel): Geometry {
+    const widths = m.columns.map((c) => c.width).join(",");
+    const box = this.probe.getBoundingClientRect();
+    const ch = box.width / 10 || 8;
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const old = this.geo;
+    let x = old !== null && old.widths === widths && old.ch === ch ? old.x : null;
+    if (x === null) {
+      const at = new Float64Array(m.columns.length + 1);
+      m.columns.forEach((c, i) => (at[i + 1] = at[i]! + (Math.min(Math.max(c.width, 3), 32) + 1) * ch + rem + 1));
+      x = at;
+    }
+    const line = old?.line ?? (box.height || 23) + 0.5 * rem + 1;
+    return { line, head: old?.head ?? line, ch, x, widths };
+  }
+
+  /** The box's size (the whole table's, at most `BOX_MOST`), the screen's,
+   * and how much faster than the box the table moves (1 but past it). */
+  private box(): { height: number; width: number; v: number; vw: number; sy: number; sx: number } {
+    const m = this.model!;
+    const w = m.window!;
+    const g = this.geo!;
+    const t = g.head + w.lines * g.line;
+    const wide = g.x[m.columns.length]!;
+    const v = this.scroll.clientHeight;
+    const vw = this.scroll.clientWidth;
+    const sy = t > BOX_MOST ? (t - v) / (BOX_MOST - v) : 1;
+    const sx = wide > BOX_MOST ? (wide - vw) / (BOX_MOST - vw) : 1;
+    return { height: Math.min(t, BOX_MOST), width: Math.min(wide, BOX_MOST), v, vw, sy, sx };
+  }
+
+  /** Draws the part of the table the core answered: its head row (which
+   * stays at the top as the rows scroll) and its rows, each as high as
+   * its lines, in its columns, placed in the box where they are in the
+   * table. */
+  private renderWindow(m: TableModel, w: TableWindow): void {
+    const nc = m.columns.length;
+    const clamp = (p: Point): Point => [Math.max(0, Math.min(p[0], m.rows - 1)), Math.max(0, Math.min(p[1], nc - 1))];
+    this.anchor = clamp(this.anchor);
+    this.focus = clamp(this.focus);
+    this.panel.classList.add("te-windowed");
+    const g = (this.geo = this.measure(m));
+    const [r0, r1] = w.rows;
+    const [c0, c1] = w.columns;
+    const byRow = new Map<number, Cell[]>();
+    for (const c of m.cells) {
+      const list = byRow.get(c.row) ?? [];
+      list.push(c);
+      byRow.set(c.row, list);
+    }
+    const cols = el("colgroup");
+    for (let c = c0; c < c1; c++) {
+      const col = el("col");
+      col.style.width = `${g.x[c + 1]! - g.x[c]!}px`;
+      cols.append(col);
+    }
+    const row = (r: number, head: boolean): HTMLTableRowElement => {
+      const tr = el("tr", {}, { role: "row", "aria-rowindex": String(r + 1) });
+      if (!head) tr.style.height = `${(w.heights[r - r0] ?? 1) * g.line}px`;
+      for (const c of byRow.get(r) ?? []) {
+        const td = document.createElement(head ? "th" : "td");
+        td.setAttribute("role", head ? "columnheader" : "gridcell");
+        td.dataset["row"] = String(c.row);
+        td.dataset["col"] = String(c.col);
+        td.setAttribute("aria-colindex", String(c.col + 1));
+        td.tabIndex = -1;
+        td.append(el("span", { className: "te-text", textContent: c.text }));
+        tr.append(td);
+      }
+      return tr;
+    };
+    const head = el("thead", { className: "te-head" });
+    head.append(row(0, true));
+    const body = el("tbody", { className: "te-body" });
+    for (let r = r0; r < r1; r++) body.append(row(r, false));
+    const a = document.activeElement;
+    const onCell = a === this.table || (a instanceof HTMLElement && this.table.contains(a) && a.dataset["row"] !== undefined);
+    this.table.setAttribute("aria-rowcount", String(m.rows));
+    this.table.setAttribute("aria-colcount", String(nc));
+    this.table.style.width = `${g.x[c1]! - g.x[c0]!}px`;
+    this.table.replaceChildren(cols, head, body);
+    // the head as drawn; a line of a row as drawn, when the rows are
+    // taller than the measure said (it only grows: no back and forth)
+    g.head = head.getBoundingClientRect().height || g.line;
+    if (r1 - r0 >= 2) {
+      const first = body.firstElementChild!.getBoundingClientRect();
+      const last = body.lastElementChild!.getBoundingClientRect();
+      const lines = w.heights.reduce((x, y) => x + y, 0);
+      const pitch = (last.bottom - first.top) / lines;
+      if (pitch > g.line + 0.05) {
+        g.line = pitch;
+        [...body.children].forEach((tr, i) => ((tr as HTMLElement).style.height = `${(w.heights[i] ?? 1) * pitch}px`));
+      }
+    }
+    this.place();
+    this.keepEditing();
+    this.showSelection();
+    if (onCell) this.focusActive(false);
+    // the cell the keys reached, now drawn: its focus, and shown
+    const p = this.revealAfter;
+    if (p !== null && (p[0] === 0 || (p[0] >= r0 && p[0] < r1))) {
+      this.revealAfter = null;
+      if (onCell) this.focusActive();
+      else this.reveal(p);
+    }
+    // (the screen may have moved on meanwhile)
+    this.scrolled();
+  }
+
+  /** The box as large as the table, and the part drawn where it is in it
+   * (moved with the scroll when the box is smaller than the table). */
+  private place(): void {
+    const w = this.model?.window;
+    const g = this.geo;
+    if (w === undefined || g === null) return;
+    const b = this.box();
+    this.sheet.style.height = `${b.height}px`;
+    this.sheet.style.width = `${b.width}px`;
+    this.table.style.top = `${w.before * g.line - this.scroll.scrollTop * (b.sy - 1)}px`;
+    this.table.style.left = `${g.x[w.columns[0]]! - this.scroll.scrollLeft * (b.sx - 1)}px`;
+  }
+
+  /** The grid scrolled or changed its size: the part drawn placed, and
+   * the part the screen shows asked for when it is not drawn. */
+  private scrolled(): void {
+    const m = this.model;
+    if (m?.window === undefined || this.geo === null) return;
+    // (an answer with other columns than those drawn: measured again)
+    if (this.geo.x.length !== m.columns.length + 1) this.geo = this.measure(m);
+    this.place();
+    if (!this.covered()) this.fetchWindow();
+  }
+
+  /** Where the screen is in the table (pixels of the whole table). */
+  private screen(): { y: number; x: number; v: number; vw: number } {
+    const b = this.box();
+    return { y: this.scroll.scrollTop * b.sy, x: this.scroll.scrollLeft * b.sx, v: b.v, vw: b.vw };
+  }
+
+  /** Whether what is drawn covers the screen and a quarter of it around. */
+  private covered(): boolean {
+    const m = this.model!;
+    const w = m.window!;
+    const g = this.geo!;
+    const s = this.screen();
+    const margin = s.v / 4 / g.line;
+    const top = (s.y - g.head) / g.line - margin;
+    const bottom = (s.y + s.v - g.head) / g.line + margin;
+    const drawn = w.heights.reduce((x, y) => x + y, 0);
+    const rows = (w.rows[0] <= 1 || w.before <= top) && (w.rows[1] >= m.rows || w.before + drawn >= bottom);
+    const [c0, c1] = w.columns;
+    const cols = (c0 === 0 || g.x[c0]! <= s.x - s.vw / 4) && (c1 >= m.columns.length || g.x[c1]! >= s.x + s.vw * 1.25);
+    return rows && cols;
+  }
+
+  /** The column at `x` pixels of the table. */
+  private columnAt(x: number): number {
+    const at = this.geo!.x;
+    let lo = 0;
+    let hi = at.length - 2;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (at[mid]! <= x) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  }
+
+  /** The part of the table a request asks for: the screen and one more
+   * above, below and on each side; around the cell the keys reached when
+   * it is not drawn. None for a grid that is not windowed. */
+  private wanted(): TableWindowAsk | undefined {
+    const m = this.model;
+    const g = this.geo;
+    if (!this.csv || m?.window === undefined || g === null) return undefined;
+    const s = this.screen();
+    const nc = m.columns.length;
+    const p = this.revealAfter === null ? null : [Math.min(this.revealAfter[0], m.rows - 1), Math.min(this.revealAfter[1], nc - 1)];
+    const x = p === null ? s.x : g.x[p[1]!]! - s.vw / 2;
+    const c0 = this.columnAt(Math.max(0, x - s.vw));
+    const c1 = Math.max(c0 + 1, Math.min(nc, this.columnAt(x + 2 * s.vw) + 1));
+    const columns: [number, number] = [c0, c1];
+    // (no more than an answer holds, the head row's included)
+    const rows = Math.max(1, Math.min(Math.ceil((3 * s.v) / g.line) + 2, Math.floor(ANSWER_CELLS / (c1 - c0)) - 1));
+    if (p !== null && p[0]! > 0) return { row: Math.max(1, p[0]! - Math.floor(rows / 2)), rows, columns };
+    return { line: Math.max(0, Math.floor((s.y - g.head - s.v) / g.line)), rows, columns };
+  }
+
+  /** Asks the core for the part of the table the screen shows (after
+   * what waits; one request at a time, the screen's place when it goes). */
+  private fetchWindow(): void {
+    if (this.fetching) {
+      this.fetchAgain = true;
+      return;
+    }
+    this.fetching = true;
+    void this.enqueue(async () => {
+      const p = this.revealAfter;
+      try {
+        const view = this.view;
+        if (view === null || this.model?.window === undefined) return;
+        const a = await readTable(view, () => Math.min(this.at, view.state.doc.length), undefined, undefined, () => this.wanted());
+        if (this.view !== view) return;
+        if (a === "refused") {
+          this.readAgain();
+          return;
+        }
+        if (a === null || a === "offline" || a.table?.window === undefined) return;
+        // (the same part again: the screen cannot be covered, the answer
+        // being made smaller to hold its most cells; drawn as it is)
+        const same = JSON.stringify(a.table.window) === JSON.stringify(this.model?.window) && this.revealAfter === null;
+        this.model = a.table;
+        if (!same) this.render();
+      } finally {
+        // (the cell to show is not in the answer, or there was none: given
+        // up, not asked again)
+        if (p !== null && this.revealAfter === p) this.revealAfter = null;
+        this.fetching = false;
+        // (asked for meanwhile: a cell to show, or the screen moved)
+        const again = this.fetchAgain;
+        this.fetchAgain = false;
+        if (this.revealAfter !== null) this.fetchWindow();
+        else if (again) this.scrolled();
+      }
+    });
+  }
+
+  /** Scrolls the grid to show the cell at `p` (under the head row, which
+   * stays at the top): at once when its row is drawn, else when the core
+   * has answered the part around it. */
+  private reveal(p: Point): void {
+    const m = this.model;
+    const w = m?.window;
+    const g = this.geo;
+    if (m === null || w === undefined || g === null) return;
+    const s = this.screen();
+    const b = this.box();
+    let { x, y } = s;
+    const [r, c] = p;
+    const x0 = g.x[c]!;
+    const x1 = g.x[c + 1]!;
+    if (x1 - x0 > s.vw || x0 < x) x = x0;
+    else if (x1 > x + s.vw) x = x1 - s.vw;
+    if (r > 0) {
+      if (r < w.rows[0] || r >= w.rows[1]) {
+        this.revealAfter = p;
+        this.fetchWindow();
+        return;
+      }
+      let before = w.before;
+      for (let i = w.rows[0]; i < r; i++) before += w.heights[i - w.rows[0]] ?? 1;
+      const y0 = g.head + before * g.line;
+      const y1 = y0 + (w.heights[r - w.rows[0]] ?? 1) * g.line;
+      if (y0 - g.head < y) y = y0 - g.head;
+      else if (y1 > y + s.v) y = y1 - s.v;
+    }
+    this.scroll.scrollTop = y / b.sy;
+    this.scroll.scrollLeft = x / b.sx;
+    this.place();
   }
 
   private tdOf(p: Point): HTMLElement | null {
@@ -1053,6 +1405,14 @@ export class TableEditor {
       .join(", ");
   }
 
+  /** A command's words in the menu: a CSV file's rows deleted together
+   * when several are selected say how many. */
+  private labelOf(name: string): string {
+    const r = this.rect();
+    if (name === "table.delete_row" && this.csv && r.r1 > r.r0) return `Delete the ${(r.r1 - r.r0 + 1).toLocaleString("en")} rows selected`;
+    return wordsOf(name);
+  }
+
   /** The menu of every table command, at `place` (a cell, the "⋯"), the
    * selection's: each command with its words and keys, what would be
    * refused disabled, the alignment and the part checked. */
@@ -1060,7 +1420,7 @@ export class TableEditor {
     const items: MenuItems = (this.csv ? MENU.slice(0, 3) : MENU).flatMap((group, i) => [
       ...(i > 0 ? [null] : []),
       ...group.map((name) => ({
-        label: wordsOf(name),
+        label: this.labelOf(name),
         keys: this.keysOf(name),
         disabled: !this.can(name),
         checked: this.checked(name),
@@ -1084,15 +1444,23 @@ export class TableEditor {
   }
 
   /** Gives the active cell the focus (not while one is edited). */
-  private focusActive(): void {
+  private focusActive(reveal = true): void {
     if (this.editing !== null) {
       this.editing.area.focus();
       return;
     }
     const p = this.activePoint();
     const td = p === null ? null : this.tdOf(p);
+    if (this.model?.window !== undefined) {
+      // (a windowed grid: a cell not drawn is asked for; the table holds
+      // the focus meanwhile, where the keys are heard)
+      if (td !== null) td.focus({ preventScroll: true });
+      else this.table.focus({ preventScroll: true });
+      if (reveal && p !== null) this.reveal(p);
+      return;
+    }
     td?.focus({ preventScroll: true });
-    td?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (reveal) td?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
   /** Moves the selection (Shift: its far end only). */
@@ -1122,11 +1490,22 @@ export class TableEditor {
     const m = this.model;
     const c = this.activeCell();
     if (m === null || c === null) return;
-    const i = m.cells.indexOf(c);
-    const next = m.cells[i + (forward ? 1 : -1)];
-    if (next !== undefined) {
-      this.moveTo([next.row, next.col], false);
-      return;
+    if (m.window !== undefined) {
+      // (a windowed grid: by rows and columns, every cell one of each)
+      const nc = m.columns.length;
+      const [r, col] = [c.row, c.col];
+      const next: Point | null = forward ? (col + 1 < nc ? [r, col + 1] : r + 1 < m.rows ? [r + 1, 0] : null) : col > 0 ? [r, col - 1] : r > 0 ? [r - 1, nc - 1] : null;
+      if (next !== null) {
+        this.moveTo(next, false);
+        return;
+      }
+    } else {
+      const i = m.cells.indexOf(c);
+      const next = m.cells[i + (forward ? 1 : -1)];
+      if (next !== undefined) {
+        this.moveTo([next.row, next.col], false);
+        return;
+      }
     }
     // Shift-Tab from the first cell: the line (its last button, "⋯"; Tab
     // from there comes back to the cell)
@@ -1331,7 +1710,9 @@ export class TableEditor {
 
   private key(e: KeyboardEvent): void {
     if (this.editing !== null || e.isComposing) return;
-    if (!(e.target instanceof HTMLElement) || e.target.closest("[data-row]") === null) return;
+    // (on a cell; or on the table, while a windowed grid's active cell is
+    // not drawn)
+    if (!(e.target instanceof HTMLElement) || (e.target !== this.table && e.target.closest("[data-row]") === null)) return;
     const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
     const arrows: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
     const arrow = arrows[e.key];
@@ -1341,8 +1722,30 @@ export class TableEditor {
       if (p !== null) this.moveTo(p, e.shiftKey);
       // (down from the last row: the caption, under the grid)
       else if (arrow[0] > 0 && !e.shiftKey && !this.csv) this.captionField.focus();
+    } else if ((e.key === "PageDown" || e.key === "PageUp") && plain) {
+      // a screen of rows down or up (Shift: the selection grows)
+      const m = this.model;
+      if (m !== null) {
+        const down = e.key === "PageDown";
+        const r = Math.max(0, Math.min(m.rows - 1, this.focus[0] + (down ? 1 : -1) * this.pageRows()));
+        this.moveTo([r, this.focus[1]], e.shiftKey);
+      }
+    } else if ((e.key === "Home" || e.key === "End") && !e.altKey) {
+      // the row's first or last cell; with Ctrl or Cmd, the table's
+      const m = this.model;
+      if (m !== null) {
+        const end = e.key === "End";
+        const col = end ? m.columns.length - 1 : 0;
+        const r = e.ctrlKey || e.metaKey ? (end ? m.rows - 1 : 0) : this.focus[0];
+        // (the table's start: its top shown, not only its head row)
+        if (r === 0 && (e.ctrlKey || e.metaKey)) this.scroll.scrollTop = 0;
+        this.moveTo([r, col], e.shiftKey);
+      }
+    } else if (e.key === "Tab" && plain) this.step(!e.shiftKey);
+    else if (this.model?.window !== undefined && this.activePoint() !== null && this.tdOf(this.activePoint()!) === null) {
+      // (the active cell is not drawn yet: it is shown first)
+      this.focusActive();
     } else if ((e.key === "Enter" || e.key === "F2") && plain && !e.shiftKey) this.edit(false);
-    else if (e.key === "Tab" && plain) this.step(!e.shiftKey);
     else if ((e.key === "Backspace" || e.key === "Delete") && plain) {
       // the cell's text emptied (the active cell's)
       this.edit(true);
@@ -1360,6 +1763,13 @@ export class TableEditor {
       e.preventDefault();
       e.stopPropagation();
     }
+  }
+
+  /** The rows a screen shows (Page Up and Down), at least one. */
+  private pageRows(): number {
+    const line = this.geo?.line ?? this.table.querySelector("tbody tr")?.getBoundingClientRect().height ?? 30;
+    const head = this.geo?.head ?? this.table.querySelector("thead")?.getBoundingClientRect().height ?? 0;
+    return Math.max(1, Math.floor((this.scroll.clientHeight - head) / Math.max(1, line)) - 1);
   }
 
   /** The cell's menu, by the pointer or a finger at (x, y): a cell outside

@@ -30,7 +30,7 @@ import {
 import { EditorView } from "@codemirror/view";
 
 import { keepSides, type Sides, sidesAt } from "./cells";
-import { ProtocolError, type TableAnswer, type TableFlags, type TableOp } from "./protocol";
+import { ProtocolError, type TableAnswer, type TableFlags, type TableOp, type TableWindowAsk } from "./protocol";
 import { record } from "./record";
 import { spansIn } from "./spans";
 import { type Syntax, syntaxOf } from "./styling";
@@ -322,6 +322,7 @@ export async function readTable(
   at: number | (() => number),
   cell?: [number, number],
   why?: (message: string, tooLarge: boolean) => void,
+  window?: () => TableWindowAsk | undefined,
 ): Promise<TableAnswer | "refused" | "offline" | null> {
   const host = view.state.facet(tableHost);
   if (host === null) return null;
@@ -331,7 +332,10 @@ export async function readTable(
       const before = view.state.doc;
       // (the place as it is once all typed is confirmed)
       const place = typeof at === "number" ? at : at();
-      const a = await host.ask(getSyncedVersion(view.state), place, { do: "read" }, cell === undefined ? {} : { cell });
+      // (a CSV file's grid: the part of the table it shows, as it is when
+      // the request goes)
+      const w = window?.();
+      const a = await host.ask(getSyncedVersion(view.state), place, { do: "read" }, { ...(cell === undefined ? {} : { cell }), ...(w === undefined ? {} : { window: w }) });
       // (the text changed meanwhile: read again)
       if (view.state.doc !== before && attempt < 3) continue;
       return a;

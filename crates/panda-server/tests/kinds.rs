@@ -564,10 +564,11 @@ async fn a_csv_file_is_one_table_of_its_text() {
 }
 
 /// A CSV file replaced on disk by a wide one while its grid is shown (a
-/// `git pull`): the grid's next operation, with `read-after`, is refused
-/// in words as `read` is, and the server goes on
-/// (the operation built every cell and aborted the server
-/// on a wider file).
+/// `git pull`): the grid's next operation, with `read-after`, answers a
+/// window of the table, never the table (DESIGN, "A windowed grid";
+/// the operation once built every cell and
+/// aborted the server on a wider file); one past the columns' bound is
+/// refused in words as `read` is; and the server goes on.
 #[tokio::test]
 async fn a_csv_file_grown_wide_on_disk_is_refused_in_words() {
     let s = start().await;
@@ -581,9 +582,35 @@ async fn a_csv_file_grown_wide_on_disk_is_refused_in_words() {
         )
         .await;
     assert_eq!(a["table"]["rows"], 2, "{a}");
-    // (1,000 columns by 1,001 rows from 2 KB)
-    let wide = format!("{}\n{}", ",".repeat(999), "\n".repeat(1_000));
+    // (20,000 columns by 20,001 rows from 40 KB: a window of it)
+    let wide = format!("{}\n{}", ",".repeat(19_999), "\n".repeat(20_000));
     std::fs::write(s.file("d.csv"), &wide).unwrap();
+    c.wait(|m| m["t"] == "updates" && m["updates"][0]["client"] == "disk")
+        .await;
+    let v = v + 1;
+    for op in [
+        json!({"do": "insert-row", "below": true}),
+        json!({"do": "read"}),
+    ] {
+        let a = c
+            .request(json!({"t": "table", "path": "d.csv", "version": v, "at": 0, "cell": [0, 0], "op": op, "read-after": true,
+                "window": {"row": 1, "rows": 1_000_000, "columns": [0, 1_000_000]}}))
+            .await;
+        let cells = a["table"]["cells"].as_array().map_or(0, Vec::len);
+        assert!(
+            cells > 0 && cells <= panda_core::csv::MAX_ANSWER_CELLS,
+            "{op}: {cells}"
+        );
+        // (the row inserted is in the answer, not in the document)
+        assert!(a["table"]["rows"].as_u64().unwrap() >= 20_001, "{a}");
+    }
+    // past the columns' bound: refused in words
+    let wider = format!(
+        "{}\n{}",
+        ",".repeat(panda_core::csv::MAX_COLUMNS),
+        "\n".repeat(20_000)
+    );
+    std::fs::write(s.file("d.csv"), &wider).unwrap();
     c.wait(|m| m["t"] == "updates" && m["updates"][0]["client"] == "disk")
         .await;
     let v = v + 1;

@@ -660,6 +660,46 @@ test("on a phone: a tap selects a cell, a second tap edits it, Line in a cell, E
   await expect(panel(page)).toBeHidden();
 });
 
+test("on a phone: a CSV file of 20,000 rows in the windowed grid, scrolled within the panel both ways, a cell far down tapped twice and typed in", async ({ page }, info) => {
+  test.skip(info.project.name !== "iphone", "the phone's profile");
+  const name = nameOf(info, "te-phone-csv").replace(/\.md$/, ".csv");
+  const lines = [Array.from({ length: 12 }, (_, c) => `column ${c}`).join(",")];
+  for (let r = 1; r < 20_000; r++) lines.push(Array.from({ length: 12 }, (_, c) => `r${r} c${c}`).join(","));
+  const text = `${lines.join("\n")}\n`;
+  writeDoc(name, text);
+  await page.goto(hrefOf(name));
+  await expect(panel(page)).toBeVisible();
+  await expect(cell(page, 0, 0)).toBeFocused();
+  // nothing wider than the phone: the grid scrolls inside the panel
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+  const box = panel(page).locator(".te-scroll");
+  const [wide, seen] = await box.evaluate((e) => [e.scrollWidth, e.clientWidth]);
+  expect(wide).toBeGreaterThan(seen);
+  expect(await panel(page).locator("tbody tr").count()).toBeLessThan(200);
+  // scrolled down and sideways (as a finger does), a cell there tapped
+  // twice: edited; the file changes in that cell only
+  await box.evaluate((e) => {
+    e.scrollTop = e.scrollHeight * 0.75;
+    e.scrollLeft = e.scrollWidth - e.clientWidth;
+  });
+  const row = async () =>
+    box.evaluate((e) => {
+      const b = e.getBoundingClientRect();
+      const y = b.top + b.height / 2;
+      const tr = [...e.querySelectorAll("tbody tr")].find((t) => t.getBoundingClientRect().top <= y && t.getBoundingClientRect().bottom >= y);
+      return tr === undefined ? -1 : Number(tr.getAttribute("aria-rowindex")) - 1;
+    });
+  await expect.poll(row).toBeGreaterThan(10_000);
+  const r = await row();
+  await cell(page, r, 11).tap();
+  await expect(cell(page, r, 11)).toHaveAttribute("aria-selected", "true");
+  await cell(page, r, 11).tap();
+  await expect(panel(page).locator("textarea")).toBeFocused();
+  await page.keyboard.type("!");
+  const want = text.replace(`,r${r} c11\n`, `,r${r} c11!\n`);
+  await expect.poll(() => readDoc(name).toString("utf8") === want, { timeout: 20_000 }).toBe(true);
+});
+
 test("Escape closes the editor wherever the focus is: after a button, a refusal, a click on its empty space or in the preview", async ({ page }, info) => {
   desktop(info);
   const name = nameOf(info, "te-escape");

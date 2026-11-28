@@ -6,3 +6,5 @@
 # everyone who runs the test benefits from these saved cases.
 cc fe435c22ee34f6f611a9567d3834262c81781d47d6d90eaadd7a227d11e93d9e # shrinks to (text, vals) = ("\n\n\t\t\t\n\n\n", [[""], [""], ["", "", "", ""], [""], [""]]), r = 7, c = 0, o = 5, v = ""
 cc b81125f2bd3f6f9200a1b0fab8e127f12c3a8fd32b6637d23a67e9df950576ed # shrinks to (text, vals) = (",,,\n\n\n\n", [["", "", "", ""], [""], [""], [""]]), r = 4, c = 0, o = 5, v = ""
+cc da102e8a0dff95574d7d5e95e7d88bef85a1c4088957d8d82de14ad0095b2f33 # shrinks to (text, _) = (",,\n\n", [["", "", ""], [""]]), r = 2, c = 1, o = 5, v = "", at = 0, rows = 0, cols = 0
+cc cb5e56cc03a9b3ea3fadd2cba25c51349e56def2e7523f802e5c3c68bf0df41b # shrinks to (text, _) = ("\n\n\t\t\n\n\n", [[""], [""], ["", "", ""], [""], [""]]), r = 7, c = 1, o = 5, v = "", at = 0, rows = 0, cols = 0

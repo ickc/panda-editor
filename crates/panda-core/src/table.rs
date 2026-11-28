@@ -22,8 +22,15 @@ use pandadown::panir::Alignment;
 use pandadown::table::{self, Caption, Cell, Misfit, PartKind, Table, TableError, TableKind};
 use serde::{Deserialize, Serialize};
 
-use crate::csv::{MAX_CELLS, MAX_ROWS};
 use crate::render::Extensions;
+
+/// The most rows of a table in a note that its commands and the table
+/// editor work on (DESIGN, "The table editor": measured in the grid, which
+/// draws every cell of a note's table; a CSV file's grid is windowed, and
+/// has its own bounds, `csv.rs`).
+pub const MAX_ROWS: usize = 5_000;
+/// The most cells (rows by columns) of such a table.
+pub const MAX_CELLS: usize = 10_000;
 
 /// An alignment as the protocol names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +95,12 @@ pub enum Op {
         below: bool,
     },
     DeleteRow,
+    /// The cell's row and the `rows - 1` rows below it deleted (a CSV
+    /// file's grid, for a selection of several rows; DESIGN, "A windowed
+    /// grid").
+    DeleteRows {
+        rows: usize,
+    },
     MoveRow {
         down: bool,
     },
@@ -167,6 +180,43 @@ pub struct Request {
     /// The answer holds the table as cells after the edit (`table`).
     #[serde(default, rename = "read-after", skip_serializing_if = "is_false")]
     pub read_after: bool,
+    /// A CSV file's grid: the rows and columns the answer's table holds
+    /// (DESIGN, "A windowed grid"); a note's table is answered whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowAsk>,
+}
+
+/// The rows and columns of a CSV file's table that an answer is to hold:
+/// `rows` rows from the row `row` (or from the row that holds the body's
+/// line `line`, counting the lines of the body's rows from 0; or around
+/// the answer's cell), and the columns `columns[0]..columns[1]`. An
+/// operation's answer moves the window the least to hold its cell (a
+/// `read`'s is where it was asked); every answer's is made smaller to
+/// hold at most `csv::MAX_ANSWER_CELLS` cells.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowAsk {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    pub rows: usize,
+    pub columns: [usize; 2],
+}
+
+/// The part of a CSV file's table that an answer holds: the cells of the
+/// head row (row 0) and of the rows `rows[0]..rows[1]` (body rows), in
+/// the columns `columns[0]..columns[1]`; `before`, the lines of the body
+/// rows before `rows[0]`, and `lines`, of all the body rows (a row is as
+/// many lines as its cell of the most lines), for the page to give every
+/// row its height without having it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Window {
+    pub rows: [usize; 2],
+    pub columns: [usize; 2],
+    pub before: usize,
+    pub lines: usize,
+    /// The lines of each of the window's body rows.
+    pub heights: Vec<usize>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -205,6 +255,11 @@ pub struct Model {
     /// Its caption, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caption: Option<ModelCaption>,
+    /// A CSV file's: the part of the table the cells are (the columns'
+    /// `width` is then their widest line's characters, at most
+    /// `csv::WIDTH_MOST`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<Box<Window>>,
 }
 
 /// A caption as a page shows it: its text on one line, without its
@@ -737,6 +792,9 @@ pub fn apply_with(
             Op::Split => {
                 let n = base.split(r0, c0).map_err(|e| model_err(e, "cell"))?;
                 (n, (r0, c0), Some(place.offset))
+            }
+            Op::DeleteRows { .. } => {
+                return refuse("A note's table deletes one row at a time.");
             }
         },
     };
@@ -1439,6 +1497,7 @@ fn model(text: &str, t: &Table) -> Model {
             text: caption_text(t, c),
             before: c.before,
         }),
+        window: None,
     }
 }
 

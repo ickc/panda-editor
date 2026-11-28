@@ -92,6 +92,7 @@ fn time_of_tables() {
             cell: None,
             keep_pipe: false,
             read_after: false,
+            window: None,
             op: Op::Replace {
                 from: at16,
                 to: at16,
@@ -107,6 +108,7 @@ fn time_of_tables() {
             cell: None,
             keep_pipe: false,
             read_after: false,
+            window: None,
             op: Op::Next,
         };
         let next = median(|| {
@@ -119,6 +121,7 @@ fn time_of_tables() {
             cell: None,
             keep_pipe: true,
             read_after: false,
+            window: None,
             op: Op::Read,
         };
         let opened = median(|| {
@@ -129,6 +132,7 @@ fn time_of_tables() {
             cell: Some([2, 1]),
             keep_pipe: true,
             read_after: true,
+            window: None,
             op: Op::SetText {
                 text: "a longer text in the cell".into(),
             },
@@ -140,6 +144,85 @@ fn time_of_tables() {
             "{name} ({} KB): source_spans {spans:?}, the table model {models:?}, the styling's tokens {tokens:?}; \
              a widening {replace:?}, Tab {next:?}; the table editor's read {opened:?}, a cell set and read after {edited:?}",
             text.len() / 1024
+        );
+    }
+}
+
+/// A CSV file of `rows` rows by `cols` columns, about `cols * 9` bytes a
+/// row (numbers and words, a quoted cell with a comma in every tenth row).
+fn csv_file(rows: usize, cols: usize) -> String {
+    let mut s = String::new();
+    for r in 0..rows {
+        for c in 0..cols {
+            if c > 0 {
+                s.push(',');
+            }
+            if r == 0 {
+                s.push_str(&format!("col{c}"));
+            } else if c == 1 && r % 10 == 0 {
+                s.push_str(&format!("\"w{r}, x\""));
+            } else {
+                s.push_str(&format!("{}", r * 31 + c * 7));
+            }
+        }
+        s.push('\n');
+    }
+    s
+}
+
+/// The core's side of a CSV file's windowed grid (DESIGN, "A windowed
+/// grid"): reading the index, a window read, a cell set and the window
+/// read after, a row inserted at the start, a column inserted; at the
+/// vault's cap (16 MB) and below.
+#[test]
+#[ignore = "a measurement: run it by hand, in a release build"]
+fn time_of_csv_files() {
+    use panda_core::csv::{self, Delimiter};
+    use panda_core::table::WindowAsk;
+    for (rows, cols) in [
+        (10_000, 10),
+        (100_000, 10),
+        (1_000_000, 2),
+        (200_000, 10),
+        (150_000, 12),
+    ] {
+        let text = csv_file(rows, cols);
+        let d = Delimiter::Comma;
+        let ix = median(|| {
+            csv::index(&text, d).unwrap();
+        });
+        let ask = |op: Op, cell: [usize; 2]| Request {
+            at: 0,
+            cell: Some(cell),
+            op,
+            keep_pipe: true,
+            read_after: true,
+            window: Some(WindowAsk {
+                row: Some(cell[0].saturating_sub(40)),
+                line: None,
+                rows: 100,
+                columns: [0, 50],
+            }),
+        };
+        let read = median(|| {
+            csv::answer(&text, d, &ask(Op::Read, [rows / 2, 0])).unwrap();
+        });
+        let mid = ask(Op::SetText { text: "x".into() }, [rows / 2, 1]);
+        let set = median(|| {
+            csv::answer(&text, d, &mid).unwrap();
+        });
+        let first = ask(Op::InsertRow { below: false }, [1, 0]);
+        let row = median(|| {
+            csv::answer(&text, d, &first).unwrap();
+        });
+        let col = ask(Op::InsertColumn { right: false }, [rows - 1, 0]);
+        let t = Instant::now();
+        let a = csv::answer(&text, d, &col).unwrap();
+        let column = t.elapsed();
+        println!(
+            "{rows} rows by {cols} ({} KB): the index {ix:?}, a window read {read:?}, a cell set {set:?}, a row at the start {row:?}, a column {column:?} (its edit {} KB)",
+            text.len() / 1024,
+            a.edit.map_or(0, |e| e.insert.len() / 1024)
         );
     }
 }

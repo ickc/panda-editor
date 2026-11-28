@@ -22,6 +22,7 @@ fn ask(text: &str, d: Delimiter, cell: [usize; 2], op: Op) -> Result<Answer, Ref
             op,
             keep_pipe: true,
             read_after: true,
+            window: None,
         },
     )
 }
@@ -252,6 +253,7 @@ fn the_model_and_places() {
             op: Op::Read,
             keep_pipe: false,
             read_after: false,
+            window: None,
         },
     )
     .unwrap();
@@ -293,34 +295,114 @@ fn the_model_and_places() {
 
 #[test]
 fn too_large_is_refused_in_words() {
-    let big = "a,b,c,d,e,f,g,h,i,j\n".repeat(MAX_CELLS / 10 + 1);
-    let e = ask(&big, Delimiter::Comma, [0, 0], Op::Read).unwrap_err();
-    assert!(e.0.contains("too large for the table"), "{}", e.0);
     let tall = "a\n".repeat(MAX_ROWS + 1);
-    assert!(ask(&tall, Delimiter::Comma, [0, 0], Op::Read).is_err());
+    let e = ask(&tall, Delimiter::Comma, [0, 0], Op::Read).unwrap_err();
+    assert!(e.0.contains("too large for the table") && e.1, "{}", e.0);
     let fits = "a\n".repeat(MAX_ROWS);
-    assert!(ask(&fits, Delimiter::Comma, [0, 0], Op::Read).is_ok());
+    let m = ask(&fits, Delimiter::Comma, [0, 0], Op::Read)
+        .unwrap()
+        .table
+        .unwrap();
+    assert_eq!(m.rows, MAX_ROWS);
+    let wide = ",".repeat(MAX_COLUMNS);
+    let e = ask(&wide, Delimiter::Comma, [0, 0], Op::Read).unwrap_err();
+    assert!(e.0.contains("too large for the table") && e.1, "{}", e.0);
+    let fits = ",".repeat(MAX_COLUMNS - 1);
+    let m = ask(&fits, Delimiter::Comma, [0, 0], Op::Read)
+        .unwrap()
+        .table
+        .unwrap();
+    assert_eq!(m.columns.len(), MAX_COLUMNS);
 }
 
-/// The bound holds for every operation, `read-after` too, and `model`
-/// builds nothing above it: a short file that is a wide one (a row of
-/// commas, then empty rows) is refused in words, before its cells are
-/// made.
+/// What an index holds: a few numbers a row and a column, never a cell.
+fn index_bytes(ix: &Index) -> usize {
+    4 * (ix.starts.capacity() + ix.units.capacity() + ix.lines.capacity() + ix.widths.capacity())
+}
+
+/// Every operation is bounded, and nothing is built in proportion to rows
+/// by columns (DESIGN, "A windowed
+/// grid"): a 39 KB file of 20,000 commas and 20,000 empty rows, which the
+/// whole-table model once made 400 million cells of, is read as places
+/// only, and every answer holds at most `MAX_ANSWER_CELLS` cells, in a
+/// time that does not grow with its cells.
 #[test]
 fn every_operation_is_bounded() {
-    let wide = format!("{}\n{}", ",".repeat(200), "\n".repeat(200));
-    assert!(wide.len() < 1_000);
-    for op in [
-        Op::Read,
-        Op::InsertRow { below: true },
-        Op::DeleteRow,
-        Op::InsertColumn { right: true },
-        Op::MoveColumn { right: true },
-        Op::SetText { text: "x".into() },
-    ] {
-        let e = ask(&wide, Delimiter::Comma, [0, 0], op.clone()).unwrap_err();
-        assert!(e.0.contains("too large for the table"), "{op:?}: {}", e.0);
+    let wide = format!("{}\n{}", ",".repeat(20_000), "\n".repeat(20_000));
+    assert!(wide.len() < 40_100);
+    let ix = index(&wide, Delimiter::Comma).unwrap();
+    assert_eq!((ix.rows(), ix.columns()), (20_001, 20_001));
+    assert!(index_bytes(&ix) < 1_000_000, "{}", index_bytes(&ix));
+    let started = std::time::Instant::now();
+    for cell in [[0, 0], [10_000, 10_000], [20_000, 20_000]] {
+        for op in [
+            Op::Read,
+            Op::InsertRow { below: true },
+            Op::DeleteRow,
+            Op::MoveRow { down: false },
+            Op::InsertColumn { right: true },
+            Op::DeleteColumn,
+            Op::MoveColumn { right: false },
+            Op::SetText { text: "x".into() },
+        ] {
+            for window in [
+                None,
+                Some(WindowAsk {
+                    row: Some(0),
+                    line: None,
+                    rows: 1_000_000,
+                    columns: [0, 1_000_000],
+                }),
+            ] {
+                let a = match answer(
+                    &wide,
+                    Delimiter::Comma,
+                    &Request {
+                        at: 0,
+                        cell: Some(cell),
+                        op: op.clone(),
+                        keep_pipe: true,
+                        read_after: true,
+                        window,
+                    },
+                ) {
+                    Ok(a) => a,
+                    // (an edge: the first row up, the last column right)
+                    Err(e) => {
+                        assert!(!e.1, "{op:?}: {}", e.0);
+                        continue;
+                    }
+                };
+                let m = a.table.unwrap();
+                assert!(
+                    m.cells.len() <= MAX_ANSWER_CELLS,
+                    "{op:?}: {}",
+                    m.cells.len()
+                );
+                assert!(!m.cells.is_empty());
+                // an operation's cell is in its window
+                let w = m.window.unwrap();
+                let [r, c] = a.cell.unwrap();
+                if op != Op::Read {
+                    assert!(
+                        r == 0 || (w.rows[0] <= r && r < w.rows[1]),
+                        "{op:?} {w:?} {r}"
+                    );
+                    assert!(w.columns[0] <= c && c < w.columns[1], "{op:?} {w:?} {c}");
+                }
+            }
+        }
     }
+    // (48 answers, each reading the text whole once or twice: a fraction
+    // of a second, with no cell of the 400 million made)
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    // past the bound in rows or columns: refused before reading further
+    let started = std::time::Instant::now();
+    let tall = "\n".repeat(MAX_ROWS + 10);
+    assert!(index(&tall, Delimiter::Comma).is_err());
+    let flat = ",".repeat(MAX_COLUMNS * 10);
+    assert!(index(&flat, Delimiter::Comma).is_err());
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     // an edit that takes it past the bound is made, with no table (the
     // grid reads again, is refused, and goes to the text)
     let full = "a\n".repeat(MAX_ROWS);
@@ -341,9 +423,102 @@ fn every_operation_is_bounded() {
         )
         .is_ok()
     );
-    // the model itself refuses
-    let s = read(&wide, Delimiter::Comma);
-    assert!(model(&wide, &s).is_err());
+}
+
+/// An edit far from the start changes only its row's bytes (a cell set,
+/// a row inserted, deleted, moved), in a file of 200,000 rows; the window
+/// answered is where it was asked, and its cells are the file's.
+#[test]
+fn an_edit_far_down_changes_its_rows_only() {
+    let mut text = String::from("id,name,note\n");
+    for i in 1..200_000 {
+        text.push_str(&format!("{i},n{i},\"a, \"\"b\"\"\"\n"));
+    }
+    let d = Delimiter::Comma;
+    let ix = index(&text, d).unwrap();
+    assert_eq!((ix.rows(), ix.columns()), (200_000, 3));
+    let at = ix.range(150_000);
+    let ask_at = |op: Op| {
+        answer(
+            &text,
+            d,
+            &Request {
+                at: 0,
+                cell: Some([150_000, 1]),
+                op,
+                keep_pipe: true,
+                read_after: true,
+                window: Some(WindowAsk {
+                    row: Some(149_990),
+                    line: None,
+                    rows: 40,
+                    columns: [0, 3],
+                }),
+            },
+        )
+        .unwrap()
+    };
+    // a cell set: the field's bytes only
+    let a = ask_at(Op::SetText {
+        text: "new, \"x\"".into(),
+    });
+    let e = a.edit.unwrap();
+    let (from, to) = (e.from as usize, e.to as usize);
+    assert!(at.start <= from && to <= at.end, "{from}..{to} in {at:?}");
+    assert_eq!(e.insert, "\"new, \"\"x\"\"\"");
+    let m = a.table.unwrap();
+    assert_eq!(m.window.as_ref().unwrap().rows, [149_990, 150_030]);
+    let cell = m
+        .cells
+        .iter()
+        .find(|c| c.row == 150_000 && c.col == 1)
+        .unwrap();
+    assert_eq!(cell.text, "new, \"x\"");
+    assert_eq!(m.cells.len(), 41 * 3);
+    // a row inserted: an empty row of the table's width at its place
+    let e = ask_at(Op::InsertRow { below: false }).edit.unwrap();
+    assert_eq!((e.from as usize, e.to as usize), (at.start, at.start));
+    assert_eq!(e.insert, ",,\n");
+    // deleted: its text and one line break
+    let e = ask_at(Op::DeleteRow).edit.unwrap();
+    assert_eq!(e.to as usize - e.from as usize, at.len() + 1);
+    assert!(e.insert.is_empty());
+    // moved: the two rows' text only
+    let e = ask_at(Op::MoveRow { down: true }).edit.unwrap();
+    assert!(e.from as usize >= at.start && e.to as usize <= ix.range(150_001).end);
+}
+
+/// A window by the body's lines: a row of several lines counts them all.
+#[test]
+fn a_window_by_lines() {
+    let text = "h\n1\n\"a\nb\nc\"\n4\n5\n";
+    let ix = index(text, Delimiter::Comma).unwrap();
+    // the body: 1 (line 0), a-b-c (lines 1 to 3), 4 (line 4), 5 (line 5)
+    assert_eq!(ix.body_lines(5), 6);
+    assert_eq!(
+        (0..7).map(|l| ix.row_of_line(l)).collect::<Vec<_>>(),
+        [1, 2, 2, 2, 3, 4, 5]
+    );
+    let a = answer(
+        text,
+        Delimiter::Comma,
+        &Request {
+            at: 0,
+            cell: Some([0, 0]),
+            op: Op::Read,
+            keep_pipe: true,
+            read_after: false,
+            window: Some(WindowAsk {
+                row: None,
+                line: Some(4),
+                rows: 2,
+                columns: [0, 1],
+            }),
+        },
+    )
+    .unwrap();
+    let w = a.table.unwrap().window.unwrap();
+    assert_eq!((w.rows, w.before, w.lines), ([3, 5], 4, 6));
 }
 
 /// pandoc's readings of the fixtures (`tests/csv/`, made and read by
@@ -691,5 +866,144 @@ proptest! {
     #[test]
     fn every_operation_on_a_tsv((text, vals) in file(Delimiter::Tab), r in 0usize..8, c in 0usize..6, o in 0usize..13, v in value()) {
         check(Delimiter::Tab, &text, &vals, r, c, o, v)?;
+    }
+}
+
+/// The windowed answer against the whole-table one it replaced
+/// (`reference.rs`): the same edit, cell and cursor, and the window's
+/// cells the whole table's, its lines the rows' (DESIGN, "A windowed
+/// grid").
+#[allow(clippy::too_many_arguments)]
+fn as_before(
+    d: Delimiter,
+    text: &str,
+    r: usize,
+    c: usize,
+    o: usize,
+    v: String,
+    at: usize,
+    rows: usize,
+    cols: usize,
+) -> Result<(), TestCaseError> {
+    let s = read(text, d);
+    let (nr, nc) = (s.rows.len().max(1), s.columns());
+    let cell = [r % nr, c % nc];
+    let op = if o == 13 { Op::Read } else { an_op(o, v) };
+    let req = Request {
+        at: 0,
+        cell: Some(cell),
+        op: op.clone(),
+        keep_pipe: true,
+        read_after: true,
+        window: Some(WindowAsk {
+            row: Some(at % (nr + 1)),
+            line: None,
+            rows,
+            columns: [at % nc, at % nc + cols],
+        }),
+    };
+    let mine = answer(text, d, &req);
+    let theirs = reference::answer(text, d, &req);
+    let (a, b) = match (mine, theirs) {
+        (Err(a), Err(b)) => {
+            prop_assert_eq!(a.0, b.0);
+            return Ok(());
+        }
+        (Ok(a), Ok(b)) => (a, b),
+        (a, b) => {
+            prop_assert!(false, "{:?}: {:?} but before {:?}", op, a, b);
+            unreachable!()
+        }
+    };
+    prop_assert_eq!(&a.edit, &b.edit, "{:?}", op);
+    prop_assert_eq!(a.cell, b.cell);
+    prop_assert_eq!(a.cursor, b.cursor);
+    let (m, w) = (a.table.unwrap(), b.table.unwrap());
+    prop_assert_eq!(
+        (m.rows, m.columns.len(), &m.parts),
+        (w.rows, w.columns.len(), &w.parts)
+    );
+    prop_assert_eq!((m.from, m.to), (w.from, w.to));
+    let win = m.window.clone().unwrap();
+    let want: Vec<&ModelCell> = w
+        .cells
+        .iter()
+        .filter(|x| {
+            (x.row == 0 || (win.rows[0] <= x.row && x.row < win.rows[1]))
+                && win.columns[0] <= x.col
+                && x.col < win.columns[1]
+        })
+        .collect();
+    let got: Vec<&ModelCell> = m.cells.iter().collect();
+    prop_assert_eq!(got, want);
+    prop_assert!(win.rows[1] - win.rows[0] == rows.clamp(1, MAX_ANSWER_CELLS).min(m.rows - 1));
+    // the lines: each row's, its cell of the most lines
+    let lines = |row: usize| {
+        w.cells
+            .iter()
+            .filter(|x| x.row == row)
+            .map(|x| x.text.matches('\n').count() + 1)
+            .max()
+            .unwrap_or(1)
+    };
+    prop_assert_eq!(win.lines, (1..m.rows).map(lines).sum::<usize>());
+    prop_assert_eq!(win.before, (1..win.rows[0]).map(lines).sum::<usize>());
+    let heights: Vec<usize> = (win.rows[0]..win.rows[1]).map(lines).collect();
+    prop_assert_eq!(&win.heights, &heights);
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(3000))]
+    #[test]
+    fn a_csv_answered_as_before((text, _) in file(Delimiter::Comma), r in 0usize..8, c in 0usize..6, o in 0usize..14, v in value(), at in 0usize..9, rows in 0usize..5, cols in 0usize..4) {
+        as_before(Delimiter::Comma, &text, r, c, o, v, at, rows, cols)?;
+    }
+
+    #[test]
+    fn a_tsv_answered_as_before((text, _) in file(Delimiter::Tab), r in 0usize..8, c in 0usize..6, o in 0usize..14, v in value(), at in 0usize..9, rows in 0usize..5, cols in 0usize..4) {
+        as_before(Delimiter::Tab, &text, r, c, o, v, at, rows, cols)?;
+    }
+}
+
+/// Rows deleted at once (a selection of several rows) are what deleting
+/// the first of them as many times makes: the text, and the cell after.
+fn rows_deleted(
+    d: Delimiter,
+    text: &str,
+    r: usize,
+    c: usize,
+    n: usize,
+) -> Result<(), TestCaseError> {
+    let s = read(text, d);
+    let real = s.rows.len();
+    let (nr, nc) = (real.max(1), s.columns());
+    let cell = [r % nr, c % nc];
+    let at_once = ask(text, d, cell, Op::DeleteRows { rows: n });
+    if cell[0] + n > real || n >= real {
+        prop_assert!(at_once.is_err());
+        return Ok(());
+    }
+    let a = at_once.unwrap();
+    let mut one = text.to_string();
+    let mut last = None;
+    // (one at a time from the row's first cell: a column only the rows
+    // deleted had is gone after them)
+    let first = [cell[0], 0];
+    for _ in 0..n {
+        let b = ask(&one, d, first, Op::DeleteRow).unwrap();
+        one = after(&one, d, first, Op::DeleteRow);
+        last = b.cell.map(|[r, _]| r);
+    }
+    prop_assert_eq!(after(text, d, cell, Op::DeleteRows { rows: n }), one);
+    prop_assert_eq!(a.cell.map(|[r, _]| r), last);
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1000))]
+    #[test]
+    fn rows_deleted_at_once((text, _) in file(Delimiter::Comma), r in 0usize..8, c in 0usize..6, n in 1usize..6) {
+        rows_deleted(Delimiter::Comma, &text, r, c, n)?;
     }
 }

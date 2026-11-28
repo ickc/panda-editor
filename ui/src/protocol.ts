@@ -215,6 +215,8 @@ export interface TableFlags {
   cell?: [number, number];
   "keep-pipe"?: boolean;
   "read-after"?: boolean;
+  /** A CSV file's grid: the part of the table the answer is to hold. */
+  window?: TableWindowAsk;
 }
 
 /** An operation on a table (the core's `table.rs`). */
@@ -226,6 +228,7 @@ export type TableOp =
   | { do: "realign" }
   | { do: "insert-row"; below: boolean }
   | { do: "delete-row" }
+  | { do: "delete-rows"; rows: number }
   | { do: "move-row"; down: boolean }
   | { do: "insert-column"; right: boolean }
   | { do: "delete-column" }
@@ -249,6 +252,34 @@ export interface TableModel {
   from: number;
   to: number;
   caption?: { text: string; before: boolean };
+  /** A CSV file's (DESIGN, "A windowed grid"): the cells are the head
+   * row's and those of the body rows `rows[0]..rows[1]`, in the columns
+   * `columns[0]..columns[1]`; `before` is the lines of the body rows
+   * before `rows[0]`, `lines` of all of them; a column's `width` is its
+   * widest line's characters (at most 40). */
+  window?: TableWindow;
+}
+
+/** The part of a CSV file's table an answer holds (`TableModel`). */
+export interface TableWindow {
+  rows: [number, number];
+  columns: [number, number];
+  before: number;
+  lines: number;
+  /** The lines of each of its body rows. */
+  heights: number[];
+}
+
+/** The part of a CSV file's table a request asks for: `rows` rows from
+ * the row `row`, or from the body's row that holds the body's line `line`
+ * (from 0), or around the answer's cell; the columns `columns[0]` to
+ * `columns[1]`. The core moves it to hold the answer's cell and makes it
+ * smaller to hold at most 20,000 cells. */
+export interface TableWindowAsk {
+  row?: number;
+  line?: number;
+  rows: number;
+  columns: [number, number];
 }
 
 /** A table operation's answer: the edit (one range of the text at the

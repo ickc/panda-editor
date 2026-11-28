@@ -1907,3 +1907,63 @@ dialog::backdrop {
     display: none;
   }
 }
+
+/* ---- a windowed grid (a CSV file's; grid.ts, DESIGN "A windowed grid")
+   The part of the table drawn is placed in a box as large as the whole
+   table, so the scroll bars are the table's: each row as many lines high
+   as its cell of the most lines (no wrapping: a cell's line is cut with an
+   ellipsis at its column's width), each column as wide as its widest
+   line; the head row stays at the top. */
+#table-editor.te-windowed .te-scroll {
+  padding: 0;
+}
+#table-editor.te-windowed .te-sheet {
+  position: relative;
+  min-width: 0;
+}
+#table-editor.te-windowed table {
+  position: absolute;
+  table-layout: fixed;
+}
+#table-editor.te-windowed td,
+#table-editor.te-windowed th {
+  max-width: none;
+  white-space: pre;
+  overflow: hidden;
+  overflow-wrap: normal;
+  text-overflow: ellipsis;
+}
+#table-editor.te-windowed thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+#table-editor.te-windowed thead th:not([aria-selected="true"]) {
+  background: var(--ground);
+}
+/* the text area of a cell being edited is over the cell, as wide and tall
+   as its text, and moves no row */
+#table-editor.te-windowed .te-editing {
+  position: relative;
+  overflow: visible;
+  z-index: 3;
+}
+#table-editor.te-windowed .te-area {
+  position: absolute;
+  top: 0;
+  left: 0;
+  min-height: 100%;
+}
+#table-editor .te-probe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  width: max-content;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: pre;
+  font-family: var(--write-font, var(--mono));
+  font-size: var(--write-size, 16px);
+  line-height: 1.45;
+}

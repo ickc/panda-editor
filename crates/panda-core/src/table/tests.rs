@@ -550,6 +550,7 @@ fn the_protocols_places_are_utf16() {
         cell: None,
         keep_pipe: false,
         read_after: false,
+        window: None,
         op: Op::Replace {
             from: at,
             to: at,
@@ -578,6 +579,7 @@ fn the_protocols_places_are_utf16() {
         cell: None,
         keep_pipe: false,
         read_after: false,
+        window: None,
         op: Op::Replace {
             from: at,
             to: at,
@@ -593,6 +595,7 @@ fn the_protocols_places_are_utf16() {
         cell: None,
         keep_pipe: false,
         read_after: false,
+        window: None,
         op: Op::Realign,
     };
     assert!(answer(text, default_extensions(), &bad).is_err());
@@ -1002,6 +1005,7 @@ fn the_editors_request_in_json() {
         cell: Some([1, 0]),
         keep_pipe: true,
         read_after: false,
+        window: None,
         at: 0,
         op: Op::Merge { rows: 1, cols: 2 },
     };
@@ -1019,6 +1023,7 @@ fn the_answer_gives_where_the_cells_lines_are() {
             cell: Some([0, 0]),
             keep_pipe: true,
             read_after,
+            window: None,
             op,
         };
         answer(t, default_extensions(), &req).unwrap()

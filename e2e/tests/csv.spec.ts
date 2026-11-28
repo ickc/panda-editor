@@ -3,13 +3,16 @@
 // the grid; an edit changes on disk the cells it touches and nothing else
 // (a cell's own quoting, the file's line endings); rows and columns
 // added, removed and moved; undo; "Show as text" and back; a `.tsv`; the
-// file changed from outside while the grid is open; a file over the bound
-// opened as text with one quiet message; and how large files open and
-// edit (recorded, not asserted). The judge is the file's bytes.
+// file changed from outside while the grid is open; a large file in the
+// windowed grid (DESIGN, "A windowed grid": 200,000 rows, the end reached
+// by the keys, a selection of a hundred rows, Tab and undo past what is
+// drawn); a file over the bound opened as text with one quiet message;
+// and, with CSV_MEASURE set, how large files open and edit (recorded, not
+// asserted). The judge is the file's bytes.
 
 import { expect, type Page, type TestInfo } from "@playwright/test";
 
-import { editorText, expectOnDisk, hrefOf, summary, test, writeDoc } from "./helpers";
+import { editorText, expectOnDisk, hrefOf, readDoc, summary, test, writeDoc } from "./helpers";
 
 function nameOf(info: TestInfo, stem: string, ext = "csv"): string {
   return `t/${info.project.name}-${stem}${info.repeatEachIndex > 0 ? `-${info.repeatEachIndex}` : ""}.${ext}`;
@@ -194,14 +197,129 @@ test("the file changed by another program while the grid is open: the grid follo
   await expectOnDisk(name, "a,b\none,2\n3,FOUR\n5,6\n");
 });
 
+/** A CSV file of `rows` rows (its head the first): an id, a name and a
+ * quoted note with a comma. */
+function bigCsv(rows: number): string {
+  const lines = ["id,name,note"];
+  for (let i = 1; i < rows; i++) lines.push(`${i},name ${i},"note, ${i}"`);
+  return `${lines.join("\n")}\n`;
+}
+
+/** Waits until a large file holds `want` (compared as text, not hex). */
+async function expectText(name: string, want: string): Promise<void> {
+  await expect.poll(() => readDoc(name).toString("utf8") === want, { message: `${name} on disk`, timeout: 20_000 }).toBe(true);
+}
+
+test("a file of 200,000 rows opens in the grid, drawn near the screen; the end by the keys, its last row edited (that row's bytes only); a key at the top after scrolling back", async ({ page }, info) => {
+  test.setTimeout(120_000);
+  const name = nameOf(info, "csv-big");
+  const text = bigCsv(200_000);
+  writeDoc(name, text);
+  await openCsv(page, name);
+  await expect(cell(page, 1, 2)).toHaveText("note, 1");
+  // only the rows near the screen are drawn; the scroll bar is the table's
+  const drawn = await panel(page).locator("tbody tr").count();
+  expect(drawn).toBeGreaterThan(5);
+  expect(drawn).toBeLessThan(400);
+  await expect(panel(page).getByRole("grid")).toHaveAttribute("aria-rowcount", "200000");
+  const [tall, seen] = await panel(page).locator(".te-scroll").evaluate((e) => [e.scrollHeight, e.clientHeight]);
+  expect(tall).toBeGreaterThan(200_000 * 20);
+  expect(seen).toBeLessThan(2_000);
+  // the end, by the keys (Ctrl-End; Cmd-End on a Mac's keyboard): its last
+  // cell has the focus, and a few rows are drawn there
+  const s = await secondary(page);
+  await page.keyboard.press(`${s}+End`);
+  await expect(cell(page, 199_999, 2)).toBeFocused();
+  await expect(cell(page, 199_999, 2)).toBeInViewport();
+  expect(await panel(page).locator("tbody tr").count()).toBeLessThan(400);
+  await page.keyboard.type("last");
+  await page.keyboard.press("Enter");
+  const edited = `${text.slice(0, text.length - '199999,name 199999,"note, 199999"\n'.length)}199999,name 199999,last\n`;
+  await expectText(name, edited);
+  await expect(cell(page, 199_999, 2)).toHaveText("last");
+  // back at the top by scrolling (as the wheel does): a key in a cell there
+  await panel(page).locator(".te-scroll").evaluate((e) => (e.scrollTop = 0));
+  await expect(cell(page, 1, 1)).toBeInViewport();
+  await typeOver(page, 1, 1, "first");
+  await expectText(name, edited.replace("\n1,name 1,", "\n1,first,"));
+  // and in the middle, reached by the scroll bar's way (the box scrolled)
+  await panel(page).locator(".te-scroll").evaluate((e) => (e.scrollTop = e.scrollHeight / 2));
+  const nth = async () => Number(await panel(page).locator("tbody tr").nth(10).getAttribute("aria-rowindex")) - 1;
+  await expect.poll(nth).toBeGreaterThan(90_000);
+  const mid = await nth();
+  expect(mid).toBeLessThan(110_000);
+  await expect(cell(page, mid, 0)).toHaveText(String(mid));
+});
+
+test("a selection of a hundred rows is kept while scrolled away and deleted at once; Tab from the last row drawn; undo across rows not drawn", async ({ page }, info) => {
+  test.setTimeout(90_000);
+  const name = nameOf(info, "csv-window");
+  const text = bigCsv(5_000);
+  writeDoc(name, text);
+  await openCsv(page, name);
+  // Page Down: a screen of rows down
+  await cell(page, 1, 0).click();
+  await page.keyboard.press("PageDown");
+  const paged = Number(await page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset["row"] ?? "0"));
+  expect(paged).toBeGreaterThan(5);
+  await page.keyboard.press("PageUp");
+  await expect(cell(page, 1, 0)).toBeFocused();
+  // a selection of rows 1 to 100, past what was drawn when it began
+  for (let i = 0; i < 99; i++) await page.keyboard.press("Shift+ArrowDown");
+  await expect(cell(page, 100, 0)).toBeFocused();
+  await expect(cell(page, 100, 0)).toHaveAttribute("aria-selected", "true");
+  await expect(cell(page, 101, 0)).toHaveAttribute("aria-selected", "false");
+  // scrolled to the top and back: the rows drawn again are still selected
+  await panel(page).locator(".te-scroll").evaluate((e) => (e.scrollTop = 0));
+  await expect(cell(page, 1, 0)).toHaveAttribute("aria-selected", "true");
+  await expect(cell(page, 1, 1)).toHaveAttribute("aria-selected", "false");
+  // the menu deletes the hundred rows, one step
+  await tool(page, "More of the table's commands").click();
+  await item(page, "Delete the 100 rows selected").click();
+  const rest = text.split("\n");
+  const deleted = [rest[0], ...rest.slice(101)].join("\n");
+  await expectText(name, deleted);
+  await expect(cell(page, 1, 0)).toHaveText("101");
+  // Tab from the last cell of the last row drawn: the next row's first
+  // cell, which was not drawn, has the focus
+  const last = Number(await panel(page).locator("tbody tr").last().getAttribute("aria-rowindex")) - 1;
+  await cell(page, last, 2).evaluate((td) => {
+    td.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse", button: 0 }));
+    window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "mouse", button: 0 }));
+    td.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+  await expect(cell(page, last, 2)).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(cell(page, last + 1, 0)).toBeFocused();
+  await page.keyboard.type("t");
+  await page.keyboard.press("Enter");
+  const lines = deleted.split("\n");
+  lines[last + 1] = lines[last + 1]!.replace(/^\d+,/, "t,");
+  await expectText(name, lines.join("\n"));
+  // the end, a key there; then undo three times: the two edits and the
+  // rows deleted, far above the screen, are undone
+  const s = await secondary(page);
+  await page.keyboard.press(`${s}+End`);
+  await expect(cell(page, 4_899, 2)).toBeFocused();
+  await page.keyboard.type("z");
+  await page.keyboard.press("Enter");
+  await expect(cell(page, 4_899, 2)).toHaveText("z");
+  for (let i = 0; i < 3; i++) await tool(page, "Undo").click();
+  await expectText(name, text);
+  await page.keyboard.press(`${s}+Home`);
+  await expect(cell(page, 0, 0)).toBeFocused();
+  await expect(cell(page, 1, 0)).toHaveText("1");
+  await expect(cell(page, 20, 2)).toHaveText("note, 20");
+});
+
 test("a file over the bound opens as text with one quiet message; Show as table refused in the same words", async ({ page }, info) => {
   const name = nameOf(info, "csv-large");
-  const rows = ["n,v"];
-  for (let i = 0; i < 5000; i++) rows.push(`${i},x`);
-  writeDoc(name, `${rows.join("\n")}\n`);
+  // (a row of 100,001 cells: the bound is on columns, rows being drawn
+  // near the screen; DESIGN, "A windowed grid")
+  writeDoc(name, `${",".repeat(100_000)}\n0,x\n`);
   await page.goto(hrefOf(name));
-  await expect(page.locator(".cm-content")).toContainText("0,x");
-  await expect(answer(page)).toContainText("This file is too large for the table (5001 rows");
+  await expect(page.locator(".cm-content")).toContainText(",,,,,,");
+  await expect(answer(page)).toContainText("This file is too large for the table (a row of more than 100000 cells");
   await expect(panel(page)).toBeHidden();
   await expect(page.locator('#notice [data-kind="event"]')).toHaveCount(0);
   await page.getByRole("button", { name: "Show as table" }).click();
@@ -209,27 +327,37 @@ test("a file over the bound opens as text with one quiet message; Show as table 
   await expect(panel(page)).toBeHidden();
 });
 
-test("how large files open and edit in the grid (recorded, not asserted)", async ({ page }, info) => {
-  test.setTimeout(240_000);
+// ---- measurements (CSV_MEASURE=1 scripts/e2e tests/csv.spec.ts): recorded
+// as annotations and printed, not asserted. The bounds they set are
+// DESIGN's, "A windowed grid". CSV_MEASURE may name the sizes, as
+// ROWSxCOLUMNS separated by commas.
+
+const measuring = process.env.CSV_MEASURE !== undefined && process.env.CSV_MEASURE !== "";
+
+/** A file of `rows` rows by `cols` columns of short numbers (a head of
+ * names), about 7 bytes a cell. */
+function numbers(rows: number, cols: number): string {
+  const out: string[] = [Array.from({ length: cols }, (_, c) => `col ${c}`).join(",")];
+  for (let r = 1; r < rows; r++) out.push(Array.from({ length: cols }, (_, c) => String((r * 31 + c * 7) % 1_000_000)).join(","));
+  return `${out.join("\n")}\n`;
+}
+
+test("how large files open, scroll and edit in the windowed grid (recorded, not asserted)", async ({ page }, info) => {
+  test.skip(!measuring, "CSV_MEASURE is not set");
+  test.setTimeout(1_200_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   const s = await secondary(page);
-  // (three rows fewer than the bound: the three rows inserted below
-  // stay within it, past which the grid goes to the text)
-  for (const [rows, cols] of [
-    [997, 10],
-    [4997, 2],
-    [247, 40],
-  ] as const) {
-    const name = nameOf(info, `csv-size-${rows}x${cols}`);
-    const lines = [Array.from({ length: cols }, (_, c) => `head ${c}`).join(",")];
-    for (let r = 1; r < rows; r++) lines.push(Array.from({ length: cols }, (_, c) => `r${r} c${c}`).join(","));
-    writeDoc(name, `${lines.join("\n")}\n`);
-    const last = `#table-editor [data-row="${rows - 1}"][data-col="${cols - 1}"]`;
+  const asked = /^\d+x\d+(,\d+x\d+)*$/.test(process.env.CSV_MEASURE ?? "") ? process.env.CSV_MEASURE! : "1000x10,10000x10,100000x10,400000x5,999990x1,1999990x1,300x1000,20001x20000,10x100000";
+  for (const size of asked.split(",")) {
+    const [rows, cols] = size.split("x").map(Number) as [number, number];
+    const name = nameOf(info, `csv-measure-${rows}x${cols}`);
+    // (the wide one: a row of commas and empty rows)
+    const text = cols === 20_000 ? `${",".repeat(cols - 1)}\n${"\n".repeat(rows - 1)}` : numbers(rows, cols);
+    writeDoc(name, text);
     const started = Date.now();
     await page.goto(hrefOf(name));
-    await expect(page.locator(last)).toHaveCount(1, { timeout: 60_000 });
+    await expect(cell(page, 0, 0)).toBeFocused({ timeout: 120_000 });
     const first = Date.now() - started;
-    await expect(cell(page, 0, 0)).toBeFocused();
     await page.evaluate(() => {
       const w = window as unknown as { probe: { key: number; want: string; at: number } };
       w.probe = { key: 0, want: "", at: 0 };
@@ -239,10 +367,10 @@ test("how large files open and edit in the grid (recorded, not asserted)", async
         if (p.want === "") return;
         const [what, arg] = p.want.split("|") as [string, string];
         const done =
-          what === "grid"
-            ? document.querySelector(arg) !== null
+          what === "focus"
+            ? document.activeElement?.matches(arg) === true
             : what === "rows"
-              ? document.querySelectorAll("#table-editor tr").length === Number(arg)
+              ? document.querySelector("#table-editor [role=grid]")?.getAttribute("aria-rowcount") === arg
               : (document.querySelector(".cm-content")?.textContent ?? "").includes(arg);
         if (done) {
           p.at = performance.now() - p.key;
@@ -250,35 +378,80 @@ test("how large files open and edit in the grid (recorded, not asserted)", async
         }
       };
       new MutationObserver(seen).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true });
+      document.addEventListener("focusin", seen, true);
     });
     const measured = async (want: string, act: () => Promise<void>) => {
       await page.evaluate((want) => ((window as unknown as { probe: { want: string } }).probe.want = want), want);
       await act();
-      await expect.poll(() => page.evaluate(() => (window as unknown as { probe: { want: string } }).probe.want), { timeout: 30_000 }).toBe("");
+      await expect.poll(() => page.evaluate(() => (window as unknown as { probe: { want: string } }).probe.want), { timeout: 120_000 }).toBe("");
       return page.evaluate(() => (window as unknown as { probe: { at: number } }).probe.at);
     };
-    // the grid opened again from the text (Escape, then the key)
+    const at = (r: number, c: number) => `#table-editor [data-row="${r}"][data-col="${c}"]`;
+    // opened again from the text (Escape, then the key)
     const opens: number[] = [];
     for (let i = 0; i < 3; i++) {
       await page.keyboard.press("Escape");
       await expect(panel(page)).toBeHidden();
-      opens.push(await measured(`grid|${last}`, () => page.keyboard.press(`${s}+Alt+Enter`)));
-      await expect(cell(page, 0, 0)).toBeFocused();
+      opens.push(await measured(`focus|${at(0, 0)}`, () => page.keyboard.press(`${s}+Alt+Enter`)));
     }
-    // a row inserted (the grid drawn again whole)
-    const ops: number[] = [];
-    for (let i = 0; i < 3; i++) ops.push(await measured(`rows|${rows + i + 1}`, () => page.keyboard.press(`${s}+Enter`)));
-    // a key typed in a cell, until the document has it
-    await cell(page, 0, 0).click();
-    await page.keyboard.press("Enter");
-    const keys: number[] = [];
-    let typed = "head 0";
-    for (const ch of "abcdef") {
-      typed += ch;
-      keys.push(await measured(`text|${typed},`, () => page.keyboard.type(ch)));
+    // to the end and back by the keys
+    const end = await measured(`focus|${at(rows - 1, cols - 1)}`, () => page.keyboard.press(`${s}+End`));
+    const home = await measured(`focus|${at(0, 0)}`, () => page.keyboard.press(`${s}+Home`));
+    // scrolled by the wheel through the table: how long until a screen is
+    // drawn where it was not, a screen at a time
+    const wheel: number[] = [];
+    const box = panel(page).locator(".te-scroll");
+    for (let i = 0; i < 5; i++) {
+      const t0 = Date.now();
+      await box.evaluate((e) => (e.scrollTop += e.clientHeight * 7));
+      await expect
+        .poll(() =>
+          box.evaluate((e) => {
+            const rows = [...e.querySelectorAll("tbody tr")].map((tr) => tr.getBoundingClientRect());
+            const b = e.getBoundingClientRect();
+            return rows.some((r) => r.top <= b.top + b.height / 2 && r.bottom >= b.top + b.height / 2);
+          }),
+        )
+        .toBe(true);
+      wheel.push(Date.now() - t0);
     }
-    await page.keyboard.press("Escape");
-    const words = `${rows}x${cols}: first open ${first} ms; open ${summary(opens)}; row inserted ${summary(ops)}; cell key ${summary(keys)}`;
+    // a key typed in a cell at the start, the middle and the end, until
+    // the document has it (medians of three)
+    const keys: Record<string, number[]> = {};
+    for (const [where, r, word] of [
+      ["start", 1, "qzx"],
+      ["middle", Math.floor(rows / 2), "jkw"],
+      ["end", rows - 1, "vby"],
+    ] as const) {
+      if (r < 1) continue;
+      // (the row reached through the box's scroll, a cell there clicked)
+      await box.evaluate((e, frac) => (e.scrollTop = Math.max(0, e.scrollHeight * frac - e.clientHeight / 2)), r / rows);
+      const middle = () =>
+        box.evaluate((e) => {
+          const b = e.getBoundingClientRect();
+          const y = b.top + b.height / 2;
+          const tr = [...e.querySelectorAll("tbody tr")].find((t) => t.getBoundingClientRect().top <= y && t.getBoundingClientRect().bottom >= y);
+          return tr === undefined ? -1 : Number(tr.getAttribute("aria-rowindex")) - 1;
+        });
+      await expect.poll(middle).toBeGreaterThan(0);
+      await cell(page, await middle(), 0).click();
+      keys[where] = [];
+      let typed = "";
+      for (const ch of word) {
+        typed += ch;
+        const token = typed;
+        keys[where]!.push(await measured(`text|${token}`, () => page.keyboard.type(ch)));
+      }
+      await page.keyboard.press("Escape");
+    }
+    // a row inserted at the start (the text's key for a row above)
+    await page.keyboard.press(`${s}+Home`);
+    await cell(page, 1, 0).click();
+    const rowsNow = Number(await panel(page).getByRole("grid").getAttribute("aria-rowcount"));
+    const row = await measured(`rows|${rowsNow + 1}`, () => page.keyboard.press(`${s}+Shift+Enter`));
+    const cells = await panel(page).locator("td, th").count();
+    const memory = await page.evaluate(() => (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? null);
+    const words = `${rows}x${cols} (${Math.round(text.length / 1024)} KB): first open ${first} ms; open ${summary(opens)}; to the end ${Math.round(end)} ms, home ${Math.round(home)} ms; a screen scrolled to ${summary(wheel)}; key at the start ${summary(keys["start"] ?? [])}, middle ${summary(keys["middle"] ?? [])}, end ${summary(keys["end"] ?? [])}; row at the start ${Math.round(row)} ms; ${cells} cells drawn; JS heap ${memory === null ? "n/a" : `${Math.round(memory / 1048576)} MB`}`;
     console.log(`csv (${info.project.name}) ${words}`);
     info.annotations.push({ type: `csv ${rows}x${cols}`, description: words });
   }
