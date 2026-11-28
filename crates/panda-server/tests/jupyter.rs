@@ -398,7 +398,13 @@ async fn cells_run_on_a_real_jupyter_server() {
         .request(json!({"t": "kernel-run", "path": "run.ipynb", "version": version, "at": at_cell(&text, "x\n```")}))
         .await;
     assert_eq!(r["queued"], 1, "{r}");
-    let cell = on_disk(&file, 4, |c| c["execution_count"] == 1).await;
+    // (its count is on disk as soon as the kernel says the cell runs, its
+    // error a moment later: a save may fall between the two, so the wait is
+    // for both; waiting for the count alone failed now and then)
+    let cell = on_disk(&file, 4, |c| {
+        c["execution_count"] == 1 && c["outputs"].as_array().is_some_and(|o| !o.is_empty())
+    })
+    .await;
     assert_eq!(cell["outputs"][0]["ename"], "NameError", "{cell}");
 
     // a second page sees the kernel when it opens the notebook

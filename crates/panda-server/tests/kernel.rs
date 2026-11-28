@@ -10,7 +10,7 @@
 mod common;
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::*;
 use futures_util::{SinkExt, StreamExt};
@@ -39,7 +39,20 @@ enum Script {
     Flood,
     /// the kernel started is given an id that is a path of the server's
     BadId,
+    /// as `Normal`, but after a restart the connection does not hear the
+    /// kernel's IOPub for [`DEAF`] (its subscription to the new process not
+    /// yet in place): what the kernel publishes meanwhile is lost, as
+    /// ZeroMQ's PUB drops it
+    SlowJoin,
+    /// prints, then the server's restarter says `restarting` (the kernel
+    /// died and was started again), the connection deaf for [`DEAF`] after;
+    /// the runs after that as `Normal`
+    AutoRestart,
 }
+
+/// How long the connection does not hear the kernel's IOPub after it was
+/// started again (`SlowJoin`, `AutoRestart`).
+const DEAF: Duration = Duration::from_millis(800);
 
 struct Fake {
     addr: std::net::SocketAddr,
@@ -95,6 +108,8 @@ async fn fake(script: Script, auth: &'static str) -> Fake {
     let heads = Arc::new(Mutex::new(Vec::new()));
     let seen = heads.clone();
     let channels_made = Arc::new(Mutex::new(0usize));
+    // until when the kernel's IOPub does not reach the connection
+    let deaf_until: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
     tokio::spawn(async move {
         loop {
             let Ok((mut s, _)) = listener.accept().await else {
@@ -102,6 +117,7 @@ async fn fake(script: Script, auth: &'static str) -> Fake {
             };
             let seen = seen.clone();
             let made = channels_made.clone();
+            let deaf_until = deaf_until.clone();
             tokio::spawn(async move {
                 let h = head(&mut s).await;
                 seen.lock().unwrap().push(h.clone());
@@ -124,6 +140,15 @@ async fn fake(script: Script, auth: &'static str) -> Fake {
                     };
                     let k = json!({"id": id, "name": "python3", "execution_state": "idle"});
                     return answer(&mut s, "201 Created", "", &k.to_string()).await;
+                }
+                if first.starts_with("POST /api/kernels/k1/restart") {
+                    // (the server answers when the new process answered on a
+                    // channel of the server's own)
+                    if script == Script::SlowJoin {
+                        *deaf_until.lock().unwrap() = Some(Instant::now() + DEAF);
+                    }
+                    let k = json!({"id": "k1", "name": "python3", "execution_state": "idle"});
+                    return answer(&mut s, "200 OK", "", &k.to_string()).await;
                 }
                 if first.starts_with("POST /api/kernels/k1/interrupt")
                     || first.starts_with("DELETE /api/kernels/k1 ")
@@ -164,13 +189,48 @@ async fn fake(script: Script, auth: &'static str) -> Fake {
                         ),
                     )
                     .await;
+                    let mut runs = 0;
                     while let Some(Ok(m)) = ws.next().await {
                         let WsMessage::Text(t) = m else { continue };
                         let v: Value = serde_json::from_str(t.as_str()).unwrap();
                         assert_eq!(v["channel"], "shell");
-                        assert_eq!(v["content"]["allow_stdin"], false);
                         let p = v["header"]["msg_id"].as_str().unwrap().to_string();
                         let p = p.as_str();
+                        let deaf = deaf_until
+                            .lock()
+                            .unwrap()
+                            .is_some_and(|t| Instant::now() < t);
+                        if v["header"]["msg_type"] == "kernel_info_request" {
+                            if !deaf {
+                                let _ = ws.send(status(p, "busy")).await;
+                                let _ = ws.send(status(p, "idle")).await;
+                            }
+                            let _ = ws
+                                .send(reply(
+                                    p,
+                                    "shell",
+                                    "kernel_info_reply",
+                                    json!({"status": "ok", "protocol_version": "5.3"}),
+                                ))
+                                .await;
+                            continue;
+                        }
+                        assert_eq!(v["header"]["msg_type"], "execute_request");
+                        assert_eq!(v["content"]["allow_stdin"], false);
+                        runs += 1;
+                        if deaf {
+                            // the run's IOPub lost: only its reply (shell)
+                            // comes
+                            let _ = ws
+                                .send(reply(
+                                    p,
+                                    "shell",
+                                    "execute_reply",
+                                    json!({"status": "ok", "execution_count": 1}),
+                                ))
+                                .await;
+                            continue;
+                        }
                         let out = |text: &str| {
                             reply(
                                 p,
@@ -215,7 +275,16 @@ async fn fake(script: Script, auth: &'static str) -> Fake {
                                     let _ = ws.send(out(&piece)).await;
                                 }
                             }
-                            Script::Normal | Script::BadId => {}
+                            Script::AutoRestart if runs == 1 => {
+                                tokio::time::sleep(Duration::from_millis(300)).await;
+                                *deaf_until.lock().unwrap() = Some(Instant::now() + DEAF);
+                                let _ = ws.send(status("", "restarting")).await;
+                                continue;
+                            }
+                            Script::Normal
+                            | Script::BadId
+                            | Script::SlowJoin
+                            | Script::AutoRestart => {}
                         }
                         let _ = ws.send(out("last\n")).await;
                         let _ = ws
@@ -546,6 +615,70 @@ async fn a_dead_kernel_is_said_and_its_cell_ends() {
             .iter()
             .any(|h| h.starts_with("DELETE /api/kernels/k1 "))
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_after_a_restart_keeps_its_outputs() {
+    let f = fake(Script::SlowJoin, TOKEN).await;
+    let (s, mut c, text, version) = opened().await;
+    connect(&mut c, &format!("http://{}", f.addr), TOKEN).await;
+    // the restart answered: the connection is proven to hear the new
+    // kernel before a cell is sent, so its outputs are not published into
+    // nothing
+    let r = c
+        .request(json!({"t": "kernel-restart", "path": "n.ipynb"}))
+        .await;
+    assert_eq!(r["t"], "ok", "{r}");
+    run(&mut c, version, text.find("print(1)").unwrap()).await;
+    let cell = outputs_on_disk(&s, 0, |c| c["execution_count"].is_i64()).await;
+    assert_eq!(cell["execution_count"], 7, "{cell}");
+    assert_eq!(text_of(&cell), "first\nlast\n");
+    // a run asked while a restart is in flight waits for it
+    c.send_text(&json!({"t": "kernel-restart", "path": "n.ipynb", "id": 900}).to_string())
+        .await;
+    let r = run(&mut c, version, text.find("print(2)").unwrap()).await;
+    assert_eq!(r["queued"], 1, "{r}");
+    let r = c.wait(|m| m["id"] == 900).await;
+    assert_eq!(r["t"], "ok", "{r}");
+    let cell = outputs_on_disk(&s, 2, |c| c["execution_count"].is_i64()).await;
+    assert_eq!(cell["execution_count"], 7, "{cell}");
+    assert_eq!(text_of(&cell), "first\nlast\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kernel_restarted_by_the_server_ends_its_runs_and_the_next_keeps_its_outputs() {
+    let f = fake(Script::AutoRestart, TOKEN).await;
+    let (s, mut c, _, version) = opened().await;
+    connect(&mut c, &format!("http://{}", f.addr), TOKEN).await;
+    // both code cells queued; the kernel dies in the first and the server
+    // starts it again
+    let r = c
+        .request(json!({"t": "kernel-run", "path": "n.ipynb", "version": version, "all": true}))
+        .await;
+    assert_eq!(r["queued"], 2, "{r}");
+    let e = c
+        .wait(|m| m["t"] == "kernel" && m.get("message").is_some())
+        .await;
+    assert!(
+        e["message"].as_str().unwrap().contains("started again"),
+        "{e}"
+    );
+    assert!(
+        e.get("running").is_none() && e.get("queued").is_none(),
+        "{e}"
+    );
+    let cell = outputs_on_disk(&s, 0, |c| text_of(c).contains("first")).await;
+    assert_eq!(cell["execution_count"], Value::Null);
+    // the next run waits until the connection hears the new kernel
+    let r = c
+        .request(json!({"t": "kernel-run", "path": "n.ipynb", "version": version, "all": true}))
+        .await;
+    assert_eq!(r["queued"], 2, "{r}");
+    let cell = outputs_on_disk(&s, 2, |c| c["execution_count"].is_i64()).await;
+    assert_eq!(cell["execution_count"], 7, "{cell}");
+    assert_eq!(text_of(&cell), "first\nlast\n");
+    let cell = outputs_on_disk(&s, 0, |c| c["execution_count"].is_i64()).await;
+    assert_eq!(text_of(&cell), "first\nlast\n");
 }
 
 #[tokio::test(flavor = "multi_thread")]

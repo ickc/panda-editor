@@ -48,6 +48,10 @@ const RECONNECT: [Duration; 3] = [
     Duration::from_secs(4),
 ];
 
+/// How often a kernel just (re)started is asked for its `kernel_info`
+/// until the connection hears its IOPub ([`Session::ready`]).
+const NUDGE_EVERY: Duration = Duration::from_millis(500);
+
 /// The most kernels a server's list gives the person to choose from.
 const KERNELS_MAX: usize = 200;
 
@@ -310,6 +314,7 @@ async fn connect_link(
         queue: VecDeque::new(),
         current: None,
         seq: 0,
+        unproven: false,
         trusted,
     };
     tokio::spawn(s.run());
@@ -345,6 +350,12 @@ struct Session {
     queue: VecDeque<(Job, String)>,
     current: Option<Current>,
     seq: u64,
+    /// A kernel was started again (a restart, asked or automatic) since
+    /// this connection last heard the kernel's IOPub: its subscription to
+    /// the new process is not proven, and what the kernel publishes
+    /// before it is in place is lost (ZeroMQ's PUB drops it). No cell is
+    /// sent until [`Session::ready`] proves it.
+    unproven: bool,
     /// Whether the library is trusted: the session ends when it is not.
     trusted: watch::Receiver<bool>,
 }
@@ -430,6 +441,26 @@ impl Session {
     /// With no cell running, the next queued one starts.
     async fn start_next(&mut self) -> Option<End> {
         while self.current.is_none() {
+            if self.queue.is_empty() {
+                return None;
+            }
+            if self.unproven
+                && let Err(why) = self.ready().await
+            {
+                // (a connection lost: the loop makes it again; the queue
+                // waits, still unproven)
+                if self.unproven && !why.is_empty() {
+                    let n = self.queue.len();
+                    self.queue.clear();
+                    self.doc.clear_runs(false);
+                    self.tell(Some(format!(
+                        "{why} The {n} cell{} queued {} not run.",
+                        if n == 1 { "" } else { "s" },
+                        if n == 1 { "was" } else { "were" }
+                    )));
+                }
+                return None;
+            }
             let (job, code) = self.queue.pop_front()?;
             let doc = self.doc.clone();
             let started = tokio::task::spawn_blocking(move || doc.run_started(job))
@@ -517,6 +548,16 @@ impl Session {
             };
             if let Some(state) = state {
                 self.info.state = state;
+            }
+            if state == Some(KernelState::Restarting) && !self.unproven {
+                // (only the server's own restarter says so: the kernel died
+                // and was started again; a restart asked is `ask`'s)
+                self.unproven = true;
+                self.stop_all(Some(
+                    "The kernel died and was started again: what it held is lost.".into(),
+                ))
+                .await;
+                return;
             }
             if state == Some(KernelState::Dead) {
                 self.stop_all(Some(
@@ -658,10 +699,25 @@ impl Session {
                     .server
                     .request(Method::POST, &path("/restart"), None, START_TIME)
                     .await;
+                let r = match r {
+                    // (the server answers when the new process replied on a
+                    // channel of its own: this connection's IOPub may not
+                    // reach it yet; DESIGN, "Power mode: a Jupyter server", restarts)
+                    Ok(_) => {
+                        self.unproven = true;
+                        self.ready().await.map_err(|e| match e.is_empty() {
+                            true => "The kernel was started again, but the connection to it was \
+                                     lost or it died meanwhile."
+                                .to_string(),
+                            false => e,
+                        })
+                    }
+                    Err(e) => Err(e),
+                };
                 if r.is_ok() && self.info.state == KernelState::Restarting {
                     self.info.state = KernelState::Idle;
                 }
-                (r.map(|_| ()), None)
+                (r, None)
             }
             Ask::Disconnect => (Ok(()), Some(End::Asked)),
             Ask::Shutdown => {
@@ -676,6 +732,87 @@ impl Session {
         self.tell(None);
         let _ = reply.send(result);
         end
+    }
+
+    /// Proves that this connection hears the kernel's IOPub after the
+    /// kernel was started again: a `kernel_info_request` sent every
+    /// [`NUDGE_EVERY`] until an IOPub message answering one of them (its
+    /// `status`) or an `iopub_welcome` comes, as Jupyter's messaging
+    /// documentation says a subscription is known to be in place, and as
+    /// Jupyter's server does for a new connection (its "nudge"). Other
+    /// messages are heard as usual meanwhile. An error in words (empty
+    /// when the connection was lost, or the kernel died, which say so
+    /// themselves).
+    async fn ready(&mut self) -> Result<(), String> {
+        let until = Instant::now() + ANSWER_TIME;
+        let mut asked: Vec<String> = Vec::new();
+        let mut next = Instant::now();
+        while self.unproven {
+            let now = Instant::now();
+            if now >= until {
+                return Err(format!(
+                    "The kernel was started again but its outputs did not reach Panda within {} s.",
+                    ANSWER_TIME.as_secs()
+                ));
+            }
+            if now >= next {
+                self.seq += 1;
+                let msg_id = format!("{}_{}", self.session, self.seq);
+                let request = json!({
+                    "header": {
+                        "msg_id": msg_id,
+                        "username": "panda",
+                        "session": self.session,
+                        "date": now_iso(),
+                        "msg_type": "kernel_info_request",
+                        "version": "5.3",
+                    },
+                    "parent_header": {},
+                    "metadata": {},
+                    "content": {},
+                    "buffers": [],
+                    "channel": "shell",
+                });
+                let sent = tokio::time::timeout(
+                    ANSWER_TIME,
+                    self.ws.send(WsMessage::Text(request.to_string().into())),
+                )
+                .await;
+                if !matches!(sent, Ok(Ok(()))) {
+                    return Err(String::new());
+                }
+                asked.push(msg_id);
+                next = now + NUDGE_EVERY;
+            }
+            let m = match tokio::time::timeout_at(next.into(), self.ws.next()).await {
+                Err(_) => continue,
+                Ok(m) => m,
+            };
+            let t = match m {
+                Some(Ok(WsMessage::Text(t))) => t,
+                // (binary messages carry widgets' buffers: not used)
+                Some(Ok(WsMessage::Binary(_) | WsMessage::Ping(_) | WsMessage::Pong(_))) => {
+                    continue;
+                }
+                // (lost: the loop's next read finds it so and makes it again)
+                _ => return Err(String::new()),
+            };
+            let proof = serde_json::from_str::<Value>(t.as_str()).is_ok_and(|v| {
+                let msg_type = v["header"]["msg_type"].as_str().unwrap_or_default();
+                let parent = v["parent_header"]["msg_id"].as_str().unwrap_or_default();
+                v["channel"] == "iopub"
+                    && (msg_type == "iopub_welcome" || asked.iter().any(|a| a == parent))
+            });
+            if proof {
+                self.unproven = false;
+            } else {
+                self.heard(t.as_str()).await;
+                if self.info.state == KernelState::Dead {
+                    return Err(String::new());
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The kernel's connection was lost (`why`): made again, with the same
