@@ -19,7 +19,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use pandadown::panir::Block;
-use pandadown::{Options, SpanKind};
+use pandadown::{Options, Span, SpanKind};
 use serde::{Deserialize, Serialize};
 
 use crate::protocol::CellShown;
@@ -321,6 +321,21 @@ pub fn styling(text: &str, extensions: Extensions) -> Styling {
     b.finish()
 }
 
+/// Where the grid tables that pandadown's table model reads begin in
+/// `part` (whose spans are `spans`), which the editor's helpers act in
+/// (`grid-table`, inside the table's span: not a crooked one, whose cells
+/// overlap; DESIGN, "Tables in the text").
+fn grids(part: &str, spans: &[Span], opts: &Options) -> Vec<usize> {
+    match spans.iter().any(|s| s.kind == SpanKind::TableBorder) {
+        true => pandadown::table::tables(part, opts)
+            .iter()
+            .filter(|t| t.kind == pandadown::table::TableKind::Grid)
+            .map(|t| t.table_range.start)
+            .collect(),
+        false => Vec::new(),
+    }
+}
+
 /// Tokens made in the text's order, with the code blocks' languages and
 /// a notebook's cells.
 struct Builder<'a> {
@@ -360,24 +375,18 @@ impl<'a> Builder<'a> {
 
     /// The spans of `range` of the text, read on its own.
     fn read(&mut self, range: std::ops::Range<usize>, opts: &Options) {
-        let text = self.text;
-        let part = &text[range.clone()];
-        let at = range.start;
+        let part = &self.text[range.clone()];
         let spans = pandadown::source_spans(part, opts);
-        // the grid tables that pandadown's table model reads, which the
-        // editor's helpers act in (`grid-table`, inside the table's span: not
-        // a crooked one, whose cells overlap; DESIGN, "Tables in the text")
-        let grids: Vec<usize> = match spans.iter().any(|s| s.kind == SpanKind::TableBorder) {
-            true => pandadown::table::tables(part, opts)
-                .iter()
-                .filter(|t| t.kind == pandadown::table::TableKind::Grid)
-                .map(|t| t.table_range.start)
-                .collect(),
-            false => Vec::new(),
-        };
+        let grids = grids(part, &spans, opts);
+        self.put(&spans, &grids, range.start, part, opts);
+    }
+
+    /// Tokens for `spans`, in `part` of the text, which begins at `at`;
+    /// `grids`: where its grid tables begin in `part`.
+    fn put(&mut self, spans: &[Span], grids: &[usize], at: usize, part: &str, opts: &Options) {
         // where the open spans end
         let mut open: Vec<usize> = Vec::new();
-        for s in &spans {
+        for s in spans {
             let Some(id) = style(s.kind) else { continue };
             while let Some(&end) = open.last()
                 && end <= s.range.start
@@ -438,12 +447,14 @@ impl<'a> Builder<'a> {
 /// The styling of a notebook's text (DESIGN, "Notebooks in the editor"),
 /// cell by cell as `layout` (`Notebook::layout`) has them: the header read
 /// on its own (a metadata block), and each cell in a span of its kind
-/// (`cell-markdown`, `cell-code`, `cell-raw`), a Markdown or a code cell
-/// read on its own, as Jupyter reads it (an emphasis or a fence left open
-/// in one cell does not reach the next; a code cell is a fenced block, so
-/// its code is coloured as a note's), a raw cell not read (it is not
-/// Markdown: its lines are quiet). For each code cell, what `shown` says
-/// is shown under it (by the notebook's cell it stands for).
+/// (`cell-markdown`, `cell-code`, `cell-raw`): the Markdown cells read as
+/// one document (pandadown's fragments: a reference or a note whose
+/// definition is in another cell is styled as the link or note it is; an
+/// emphasis or a fence left open in one cell does not reach the next), a
+/// code cell read on its own (a fenced block: its code is coloured as a
+/// note's), a raw cell not read (it is not Markdown: its lines are
+/// quiet). For each code cell, what `shown` says is shown under it (by
+/// the notebook's cell it stands for).
 pub fn notebook(
     text: &str,
     layout: &crate::notebook::Layout,
@@ -460,6 +471,22 @@ pub fn notebook(
             && text.is_char_boundary(r.start)
             && text.is_char_boundary(r.end)
     };
+    // the Markdown cells' spans, read as one document, in the text's
+    // offsets; each cell takes its own in turn
+    let fragments = crate::render::markdown_fragments(&crate::render::readable_cells(text, layout));
+    let (shared, shared_grids) = match fragments.is_empty() {
+        true => (Vec::new(), Vec::new()),
+        false => {
+            let opts = Options {
+                fragments,
+                ..Options::new(extensions)
+            };
+            let spans = pandadown::source_spans(text, &opts);
+            let grids = grids(text, &spans, &opts);
+            (spans, grids)
+        }
+    };
+    let mut next = 0;
     let mut from = 0;
     if !layout.header.is_empty() && fits(&layout.header, 0) {
         b.read(layout.header.clone(), &opts);
@@ -478,8 +505,18 @@ pub fn notebook(
             CellType::Raw => Id::CellRaw,
         };
         b.token(cell.range.start, id as u32 + 1);
-        if cell.kind != CellType::Raw {
-            b.read(cell.range.clone(), &opts);
+        match cell.kind {
+            CellType::Markdown => {
+                let r = &cell.range;
+                while next < shared.len() && shared[next].range.start < r.start {
+                    next += 1;
+                }
+                let end = next + shared[next..].partition_point(|s| s.range.start < r.end);
+                b.put(&shared[next..end], &shared_grids, 0, text, &opts);
+                next = end;
+            }
+            CellType::Code => b.read(cell.range.clone(), &opts),
+            CellType::Raw => {}
         }
         b.token(cell.range.end, 0);
         if cell.kind == CellType::Code {

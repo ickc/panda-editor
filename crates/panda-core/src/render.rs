@@ -132,14 +132,17 @@ pub fn render_taskpaper(text: &str) -> Rendered {
     of_pieces(&pandadown::taskpaper::to_html_blocks(text))
 }
 
-/// A notebook's preview (DESIGN, "Notebooks in the editor"), cell by cell
-/// as `layout` has them: each Markdown and code cell read on its own (as
-/// its styling is), its pieces with their lines in the whole text, so that
+/// A notebook's preview (DESIGN, "Notebooks in the editor"), as `layout`
+/// has its cells: the Markdown cells read as one document (pandadown's
+/// fragments: references and notes defined in one cell resolve in another,
+/// each cell's blocks end with it), each code cell read on its own (as its
+/// styling is), their pieces with their lines in the whole text, so that
 /// the preview follows the text as a note's does; a code cell's outputs
 /// (`outputs`, by the notebook's cell it stands for) after its block, in
 /// the same piece; a raw cell as its text, preformatted. The header is not
-/// shown. What has no lines (a cell's footnotes) goes with the piece before
-/// it.
+/// shown. The footnotes, numbered across the notebook, are the last piece,
+/// with no lines (a note's are so too); what else has no lines (a code
+/// cell's end) goes with the piece before it.
 pub fn render_notebook(
     text: &str,
     layout: &crate::notebook::Layout,
@@ -148,16 +151,88 @@ pub fn render_notebook(
 ) -> Rendered {
     use crate::notebook::CellType;
     let opts = Options::new(extensions);
-    // each byte's line, from 1: the lines before a place
-    let line_at = |byte: usize| {
-        text.as_bytes()[..byte]
-            .iter()
-            .filter(|&&b| b == b'\n')
-            .count()
-            + 1
-    };
+    let cells = readable_cells(text, layout);
+    let fragments = markdown_fragments(&cells);
+    let mut markdown = match fragments.is_empty() {
+        true => Vec::new(),
+        false => pandadown::markdown_to_html_blocks(
+            text,
+            &Options {
+                fragments,
+                ..Options::new(extensions)
+            },
+        ),
+    }
+    .into_iter()
+    .peekable();
     let mut pieces: Vec<pandadown::HtmlBlock> = Vec::new();
+    let mut own = Vec::new();
+    for &(cell, (first, last)) in &cells {
+        let r = &cell.range;
+        own.clear();
+        match cell.kind {
+            CellType::Raw => {
+                let body: Vec<&str> = text[r.clone()]
+                    .lines()
+                    .filter(|l| !(l.starts_with("<!-- #raw") || l.starts_with("<!-- #endraw")))
+                    .collect();
+                own.push(pandadown::HtmlBlock {
+                    html: format!(
+                        "<pre class=\"nb-raw\">{}</pre>\n",
+                        crate::shown::escape(&body.join("\n"))
+                    ),
+                    lines: Some((first, last)),
+                });
+            }
+            CellType::Markdown => {
+                // the shared reading's pieces of this cell's lines
+                while let Some(p) = markdown.next_if(|p| p.lines.is_some_and(|(a, _)| a <= last)) {
+                    own.push(p);
+                }
+            }
+            CellType::Code => {
+                own.extend(
+                    pandadown::markdown_to_html_blocks(&text[r.clone()], &opts)
+                        .into_iter()
+                        .map(|mut p| {
+                            p.lines = p.lines.map(|(a, b)| (a + first - 1, b + first - 1));
+                            p
+                        }),
+                );
+                if let Some(html) = cell.notebook_cell.and_then(&mut *outputs) {
+                    own.push(pandadown::HtmlBlock { html, lines: None });
+                }
+            }
+        }
+        for p in own.drain(..) {
+            match (p.lines, pieces.last_mut()) {
+                (None, Some(before)) => before.html.push_str(&p.html),
+                (None, None) if p.html.trim().is_empty() => {}
+                _ => pieces.push(p),
+            }
+        }
+    }
+    // the end of the Markdown cells' reading: the footnotes
+    for p in markdown {
+        if p.lines.is_none() && !p.html.trim().is_empty() {
+            pieces.push(p);
+        }
+    }
+    of_pieces(&pieces)
+}
+
+/// A notebook's cells that are read, each with its first and last line in
+/// the text (from 1): those after the header, in order and apart, within
+/// the text and on its characters' boundaries, not empty (the library's
+/// always are; one that was not would be left out).
+pub(crate) fn readable_cells<'a>(
+    text: &str,
+    layout: &'a crate::notebook::Layout,
+) -> Vec<(&'a crate::notebook::TextCell, (usize, usize))> {
+    let mut out = Vec::with_capacity(layout.cells.len());
     let mut from = 0;
+    // the line at `byte`, counted from where the last count stopped
+    let (mut byte, mut line) = (0, 1);
     for cell in &layout.cells {
         let r = &cell.range;
         if !(r.start >= from
@@ -169,44 +244,30 @@ pub fn render_notebook(
             continue;
         }
         from = r.end;
-        let first = line_at(r.start);
-        let last = first + text[r.clone()].matches('\n').count();
-        let mut own: Vec<pandadown::HtmlBlock> = match cell.kind {
-            CellType::Raw => {
-                let body: Vec<&str> = text[r.clone()]
-                    .lines()
-                    .filter(|l| !(l.starts_with("<!-- #raw") || l.starts_with("<!-- #endraw")))
-                    .collect();
-                vec![pandadown::HtmlBlock {
-                    html: format!(
-                        "<pre class=\"nb-raw\">{}</pre>\n",
-                        crate::shown::escape(&body.join("\n"))
-                    ),
-                    lines: Some((first, last)),
-                }]
-            }
-            _ => pandadown::markdown_to_html_blocks(&text[r.clone()], &opts)
-                .into_iter()
-                .map(|mut p| {
-                    p.lines = p.lines.map(|(a, b)| (a + first - 1, b + first - 1));
-                    p
-                })
-                .collect(),
-        };
-        if cell.kind == CellType::Code
-            && let Some(html) = cell.notebook_cell.and_then(&mut *outputs)
-        {
-            own.push(pandadown::HtmlBlock { html, lines: None });
-        }
-        for p in own {
-            match (p.lines, pieces.last_mut()) {
-                (None, Some(before)) => before.html.push_str(&p.html),
-                (None, None) if p.html.trim().is_empty() => {}
-                _ => pieces.push(p),
-            }
-        }
+        line += memchr_count(&text.as_bytes()[byte..r.start]);
+        let inside = memchr_count(&text.as_bytes()[r.clone()]);
+        // (a cell's last line ends with it, or the text ends there)
+        let last = line + inside - usize::from(text.as_bytes()[r.end - 1] == b'\n');
+        out.push((cell, (line, last)));
+        (byte, line) = (r.end, line + inside);
     }
-    of_pieces(&pieces)
+    out
+}
+
+fn memchr_count(b: &[u8]) -> usize {
+    b.iter().filter(|&&c| c == b'\n').count()
+}
+
+/// The Markdown cells' lines, as pandadown's fragments (none: no
+/// Markdown cell; pandadown would read the whole text).
+pub(crate) fn markdown_fragments(
+    cells: &[(&crate::notebook::TextCell, (usize, usize))],
+) -> Vec<(usize, usize)> {
+    cells
+        .iter()
+        .filter(|(c, _)| c.kind == crate::notebook::CellType::Markdown)
+        .map(|&(_, lines)| lines)
+        .collect()
 }
 
 fn of_pieces(pieces: &[pandadown::HtmlBlock]) -> Rendered {

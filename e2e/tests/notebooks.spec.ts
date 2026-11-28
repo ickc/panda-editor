@@ -13,9 +13,9 @@
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { expect, type Page } from "@playwright/test";
+import { expect, type Page, type TestInfo } from "@playwright/test";
 
-import { editorText, expectOnDisk, hrefOf, preview, readDoc, server, summary, test, writeDoc } from "./helpers";
+import { editorText, expectOnDisk, hrefOf, preview, readDoc, server, summary, test, toStart, writeDoc } from "./helpers";
 
 /** A 1×1 PNG, red. */
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
@@ -401,4 +401,177 @@ test("a large notebook opens and types smoothly: 300 cells, 20 MB of images", as
     type: "300 cells, 20 MB of images: frames while typing, ms between them",
     description: JSON.stringify({ median: Math.round(sorted[Math.floor(sorted.length / 2)]!), max: Math.round(sorted.at(-1)!) }),
   });
+});
+
+test("a footnote or a reference defined in another cell resolves, in the text and the preview", async ({ page }, info) => {
+  const name = `t/${info.project.name}-nb/cross.ipynb`;
+  writeDoc(
+    name,
+    notebook([
+      md("a1", "# Cross\n\nA claim.[^far] A [link][ref] defined below. A note in this cell.[^near] And [later][new].\n\n[^near]: Near note."),
+      code("b2", "[ref]: https://example.org/code\n1 + 1", null, []),
+      raw("c3", "[ref]: https://example.org/raw"),
+      md("d4", "Later.\n\n[^far]: Far note, defined in another cell.\n\n[ref]: https://example.org/ref"),
+    ]),
+  );
+  await open(page, name, "# Cross");
+  // the text: the reference and the far note styled as what they are
+  const first = line(page, "A claim.");
+  await expect(first.locator(".ps-link", { hasText: "[link][ref]" })).toHaveCount(1);
+  await expect(first.locator(".ps-footnote-reference", { hasText: "[^far]" })).toHaveCount(1);
+  await expect(first.locator(".ps-link", { hasText: "[later][new]" })).toHaveCount(0);
+  // the preview: the link goes where the Markdown cell says, the notes
+  // are numbered across the notebook and shown once, at the end
+  const f = preview(page);
+  // (a link of the preview is armed: its address on its activator)
+  const to = (href: string) => f.locator(`details.panda-link > summary[title="${href}"]`);
+  await expect(to("https://example.org/ref").filter({ hasText: "link" })).toHaveCount(1);
+  await expect(to("https://example.org/code")).toHaveCount(0);
+  await expect(to("https://example.org/raw")).toHaveCount(0);
+  await expect(f.locator("section.footnotes")).toHaveCount(1);
+  await expect(f.locator("section.footnotes li")).toHaveText([/Far note, defined in another cell/, /Near note/]);
+  const last = await f.locator("body > *").last().evaluate((e) => e.matches("section.footnotes") || e.querySelector("section.footnotes") !== null);
+  expect(last).toBe(true);
+  // a definition typed in the last cell: the first cell's reference
+  // becomes a link, in the text and in the preview
+  await line(page, "[ref]: https://example.org/ref").click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("[new]: https://example.org/new");
+  await expect(to("https://example.org/new").filter({ hasText: "later" })).toHaveCount(1);
+  await expect(first.locator(".ps-link", { hasText: "[later][new]" })).toHaveCount(1);
+  // and it is saved into that cell
+  await expect.poll(() => (cellsOnDisk(name)[3]!["source"] as string[]).join(""), { timeout: 20_000 }).toContain("[new]: https://example.org/new");
+});
+
+/** A made-up notebook of `n` cells, as the core's `notebook_key` example
+ * makes it: two Markdown cells to a code cell, about 500 bytes of Markdown
+ * each, a footnote and a reference in every tenth defined in another cell,
+ * and every cell's quotation referring to the definition in the fourth. */
+function crossNotebook(n: number): string {
+  const cells: Cell[] = [];
+  for (let i = 0; i < n; i++) {
+    if (i % 3 === 2) {
+      cells.push(code(`c${i}`, `x${i} = ${i} * 2\nprint(x${i})`, null, []));
+      continue;
+    }
+    let s = i % 6 === 0 ? `## Part ${i}\n\n` : "";
+    s += `Paragraph ${i} has *emphasis*, **strong** words, \`code\`, a [link](https://example.org/${i}) and $x_{${i}}^2$ inline.\nIt goes on for a second line with more text, so that the cell is of a common length.\n\nA second paragraph, with _more_ words in it, a list after it and some ~~struck~~ text.\nIts second line says little more than the first did, at about the same length.\n\n> A quotation of one line, with a [link][r0] to the first reference.\n`;
+    if (i === Math.floor(n / 2) || i === Math.floor(n / 2) + 1) s += "\nMIDDLE here.\n";
+    if (i % 10 === 0) s += `\nSee [the source][r${i}] and a note.[^n${i}]\n`;
+    if (i % 10 === 3) s += `\n[r${i - 3}]: https://example.org/ref/${i - 3}\n\n[^n${i - 3}]: The note of paragraph ${i - 3}.\n`;
+    s += "\n- an item\n- another item";
+    cells.push(md(`m${i}`, s));
+  }
+  return notebook(cells);
+}
+
+/** Types `chars` one at a time after `before` (the cursor at its end) and
+ * returns, for each key, the time from the key's event to the moment the
+ * preview's text shows it, measured in the page (formulas far from the
+ * view are typeset when they come near it: not waited for). */
+async function keysToPreview(page: Page, before: string, chars: string, wait: number): Promise<number[]> {
+  await page.evaluate(() => {
+    const w = window as unknown as { probe: { key: number; times: number[]; want: string } };
+    w.probe = { key: 0, times: [], want: "" };
+    document.addEventListener("keydown", (e) => (w.probe.key = e.timeStamp), true);
+    const d = (document.getElementById("preview") as HTMLIFrameElement).contentDocument!;
+    new MutationObserver(() => {
+      const p = w.probe;
+      if (p.want && d.body.textContent?.includes(p.want)) {
+        p.times.push(performance.now() - p.key);
+        p.want = "";
+      }
+    }).observe(d.body, { childList: true, subtree: true, characterData: true });
+  });
+  let typed = before;
+  for (const c of chars) {
+    typed += c;
+    await page.evaluate((want) => ((window as unknown as { probe: { want: string } }).probe.want = want), typed);
+    await page.keyboard.type(c);
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { probe: { want: string } }).probe.want), { timeout: wait })
+      .toBe("");
+  }
+  return page.evaluate(() => (window as unknown as { probe: { times: number[] } }).probe.times);
+}
+
+/** Puts the cursor at the end of the first line that has `words`, found
+ * with the editor's find (a long text's lines are not all drawn). */
+async function goTo(page: Page, words: string): Promise<void> {
+  await toStart(page);
+  const mod = (await page.locator("html").getAttribute("data-keyboard")) === "apple" ? "Meta" : "Control";
+  await page.keyboard.press(`${mod}+f`);
+  await expect(page.locator("#editor .cm-search")).toBeVisible();
+  await page.keyboard.type(words);
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#editor .cm-searchMatch-selected")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#editor .cm-search")).toHaveCount(0);
+  await page.keyboard.press("End");
+}
+
+/** In a notebook of `n` cells made by `crossNotebook`, already open: keys
+ * in a paragraph of the middle cell, then in the definition every cell's
+ * quotation uses (every cell's piece changes); each one's time to the
+ * preview, recorded. `wait`: how long a key may take. */
+async function keysIn(page: Page, info: TestInfo, n: number, keys: string, defKeys: string, wait: number): Promise<void> {
+  const f = preview(page);
+  await expect(f.locator("section.footnotes")).toHaveCount(1, { timeout: wait });
+  await goTo(page, "MIDDLE here.");
+  const times = await keysToPreview(page, "MIDDLE here.", keys, wait);
+  expect(times).toHaveLength(keys.length);
+  info.annotations.push({ type: `${n} cells: a key in the middle to the preview, ms`, description: summary(times) });
+  // the definition: the time until every cell's link has the new address
+  // (and the first cell's own reference to it)
+  await goTo(page, "[r0]: https://example.org/ref/0");
+  const defs: number[] = [];
+  let typed = "";
+  for (const c of defKeys) {
+    typed += c;
+    const t0 = Date.now();
+    await page.keyboard.type(c);
+    const links = f.locator(`details.panda-link > summary[title="https://example.org/ref/0${typed}"]`);
+    await expect(links).toHaveCount(Math.ceil((2 * n) / 3) + 1, { timeout: wait });
+    defs.push(Date.now() - t0);
+  }
+  info.annotations.push({ type: `${n} cells: a key in a definition every cell uses, to the preview, ms (polled)`, description: summary(defs) });
+}
+
+async function openCross(page: Page, info: TestInfo, n: number, wait: number): Promise<void> {
+  const name = `t/${info.project.name}-nb-cross/c${n}.ipynb`;
+  writeDoc(name, crossNotebook(n));
+  await page.goto(hrefOf(name));
+  await expect(line(page, "## Part 0")).toHaveClass(/ps-heading-2/, { timeout: wait });
+}
+
+test("the Markdown cells read as one document, 30 and 300 cells: a key in a paragraph, a key in a definition every cell uses", async ({ page }, info) => {
+  test.setTimeout(60_000);
+  for (const n of [30, 300]) {
+    await openCross(page, info, n, 20_000);
+    await keysIn(page, info, n, "abc", "x", 20_000);
+  }
+});
+
+// By hand (NOTEBOOK_MEASURE=1 scripts/e2e tests/notebooks.spec.ts -g
+// "3,000 cells"): DESIGN, "Notebooks in the editor", the table of "A key
+// in a notebook". No time limit: what is measured is how long it takes,
+// and what the page says meanwhile.
+test("by hand: the Markdown cells read as one document, 3,000 cells", async ({ page }, info) => {
+  test.skip(!process.env.NOTEBOOK_MEASURE, "a measurement, run by hand with NOTEBOOK_MEASURE=1");
+  test.setTimeout(0);
+  const day = 24 * 3_600_000;
+  const t0 = Date.now();
+  await openCross(page, info, 3000, day);
+  info.annotations.push({ type: "3000 cells: from the address to its first line styled, ms", description: String(Date.now() - t0) });
+  try {
+    await keysIn(page, info, 3000, "abcdefghij", "xyz", day);
+  } finally {
+    // what the page says (a preview too large is said in words)
+    info.annotations.push({
+      type: "3000 cells: the status line at the end",
+      description: `${await page.locator("#status").getAttribute("data-state")}: ${await page.locator("#status").textContent()}`,
+    });
+  }
 });
