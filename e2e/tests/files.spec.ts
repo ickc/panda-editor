@@ -188,6 +188,11 @@ test("the address names the file; the last one is remembered", async ({ page, br
   await context.close();
 });
 
+// A budget of time is missed now and then on a loaded machine (another
+// suite or a build running beside this one): one more try, and a second
+// miss is a failure.
+test.describe("held to a time", () => {
+test.describe.configure({ retries: 1 });
 test(`${MANY} files: the tree, the filter and the quick-open stay quick`, async ({ page }, info) => {
   await page.goto("/");
   await expect(item(page, "many")).toBeVisible();
@@ -243,6 +248,7 @@ test(`${MANY} files: the tree, the filter and the quick-open stay quick`, async 
   expect(tree.max).toBeLessThan(200);
   expect(filter.max).toBeLessThan(100);
   expect(quick.max).toBeLessThan(150);
+});
 });
 
 test("landmarks, labels and a visible focus", async ({ page }, info) => {

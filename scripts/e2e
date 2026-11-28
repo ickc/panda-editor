@@ -24,6 +24,8 @@ repo=$(pwd)
 image=mcr.microsoft.com/playwright:v1.65.1-noble
 
 cargo build --release --quiet -p panda-server
+# (where cargo built it: a working copy may build into a folder of its own)
+panda=${CARGO_TARGET_DIR:-target}/release/panda
 # (packages installed again when the lock file changed since: scripts/ci-local)
 npm_ready() {
     { [ -d node_modules ] && [ ! package-lock.json -nt node_modules/.package-lock.json ]; } || npm ci --no-audit --no-fund
@@ -91,7 +93,7 @@ mkdir "$work/data" "$work/config"
 # (trusted for its run, by this command's word: power mode's tests need
 # it, and pages that run at once would otherwise trust and restrict it
 # under each other; restricted mode has servers of its own, below)
-target/release/panda serve "$work/vault" --data "$work/data" --port 0 --ui ui/dist --no-memory \
+"$panda" serve "$work/vault" --data "$work/data" --port 0 --ui ui/dist --no-memory \
     --settings "$work/config/settings.json" --trusted >"$work/server.log" 2>&1 &
 server=$!
 url=$(address_in "$work/server.log")
@@ -111,7 +113,7 @@ mkdir -p "$work/secret/data"
 cp -R e2e/vault "$work/secret/vault"
 (umask 077 && head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/secret/secret")
 secret=$(cat "$work/secret/secret")
-target/release/panda serve "$work/secret/vault" --data "$work/secret/data" --port 0 --ui ui/dist \
+"$panda" serve "$work/secret/vault" --data "$work/secret/data" --port 0 --ui ui/dist \
     --secret-file "$work/secret/secret" --settings "$work/config/settings.json" >"$work/secret/server.log" 2>&1 &
 secret_server=$!
 surl=""
@@ -135,7 +137,7 @@ trust_servers=()
 for project in webkit chromium firefox iphone; do
     d="$work/trust/$project"
     mkdir -p "$d/vault" "$d/data"
-    target/release/panda serve "$d/vault" --data "$d/data" --port 0 --ui ui/dist --no-memory \
+    "$panda" serve "$d/vault" --data "$d/data" --port 0 --ui ui/dist --no-memory \
         --settings "$work/config/trust-$project-settings.json" >"$d/log" 2>&1 &
     trust_servers+=("$!")
     turl=$(address_in "$d/log")
@@ -161,7 +163,7 @@ supervise() {
         if [ "$(cat "$dir/control/folder" 2>/dev/null || true)" = other ]; then
             vault=$dir/other
         fi
-        target/release/panda serve "$vault" --data "$dir/data" --port "$port" --ui ui/dist --no-memory \
+        "$panda" serve "$vault" --data "$dir/data" --port "$port" --ui ui/dist --no-memory \
             --settings "$work/config/$(basename "$dir")-settings.json" >>"$dir/log" 2>&1 &
         local pid=$!
         echo "$pid" >|"$dir/control/pid"

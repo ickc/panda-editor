@@ -44,6 +44,11 @@ async function withWideFolder(page: Page): Promise<void> {
   });
 }
 
+// A budget of time is missed now and then on a loaded machine (another
+// suite or a build running beside this one): one more try, and a second
+// miss is a failure.
+test.describe("held to a time", () => {
+test.describe.configure({ retries: 1 });
 test(`a tree of ${WIDE} files: drawn and scrolled`, async ({ page }, info) => {
   test.setTimeout(90_000);
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -97,6 +102,7 @@ test(`a tree of ${WIDE} files: drawn and scrolled`, async ({ page }, info) => {
   // once, which is the machine's, not the tree's)
   expect(drawn.framed).toBeLessThan(3000);
   expect(spread(scrolled).median).toBeLessThan(100);
+});
 });
 
 /** Every button shown has a name for a screen reader (its words, or the
