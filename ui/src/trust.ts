@@ -10,8 +10,8 @@
 //   instead) opens the choice: "Trust this library".
 // - Both ways are commands of the command list: "Trust this library"
 //   while restricted, "Restrict this library" while trusted; neither
-//   where the shell decides (Drafts: always trusted; a file opened alone:
-//   never).
+//   where the shell decides (a file opened alone: never; a server
+//   started with `--trusted`). Drafts is a library as any other.
 // - What is held back says so in its place, once (power mode's connect
 //   answers with `heldBack()`); no banner stays.
 // - `trusted` is the one question the page asks ("may code of this
@@ -71,8 +71,8 @@ export class LibraryTrust {
     return this.state.trusted;
   }
 
-  /** Whether the person can change it here (not Drafts, not a file
-   * opened alone). */
+  /** Whether the person can change it here (not a file opened alone,
+   * not a server started trusted). */
   get changeable(): boolean {
     return this.known && (this.state.fixed ?? "") === "";
   }

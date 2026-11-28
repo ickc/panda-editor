@@ -4,8 +4,8 @@
 //! (its canonical path and its folder's identity), never in the library.
 //! A copy, a moved library, a folder carrying its identifier and a folder
 //! put where it was are restricted; a link to it is it; a list damaged or
-//! missing trusts nothing; another site's page cannot ask; Drafts is
-//! trusted by the shell's word, a file opened alone never.
+//! missing trusts nothing; another site's page cannot ask; Drafts is a
+//! library as any other, a file opened alone is never trusted.
 //! Power mode's side (a connection refused before anything is sent, a
 //! connection ended when trust is taken back) is in `kernel.rs`.
 
@@ -285,7 +285,7 @@ async fn shell_client(base: &str) -> Client {
 }
 
 #[test]
-fn drafts_are_trusted_by_the_shell_and_a_file_alone_never() {
+fn drafts_are_a_library_as_any_other_and_a_file_alone_is_never_trusted() {
     let top = tempfile::tempdir().unwrap();
     let data = top.path().join("data");
     let drafts = top.path().join("Drafts");
@@ -298,26 +298,41 @@ fn drafts_are_trusted_by_the_shell_and_a_file_alone_never() {
         .build()
         .unwrap();
 
-    let running = shell::start_trusted(&drafts, data.clone(), "/nonexistent".into(), None).unwrap();
+    // the application's Drafts, started as any folder is (one
+    // library, one decision, restricted until trusted, so
+    // that what was pasted from elsewhere runs nothing by itself)
+    let running = shell::start(&drafts, data.clone(), "/nonexistent".into(), None).unwrap();
     let base = running.base().to_string();
     rt.block_on(async {
         let mut c = shell_client(&base).await;
         let hello = c
             .request(json!({"t": "hello", "protocol": 0, "client": "t"}))
             .await;
-        assert_eq!(hello["trust"]["trusted"], true, "{hello}");
-        assert!(hello["trust"]["fixed"].as_str().unwrap().contains("Drafts"));
-        // it cannot be restricted from the page: the shell said so
-        let r = c.request(json!({"t": "trust", "trusted": false})).await;
-        assert_eq!(r["code"], "restricted", "{r}");
+        assert_eq!(hello["trust"]["trusted"], false, "{hello}");
+        // (the person's to change: nothing fixes it)
+        assert_eq!(
+            hello["trust"]["fixed"].as_str().unwrap_or(""),
+            "",
+            "{hello}"
+        );
+        let r = c.request(json!({"t": "trust", "trusted": true})).await;
+        assert_ne!(r["t"], "error", "{r}");
         let hello = c
             .request(json!({"t": "hello", "protocol": 0, "client": "t"}))
             .await;
-        assert_eq!(hello["trust"]["trusted"], true);
+        assert_eq!(hello["trust"]["trusted"], true, "{hello}");
+        // and it can be restricted again, before something is pasted
+        let r = c.request(json!({"t": "trust", "trusted": false})).await;
+        assert_ne!(r["t"], "error", "{r}");
+        let hello = c
+            .request(json!({"t": "hello", "protocol": 0, "client": "t"}))
+            .await;
+        assert_eq!(hello["trust"]["trusted"], false, "{hello}");
     });
     running.stop();
-    // (and no list was written for it)
-    assert!(!data.join("trusted.json").exists());
+    // (its decision is in the list, as any library's)
+    assert!(data.join("trusted.json").exists());
+    let list = std::fs::read(data.join("trusted.json")).unwrap();
 
     let running = shell::start_lone(
         &folder.join("note.md"),
@@ -349,7 +364,8 @@ fn drafts_are_trusted_by_the_shell_and_a_file_alone_never() {
         assert_eq!(r["t"], "ok");
     });
     running.stop();
-    assert!(!data.join("trusted.json").exists());
+    // (the file alone changed nothing in the list)
+    assert_eq!(std::fs::read(data.join("trusted.json")).unwrap(), list);
     // the file's folder trusted as a library does not make the file
     // alone trusted
     let state = library(&folder, &data);

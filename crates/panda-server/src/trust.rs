@@ -27,8 +27,8 @@ pub const ALONE: &str = "A file opened alone is restricted, and cannot be truste
      open its folder (File > Open Folder…) and trust that library to run its code.";
 
 /// Why a library the shell trusts cannot be restricted here.
-pub const SHELL: &str = "This library was opened trusted (the application’s Drafts, or `panda \
-     serve --trusted`): it cannot be restricted from here.";
+pub const SHELL: &str = "This library was opened trusted (`panda serve --trusted`): it cannot be \
+     restricted from here.";
 
 /// What a running kernel's pages are told when the library is restricted
 /// again.
@@ -41,7 +41,8 @@ pub enum Source {
     /// The data folder's list (`None`: no data folder could be used, and
     /// nothing can be trusted).
     List(Option<PathBuf>),
-    /// The shell's word, not a file's: the macOS application's Drafts, or
+    /// The shell's word, not a file's (not the application's Drafts, which
+    /// is a library as any other):
     /// `--trusted` at the person's own command line. Always trusted.
     Shell,
     /// A file opened alone: never trusted.

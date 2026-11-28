@@ -77,27 +77,7 @@ pub fn start(
         ))
     })?;
     let fragment = note.as_deref().map(open::fragment).unwrap_or_default();
-    run(vault, fragment, data, ui, settings, None, false)
-}
-
-/// As [`start`], for a folder that is the person's own by the shell's word,
-/// not by anything in it: the application's Drafts (DESIGN, "Trusting a
-/// library"). It is trusted always, and cannot be restricted.
-pub fn start_trusted(
-    path: &Path,
-    data: PathBuf,
-    ui: PathBuf,
-    settings: Option<PathBuf>,
-) -> Result<Running, StartError> {
-    let (vault, note) = open::vault_and_note(path).map_err(StartError::Folder)?;
-    std::fs::read_dir(&vault).map_err(|e| {
-        StartError::Folder(io::Error::new(
-            e.kind(),
-            format!("{}: {e}", vault.display()),
-        ))
-    })?;
-    let fragment = note.as_deref().map(open::fragment).unwrap_or_default();
-    run(vault, fragment, data, ui, settings, None, true)
+    run(vault, fragment, data, ui, settings, None)
 }
 
 /// Starts a server for the Markdown file `file` opened alone, with no
@@ -121,7 +101,7 @@ pub fn start_lone(
         .and_then(|n| n.to_str())
         .map(open::fragment)
         .unwrap_or_default();
-    run(file, fragment, data, ui, settings, Some(lone), false)
+    run(file, fragment, data, ui, settings, Some(lone))
 }
 
 /// The server of [`start`] and [`start_lone`].
@@ -132,7 +112,6 @@ fn run(
     ui: PathBuf,
     settings: Option<PathBuf>,
     lone: Option<Lone>,
-    trusted: bool,
 ) -> Result<Running, StartError> {
     let is_lone = lone.is_some();
     let secret = settings::random_id().map_err(StartError::Server)?;
@@ -165,7 +144,9 @@ fn run(
                 memory: true,
                 shell_keys: keys(),
                 lone,
-                trusted,
+                // (the application trusts no folder by its own word, its
+                // Drafts neither: the list in the data folder decides)
+                trusted: false,
             })
         })
         .map_err(StartError::Folder)?;

@@ -430,18 +430,10 @@ fn server_for(
             shell.settings.clone(),
             lone,
         )?
-    } else if kind == Kind::Drafts
-        || shell.drafts.canonicalize().is_ok_and(|d| d == root)
-    {
-        // the person's own new notes: trusted by the application's word,
-        // not by anything in the folder (DESIGN, "Trusting a library")
-        shell::start_trusted(
-            &root,
-            shell.data.clone(),
-            shell.ui.clone(),
-            shell.settings.clone(),
-        )?
     } else {
+        // (Drafts too: a library as any other, restricted until the
+        // person trusts it, one decision for all the drafts; DESIGN,
+        // "Trusting a library")
         shell::start(
             &root,
             shell.data.clone(),
