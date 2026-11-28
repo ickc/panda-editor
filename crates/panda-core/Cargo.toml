@@ -10,7 +10,9 @@ repository.workspace = true
 
 [dependencies]
 # the sibling folder (DESIGN, "Architecture")
-pandadown = { path = "../../../pandadown" }
+# (`taskpaper-regex`: `matches` in a TaskPaper filter, by the `regex`
+# crate, whose matching is linear in the text)
+pandadown = { path = "../../../pandadown", features = ["taskpaper-regex"] }
 ropey.workspace = true
 serde.workspace = true
 serde_json.workspace = true

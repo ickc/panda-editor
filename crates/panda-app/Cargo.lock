@@ -2391,6 +2391,7 @@ name = "pandadown"
 version = "0.1.0"
 dependencies = [
  "panir",
+ "regex",
  "saphyr-parser",
  "serde_json",
  "unicode-normalization",

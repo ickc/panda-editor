@@ -663,6 +663,10 @@ mod tests {
         assert_eq!(s.matches, [2, 3, 9, 11]);
         let s = query(OUTLINE, "project Home//*", now, &[]).unwrap();
         assert_eq!(s.matches, [7, 8, 9, 10, 11]);
+        // a regular expression (linear time: look-around is refused in words)
+        let s = query(OUTLINE, "@text matches \"^- (call|water)\"", now, &[]).unwrap();
+        assert_eq!(s.matches, [2, 9]);
+        assert!(query(OUTLINE, "@text matches \"(?=a)b\"", now, &[]).is_err());
         // a line typed in while filtered: shown, with its ancestors
         let s = query(OUTLINE, "@phone", now, &[11, 5]).unwrap();
         assert_eq!((s.matches, s.context), (vec![2], vec![1, 6, 10, 11]));
