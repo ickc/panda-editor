@@ -38,6 +38,19 @@ test("a list's bullets and boxes, a rule and a quote's markers", async ({ page }
   await expect(line(2).locator(".pd-task")).toHaveAttribute("aria-checked", "true");
   await expect(line(4).locator(".pd-rule")).toHaveCount(1);
   await expect(line(4)).toHaveText("");
+  // a quote's lines are told from the text around: a bar that can be seen
+  // (the colour of what is not content, not a hairline's) and quieter text
+  const look = await line(6).evaluate((l) => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--muted)";
+    l.append(probe);
+    const muted = getComputedStyle(probe).color;
+    probe.remove();
+    const plain = l.parentElement!.querySelector(".cm-line:not(.ps-block-quote)")!;
+    return { bar: getComputedStyle(l).backgroundImage, muted, text: getComputedStyle(l).color, plain: getComputedStyle(plain).color };
+  });
+  expect(look.bar).toContain(look.muted);
+  expect(look.text).not.toBe(look.plain);
   // the quote's `>` keeps its room, not drawn; a number is as typed
   await expect(line(6).locator(".pd-quote")).toHaveText(">");
   await expect(line(6).locator(".pd-quote")).toHaveCSS("color", "rgba(0, 0, 0, 0)");

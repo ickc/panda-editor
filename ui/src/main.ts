@@ -247,7 +247,9 @@ function pandaMenu(): MenuItems {
       checked: open === p.name,
       run: () => rightSide.show(p.name, true),
     })),
-    { label: "Right side closed", keys: "", checked: open === "closed", run: () => rightSide.close() },
+    // (chosen again when it is closed, it opens the side with its last
+    // panel)
+    { label: "Right side closed", keys: "", checked: open === "closed", run: () => rightSide.toggle() },
     null,
     { label: "Hide markup", keys: keyOf("view.hide_markup"), checked: hidesMarkup, toggle: true, run: switchMarkup },
     { label: "Reading follows writing", keys: keyOf("view.follow"), checked: following.isOn, toggle: true, run: () => following.switch() },

@@ -1042,9 +1042,16 @@ body[data-kind="text"] #editor {
 #editor .tp-filter-error[hidden] {
   display: none;
 }
-/* a quote's lines: a bar at their left, which moves no character */
+/* a quote's lines: a bar where the text begins (where the `>` is), which
+   moves no character, and their text a little quieter than the text
+   around (the bar alone, at the pane's edge and in
+   the hairlines' colour, could hardly be seen on ink) */
 #editor .ps-block-quote {
-  box-shadow: inset 3px 0 0 var(--line);
+  background-image: linear-gradient(var(--muted), var(--muted));
+  background-repeat: no-repeat;
+  background-size: 3px 100%;
+  background-position: var(--pad-left) 0;
+  color: color-mix(in srgb, var(--text) 78%, var(--ground));
 }
 /* a hard break's two spaces can be seen */
 #editor .ps-hard-break {

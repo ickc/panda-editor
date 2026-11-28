@@ -85,6 +85,16 @@ test("the right side closed and opened: its button, its key, its command", async
   await expect(page.locator("#preview-pane")).toBeVisible();
 });
 
+test("Panda's menu: Right side closed, chosen again, opens the side", async ({ page }, info) => {
+  await open(page, docName(info, "sides-closed-twice"), "# Note\n");
+  await expect(page.locator("body")).toHaveAttribute("data-right", "preview");
+  await fromMenu(page, "Right side closed");
+  await expect(page.locator("body")).toHaveAttribute("data-right", "closed");
+  await fromMenu(page, "Right side closed");
+  await expect(page.locator("body")).toHaveAttribute("data-right", "preview");
+  await expect(page.locator("#preview-pane")).toBeVisible();
+});
+
 test("Panda's menu: the right side's panels and the view's switches, by keyboard", async ({ page }, info) => {
   await open(page, docName(info, "sides-menu"), "# Menu\n\n**strong**\n");
   const mark = page.locator("#mark");
