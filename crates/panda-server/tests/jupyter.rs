@@ -280,6 +280,8 @@ async fn cells_run_on_a_real_jupyter_server() {
     )
     .unwrap();
     let mut c = Client::connect(&s).await;
+    // (power mode needs a trusted library; opening runs nothing even then)
+    c.trust().await;
     let o = c.request(json!({"t": "open", "path": "meta.ipynb"})).await;
     assert_eq!(o["t"], "ok", "{o}");
     let o = c.request(json!({"t": "open", "path": "run.ipynb"})).await;
@@ -470,6 +472,7 @@ async fn a_kill_mid_run_loses_only_outputs_not_yet_saved() {
         std::thread::sleep(Duration::from_millis(50));
     }
     let mut c = Client::connect_to(addr).await;
+    c.trust().await;
     let o = c.request(json!({"t": "open", "path": "k.ipynb"})).await;
     let text = o["text"].as_str().unwrap().to_string();
     let version = o["version"].as_u64().unwrap();
@@ -490,7 +493,7 @@ async fn a_kill_mid_run_loses_only_outputs_not_yet_saved() {
     let nb = Notebook::read(bytes).unwrap();
     assert_eq!(nb.text(), text);
     assert_eq!(shown(&code_cell(&file, 0)), "first\n");
-    // started again: nothing runs, nothing connects
+    // started again (trusted still): nothing runs, nothing connects
     let kernels = j.kernels().len();
     let (_again, addr) = spawn_server(&vault, &data, 0);
     let mut c = Client::connect_to(addr).await;

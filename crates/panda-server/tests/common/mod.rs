@@ -142,6 +142,7 @@ async fn start_inner(
         memory: true,
         shell_keys: Vec::new(),
         lone: None,
+        trusted: false,
     })
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -244,6 +245,15 @@ impl Client {
         r["id"] = json!(id);
         self.send_text(&r.to_string()).await;
         self.wait(|m| m["id"] == json!(id)).await
+    }
+
+    /// Trusts the library (DESIGN, "Trusting a library"), as the page's
+    /// "Trust this library" does: power mode needs it.
+    pub async fn trust(&mut self) {
+        let a = self.request(json!({"t": "trust", "trusted": true})).await;
+        assert_eq!(a["t"], "ok", "{a}");
+        let e = self.event("trust").await;
+        assert_eq!(e["trusted"], true, "{e}");
     }
 
     pub async fn event(&mut self, t: &str) -> Value {

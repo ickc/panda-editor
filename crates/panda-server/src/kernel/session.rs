@@ -19,7 +19,7 @@ use futures_util::{SinkExt, StreamExt};
 use hyper::Method;
 use panda_core::protocol::{Answer, ErrorCode, KernelInfo, KernelSpec, KernelState, Secret};
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use super::Link;
@@ -166,6 +166,13 @@ async fn connect_link(
     token: Secret,
     kernel: Option<String>,
 ) -> Result<Answer, Refusal> {
+    // (the library restricted again while this connects: nothing started,
+    // or what was started stopped; DESIGN, "Trusting a library")
+    let trusted = doc.trust_watch();
+    let restricted = || (ErrorCode::Restricted, crate::trust::RESTRICTED.to_string());
+    if !*trusted.borrow() {
+        return Err(restricted());
+    }
     let server = Server::new(address, token).map_err(kernel_error)?;
     let specs = server
         .request(Method::GET, "api/kernelspecs", None, ANSWER_TIME)
@@ -225,6 +232,9 @@ async fn connect_link(
         running: 0,
         queued: 0,
     };
+    if !*trusted.borrow() {
+        return Err(restricted());
+    }
     doc.tell_kernel(info.clone(), None);
     let failed = |doc: &Doc, info: &KernelInfo, e: String| {
         let mut gone = info.clone();
@@ -252,7 +262,21 @@ async fn connect_link(
     }
     let session = random_hex(16);
     let ws = match server.channels(&id, &session).await {
-        Ok(ws) => ws,
+        Ok(ws) if *trusted.borrow() => ws,
+        Ok(_) => {
+            let _ = server
+                .request(
+                    Method::DELETE,
+                    &format!("api/kernels/{id}"),
+                    None,
+                    ANSWER_TIME,
+                )
+                .await;
+            let mut gone = info.clone();
+            gone.state = KernelState::Disconnected;
+            doc.tell_kernel(gone, None);
+            return Err(restricted());
+        }
         Err(e) => {
             // (the kernel just started is stopped, not left running)
             let _ = server
@@ -286,6 +310,7 @@ async fn connect_link(
         queue: VecDeque::new(),
         current: None,
         seq: 0,
+        trusted,
     };
     tokio::spawn(s.run());
     Ok(Answer::Kernel { kernel: info })
@@ -320,6 +345,8 @@ struct Session {
     queue: VecDeque<(Job, String)>,
     current: Option<Current>,
     seq: u64,
+    /// Whether the library is trusted: the session ends when it is not.
+    trusted: watch::Receiver<bool>,
 }
 
 /// Why the session ends.
@@ -337,10 +364,17 @@ impl Session {
         let mut tick = tokio::time::interval(FLUSH);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let end = loop {
+            if !*self.trusted.borrow_and_update() {
+                break End::Lost(crate::trust::ENDED.to_string());
+            }
             if let Some(end) = self.start_next().await {
                 break end;
             }
             tokio::select! {
+                // the library restricted again: checked at the loop's top
+                changed = self.trusted.changed() => if changed.is_err() {
+                    break End::Quiet;
+                },
                 m = self.ws.next() => match m {
                     Some(Ok(WsMessage::Text(t))) => self.heard(t.as_str()).await,
                     Some(Ok(WsMessage::Close(_))) | None => {

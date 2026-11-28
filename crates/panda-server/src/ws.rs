@@ -143,26 +143,33 @@ impl Conn {
                 // (the device's file is read again: another vault's server
                 // may have written it)
                 let state = self.state.clone();
-                let memory = blocking(move || {
-                    Ok(state
-                        .memory
-                        .as_ref()
-                        .map(|m| m.lock().unwrap_or_else(|e| e.into_inner()).values()))
+                let (memory, (trust, trust_note)) = blocking(move || {
+                    Ok((
+                        state
+                            .memory
+                            .as_ref()
+                            .map(|m| m.lock().unwrap_or_else(|e| e.into_inner()).values()),
+                        // (the list read again: changed or damaged since)
+                        state.docs.shared().trust_now(),
+                    ))
                 })
                 .await
                 .unwrap_or_default();
+                let mut notes = self.state.notes.clone();
+                notes.extend(trust_note);
                 let answer = Answer::Hello {
                     protocol: PROTOCOL,
                     vault: self.state.docs.vault().name(),
                     vault_id: self.state.vault_id.clone(),
                     instance: self.state.instance.clone(),
-                    notes: self.state.notes.clone(),
+                    notes,
                     settings_notes: about,
                     styles: style::STYLES.to_vec(),
                     settings: Some(Box::new(settings)),
                     memory,
                     kinds: panda_core::kind::all_names(),
                     power: crate::kernel::POWER,
+                    trust: Some(trust),
                 };
                 self.send(Message::ok(id, answer));
             }
@@ -407,6 +414,14 @@ impl Conn {
                 )
                 .await;
             }
+            Request::Trust { id, trusted } => {
+                self.run(
+                    id,
+                    move |s| s.docs.shared().set_trust(trusted),
+                    |()| Answer::Done {},
+                )
+                .await;
+            }
             Request::KernelConnect { .. }
             | Request::KernelRun { .. }
             | Request::KernelInterrupt { .. }
@@ -451,6 +466,17 @@ impl Conn {
                 "No kernel is connected to this notebook.",
             )
         };
+        // what runs code asks the gate first (DESIGN, "Trusting a
+        // library"): in a restricted library nothing is sent anywhere
+        if matches!(
+            request,
+            Request::KernelConnect { .. } | Request::KernelRun { .. }
+        ) {
+            let d = doc.clone();
+            if let Err((code, message)) = blocking(move || d.check_trust()).await {
+                return tx.send(&Message::error(Some(id), code, message));
+            }
+        }
         match request {
             Request::KernelConnect {
                 address,

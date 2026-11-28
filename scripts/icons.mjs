@@ -28,6 +28,7 @@ export const NAMES = [
   "layout-sidebar",
   "layout-sidebar-right",
   "player-play",
+  "shield-lock",
   "x",
   // files (ui/src/fileicons.ts)
   "braces",

@@ -95,6 +95,7 @@ async fn start_alone(debounce: Duration, before: impl FnOnce(&Path)) -> Alone {
             temporary: top.path().join("app/tmp"),
             copies: top.path().join("app/Drafts"),
         }),
+        trusted: false,
     })
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -44,7 +44,7 @@ use panda_core::history::{self, History, LinkedNote, Origin};
 use panda_core::notebook::Notebook;
 use panda_core::protocol::{
     Answer, CellShown, ErrorCode, FileEntry, KernelInfo, KernelState, LinkCount, LinksChanged,
-    LinksMode, Message, Removal, RenameInfo, Update, VersionInfo,
+    LinksMode, Message, Removal, RenameInfo, Trust, Update, VersionInfo,
 };
 use panda_core::render::{self, Extensions};
 use panda_core::shown::{self, Shown};
@@ -283,6 +283,9 @@ pub struct Shared {
     /// The documents in memory, loaded or not yet dropped by their tasks
     /// (for the tests: a document let go of is dropped).
     alive: AtomicUsize,
+    /// Whether this library is trusted on this device (DESIGN, "Trusting
+    /// a library"): asked by what runs code.
+    pub trust: crate::trust::Gate,
 }
 
 impl Shared {
@@ -321,6 +324,55 @@ impl Shared {
 
     pub fn instance(&self) -> String {
         self.db(|h| h.instance()).unwrap_or_default()
+    }
+
+    /// The library's trust now (its list read again; call it off the async
+    /// threads), and why the list is not believed if it is not. When it
+    /// changed without the person asking (the list changed or damaged,
+    /// another folder at the library's path), every page is told, and a
+    /// running kernel's session ends.
+    pub fn trust_now(&self) -> (Trust, Option<String>) {
+        let (trust, note, changed) = self.trust.now();
+        if changed {
+            let message = if trust.trusted {
+                None
+            } else {
+                Some(note.clone().unwrap_or_else(|| {
+                    "This library is no longer trusted on this device (the list of trusted \
+                     libraries changed, or another folder is at its place): Panda runs none of \
+                     its code."
+                        .to_string()
+                }))
+            };
+            self.tell_all(&Message::Trust {
+                trust: trust.clone(),
+                message,
+            });
+        }
+        (trust, note)
+    }
+
+    /// What would run code asks this first (off the async threads):
+    /// refused, in words, unless the library is trusted now.
+    pub fn check_trust(&self) -> Result<(), Refusal> {
+        let (trust, note) = self.trust_now();
+        if trust.trusted {
+            Ok(())
+        } else {
+            Err(self.trust.refusal(note))
+        }
+    }
+
+    /// The person trusts this library, or restricts it again (`trust`;
+    /// off the async threads): every page is told what holds after.
+    pub fn set_trust(&self, trusted: bool) -> Result<(), Refusal> {
+        let done = self.trust.set(trusted);
+        let (trust, _, _) = self.trust.now();
+        self.tell_all(&Message::Trust {
+            trust,
+            message: None,
+        });
+        done.map(|_| ())
     }
 
     /// Writes `bytes` over `file` atomically (rule 2), or (`new`) where
@@ -544,6 +596,7 @@ impl Docs {
         history: History,
         debounce: Duration,
         lone: Option<Lone>,
+        trust: crate::trust::Gate,
     ) -> Docs {
         Docs {
             shared: Arc::new(Shared {
@@ -555,6 +608,7 @@ impl Docs {
                 conns: Mutex::new(HashMap::new()),
                 lone,
                 alive: AtomicUsize::new(0),
+                trust,
             }),
             open: Mutex::new(HashMap::new()),
             loading: Mutex::new(()),
@@ -2997,6 +3051,18 @@ impl Doc {
         }
         s.link = Some(Link::Connecting);
         Ok(())
+    }
+
+    /// Whether this document's library is trusted on this device (the
+    /// one place power mode asks: off the async threads).
+    pub fn check_trust(&self) -> Result<(), Refusal> {
+        self.shared.check_trust()
+    }
+
+    /// Follows whether the library is trusted (a kernel's session ends
+    /// when it is not).
+    pub fn trust_watch(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.shared.trust.watch()
     }
 
     /// The link made (or, `None`, given up).

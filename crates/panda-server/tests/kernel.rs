@@ -261,6 +261,8 @@ async fn opened() -> (Server, Client, String, u64) {
     let s = start().await;
     std::fs::write(s.file("n.ipynb"), notebook()).unwrap();
     let mut c = Client::connect(&s).await;
+    // (power mode needs a trusted library)
+    c.trust().await;
     let o = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
     assert_eq!(o["t"], "ok", "{o}");
     let text = o["text"].as_str().unwrap().to_string();
@@ -467,6 +469,7 @@ async fn kernel_choice_when_the_notebook_names_one_the_server_lacks() {
     let nb = notebook().replace(r#""name": "python3""#, r#""name": "ir""#);
     std::fs::write(s.file("n.ipynb"), nb).unwrap();
     let mut c = Client::connect(&s).await;
+    c.trust().await;
     c.request(json!({"t": "open", "path": "n.ipynb"})).await;
     let a = connect(&mut c, &format!("http://{}", f.addr), TOKEN).await;
     assert_eq!(a["wanted"], "ir", "{a}");
@@ -622,4 +625,115 @@ async fn a_kernels_id_is_checked_before_it_is_used() {
         );
     }
     token_nowhere(&s);
+}
+
+/// A listener that only counts the connections made to it.
+async fn counting() -> (std::net::SocketAddr, Arc<Mutex<usize>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let n = Arc::new(Mutex::new(0usize));
+    let seen = n.clone();
+    tokio::spawn(async move {
+        while let Ok((s, _)) = listener.accept().await {
+            *seen.lock().unwrap() += 1;
+            drop(s);
+        }
+    });
+    (addr, n)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restricted_library_connects_nowhere() {
+    // (DESIGN, "Trusting a library": the refusal is the core's)
+    let (nowhere, made) = counting().await;
+    let f = fake(Script::Normal, TOKEN).await;
+    let s = start().await;
+    std::fs::write(s.file("n.ipynb"), notebook()).unwrap();
+    let mut c = Client::connect(&s).await;
+    let o = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
+    let (text, version) = (
+        o["text"].as_str().unwrap().to_string(),
+        o["version"].as_u64().unwrap(),
+    );
+    for addr in [format!("http://{nowhere}"), format!("http://{}", f.addr)] {
+        let e = connect(&mut c, &addr, TOKEN).await;
+        assert_eq!(e["code"], "restricted", "{e}");
+        let words = e["message"].as_str().unwrap();
+        assert!(
+            words.contains("restricted") && words.contains("Trust this library"),
+            "{e}"
+        );
+        assert!(!words.contains(TOKEN));
+    }
+    let r = run(&mut c, version, text.find("print(1)").unwrap()).await;
+    assert_eq!(r["code"], "restricted", "{r}");
+    // nothing reached either server, not even a connection
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(*made.lock().unwrap(), 0);
+    assert!(f.heads.lock().unwrap().is_empty());
+    // no kernel was told of
+    assert!(
+        c.pending.iter().all(|m| m["t"] != "kernel"),
+        "{:?}",
+        c.pending
+    );
+    // trusted: the same request connects
+    c.trust().await;
+    let k = connect(&mut c, &format!("http://{}", f.addr), TOKEN).await;
+    assert_eq!(k["t"], "ok", "{k}");
+    let r = run(&mut c, version, text.find("print(1)").unwrap()).await;
+    assert_eq!(r["queued"], 1, "{r}");
+    outputs_on_disk(&s, 0, |c| c["execution_count"] == 7).await;
+    token_nowhere(&s);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restricting_the_library_ends_the_connection() {
+    let f = fake(Script::Normal, TOKEN).await;
+    let (s, mut c, text, version) = opened().await;
+    let mut other = Client::connect(&s).await;
+    other.request(json!({"t": "open", "path": "n.ipynb"})).await;
+    let k = connect(&mut c, &format!("http://{}", f.addr), TOKEN).await;
+    assert_eq!(k["t"], "ok", "{k}");
+    let at = text.find("print(1)").unwrap();
+    run(&mut c, version, at).await;
+    outputs_on_disk(&s, 0, |c| c["execution_count"] == 7).await;
+    // the other page restricts the library
+    let r = other.request(json!({"t": "trust", "trusted": false})).await;
+    assert_eq!(r["t"], "ok", "{r}");
+    for page in [&mut c, &mut other] {
+        assert_eq!(page.event("trust").await["trusted"], false);
+        let e = page
+            .wait(|m| m["t"] == "kernel" && m["state"] == "disconnected")
+            .await;
+        assert!(
+            e["message"].as_str().unwrap().contains("was restricted"),
+            "{e}"
+        );
+    }
+    let heads = f.heads.lock().unwrap().len();
+    // nothing runs from now on, in words
+    let r = run(&mut c, version, at).await;
+    assert_eq!(r["code"], "restricted", "{r}");
+    let e = connect(&mut c, &format!("http://{}", f.addr), TOKEN).await;
+    assert_eq!(e["code"], "restricted", "{e}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(f.heads.lock().unwrap().len(), heads);
+    token_nowhere(&s);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_made_untrusting_on_disk_ends_the_connection_when_next_asked() {
+    // (a hand or another program took the library out of the list: the
+    // next run sees it, refuses, and the session ends)
+    let f = fake(Script::Normal, TOKEN).await;
+    let (s, mut c, text, version) = opened().await;
+    let k = connect(&mut c, &format!("http://{}", f.addr), TOKEN).await;
+    assert_eq!(k["t"], "ok", "{k}");
+    std::fs::write(s.data.path().join("trusted.json"), "{\"libraries\": []}").unwrap();
+    let r = run(&mut c, version, text.find("print(1)").unwrap()).await;
+    assert_eq!(r["code"], "restricted", "{r}");
+    assert_eq!(c.event("trust").await["trusted"], false);
+    c.wait(|m| m["t"] == "kernel" && m["state"] == "disconnected")
+        .await;
 }

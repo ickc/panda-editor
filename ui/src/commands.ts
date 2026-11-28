@@ -750,6 +750,8 @@ export const TITLES: Readonly<Record<string, string>> = {
   "notebook.disconnect": "Notebook: disconnect from the kernel",
   "notebook.shutdown": "Notebook: shut the kernel down",
   "note.copy_notebook": "Save a copy as a notebook",
+  "library.trust": "Trust this library",
+  "library.restrict": "Restrict this library",
   "commands.show": "Show every command",
   "debug.record": "Turn the event record on or off",
   "debug.report": "Save a report (for an issue)",

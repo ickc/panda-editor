@@ -48,6 +48,7 @@ export const ICONS = {
   "list-check": [["path",{"d":"M3.5 5.5l1.5 1.5l2.5 -2.5"}],["path",{"d":"M3.5 11.5l1.5 1.5l2.5 -2.5"}],["path",{"d":"M3.5 17.5l1.5 1.5l2.5 -2.5"}],["path",{"d":"M11 6l9 0"}],["path",{"d":"M11 12l9 0"}],["path",{"d":"M11 18l9 0"}]],
   "notebook": [["path",{"d":"M6 4h11a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-11a1 1 0 0 1 -1 -1v-14a1 1 0 0 1 1 -1m3 0v18"}],["path",{"d":"M13 8l2 0"}],["path",{"d":"M13 12l2 0"}]],
   "player-play": [["path",{"d":"M7 4v16l13 -8l-13 -8"}]],
+  "shield-lock": [["path",{"d":"M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1 -8.5 15a12 12 0 0 1 -8.5 -15a12 12 0 0 0 8.5 -3"}],["path",{"d":"M11 11a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"}],["path",{"d":"M12 12l0 2.5"}]],
   "terminal": [["path",{"d":"M5 7l5 5l-5 5"}],["path",{"d":"M12 19l7 0"}]],
   "x": [["path",{"d":"M18 6l-12 12"}],["path",{"d":"M6 6l12 12"}]],
 } as const satisfies Record<string, readonly IconNode[]>;

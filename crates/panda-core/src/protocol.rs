@@ -199,6 +199,14 @@ pub enum Request {
         key: String,
         value: String,
     },
+    /// Trusts this library on this device (`trusted`), or restricts it
+    /// again (added 2026-11-28; DESIGN, "Trusting a library"): kept in the
+    /// data folder, never in the library. Every page of the library is
+    /// told (`trust`).
+    Trust {
+        id: u64,
+        trusted: bool,
+    },
     /// Connects an open notebook to a kernel on the Jupyter server at
     /// `address`, with `token` (added 2026-11-29; DESIGN, "Power mode: a
     /// Jupyter server"): the token is kept for this notebook's connection
@@ -314,6 +322,7 @@ impl Request {
             | Request::TaskPaper { id, .. }
             | Request::TaskPaperQuery { id, .. }
             | Request::Remember { id, .. }
+            | Request::Trust { id, .. }
             | Request::KernelConnect { id, .. }
             | Request::KernelRun { id, .. }
             | Request::KernelInterrupt { id, .. }
@@ -487,6 +496,15 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         notes: Vec<String>,
     },
+    /// This library's trust changed (added 2026-11-28; DESIGN, "Trusting
+    /// a library"): told to every page of it. `message`: why, when the
+    /// person did not ask (the list in the data folder found damaged).
+    Trust {
+        #[serde(flatten)]
+        trust: Trust,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
     /// A notebook's kernel (added 2026-11-29; DESIGN, "Power mode: a
     /// Jupyter server"): its state whenever it changes, and after `open`
     /// when one is connected. `message`, in live events only: something
@@ -498,6 +516,19 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
+}
+
+/// Whether this library is trusted on this device (`hello`, the `trust`
+/// event; DESIGN, "Trusting a library"). Restricted, no code runs from it
+/// (power mode is refused).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trust {
+    pub trusted: bool,
+    /// Why the person cannot change it here, in a sentence, when they
+    /// cannot: a file opened alone (never trusted), the application's
+    /// Drafts or a library started trusted (always). Empty otherwise.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fixed: String,
 }
 
 /// A notebook's kernel as the page is told of it (`kernel`).
@@ -624,6 +655,10 @@ pub enum Answer {
         /// restricted build leaves it out.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         power: bool,
+        /// Whether this library is trusted on this device (added
+        /// 2026-11-28; DESIGN, "Trusting a library"); missing, it is not.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trust: Option<Trust>,
     },
     List {
         files: Vec<FileEntry>,
@@ -987,6 +1022,11 @@ pub enum ErrorCode {
     /// kernel connected, a build that cannot run code (added 2026-11-29):
     /// in words for the person, never with the token.
     Kernel,
+    /// What runs code, asked in a library that is restricted on this
+    /// device (added 2026-11-28; DESIGN, "Trusting a library"); or a
+    /// change of trust that cannot be made here (a file opened alone): the
+    /// message says why and how to trust it.
+    Restricted,
 }
 
 /// A file's line ending (integrity rule 4).
@@ -1079,6 +1119,7 @@ mod tests {
             r#"{"t":"kernel-disconnect","id":28,"path":"a/n.ipynb"}"#,
             r#"{"t":"kernel-shutdown","id":29,"path":"a/n.ipynb"}"#,
             r#"{"t":"kernel-run","id":30,"path":"a/n.ipynb","version":7,"all":true}"#,
+            r#"{"t":"trust","id":31,"trusted":true}"#,
         ];
         for (i, c) in cases.iter().enumerate() {
             let r = parse_request(c).unwrap();
@@ -1102,6 +1143,7 @@ mod tests {
                 memory: None,
                 kinds: vec![],
                 power: false,
+                trust: None,
             },
         );
         assert_eq!(
@@ -1430,8 +1472,23 @@ mod tests {
                     memory: Some([("left".to_string(), "hidden".to_string())].into()),
                     kinds: crate::kind::all_names(),
                     power: false,
+                    trust: Some(Trust {
+                        trusted: false,
+                        fixed: "alone".into(),
+                    }),
                 },
             ),
+            Message::Trust {
+                trust: Trust {
+                    trusted: true,
+                    fixed: String::new(),
+                },
+                message: None,
+            },
+            Message::Trust {
+                trust: Trust::default(),
+                message: Some("the list is damaged".into()),
+            },
             Message::Settings {
                 settings: Box::new(Settings {
                     file: "s.json".into(),
@@ -1482,6 +1539,23 @@ mod tests {
             let back: Message = serde_json::from_str(&m.to_json()).unwrap();
             assert_eq!(back, m);
         }
+    }
+
+    #[test]
+    fn trust_is_written_as_design_shows() {
+        let m = Message::Trust {
+            trust: Trust {
+                trusted: false,
+                fixed: String::new(),
+            },
+            message: None,
+        };
+        assert_eq!(m.to_json(), r#"{"t":"trust","trusted":false}"#);
+        let e = Message::error(Some(3), ErrorCode::Restricted, "x");
+        assert_eq!(
+            e.to_json(),
+            r#"{"t":"error","id":3,"code":"restricted","message":"x"}"#
+        );
     }
 
     #[test]

@@ -170,6 +170,10 @@ export type Request =
    * 2026-11-28; memory.ts): only the keys and values the core allows
    * (`bad-request` otherwise). */
   | { t: "remember"; key: string; value: string }
+  /** Trusts this library on this device, or restricts it again (added
+   * 2026-11-28; trust.ts): kept by the core in the data folder; every page
+   * of the library hears `trust`. */
+  | { t: "trust"; trusted: boolean }
   /** Power mode (added 2026-11-29): the open notebook connected to a
    * Jupyter server, a kernel started there (`kernel`: by name; without
    * it, the notebook's own or the server's default). The token is sent
@@ -300,6 +304,17 @@ export interface HelloAnswer {
   /** This build can run a notebook's cells through a Jupyter server
    * (added 2026-11-29); absent, the page offers none of it. */
   power?: boolean;
+  /** Whether this library is trusted on this device (added 2026-11-28;
+   * trust.ts); absent, it is not. */
+  trust?: Trust;
+}
+
+/** Whether the library is trusted on this device (DESIGN, "Trusting a
+ * library"). `fixed`: why the person cannot change it here (a file opened
+ * alone, Drafts, a library started trusted). */
+export interface Trust {
+  trusted: boolean;
+  fixed?: string;
 }
 
 /** The person's settings (DESIGN, "The person's settings file"): the
@@ -459,6 +474,7 @@ export interface Answers {
   taskpaper: OutlineAnswer;
   "taskpaper-query": QueryAnswer;
   remember: Record<string, never>;
+  trust: Record<string, never>;
   "kernel-connect": ConnectAnswer;
   "kernel-run": { queued: number };
   "kernel-interrupt": Record<string, never>;
@@ -536,6 +552,10 @@ export type ServerEvent =
    * there after `open`; `message` (live events only): something the
    * person should know, once. */
   | ({ t: "kernel"; path: string; message?: string } & KernelInfo)
+  /** This library's trust changed (added 2026-11-28; trust.ts): told to
+   * every page of it; `message` when the person did not ask (the list
+   * found damaged, another folder at the library's place). */
+  | ({ t: "trust"; message?: string } & Trust)
   /** An error that answers no request (a save that failed). */
   | { t: "error"; code: string; message: string };
 

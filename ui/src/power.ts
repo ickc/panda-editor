@@ -14,6 +14,9 @@
 //   without a token, a user or a query (jupyter.ts).
 // - A build that cannot run code (`hello` without `power`) offers none of
 //   it; with no kernel connected, only "connect".
+// - In a restricted library (trust.ts) "connect" answers with the way to
+//   trust it, and the core refuses `kernel-connect` and `kernel-run`
+//   anyway (`restricted`).
 
 import type { Connection } from "./connection";
 import type { Session } from "./editor";
@@ -33,6 +36,11 @@ export interface PowerHost {
   say(text: string): void;
   /** Something that happened to the person's data: stays until seen. */
   event(text: string): void;
+  /** Whether this library is trusted on this device (trust.ts): power
+   * mode needs it, and the core refuses it otherwise. */
+  trusted(): boolean;
+  /** What a restricted library says in place of the dialog. */
+  heldBack(): string;
 }
 
 /** The power mode's commands, by name. */
@@ -308,6 +316,12 @@ export class Power {
   // ---- the dialog ----
 
   private openDialog(): boolean {
+    // (a restricted library: said here, once, with the way to trust it;
+    // no token is asked for)
+    if (!this.host.trusted()) {
+      this.host.say(this.host.heldBack());
+      return true;
+    }
     this.forget();
     this.address.value = recall("jupyter") ?? "";
     this.addressTyped();

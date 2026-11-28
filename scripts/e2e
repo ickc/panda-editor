@@ -33,6 +33,7 @@ npm_ready() {
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/panda-e2e.XXXXXX")
 server=""
+trust_servers=()
 # the Jupyter server of power mode's tests (below), a child of this script
 jupyter=""
 jupyter_url=""
@@ -62,7 +63,7 @@ cleanup() {
         kill "$jupyter" 2>/dev/null || true
         wait "$jupyter" 2>/dev/null || true
     fi
-    for pid in "$server" "${secret_server:-}"; do
+    for pid in "$server" "${secret_server:-}" "${trust_servers[@]}"; do
         [ -n "$pid" ] || continue
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
@@ -87,8 +88,11 @@ address_in() {
 
 cp -R e2e/vault "$work/vault"
 mkdir "$work/data" "$work/config"
+# (trusted for its run, by this command's word: power mode's tests need
+# it, and pages that run at once would otherwise trust and restrict it
+# under each other; restricted mode has servers of its own, below)
 target/release/panda serve "$work/vault" --data "$work/data" --port 0 --ui ui/dist --no-memory \
-    --settings "$work/config/settings.json" >"$work/server.log" 2>&1 &
+    --settings "$work/config/settings.json" --trusted >"$work/server.log" 2>&1 &
 server=$!
 url=$(address_in "$work/server.log")
 if [ -z "$url" ]; then
@@ -123,6 +127,25 @@ if [ -z "$surl" ]; then
     exit 1
 fi
 surl="$surl/$secret/"
+
+# Restricted mode (e2e/tests/trust.spec.ts): a server of its own for each
+# project that runs it, each serving a library that is not trusted, since
+# trusting changes every page of a server.
+trust_servers=()
+for project in webkit chromium firefox iphone; do
+    d="$work/trust/$project"
+    mkdir -p "$d/vault" "$d/data"
+    target/release/panda serve "$d/vault" --data "$d/data" --port 0 --ui ui/dist --no-memory \
+        --settings "$work/config/trust-$project-settings.json" >"$d/log" 2>&1 &
+    trust_servers+=("$!")
+    turl=$(address_in "$d/log")
+    if [ -z "$turl" ]; then
+        echo "the restricted library's server for $project did not start:" >&2
+        cat "$d/log" >&2
+        exit 1
+    fi
+    echo "$turl" >"$d/url"
+done
 
 # Servers that a loop on the host kills and starts again, on the same
 # port: `supervise DIR` serves DIR/vault (or DIR/other while the file
@@ -237,6 +260,7 @@ podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -v "$repo:/work" -v "$work/vault:$work/vault" -w /work/e2e \
     -v "$work/restart:$work/restart" -v "$work/soak:$work/soak" -v "$work/config:$work/config" \
     -v "$work/secret/vault:$work/secret/vault" -e PANDA_SECRET_URL="$surl" -e PANDA_SECRET_VAULT="$work/secret/vault" \
+    -v "$work/trust:$work/trust" -e PANDA_TRUST="$work/trust" \
     -e PANDA_JUPYTER_URL="$jupyter_url" -e PANDA_JUPYTER_TOKEN="$jupyter_token" \
     -e PANDA_URL="$url" -e PANDA_VAULT="$work/vault" -e CI=1 -e PANDA_SETTINGS="$work/config/settings.json" \
     -e PANDA_RESTART_URL="$rurl" -e PANDA_RESTART_VAULT="$work/restart/vault" -e PANDA_CONTROL="$work/restart/control" \

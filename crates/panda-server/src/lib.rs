@@ -8,6 +8,7 @@ pub mod docs;
 pub mod kernel;
 pub mod open;
 pub mod shell;
+pub mod trust;
 mod ui;
 mod user;
 mod watch;
@@ -121,6 +122,11 @@ pub struct Config {
     /// A file opened alone (`vault` is the file): nothing is read or
     /// written in its folder but the file itself.
     pub lone: Option<Lone>,
+    /// The library is trusted by the shell's word, not by a file's
+    /// (DESIGN, "Trusting a library"): the macOS application's Drafts, or
+    /// `--trusted` at the person's own command line. Otherwise the data
+    /// folder's list decides; a file opened alone is never trusted.
+    pub trusted: bool,
 }
 
 pub struct AppState {
@@ -282,7 +288,29 @@ impl AppState {
         for n in user.current().1 {
             eprintln!("panda: {n}");
         }
-        let docs = Arc::new(Docs::new(vault, extensions, history, config.debounce, lone));
+        // whether it is trusted: the shell's word, or the data folder's
+        // list (where `memory.json` is), never the library's
+        let source = if lone.is_some() {
+            trust::Source::Alone
+        } else if config.trusted {
+            trust::Source::Shell
+        } else {
+            trust::Source::List(
+                data_dir
+                    .as_deref()
+                    .and_then(Path::parent)
+                    .map(Path::to_path_buf),
+            )
+        };
+        let gate = trust::Gate::new(&home, source);
+        let docs = Arc::new(Docs::new(
+            vault,
+            extensions,
+            history,
+            config.debounce,
+            lone,
+            gate,
+        ));
         let user_watcher = match user.path() {
             Some(_) => match user::watch(user.clone(), docs.clone()) {
                 Ok(w) => Some(w),

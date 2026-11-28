@@ -284,6 +284,19 @@ body[data-sidebar="hidden"] #bar {
 #kernel[hidden] {
   display: none;
 }
+/* restricted mode: the shield, quiet (trust.ts) */
+#trust {
+  flex: none;
+  color: var(--muted);
+  border-color: transparent;
+}
+#trust:hover,
+#trust:focus-visible {
+  color: var(--text);
+}
+#trust[hidden] {
+  display: none;
+}
 #kernel[data-state="busy"] {
   color: var(--text);
 }
@@ -1672,6 +1685,48 @@ dialog::backdrop {
   outline-offset: -4px;
 }
 
+/* restricted mode's choice (trust.ts) */
+#trust-choice {
+  width: min(28rem, calc(100vw - 2rem));
+  max-height: calc(var(--app-height, 100dvh) - 4rem);
+  margin: 4rem auto auto;
+  padding: 0.75rem;
+}
+#trust-choice form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+#trust-choice h2 {
+  margin: 0;
+  font-size: 1.1em;
+}
+#trust-choice p {
+  margin: 0;
+}
+#trust-choice .kept {
+  color: var(--muted);
+  font-size: 0.9em;
+}
+#trust-choice .choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+#trust-choice .choices button {
+  flex: 1 1 auto;
+}
+#trust-choice .prominent {
+  color: var(--ground);
+  background: var(--text);
+  border-color: var(--text);
+  font-weight: 650;
+}
+#trust-choice .prominent:focus-visible {
+  outline-color: var(--ground);
+  outline-offset: -4px;
+}
+
 /* ---- one pane at a time ---- */
 @media (max-width: 719.98px) {
   :root {
@@ -1721,6 +1776,10 @@ dialog::backdrop {
     font-size: 12px;
     line-height: 1.2;
     pointer-events: none;
+  }
+  /* (the bar is full: the shield is Panda's menu's item there) */
+  #trust {
+    display: none;
   }
   /* (the kernel under the name too, at the right) */
   #kernel {

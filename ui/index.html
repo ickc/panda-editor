@@ -31,6 +31,11 @@
              when there is none. Not read out at each change (busy, idle):
              its title says the rest. -->
         <span id="kernel" aria-live="off" hidden></span>
+        <!-- Restricted mode (trust.ts): a quiet shield while this library
+             is restricted on this device, which opens the choice; nothing
+             once it is trusted. On a phone's width Panda's menu carries
+             it. -->
+        <button id="trust" type="button" aria-haspopup="dialog" hidden></button>
       </div>
       <!-- The right side (panels.ts) opened or closed, on a wide screen:
            its name is the panel it shows. -->
@@ -159,6 +164,20 @@
         <div class="choices">
           <button type="submit" class="connect prominent">Connect</button>
           <button type="button" class="cancel">Cancel</button>
+        </div>
+      </form>
+    </dialog>
+    <!-- Restricted mode (trust.ts): the choice, opened by the shield or
+         Panda's menu, never when a library opens. -->
+    <dialog id="trust-choice" aria-labelledby="trust-choice-title">
+      <form method="dialog">
+        <h2 id="trust-choice-title">Trust this library?</h2>
+        <p>This library is restricted on this device. It is read, edited and saved as any other, its notebooks’ outputs and figures shown; but no code of it runs: its notebooks’ cells cannot be run.</p>
+        <p>Trust it if you trust where its files came from: a notebook’s cells run with your rights, on the Jupyter server you connect to.</p>
+        <p class="kept">Kept on this device for this folder: a copy of it, or the folder moved, is restricted again. “Restrict this library” in the command list takes it back.</p>
+        <div class="choices">
+          <button type="button" class="trust prominent">Trust this library</button>
+          <button type="button" class="cancel">Not now</button>
         </div>
       </form>
     </dialog>

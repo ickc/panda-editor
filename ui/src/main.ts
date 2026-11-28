@@ -17,6 +17,7 @@ import { askOutline } from "./outline";
 import { markdownNames } from "./outlinetext";
 import { cellRunner, copyNames, newCodeCell } from "./notebook";
 import { Power } from "./power";
+import { LibraryTrust } from "./trust";
 import { FileActions, nearest } from "./fileops";
 import { Filter, QuickOpen } from "./finder";
 import { followFocus } from "./focus";
@@ -236,7 +237,10 @@ function keyOf(name: string): string {
 }
 function pandaMenu(): MenuItems {
   const open = rightSide.current?.name ?? "closed";
+  // (restricted: the shield's choice, the only place for it on a phone)
+  const trust = library.menuItem();
   return [
+    ...(trust === null ? [] : [{ ...trust, keys: "" }, null]),
     ...rightSide.panels.filter((p) => !rightSide.isAbsent(p.name)).map((p) => ({
       label: p.title,
       keys: keyOf(`view.${p.name}`),
@@ -298,16 +302,30 @@ function inTableEditor(name: string): () => boolean {
     return true;
   };
 }
+/** Restricted mode (trust.ts): whether this library is trusted on this
+ * device, the one place the page asks before code of it would run. */
+const library = new LibraryTrust(
+  { conn, say: (t) => status.say(t), event: (t) => status.event(t), changed: () => {} },
+  element<HTMLDialogElement>("trust-choice"),
+  element<HTMLButtonElement>("trust"),
+);
 /** Power mode (power.ts): a notebook's cells run through a Jupyter
- * server, only ever at the person's act. */
+ * server, only ever at the person's act, in a trusted library. */
 const power = new Power(
-  { conn, session: () => session, say: (t) => status.say(t), event: (t) => status.event(t) },
+  {
+    conn,
+    session: () => session,
+    say: (t) => status.say(t),
+    event: (t) => status.event(t),
+    trusted: () => library.trusted,
+    heldBack: () => library.heldBack(),
+  },
   element<HTMLDialogElement>("kernel-connect"),
   element("kernel"),
 );
 // (its commands are there only while they can act: keymap.ts lets
 // Jupyter's keys fall through to the text's otherwise)
-offerCommands((name) => power.offers(name));
+offerCommands((name) => power.offers(name) && library.offers(name));
 conn.onStatus((s) => {
   if (s !== "open") power.lost();
 });
@@ -315,6 +333,7 @@ conn.onStatus((s) => {
  * in commands.ts). */
 const app: AppCommands = {
   ...power.commands(),
+  ...library.commands(),
   "table.open_editor": () => {
     const view = session?.view;
     if (view === undefined) return false;
@@ -495,7 +514,7 @@ function listedCommands(): { name: string; title: string; keys: string }[] {
   // switch, the other view)
   const csvNow = (n: string) =>
     kind !== "csv" || n === "table.open_editor" || (n === "csv.show_text" ? tableEditor.isOpen() : n === "csv.show_table" ? !tableEditor.isOpen() : !n.startsWith("table.") || tableEditor.isOpen());
-  const names = [...new Set([...Object.keys(commandsOf(kind)), ...Object.keys(app)])].filter((n) => availableIn(n, kind) && power.offers(n) && csvNow(n));
+  const names = [...new Set([...Object.keys(commandsOf(kind)), ...Object.keys(app)])].filter((n) => availableIn(n, kind) && power.offers(n) && library.offers(n) && csvNow(n));
   return names.map((name) => ({
     name,
     title: TITLES[name] ?? name,
@@ -519,6 +538,10 @@ function runCommand(name: string): void {
             ? `“${title}” is a notebook’s: this file is not one.`
             : `“${title}” is a note’s: this file is ${kind === "taskpaper" ? "a TaskPaper outline" : kind === "notebook" ? "a notebook" : kind === "csv" ? "a CSV file" : "code or plain text"}.`,
       );
+      return false;
+    }
+    if (!library.offers(name)) {
+      status.say(library.changeable ? (name === "library.trust" ? "This library is trusted on this device already." : "This library is restricted already.") : library.heldBack());
       return false;
     }
     if (!power.offers(name)) {
@@ -1218,6 +1241,7 @@ conn.onReady((hello) => {
   setKindNames(hello.kinds);
   // (the kernel, if any, is said again after `open`: resume, below)
   power.hello(hello.power === true);
+  library.hello(hello.trust);
   status.raise("vault", (hello.notes ?? []).join(" "));
   status.raise("settings", [...(hello["settings-notes"] ?? []), ...unknown].join(" "));
   // (a list lost with the connection says nothing: it is asked for again
@@ -1319,6 +1343,10 @@ conn.onEvent((e) => {
   if (e.t === "notice") {
     // (true until the server runs again: a hello of another run clears it)
     status.raise("server", e.message);
+    return;
+  }
+  if (e.t === "trust") {
+    library.changed(e);
     return;
   }
   if (e.t === "settings") {

@@ -29,6 +29,7 @@ pub mod settings;
 pub mod shown;
 pub mod style;
 pub mod table;
+pub mod trust;
 pub mod user;
 pub mod vault;
 
