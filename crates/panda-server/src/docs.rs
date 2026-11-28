@@ -43,8 +43,8 @@ use panda_core::files::{self, OpError};
 use panda_core::history::{self, History, LinkedNote, Origin};
 use panda_core::notebook::Notebook;
 use panda_core::protocol::{
-    Answer, ErrorCode, FileEntry, LinkCount, LinksChanged, LinksMode, Message, Removal, RenameInfo,
-    Update, VersionInfo,
+    Answer, CellShown, ErrorCode, FileEntry, KernelInfo, KernelState, LinkCount, LinksChanged,
+    LinksMode, Message, Removal, RenameInfo, Update, VersionInfo,
 };
 use panda_core::render::{self, Extensions};
 use panda_core::shown::{self, Shown};
@@ -53,6 +53,8 @@ use panda_core::{links, outline, search, style, table};
 use tokio::sync::{Notify, mpsc};
 
 use crate::Lone;
+use crate::kernel::Link;
+use crate::kernel::runs::{self, Job, Runs};
 
 /// The client of the updates that change a note's links for a rename
 /// (and back, for its undo).
@@ -376,6 +378,16 @@ struct State {
     told: Vec<String>,
     /// Why the last save of a notebook was refused (told once).
     refused: Option<String>,
+    /// Power mode: the cells the notebook's kernel runs or will run, at
+    /// their places in the carrier (followed through each change of it).
+    runs: Runs,
+    /// The kernel as the pages were last told (`None`: none connected).
+    kernel: Option<KernelInfo>,
+    /// The link to the kernel, while one is connected or connecting.
+    link: Option<Link>,
+    /// The styling must be made again though the text did not change (a
+    /// cell's outputs or its run changed).
+    restyle: bool,
 }
 
 /// What a save writes: the file's bytes (in `snapshot`), and for a
@@ -388,6 +400,10 @@ struct Write {
     notes: Vec<String>,
     notebook: Option<Notebook>,
     drops: bool,
+    /// A notebook's: the carrier the text was put into, and where each
+    /// cell of the new notebook came from in it (`Saved::from`).
+    base: Option<Arc<Notebook>>,
+    from: Vec<Option<usize>>,
 }
 
 struct Follower {
@@ -530,6 +546,14 @@ impl Docs {
                     path: path.to_string(),
                     version: s.doc.saved_version(),
                     endings: None,
+                });
+            }
+            if let Some(kernel) = &s.kernel {
+                // (the kernel's state, never what it said before)
+                tx.send(&Message::Kernel {
+                    path: path.to_string(),
+                    kernel: kernel.clone(),
+                    message: None,
                 });
             }
             if s.rendered.as_ref().map(|r| r.0) != Some(s.doc.version()) {
@@ -1121,6 +1145,9 @@ impl Docs {
                 .replace(std::path::MAIN_SEPARATOR, "/");
             let in_trash = files::join(&trash, &rest);
             s.trashed = true;
+            // a kernel connected to it is let go of (it keeps running on
+            // its server)
+            doc.let_go(s);
             s.broadcast(|path| Message::Trashed {
                 path: path.to_string(),
                 trash: in_trash.clone(),
@@ -1424,6 +1451,10 @@ impl Doc {
                 sent: HashSet::new(),
                 told: Vec::new(),
                 refused: None,
+                runs: Runs::default(),
+                kernel: None,
+                link: None,
+                restyle: false,
             }),
             save: Notify::new(),
             flush: AtomicBool::new(false),
@@ -1749,6 +1780,9 @@ impl Doc {
         if let Some(u) = s.doc.update_to(&text, "restore") {
             let _ = self.change(&mut s, version, vec![u], None);
         }
+        if let Some(old) = s.carrier.clone() {
+            s.runs.follow_file(&old, &nb);
+        }
         s.carrier = Some(Arc::new(nb));
         let version = s.doc.version();
         let on_disk = s.disk.clone();
@@ -2012,6 +2046,8 @@ impl Doc {
                 notes: Vec::new(),
                 notebook: None,
                 drops: false,
+                base: None,
+                from: Vec::new(),
             });
         };
         // (the text of a document is UTF-8 with `\n` only: its snapshot is
@@ -2041,6 +2077,8 @@ impl Doc {
             text: Some(snapshot.bytes),
             notebook: Some(saved.notebook),
             drops,
+            base: Some(carrier.clone()),
+            from: saved.from,
         })
     }
 
@@ -2129,9 +2167,21 @@ impl Doc {
                     endings: snapshot.normalized,
                 });
                 s.disk = snapshot.bytes;
-                // the notebook now on disk is the next save's carrier
+                // the notebook now on disk is the next save's carrier, and
+                // a running cell is followed into it; unless the carrier
+                // took a running cell's outputs while the file was written:
+                // it stays (the cells' places are its own), and is saved next
                 if let Some(nb) = w.notebook {
-                    s.carrier = Some(Arc::new(nb));
+                    let same = match (&s.carrier, &w.base) {
+                        (Some(c), Some(b)) => Arc::ptr_eq(c, b),
+                        _ => true,
+                    };
+                    if same {
+                        s.runs.follow_save(&w.from);
+                        s.carrier = Some(Arc::new(nb));
+                    } else {
+                        self.save.notify_one();
+                    }
                 }
                 s.refused = None;
                 Ok(())
@@ -2278,6 +2328,9 @@ impl Doc {
             let _ = self.change(s, version, vec![u], None);
         }
         let new = Arc::new(new);
+        if let Some(old) = s.carrier.clone() {
+            s.runs.follow_file(&old, &new);
+        }
         s.carrier = Some(new.clone());
         if target == theirs {
             // the file holds the document
@@ -2452,11 +2505,11 @@ impl Doc {
         loop {
             self.render.notified().await;
             let (version, text, carrier) = {
-                let s = lock(&self.state);
+                let mut s = lock(&self.state);
                 if s.trashed {
                     return;
                 }
-                if s.rendered.as_ref().map(|r| r.0) == Some(s.doc.version()) {
+                if s.rendered.as_ref().map(|r| r.0) == Some(s.doc.version()) && !s.restyle {
                     continue;
                 }
                 // a file of text has no styling and no preview: the page
@@ -2464,8 +2517,11 @@ impl Doc {
                 if self.kind() == Kind::Text {
                     continue;
                 }
+                s.restyle = false;
                 (s.doc.version(), Arc::new(s.doc.text()), s.carrier.clone())
             };
+            // (power mode: what the kernel does with each cell)
+            let marks = lock(&self.state).runs.marks();
             // (a TaskPaper outline is styled and rendered by pandadown's
             // `taskpaper`: DESIGN, "TaskPaper"; a notebook cell by cell:
             // DESIGN, "Notebooks in the editor")
@@ -2492,7 +2548,20 @@ impl Doc {
                     _ => Arc::new(Shown::of(&nb)),
                 };
                 let layout = nb.layout(&read);
-                let styling = style::notebook(&read, &layout, &|n| shown.cell(n), extensions);
+                let cell = |n: usize| -> Option<CellShown> {
+                    let mut c = shown.cell(n);
+                    if let Some((_, run)) = marks.iter().find(|(m, _)| *m == n) {
+                        let c = c.get_or_insert(CellShown {
+                            n,
+                            count: None,
+                            outputs: Vec::new(),
+                            run: None,
+                        });
+                        c.run = Some(*run);
+                    }
+                    c
+                };
+                let styling = style::notebook(&read, &layout, &cell, extensions);
                 (styling, Some(layout), Some((nb, path, shown)))
             })
             .await;
@@ -2623,6 +2692,272 @@ impl Doc {
             return None;
         }
         carrier.image(cell, output, mime)
+    }
+}
+
+/// What putting a running cell's outputs into the carrier did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Put {
+    Done,
+    /// The cell is gone (removed while it ran): its outputs go nowhere.
+    Gone,
+    /// The notebook would be larger than it may be opened at.
+    TooLarge,
+    Failed(String),
+}
+
+/// Power mode (DESIGN, "Power mode: a Jupyter server"): what the kernel's
+/// session asks of the document. Every run writes into the carrier's cell
+/// its job is at, followed through every change of the carrier.
+impl Doc {
+    /// The kernel the notebook names (`kernelspec.name`), if any.
+    pub fn kernel_wanted(&self) -> Option<String> {
+        use panda_core::notebook::Value;
+        let carrier = lock(&self.state).carrier.clone()?;
+        let spec = carrier
+            .metadata()
+            .iter()
+            .find(|(k, _)| k == "kernelspec")
+            .map(|(_, v)| v)?;
+        let Value::Map(spec) = spec else { return None };
+        match spec.iter().find(|(k, _)| k == "name").map(|(_, v)| v) {
+            Some(Value::Str(n)) if !n.is_empty() => Some(n.clone()),
+            _ => None,
+        }
+    }
+
+    /// A connection begins: refused for a document that is not a
+    /// notebook, or one connected (or connecting) already.
+    pub fn link_begin(&self) -> Result<(), Refusal> {
+        if self.kind() != Kind::Notebook {
+            return Err((ErrorCode::Kernel, "Only a notebook runs code.".into()));
+        }
+        let mut s = lock(&self.state);
+        if s.trashed {
+            return Err((ErrorCode::NotFound, "the notebook was removed".into()));
+        }
+        if s.link.is_some() {
+            return Err((
+                ErrorCode::Kernel,
+                "This notebook is connected to a kernel already: disconnect it first.".into(),
+            ));
+        }
+        s.link = Some(Link::Connecting);
+        Ok(())
+    }
+
+    /// The link made (or, `None`, given up).
+    pub fn link_set(&self, link: Option<Link>) {
+        lock(&self.state).link = link;
+    }
+
+    /// The connected session's commands, if a kernel is connected.
+    #[cfg(feature = "jupyter")]
+    pub fn session(&self) -> Option<crate::kernel::session::Handle> {
+        match &lock(&self.state).link {
+            Some(Link::Connected(h)) => Some(h.clone()),
+            _ => None,
+        }
+    }
+
+    /// The document is closed (removed): the kernel is let go of (it keeps
+    /// running on its server), and nothing more is told.
+    fn let_go(&self, s: &mut State) {
+        #[cfg(feature = "jupyter")]
+        if let Some(Link::Connected(h)) = &s.link {
+            h.let_go();
+        }
+        s.link = None;
+        s.runs.clear();
+        s.kernel = None;
+    }
+
+    /// Tells every follower of the kernel's state (kept for a page that
+    /// opens the notebook later, unless it is `disconnected`), and, once,
+    /// `message`.
+    pub fn tell_kernel(&self, info: KernelInfo, message: Option<String>) {
+        let mut s = lock(&self.state);
+        if s.trashed {
+            return;
+        }
+        s.kernel = (info.state != KernelState::Disconnected).then(|| info.clone());
+        s.broadcast(|path| Message::Kernel {
+            path: path.to_string(),
+            kernel: info.clone(),
+            message: message.clone(),
+        });
+    }
+
+    /// `kernel-run` (off the async threads): the notebook saved first,
+    /// then the code cell holding `at` (UTF-16, in the text at `version`),
+    /// or every code cell, queued at their places in the carrier, each
+    /// with its source at that version. A cell running or queued already is
+    /// not queued again.
+    pub fn queue_cells(
+        &self,
+        version: u64,
+        at: Option<u32>,
+        all: bool,
+    ) -> Result<Vec<(Job, String)>, Refusal> {
+        let bad_version = |v: u64| {
+            (
+                ErrorCode::BadVersion,
+                format!("the document is at version {v}"),
+            )
+        };
+        let _io = lock(&self.io);
+        {
+            let s = lock(&self.state);
+            if s.doc.version() != version {
+                return Err(bad_version(s.doc.version()));
+            }
+        }
+        self.sync_locked(true).map_err(|e| {
+            (
+                ErrorCode::Io,
+                format!("The notebook could not be saved first ({e}), so nothing was run."),
+            )
+        })?;
+        let mut s = lock(&self.state);
+        if s.doc.version() != version {
+            return Err(bad_version(s.doc.version()));
+        }
+        if s.doc.unsaved() {
+            return Err((
+                ErrorCode::Notebook,
+                "The notebook could not be saved first, so nothing was run.".into(),
+            ));
+        }
+        let carrier = s
+            .carrier
+            .clone()
+            .ok_or((ErrorCode::Kernel, "Only a notebook runs code.".to_string()))?;
+        let text = s.doc.text();
+        let layout = carrier.layout(&text);
+        let code = panda_core::notebook::CellType::Code;
+        let cells: Vec<usize> = if all {
+            layout
+                .cells
+                .iter()
+                .filter(|c| c.kind == code)
+                .filter_map(|c| c.notebook_cell)
+                .collect()
+        } else {
+            let at = table::byte_of(&text, at.unwrap_or(0))
+                .ok_or((ErrorCode::BadRequest, "`at` is not in the text".to_string()))?;
+            let cell = layout
+                .cells
+                .iter()
+                .find(|c| c.range.start <= at && at <= c.range.end && c.kind == code)
+                .and_then(|c| c.notebook_cell)
+                .ok_or((
+                    ErrorCode::Kernel,
+                    "Not a code cell: only code cells run.".to_string(),
+                ))?;
+            vec![cell]
+        };
+        let mut jobs = Vec::new();
+        for cell in cells {
+            if s.runs.has(cell) {
+                continue;
+            }
+            let Some((_, source)) = carrier.cell(cell) else {
+                continue;
+            };
+            let job = runs::new_job();
+            s.runs.queue(job, cell);
+            jobs.push((job, source.to_string()));
+        }
+        if !jobs.is_empty() {
+            s.restyle = true;
+            self.render.notify_one();
+        }
+        Ok(jobs)
+    }
+
+    /// `job` begins: its cell's outputs and count are cleared (as
+    /// Jupyter's front ends do). `false` when its cell is gone.
+    pub fn run_started(&self, job: Job) -> bool {
+        let started = {
+            let mut s = lock(&self.state);
+            s.restyle = true;
+            s.runs.start(job).is_some()
+        };
+        self.render.notify_one();
+        started && self.put_outputs(job, "[]", None) != Put::Gone
+    }
+
+    /// Puts a running cell's outputs (nbformat's JSON list) and count into
+    /// the carrier, at its cell's place now (call it off the async
+    /// threads: the notebook is read again). Shown at once; saved by the
+    /// save, when asked ([`Doc::ask_save`]).
+    pub fn put_outputs(&self, job: Job, outputs: &str, count: Option<i64>) -> Put {
+        loop {
+            let (carrier, cell) = {
+                let s = lock(&self.state);
+                match (s.carrier.clone(), s.runs.cell_of(job)) {
+                    (Some(c), Some(cell)) => (c, cell),
+                    _ => return Put::Gone,
+                }
+            };
+            // (made without the lock: typing goes on meanwhile)
+            let new = match carrier.with_outputs(cell, outputs, count) {
+                Ok(n) => n,
+                Err(e) => return Put::Failed(e.to_string()),
+            };
+            if new.bytes().len() as u64 > vault::NOTEBOOK_MAX {
+                return Put::TooLarge;
+            }
+            let mut s = lock(&self.state);
+            if !matches!(&s.carrier, Some(c) if Arc::ptr_eq(c, &carrier)) {
+                // a save or a change from outside came between: again,
+                // at the cell's place in the new carrier
+                continue;
+            }
+            s.carrier = Some(Arc::new(new));
+            s.restyle = true;
+            self.render.notify_one();
+            return Put::Done;
+        }
+    }
+
+    /// `job` ended (or was given up): its cell is no longer marked, and
+    /// the notebook is saved.
+    pub fn run_ended(&self, job: Job) {
+        lock(&self.state).runs.end(job);
+        self.restyle();
+        self.save.notify_one();
+    }
+
+    /// Forgets the jobs queued (`all`: the running one too); how many.
+    pub fn clear_runs(&self, all: bool) -> usize {
+        let n = {
+            let mut s = lock(&self.state);
+            let (running, queued) = s.runs.counts();
+            if all {
+                s.runs.clear();
+                (running + queued) as usize
+            } else {
+                s.runs.clear_queued()
+            }
+        };
+        self.restyle();
+        n
+    }
+
+    /// How many cells run and wait.
+    pub fn run_counts(&self) -> (u32, u32) {
+        lock(&self.state).runs.counts()
+    }
+
+    fn restyle(&self) {
+        lock(&self.state).restyle = true;
+        self.render.notify_one();
+    }
+
+    /// Asks the saver for a save (outputs put into the carrier).
+    pub fn ask_save(&self) {
+        self.save.notify_one();
     }
 }
 

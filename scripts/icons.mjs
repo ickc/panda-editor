@@ -27,6 +27,7 @@ export const NAMES = [
   "filter",
   "layout-sidebar",
   "layout-sidebar-right",
+  "player-play",
   "x",
   // files (ui/src/fileicons.ts)
   "braces",

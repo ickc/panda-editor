@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod docs;
+pub mod kernel;
 pub mod open;
 pub mod shell;
 mod ui;

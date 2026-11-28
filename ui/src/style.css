@@ -271,6 +271,26 @@ body[data-sidebar="hidden"] #bar {
 #status:empty {
   display: none;
 }
+/* power mode: the notebook's kernel, quiet; a dead one in the seal's
+   colour (power.ts) */
+#kernel {
+  min-width: 0;
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+#kernel[hidden] {
+  display: none;
+}
+#kernel[data-state="busy"] {
+  color: var(--text);
+}
+#kernel[data-state="dead"] {
+  color: var(--seal);
+  font-weight: 650;
+}
 #status[data-state="reconnecting"] {
   color: var(--text);
   font-weight: 650;
@@ -1594,6 +1614,61 @@ dialog::backdrop {
   outline-offset: -4px;
 }
 
+/* power mode's connect dialog (power.ts): an address, a token, and when
+   the server asks, a kernel */
+#kernel-connect {
+  width: min(28rem, calc(100vw - 2rem));
+  max-height: calc(var(--app-height, 100dvh) - 4rem);
+  margin: 4rem auto auto;
+  padding: 0.75rem;
+}
+#kernel-connect form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+#kernel-connect h2 {
+  margin: 0;
+  font-size: 1.1em;
+}
+#kernel-connect label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+#kernel-connect .warn,
+#kernel-connect .wanted,
+#kernel-connect .error {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+#kernel-connect .warn {
+  color: var(--muted);
+  font-size: 0.9em;
+}
+#kernel-connect .warn:empty,
+#kernel-connect .error:empty {
+  display: none;
+}
+#kernel-connect .choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+#kernel-connect .choices button {
+  flex: 1 1 auto;
+}
+#kernel-connect .prominent {
+  color: var(--ground);
+  background: var(--text);
+  border-color: var(--text);
+  font-weight: 650;
+}
+#kernel-connect .prominent:focus-visible {
+  outline-color: var(--ground);
+  outline-offset: -4px;
+}
+
 /* ---- one pane at a time ---- */
 @media (max-width: 719.98px) {
   :root {
@@ -1640,6 +1715,16 @@ dialog::backdrop {
     left: 0.4rem;
     bottom: calc(50% - 22px + 4px);
     margin: 0;
+    font-size: 12px;
+    line-height: 1.2;
+    pointer-events: none;
+  }
+  /* (the kernel under the name too, at the right) */
+  #kernel {
+    position: absolute;
+    right: 0.4rem;
+    bottom: calc(50% - 22px + 4px);
+    max-width: 50%;
     font-size: 12px;
     line-height: 1.2;
     pointer-events: none;

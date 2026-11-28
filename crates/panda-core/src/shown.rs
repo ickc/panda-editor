@@ -115,6 +115,7 @@ impl Shown {
             n,
             count: c.count,
             outputs: c.outputs.iter().map(|(o, _)| o.hash.clone()).collect(),
+            run: None,
         })
     }
 

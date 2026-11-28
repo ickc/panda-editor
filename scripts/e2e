@@ -27,6 +27,10 @@ cargo build --release --quiet -p panda-server
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/panda-e2e.XXXXXX")
 server=""
+# the Jupyter server of power mode's tests (below), a child of this script
+jupyter=""
+jupyter_url=""
+jupyter_token=""
 # the supervised servers (below), as PID:DIR
 supervised=()
 cleanup() {
@@ -41,6 +45,17 @@ cleanup() {
             kill -KILL "$(cat "$dir/control/pid")" 2>/dev/null || true
         fi
     done
+    # the Jupyter server: asked to stop (its kernels with it), then its
+    # process, by its number (never by a name or a pattern)
+    if [ -n "$jupyter" ]; then
+        curl -fsS -X POST -H "Authorization: token $jupyter_token" "$jupyter_url/api/shutdown" >/dev/null 2>&1 || true
+        for _ in $(seq 50); do
+            kill -0 "$jupyter" 2>/dev/null || break
+            sleep 0.1
+        done
+        kill "$jupyter" 2>/dev/null || true
+        wait "$jupyter" 2>/dev/null || true
+    fi
     for pid in "$server" "${secret_server:-}"; do
         [ -n "$pid" ] || continue
         kill "$pid" 2>/dev/null || true
@@ -173,11 +188,50 @@ for engine in $(echo "$soak_engines" | tr ',' ' '); do
     echo "== soak server for $engine at $(cat "$work/soak/$engine/url")"
 done
 
+# A Jupyter server for power mode's tests (e2e/tests/power.spec.ts), on
+# loopback, with a random token, its folders under $work (never a
+# person's kernels, profiles or runtime files); the tests skip, saying so,
+# when it cannot start (no pixi, no environment).
+mkdir -p "$work/jupyter/root" "$work/jupyter/data" "$work/jupyter/config" "$work/jupyter/runtime" "$work/jupyter/ipython"
+jupyter_token=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+jupyter_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])' 2>/dev/null || echo 0)
+# (the environment's own `jupyter`, run directly: the process this script
+# starts is the server's, so that its number is the server's)
+jupyter_bin=""
+if command -v pixi >/dev/null 2>&1; then
+    jupyter_bin=$(pixi run -e jupyter sh -c 'command -v jupyter' 2>/dev/null | tail -n 1 || true)
+fi
+if [ -n "$jupyter_bin" ] && [ -x "$jupyter_bin" ] && [ "$jupyter_port" != 0 ]; then
+    PATH="$(dirname "$jupyter_bin"):$PATH" \
+        JUPYTER_DATA_DIR="$work/jupyter/data" JUPYTER_CONFIG_DIR="$work/jupyter/config" \
+        JUPYTER_RUNTIME_DIR="$work/jupyter/runtime" IPYTHONDIR="$work/jupyter/ipython" \
+        "$jupyter_bin" server --no-browser --ServerApp.token="$jupyter_token" \
+        --ServerApp.ip=127.0.0.1 --port "$jupyter_port" --ServerApp.port_retries=0 \
+        --ServerApp.root_dir="$work/jupyter/root" >"$work/jupyter/log" 2>&1 &
+    jupyter=$!
+    jupyter_url="http://127.0.0.1:$jupyter_port"
+    for _ in $(seq 600); do
+        curl -fsS -H "Authorization: token $jupyter_token" "$jupyter_url/api/kernelspecs" >/dev/null 2>&1 && break
+        kill -0 "$jupyter" 2>/dev/null || break
+        sleep 0.1
+    done
+    if curl -fsS -H "Authorization: token $jupyter_token" "$jupyter_url/api/kernelspecs" >/dev/null 2>&1; then
+        echo "== Jupyter server at $jupyter_url"
+    else
+        echo "== no Jupyter server (power mode's tests skip):" >&2
+        tail -n 20 "$work/jupyter/log" >&2
+        jupyter_url=""
+    fi
+else
+    echo "== no Jupyter server: no pixi environment \"jupyter\" (power mode's tests skip)" >&2
+fi
+
 status=0
 podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -v "$repo:/work" -v "$work/vault:$work/vault" -w /work/e2e \
     -v "$work/restart:$work/restart" -v "$work/soak:$work/soak" -v "$work/config:$work/config" \
     -v "$work/secret/vault:$work/secret/vault" -e PANDA_SECRET_URL="$surl" -e PANDA_SECRET_VAULT="$work/secret/vault" \
+    -e PANDA_JUPYTER_URL="$jupyter_url" -e PANDA_JUPYTER_TOKEN="$jupyter_token" \
     -e PANDA_URL="$url" -e PANDA_VAULT="$work/vault" -e CI=1 -e PANDA_SETTINGS="$work/config/settings.json" \
     -e PANDA_RESTART_URL="$rurl" -e PANDA_RESTART_VAULT="$work/restart/vault" -e PANDA_CONTROL="$work/restart/control" \
     -e PANDA_SOAK="$work/soak" -e SOAK_ENGINES="$soak_engines" -e SOAK_SEED="${SOAK_SEED:-}" -e SOAK_SECONDS="${SOAK_SECONDS:-}" -e SOAK_WITHOUT="${SOAK_WITHOUT:-}" \

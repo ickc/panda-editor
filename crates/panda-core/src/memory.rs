@@ -52,6 +52,11 @@ enum Kind {
     /// character. Only stored: the page opens it through `open`, which
     /// confines it as every path.
     Path,
+    /// A Jupyter server's address (power mode): `http://` or `https://`,
+    /// at most 2048 bytes, nothing that is not printable ASCII, and no
+    /// user, query or fragment (`@`, `?`, `#`), so that no token pasted
+    /// with it is ever kept.
+    Address,
 }
 
 /// The keys kept, whose each is, and what each value may be.
@@ -68,6 +73,8 @@ const KEYS: &[(&str, Scope, Kind)] = &[
     ("record", Scope::Device, Kind::OneOf(&["on", "off"])),
     // the note open last in this vault
     ("last", Scope::Vault, Kind::Path),
+    // the Jupyter server last connected to (power mode; never its token)
+    ("jupyter", Scope::Device, Kind::Address),
 ];
 
 /// Whether `value` may be kept under `key`, and whose it is; or why not,
@@ -85,6 +92,13 @@ pub fn check(key: &str, value: &str) -> Result<Scope, String> {
                     && value.bytes().all(|b| b.is_ascii_lowercase()))
         }
         Kind::Path => value.len() <= VALUE_MAX && !value.chars().any(char::is_control),
+        Kind::Address => {
+            value.len() <= 2048
+                && (value.starts_with("http://") || value.starts_with("https://"))
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_graphic() && !matches!(b, b'@' | b'?' | b'#'))
+        }
     };
     if ok {
         Ok(*scope)
@@ -196,6 +210,26 @@ impl Memory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_jupyter_address_but_never_a_token() {
+        assert_eq!(check("jupyter", "http://127.0.0.1:8888"), Ok(Scope::Device));
+        assert_eq!(
+            check("jupyter", "https://box.tail1.ts.net/jh/"),
+            Ok(Scope::Device)
+        );
+        for bad in [
+            "http://127.0.0.1:8888/lab?token=abc",
+            "http://u:p@host",
+            "http://host/#x",
+            "ftp://host",
+            "http://host/a b",
+            "javascript:alert(1)",
+        ] {
+            assert!(check("jupyter", bad).is_err(), "{bad}");
+        }
+        assert!(check("jupyter", &format!("http://{}", "a".repeat(2048))).is_err());
+    }
 
     #[test]
     fn only_the_keys_and_values_allowed() {
@@ -325,6 +359,7 @@ mod tests {
                         Kind::OneOf(w) => w.iter().map(|w| w.len()).max().unwrap_or(0),
                         Kind::Panel => 32,
                         Kind::Path => VALUE_MAX * 6, // escaped as \uXXXX at worst
+                        Kind::Address => 2048 * 2,   // `"` and `\\` escaped
                     }
             })
             .sum::<usize>();

@@ -127,6 +127,11 @@ pub struct Saved {
     /// Sentences for a person: a header that could not be read, and the
     /// like.
     pub notes: Vec<String>,
+    /// For each cell of `notebook`, the cell of the notebook the text was
+    /// put into that it is (matched, kept or changed), `None` for a new
+    /// cell: how a cell is followed from one save to the next (power mode
+    /// writes a running cell's outputs into it).
+    pub from: Vec<Option<usize>>,
 }
 
 /// A cell of a text, for an editor: its kind, its bytes in the text, the
@@ -396,6 +401,7 @@ impl Notebook {
                 notebook: self.clone(),
                 changed: false,
                 notes: Vec::new(),
+                from: (0..self.cells.len()).map(Some).collect(),
             });
         }
         self.put_back(text)
@@ -458,8 +464,16 @@ impl Notebook {
                 notebook: self.clone(),
                 changed: false,
                 notes,
+                from: (0..self.cells.len()).map(Some).collect(),
             });
         }
+        let from = outs
+            .iter()
+            .map(|o| match o {
+                Out::Keep(i) | Out::Changed { index: i, .. } => Some(*i),
+                Out::New(_) => None,
+            })
+            .collect();
         let bytes = self.splice(&outs, new_metadata.as_ref(), unchanged_cells)?;
         let notebook = Notebook::read(bytes).map_err(|e| NotebookError::Internal(e.to_string()))?;
         // what was meant is what the new file holds
@@ -492,6 +506,7 @@ impl Notebook {
             notebook,
             changed,
             notes,
+            from,
         })
     }
 

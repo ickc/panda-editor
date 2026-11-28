@@ -15,7 +15,8 @@ import { type Kept, keptIn, keptText, Session, sendKept } from "./editor";
 import { type EditorLink, followLinks, linkAtPos, noteCompletion } from "./editorlinks";
 import { askOutline } from "./outline";
 import { markdownNames } from "./outlinetext";
-import { copyNames, newCodeCell } from "./notebook";
+import { cellRunner, copyNames, newCodeCell } from "./notebook";
+import { Power } from "./power";
 import { FileActions, nearest } from "./fileops";
 import { Filter, QuickOpen } from "./finder";
 import { followFocus } from "./focus";
@@ -34,6 +35,7 @@ import {
   type Keys,
   keysOf,
   listenForKeys,
+  offerCommands,
   resolve,
   runCommandNamed,
 } from "./keymap";
@@ -295,9 +297,23 @@ function inTableEditor(name: string): () => boolean {
     return true;
   };
 }
+/** Power mode (power.ts): a notebook's cells run through a Jupyter
+ * server, only ever at the person's act. */
+const power = new Power(
+  { conn, session: () => session, say: (t) => status.say(t), event: (t) => status.event(t) },
+  element<HTMLDialogElement>("kernel-connect"),
+  element("kernel"),
+);
+// (its commands are there only while they can act: keymap.ts lets
+// Jupyter's keys fall through to the text's otherwise)
+offerCommands((name) => power.offers(name));
+conn.onStatus((s) => {
+  if (s !== "open") power.lost();
+});
 /** The page's commands that are not the text's, by name (the text's are
  * in commands.ts). */
 const app: AppCommands = {
+  ...power.commands(),
   "table.open_editor": () => {
     const view = session?.view;
     if (view === undefined) return false;
@@ -462,7 +478,7 @@ function listedCommands(): { name: string; title: string; keys: string }[] {
   const bound = keysOf(keys);
   // (a file of text: without the commands only a note has)
   const kind = session?.kind ?? "markdown";
-  const names = [...new Set([...Object.keys(commandsOf(kind)), ...Object.keys(app)])].filter((n) => availableIn(n, kind));
+  const names = [...new Set([...Object.keys(commandsOf(kind)), ...Object.keys(app)])].filter((n) => availableIn(n, kind) && power.offers(n));
   return names.map((name) => ({
     name,
     title: TITLES[name] ?? name,
@@ -485,6 +501,14 @@ function runCommand(name: string): void {
           : notebookOnly(name)
             ? `“${title}” is a notebook’s: this file is not one.`
             : `“${title}” is a note’s: this file is ${kind === "taskpaper" ? "a TaskPaper outline" : kind === "notebook" ? "a notebook" : "code or plain text"}.`,
+      );
+      return false;
+    }
+    if (!power.offers(name)) {
+      status.say(
+        name === "notebook.connect"
+          ? `“${title}”: this build of Panda cannot run code, or a kernel is connected already.`
+          : `“${title}” needs a kernel: connect one first (“${TITLES["notebook.connect"]}”).`,
       );
       return false;
     }
@@ -760,6 +784,7 @@ function closeRemoved(path: string, trash: string): void {
   tableEditor.dismiss(undefined, "its note was removed");
   session?.close();
   session = null;
+  power.opened("");
   showNoteHistory();
   editorBox.replaceChildren();
   preview.clear();
@@ -897,6 +922,7 @@ async function openFromHash(again = false): Promise<void> {
   status.clear("removed-on-disk");
   session?.close();
   session = null;
+  power.opened("");
   if (left !== null) {
     kept.push({ ...left, vault: vaultId, name: vault });
     sendKeptElsewhere();
@@ -939,9 +965,13 @@ async function openFromHash(again = false): Promise<void> {
               (view) => void tableEditor.open(view),
               () => (keysOf(keys).get("table.open_editor") ?? []).map((k) => shownKeys(k, apple)).join(", "),
             ),
+            // a code cell's run control (power mode)
+            kind === "notebook" ? cellRunner.of((at) => power.runAt(at)) : [],
           ]
         : [],
     );
+    // (its kernel, if one is connected, comes in a `kernel` event)
+    power.opened(path);
     // what this tab's page before had typed in it and not sent
     const k = kept.find((x) => x.vault === vaultId && x.path === path);
     if (k !== undefined && lastHello !== null) {
@@ -1118,6 +1148,8 @@ conn.onReady((hello) => {
   instance = hello.instance;
   styles = hello.styles ?? [];
   setKindNames(hello.kinds);
+  // (the kernel, if any, is said again after `open`: resume, below)
+  power.hello(hello.power === true);
   status.raise("vault", (hello.notes ?? []).join(" "));
   status.raise("settings", [...(hello["settings-notes"] ?? []), ...unknown].join(" "));
   // (a list lost with the connection says nothing: it is asked for again
@@ -1231,6 +1263,7 @@ conn.onEvent((e) => {
       }
       // the same document, under its new name: nothing is reloaded
       session.rename(e.to);
+      power.renamed(e.to);
       showName(e.to);
       document.title = `${e.to} · Panda`;
       tree.setCurrent(e.to);
@@ -1264,6 +1297,9 @@ conn.onEvent((e) => {
     }
     case "outputs":
       session.addOutputs(e.outputs);
+      break;
+    case "kernel":
+      power.kernelEvent(e);
       break;
     case "styled": {
       const tokens = stylings.take(e);

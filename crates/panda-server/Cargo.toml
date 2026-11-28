@@ -21,10 +21,35 @@ futures-util.workspace = true
 serde_json.workspace = true
 notify.workspace = true
 flate2.workspace = true
+getrandom.workspace = true
+# power mode (the `jupyter` feature)
+hyper = { workspace = true, features = ["client", "http1"], optional = true }
+hyper-util = { workspace = true, features = ["tokio"], optional = true }
+http-body-util = { workspace = true, optional = true }
+native-tls = { workspace = true, optional = true }
+tokio-native-tls = { workspace = true, optional = true }
+tokio-tungstenite = { workspace = true, optional = true }
+
+[features]
+default = ["jupyter"]
+# Power mode (DESIGN, "Power mode: a Jupyter server"): a notebook's cells
+# run through a Jupyter server the person names. Without it, the build has
+# no network client at all and answers the kernel requests with a sentence
+# saying it cannot run code: the restricted build.
+jupyter = [
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:http-body-util",
+    "dep:native-tls",
+    "dep:tokio-native-tls",
+    "dep:tokio-tungstenite",
+]
 
 [dev-dependencies]
 tempfile.workspace = true
 tokio-tungstenite.workspace = true
+native-tls.workspace = true
+tokio-native-tls.workspace = true
 
 [lints]
 workspace = true

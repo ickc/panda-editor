@@ -162,6 +162,7 @@ impl Conn {
                     settings: Some(Box::new(settings)),
                     memory,
                     kinds: panda_core::kind::all_names(),
+                    power: crate::kernel::POWER,
                 };
                 self.send(Message::ok(id, answer));
             }
@@ -406,6 +407,12 @@ impl Conn {
                 )
                 .await;
             }
+            Request::KernelConnect { .. }
+            | Request::KernelRun { .. }
+            | Request::KernelInterrupt { .. }
+            | Request::KernelRestart { .. }
+            | Request::KernelDisconnect { .. }
+            | Request::KernelShutdown { .. } => self.kernel(request).await,
             Request::Removals { id } => {
                 self.run(
                     id,
@@ -415,5 +422,100 @@ impl Conn {
                 .await;
             }
         }
+    }
+
+    /// Power mode's requests (DESIGN, "Power mode: a Jupyter server"):
+    /// each answered when done, without holding up this connection's other
+    /// requests (a kernel may take seconds to start).
+    #[cfg(feature = "jupyter")]
+    async fn kernel(&mut self, request: Request) {
+        use crate::kernel::session::{self, Ask};
+        let id = request.id();
+        let path = match &request {
+            Request::KernelConnect { path, .. }
+            | Request::KernelRun { path, .. }
+            | Request::KernelInterrupt { path, .. }
+            | Request::KernelRestart { path, .. }
+            | Request::KernelDisconnect { path, .. }
+            | Request::KernelShutdown { path, .. } => path.clone(),
+            _ => return,
+        };
+        let Some(doc) = self.followed(id, &path) else {
+            return;
+        };
+        let tx = self.tx.clone();
+        let no_kernel = || {
+            Message::error(
+                Some(id),
+                ErrorCode::Kernel,
+                "No kernel is connected to this notebook.",
+            )
+        };
+        match request {
+            Request::KernelConnect {
+                address,
+                token,
+                kernel,
+                ..
+            } => {
+                tokio::spawn(async move {
+                    let m = match session::connect(doc, address, token, kernel).await {
+                        Ok(answer) => Message::ok(id, answer),
+                        Err((code, message)) => Message::error(Some(id), code, message),
+                    };
+                    tx.send(&m);
+                });
+            }
+            Request::KernelRun {
+                version, at, all, ..
+            } => {
+                let Some(handle) = doc.session() else {
+                    return tx.send(&no_kernel());
+                };
+                let d = doc.clone();
+                let queued = blocking(move || d.queue_cells(version, at, all)).await;
+                match queued {
+                    Ok(jobs) => {
+                        let n = jobs.len() as u32;
+                        if handle.run(jobs) {
+                            tx.send(&Message::ok(id, Answer::Queued { queued: n }));
+                        } else {
+                            doc.clear_runs(false);
+                            tx.send(&no_kernel());
+                        }
+                    }
+                    Err((code, message)) => tx.send(&Message::error(Some(id), code, message)),
+                }
+            }
+            other => {
+                let what = match other {
+                    Request::KernelInterrupt { .. } => Ask::Interrupt,
+                    Request::KernelRestart { .. } => Ask::Restart,
+                    Request::KernelDisconnect { .. } => Ask::Disconnect,
+                    _ => Ask::Shutdown,
+                };
+                let Some(handle) = doc.session() else {
+                    return tx.send(&no_kernel());
+                };
+                tokio::spawn(async move {
+                    let m = match handle.ask(what).await {
+                        Ok(()) => Message::ok(id, Answer::Done {}),
+                        Err(e) => Message::error(Some(id), ErrorCode::Kernel, e),
+                    };
+                    tx.send(&m);
+                });
+            }
+        }
+    }
+
+    /// The restricted build: no network client; every kernel request is
+    /// answered in words.
+    #[cfg(not(feature = "jupyter"))]
+    async fn kernel(&mut self, request: Request) {
+        self.refuse(
+            Some(request.id()),
+            ErrorCode::Kernel,
+            crate::kernel::RESTRICTED,
+        );
     }
 }

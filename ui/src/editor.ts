@@ -27,7 +27,7 @@ import { closePairs, killBuffer, wrapSelection } from "./commands";
 import type { Connection } from "./connection";
 import { imageBase } from "./drawing";
 import { isApple } from "./keymap";
-import { notebookOutputs, outputsArrived } from "./notebook";
+import { kernelConnected, notebookOutputs, outputsArrived } from "./notebook";
 import { type OutlineHost, outlineMode } from "./outline";
 import {
   ConnectionLost,
@@ -162,6 +162,12 @@ export class Session {
   private readonly text: TextMode | null;
   /** A notebook's outputs this page was sent (`outputs`), by hash. */
   private readonly outputs = new Map<string, ShownOutput>();
+  /** Power mode: whether the notebook has a kernel connected (kept for a
+   * state made again: a reconnection). */
+  private kernel = false;
+  /** Places followed through the text's changes until a request that
+   * names them is sent (`kernelRun`). */
+  private readonly tracking = new Set<{ since: ChangeSet | null }>();
 
   constructor(
     parent: HTMLElement,
@@ -220,7 +226,7 @@ export class Session {
               // a notebook is a note whose code cells have their outputs
               // under them (notebook.ts)
               this.kind === "notebook"
-                ? notebookOutputs({ get: (hash) => this.outputs.get(hash), path: () => this.path })
+                ? notebookOutputs({ get: (hash) => this.outputs.get(hash), path: () => this.path }, this.kernel)
                 : [],
             ];
     return EditorState.create({
@@ -243,6 +249,10 @@ export class Session {
         this.label.of(this.named(this.path)),
         collab({ startVersion: version, clientID: this.conn.client }),
         EditorView.updateListener.of((u) => {
+          // (a state made again, a reconnection's, breaks the chain: lost)
+          if (u.docChanged) {
+            for (const t of this.tracking) t.since = t.since !== null && t.since.newLength === u.startState.doc.length ? t.since.compose(u.changes) : null;
+          }
           if (u.docChanged) this.push();
           if (this.syncWaiters.length > 0 && sendableUpdates(u.state).length === 0) {
             const waiting = this.syncWaiters;
@@ -316,6 +326,45 @@ export class Session {
   addOutputs(outputs: readonly ShownOutput[]): void {
     for (const o of outputs) this.outputs.set(o.hash, o);
     this.view.dispatch({ effects: outputsArrived.of(null) });
+  }
+
+  /** Power mode: whether a kernel is connected to this notebook (its
+   * cells' controls show while one is, with markup hidden). */
+  setKernel(on: boolean): void {
+    if (this.kernel === on) return;
+    this.kernel = on;
+    if (this.kind === "notebook") this.view.dispatch({ effects: kernelConnected.of(on) });
+  }
+
+  /** Power mode: queues the code cell at `at` (a place in the text as it
+   * is now), or every code cell (`"all"`), to run; how many were queued.
+   * The core is asked at the version this page has confirmed: what was
+   * typed is confirmed first, and `at` follows the text meanwhile; asked
+   * again once when the text moved on under the request (`bad-version`). */
+  async kernelRun(at: number | "all"): Promise<number> {
+    const track: { since: ChangeSet | null } = { since: ChangeSet.empty(this.view.state.doc.length) };
+    this.tracking.add(track);
+    try {
+      for (let attempt = 0; ; attempt++) {
+        await this.synced();
+        const version = getSyncedVersion(this.view.state);
+        const path = this.path;
+        const since = track.since;
+        if (since === null || since.newLength !== this.view.state.doc.length) throw new ConnectionLost();
+        try {
+          const a =
+            at === "all"
+              ? await this.conn.request({ t: "kernel-run", path, version, all: true })
+              : await this.conn.request({ t: "kernel-run", path, version, at: since.mapPos(at, 1) });
+          return a.queued;
+        } catch (e) {
+          if (e instanceof ProtocolError && e.code === "bad-version" && attempt < 1) continue;
+          throw e;
+        }
+      }
+    } finally {
+      this.tracking.delete(track);
+    }
   }
 
   /** Hides markup away from the cursor, or shows all of it (the switch). */

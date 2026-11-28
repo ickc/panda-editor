@@ -13,9 +13,11 @@ import { type EditorState, type Extension, Facet, type Range, StateEffect, State
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 
 import { serverAddress } from "./address";
+import { icon } from "./icons";
+import { type CellPlace, contentLine } from "./jupyter";
 import "./notebook.css";
 import type { CellShown, ShownItem, ShownOutput } from "./protocol";
-import { spansOf, syntaxOf } from "./styling";
+import { hideMarkup, spansOf, syntaxOf } from "./styling";
 
 /** The outputs this page was sent for the open notebook, by hash, and
  * the notebook's path (for its images' addresses). */
@@ -125,6 +127,7 @@ class OutputsWidget extends WidgetType {
       other.path === this.path &&
       other.cell.n === this.cell.n &&
       other.cell.count === this.cell.count &&
+      other.cell.run === this.cell.run &&
       other.shown.length === this.shown.length &&
       other.shown.every((o, i) => o === this.shown[i])
     );
@@ -135,7 +138,15 @@ class OutputsWidget extends WidgetType {
     dom.setAttribute("role", "group");
     dom.setAttribute("aria-label", "Outputs (not part of the text)");
     const body = el("div", "pd-out-body");
-    if (this.cell.count !== undefined) body.append(el("span", "pd-out-count", `[${this.cell.count}]`));
+    // (power mode: a cell the kernel runs is `[*]`, as Jupyter has it; one
+    // it will run says so, quietly; when the run ends, its count)
+    const run = this.cell.run;
+    if (run !== undefined) {
+      const label = el("span", "pd-out-count", run === "running" ? "[*]" : "[ ] queued");
+      label.dataset["run"] = run;
+      label.title = run === "running" ? "Running" : "Queued: it runs after the cells before it";
+      body.append(label);
+    } else if (this.cell.count !== undefined) body.append(el("span", "pd-out-count", `[${this.cell.count}]`));
     for (const o of this.shown) {
       if (o === undefined) continue;
       body.append(...outputNodes(o, this.cell.n, this.path));
@@ -184,10 +195,121 @@ const drawn = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
-/** The extension: a notebook's outputs under its code cells. */
-export function notebookOutputs(store: OutputStore): Extension {
-  return [outputStore.of(store), drawn];
+/** The extension: a notebook's outputs under its code cells, and (power
+ * mode, while a kernel is connected and markup is hidden) a control at
+ * each code cell that runs it. */
+export function notebookOutputs(store: OutputStore, kernel = false): Extension {
+  return [outputStore.of(store), drawn, kernelOn.init(() => kernel), runControls];
 }
+
+// ---- power mode (DESIGN, "Power mode: a Jupyter server") ----
+
+/** Whether the notebook has a kernel connected (power.ts says it). */
+export const kernelConnected = StateEffect.define<boolean>();
+
+const kernelOn = StateField.define<boolean>({
+  create: () => false,
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(kernelConnected)) value = e.value;
+    return value;
+  },
+});
+
+/** Whether a kernel is connected to the notebook of this text. */
+export function hasKernel(state: EditorState): boolean {
+  return state.field(kernelOn, false) ?? false;
+}
+
+/** The notebook's cells in the text, in order: their kind and where they
+ * are (the core's spans `cell-markdown`, `cell-code`, `cell-raw`). */
+export function cellsOf(state: EditorState): CellPlace[] {
+  const syntax = syntaxOf(state);
+  if (syntax === null) return [];
+  const { table, names } = syntax;
+  const kinds = new Map<number, CellPlace["kind"]>([
+    [names.indexOf("cell-markdown"), "markdown"],
+    [names.indexOf("cell-code"), "code"],
+    [names.indexOf("cell-raw"), "raw"],
+  ]);
+  kinds.delete(-1);
+  const out: CellPlace[] = [];
+  for (let i = 0; i < table.style.length; i++) {
+    const kind = kinds.get(table.style[i]!);
+    if (kind === undefined) continue;
+    const [from, to] = [syntax.startOf(table.start[i]!), Math.min(syntax.endOf(table.end[i]!), state.doc.length)];
+    if (from <= to) out.push({ kind, from, to });
+  }
+  return out;
+}
+
+/** Where a cell's content begins: the start of its first line, or of the
+ * line after its opening line when that is a fence or a marker (a code
+ * cell's ```` ``` ````, `<!-- #raw -->`, `<!-- #region -->`). */
+export function contentStart(state: EditorState, cell: CellPlace): number {
+  const first = state.doc.lineAt(cell.from);
+  if (contentLine(cell.kind, first.text) === 0 || first.number >= state.doc.lines) return first.from;
+  return Math.min(state.doc.line(first.number + 1).from, cell.to);
+}
+
+/** Who runs a cell when its control is pressed (the session gives it):
+ * `at` is a place in the cell's text. */
+export const cellRunner = Facet.define<(at: number) => void, ((at: number) => void) | null>({ combine: (values) => values[0] ?? null });
+
+/** The control at a code cell's opening fence: an icon, its words its
+ * name and its tooltip (DESIGN, "Icons"). */
+class RunWidget extends WidgetType {
+  override eq(): boolean {
+    return true;
+  }
+
+  override toDOM(view: EditorView): HTMLElement {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "pd-run";
+    b.append(icon("player-play"));
+    b.setAttribute("aria-label", "Run this cell");
+    b.title = "Run this cell";
+    // (a press keeps the cursor and the focus where they are; the click
+    // runs the cell it is at, wherever the text moved it since it was drawn)
+    b.addEventListener("mousedown", (e) => e.preventDefault());
+    b.addEventListener("click", (e) => {
+      e.preventDefault();
+      const run = view.state.facet(cellRunner);
+      if (run === null) return;
+      const at = view.posAtDOM(b);
+      run(view.state.doc.lineAt(at).to);
+    });
+    return b;
+  }
+
+  override ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+const runWidget = Decoration.widget({ widget: new RunWidget(), side: 1 });
+
+function controlsOf(state: EditorState): DecorationSet {
+  if (!hasKernel(state) || !state.facet(hideMarkup)) return Decoration.none;
+  const out: Range<Decoration>[] = [];
+  for (const c of cellsOf(state)) if (c.kind === "code") out.push(runWidget.range(state.doc.lineAt(c.from).to));
+  return Decoration.set(out, true);
+}
+
+const runControls = StateField.define<DecorationSet>({
+  create: controlsOf,
+  update(value, tr) {
+    if (
+      spansOf(tr.state) !== spansOf(tr.startState) ||
+      tr.reconfigured ||
+      hasKernel(tr.state) !== hasKernel(tr.startState)
+    ) {
+      return controlsOf(tr.state);
+    }
+    return tr.docChanged ? value.map(tr.changes) : value;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
 
 /** The language of the notebook's code cells: the first code cell's, as
  * its fence names it, else the header's kernel's (`language:`), else

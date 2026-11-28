@@ -52,7 +52,13 @@ text, Jupytext's Markdown, their outputs shown and never run).
   root of the sandboxed frame), never run; a save puts the text back into
   the file cell by cell; "a new code cell", "Save a copy as Markdown",
   and on a note "Save a copy as a notebook" (DESIGN.md, "Notebooks: the
-  text and the file" and "Notebooks in the editor").
+  text and the file" and "Notebooks in the editor"); and, in power mode,
+  a notebook's cells run through a Jupyter server the person names
+  (address and token, the token kept in memory only), their outputs
+  written into the notebook; nothing runs until a person asks, and a build
+  without the `jupyter` feature cannot run code at all (DESIGN.md, "Power
+  mode: a Jupyter server"; the tests start a Jupyter server through
+  pixi's `jupyter` environment).
   DESIGN.md's "Architecture" lists its modules.
 - `e2e/`: the end-to-end tests (Playwright) and their small vault of
   invented text; `global-setup.ts` adds 3000 generated files to the

@@ -199,6 +199,92 @@ pub enum Request {
         key: String,
         value: String,
     },
+    /// Connects an open notebook to a kernel on the Jupyter server at
+    /// `address`, with `token` (added 2026-11-29; DESIGN, "Power mode: a
+    /// Jupyter server"): the token is kept for this notebook's connection
+    /// only, in memory, and sent in the `Authorization` header only.
+    #[serde(rename = "kernel-connect")]
+    KernelConnect {
+        id: u64,
+        path: String,
+        address: String,
+        token: Secret,
+        /// The kernel's name; without it, the notebook's own if the server
+        /// has it, else the server's default for a notebook that names none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kernel: Option<String>,
+    },
+    /// Queues a notebook's code cells to run on its kernel: the one whose
+    /// text holds `at` (UTF-16, in the text at `version`), or `all`. The
+    /// notebook is saved first; what runs is each cell's source at that
+    /// version.
+    #[serde(rename = "kernel-run")]
+    KernelRun {
+        id: u64,
+        path: String,
+        version: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u32>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
+    },
+    /// Interrupts the notebook's kernel; the cells queued are not run.
+    #[serde(rename = "kernel-interrupt")]
+    KernelInterrupt {
+        id: u64,
+        path: String,
+    },
+    /// Restarts the notebook's kernel (its state lost, the queue emptied).
+    #[serde(rename = "kernel-restart")]
+    KernelRestart {
+        id: u64,
+        path: String,
+    },
+    /// Lets go of the kernel, which keeps running on its server; the token
+    /// is forgotten.
+    #[serde(rename = "kernel-disconnect")]
+    KernelDisconnect {
+        id: u64,
+        path: String,
+    },
+    /// Stops the kernel on its server, then as `kernel-disconnect`.
+    #[serde(rename = "kernel-shutdown")]
+    KernelShutdown {
+        id: u64,
+        path: String,
+    },
+}
+
+/// A secret a page sends (a Jupyter server's token): never written by
+/// `Debug`, and its bytes overwritten when it is dropped. It is serialized
+/// (for a client's request) but never sent back by the core.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(s: impl Into<String>) -> Secret {
+        Secret(s.into())
+    }
+
+    /// The secret itself, for the one place that sends it.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(…)")
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        let mut bytes = std::mem::take(&mut self.0).into_bytes();
+        bytes.fill(0);
+        std::hint::black_box(&bytes);
+    }
 }
 
 impl Request {
@@ -227,7 +313,13 @@ impl Request {
             | Request::Table { id, .. }
             | Request::TaskPaper { id, .. }
             | Request::TaskPaperQuery { id, .. }
-            | Request::Remember { id, .. } => *id,
+            | Request::Remember { id, .. }
+            | Request::KernelConnect { id, .. }
+            | Request::KernelRun { id, .. }
+            | Request::KernelInterrupt { id, .. }
+            | Request::KernelRestart { id, .. }
+            | Request::KernelDisconnect { id, .. }
+            | Request::KernelShutdown { id, .. } => *id,
         }
     }
 }
@@ -385,6 +477,70 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         notes: Vec<String>,
     },
+    /// A notebook's kernel (added 2026-11-29; DESIGN, "Power mode: a
+    /// Jupyter server"): its state whenever it changes, and after `open`
+    /// when one is connected. `message`, in live events only: something
+    /// the person should know, once.
+    Kernel {
+        path: String,
+        #[serde(flatten)]
+        kernel: KernelInfo,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+}
+
+/// A notebook's kernel as the page is told of it (`kernel`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KernelInfo {
+    pub state: KernelState,
+    /// The kernel's name on its server, and its name for a person.
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub display: String,
+    /// The server's address as typed (never the token).
+    #[serde(default)]
+    pub address: String,
+    /// How many cells are running (0 or 1) and queued.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub running: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub queued: u32,
+}
+
+/// A kernel's state, as Jupyter's `status` says it, and the core's own:
+/// `connecting` (before a kernel is started) and `disconnected` (sent once:
+/// the notebook has no kernel from then on).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KernelState {
+    Connecting,
+    Starting,
+    Idle,
+    Busy,
+    Restarting,
+    Dead,
+    Disconnected,
+}
+
+/// A kernel a Jupyter server offers (`kernel-connect`'s choice).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KernelSpec {
+    pub name: String,
+    #[serde(default)]
+    pub display: String,
+    #[serde(default)]
+    pub language: String,
+}
+
+/// What the connected kernel does with a notebook's code cell
+/// (`styled`'s `cells`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CellRun {
+    Running,
+    Queued,
 }
 
 /// The person's settings as the page gets them: in `hello` and in the
@@ -453,6 +609,11 @@ pub enum Answer {
         /// every file (`list`, `open`).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         kinds: Vec<crate::kind::KindNames>,
+        /// This build can run a notebook's cells through a Jupyter server
+        /// (added 2026-11-29; DESIGN, "Power mode: a Jupyter server"); a
+        /// restricted build leaves it out.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        power: bool,
     },
     List {
         files: Vec<FileEntry>,
@@ -546,6 +707,24 @@ pub enum Answer {
         #[serde(flatten)]
         shown: crate::outline::Shown,
     },
+    /// `kernel-connect`: the kernel started and followed.
+    Kernel {
+        kernel: KernelInfo,
+    },
+    /// `kernel-connect` when the person must choose: the server's kernels,
+    /// its default, and the notebook's own that it does not have. Nothing
+    /// was started.
+    Kernels {
+        kernels: Vec<KernelSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wanted: Option<String>,
+    },
+    /// `kernel-run`: how many cells were queued.
+    Queued {
+        queued: u32,
+    },
     /// `close`, `restore`: nothing more to say.
     Done {},
 }
@@ -561,6 +740,9 @@ pub struct CellShown {
     /// Its outputs' hashes, in order (`outputs` gives each).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<String>,
+    /// The connected kernel runs it, or will (added 2026-11-29).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<CellRun>,
 }
 
 /// One output of a code cell, as the page shows it (`outputs`).
@@ -780,6 +962,10 @@ pub enum ErrorCode {
     /// text that cannot be put back into it (added 2026-11-27): the
     /// library's sentence, for the person.
     Notebook,
+    /// A Jupyter server or kernel that cannot be reached or used, no
+    /// kernel connected, a build that cannot run code (added 2026-11-29):
+    /// in words for the person, never with the token.
+    Kernel,
 }
 
 /// A file's line ending (integrity rule 4).
@@ -865,6 +1051,13 @@ mod tests {
             r#"{"t":"remember","id":21,"key":"left","value":"hidden"}"#,
             r#"{"t":"taskpaper","id":22,"path":"a/b.taskpaper","version":7,"op":"done","at":[3,3],"today":"2026-11-27"}"#,
             r#"{"t":"taskpaper-query","id":23,"path":"a/b.taskpaper","version":7,"query":"@due < today","now":"2026-11-27T09:30"}"#,
+            r#"{"t":"kernel-connect","id":24,"path":"a/n.ipynb","address":"http://127.0.0.1:8888","token":"t0k","kernel":"python3"}"#,
+            r#"{"t":"kernel-run","id":25,"path":"a/n.ipynb","version":7,"at":120}"#,
+            r#"{"t":"kernel-interrupt","id":26,"path":"a/n.ipynb"}"#,
+            r#"{"t":"kernel-restart","id":27,"path":"a/n.ipynb"}"#,
+            r#"{"t":"kernel-disconnect","id":28,"path":"a/n.ipynb"}"#,
+            r#"{"t":"kernel-shutdown","id":29,"path":"a/n.ipynb"}"#,
+            r#"{"t":"kernel-run","id":30,"path":"a/n.ipynb","version":7,"all":true}"#,
         ];
         for (i, c) in cases.iter().enumerate() {
             let r = parse_request(c).unwrap();
@@ -887,6 +1080,7 @@ mod tests {
                 settings: None,
                 memory: None,
                 kinds: vec![],
+                power: false,
             },
         );
         assert_eq!(
@@ -1170,6 +1364,7 @@ mod tests {
                         n: 3,
                         count: Some(5),
                         outputs: vec!["ab".into()],
+                        run: None,
                     }),
                 ]),
             },
@@ -1211,6 +1406,7 @@ mod tests {
                     })),
                     memory: Some([("left".to_string(), "hidden".to_string())].into()),
                     kinds: crate::kind::all_names(),
+                    power: false,
                 },
             ),
             Message::Settings {
@@ -1221,10 +1417,78 @@ mod tests {
                 }),
                 notes: vec!["s.json: it is not valid JSON".into()],
             },
+            Message::Kernel {
+                path: "a/n.ipynb".into(),
+                kernel: KernelInfo {
+                    state: KernelState::Busy,
+                    name: "python3".into(),
+                    display: "Python 3".into(),
+                    address: "http://127.0.0.1:8888".into(),
+                    running: 1,
+                    queued: 2,
+                },
+                message: Some("x".into()),
+            },
+            Message::ok(
+                24,
+                Answer::Kernel {
+                    kernel: KernelInfo {
+                        state: KernelState::Idle,
+                        name: "python3".into(),
+                        display: "Python 3".into(),
+                        address: "http://127.0.0.1:8888".into(),
+                        running: 0,
+                        queued: 0,
+                    },
+                },
+            ),
+            Message::ok(
+                24,
+                Answer::Kernels {
+                    kernels: vec![KernelSpec {
+                        name: "python3".into(),
+                        display: "Python 3".into(),
+                        language: "python".into(),
+                    }],
+                    default: Some("python3".into()),
+                    wanted: Some("ir".into()),
+                },
+            ),
+            Message::ok(25, Answer::Queued { queued: 3 }),
         ] {
             let back: Message = serde_json::from_str(&m.to_json()).unwrap();
             assert_eq!(back, m);
         }
+    }
+
+    #[test]
+    fn a_token_is_never_written_by_debug() {
+        let r = parse_request(
+            r#"{"t":"kernel-connect","id":1,"path":"n.ipynb","address":"http://h","token":"s3cr3t-t0k3n"}"#,
+        )
+        .unwrap();
+        assert!(!format!("{r:?}").contains("s3cr3t"));
+        let Request::KernelConnect { token, .. } = &r else {
+            panic!("{r:?}")
+        };
+        assert_eq!(token.expose(), "s3cr3t-t0k3n");
+        // and the kernel's event never has a field for it
+        let m = Message::Kernel {
+            path: "n.ipynb".into(),
+            kernel: KernelInfo {
+                state: KernelState::Idle,
+                name: String::new(),
+                display: String::new(),
+                address: "http://h".into(),
+                running: 0,
+                queued: 0,
+            },
+            message: None,
+        };
+        assert_eq!(
+            m.to_json(),
+            r#"{"t":"kernel","path":"n.ipynb","state":"idle","name":"","display":"","address":"http://h"}"#
+        );
     }
 
     #[test]

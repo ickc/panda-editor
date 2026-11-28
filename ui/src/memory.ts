@@ -1,6 +1,7 @@
 // What the page remembers (DESIGN, "What the page remembers"): whether the
 // files show, the right side's panel or closed, the view's switches, the
-// event record's switch, and the last note of the vault. The core keeps
+// event record's switch, the last note of the vault, and (power mode) the
+// address of the Jupyter server last connected to, never its token. The core keeps
 // them in the data folder of its device, sends them with `hello` and is
 // told each change (`remember`), so that a browser that forgets its
 // storage at every start (the macOS application's web view) finds them
@@ -18,9 +19,9 @@
 // copy is lost, nothing else.
 
 /** The values the page remembers; each module reads and watches its own. */
-export type Key = "left" | "right" | "markup" | "follow" | "record" | "last";
+export type Key = "left" | "right" | "markup" | "follow" | "record" | "last" | "jupyter";
 
-const KEYS: readonly Key[] = ["left", "right", "markup", "follow", "record", "last"];
+const KEYS: readonly Key[] = ["left", "right", "markup", "follow", "record", "last", "jupyter"];
 /** The keys whose values are the vault's (the core keeps them in the
  * vault's folder of its data folder; the browser's copy is named after the
  * vault). */

@@ -97,5 +97,11 @@
 			</array>
 		</dict>
 	</array>
+	<!-- Power mode (DESIGN, "Power mode: a Jupyter server"): macOS 15 asks
+	     the person before an app reaches an address of the local network
+	     (a Jupyter server on another machine at home); this is the
+	     question's reason. Loopback is never asked about. -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Panda connects to the Jupyter server you name, to run a notebook's cells there.</string>
 </dict>
 </plist>

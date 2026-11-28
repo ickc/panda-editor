@@ -113,7 +113,31 @@ const COMMON: Block[] = [
       "secondary-alt-f": "outline.filter",
     },
   },
+  // a notebook's with a kernel connected (DESIGN, "Power mode: a Jupyter
+  // server"): Jupyter's own keys. They fall through: with no kernel (and
+  // in any other document) the key does what it did before (a new line, a
+  // line below; in a grid table, a row)
+  {
+    context: "editor",
+    bindings: {
+      "shift-enter": "notebook.run_next",
+      "secondary-enter": "notebook.run",
+    },
+  },
 ];
+
+/** The commands that, bound over a key that had another, fall through to
+ * it when they do nothing or are not offered (power.ts says which are):
+ * Jupyter's keys over the text's. */
+const FALL_THROUGH: ReadonlySet<string> = new Set(["notebook.run_next", "notebook.run"]);
+
+/** Whether a command is offered now (main.ts sets it: power mode's
+ * commands only while a kernel is connected). */
+let offered: (name: string) => boolean = () => true;
+
+export function offerCommands(f: (name: string) => boolean): void {
+  offered = f;
+}
 
 /** An Apple keyboard's own. */
 const APPLE: Block[] = [
@@ -203,8 +227,10 @@ export type AppCommands = Readonly<Record<string, () => boolean>>;
 
 /** A keymap made ready: for each context, what each key does. */
 export interface Keys {
-  /** In the text: a sequence of keys (canonical) to a command, or null. */
-  editor: Map<string, { strokes: Stroke[]; command: string | null }>;
+  /** In the text: a sequence of keys (canonical) to a command, or null;
+   * `under`, the command the key had before one that falls through to it
+   * (`FALL_THROUGH`). */
+  editor: Map<string, { strokes: Stroke[]; command: string | null; under?: string }>;
   /** Anywhere: one key (canonical) to a command, or null. */
   page: Map<string, string | null>;
   /** What was not understood, a sentence each, for the person. */
@@ -229,7 +255,13 @@ export function resolve(blocks: readonly Block[], apple: boolean, app: AppComman
         keys.problems.push(`The keymap binds ${text} to "${command}", which is no command.`);
         continue;
       }
-      if (block.context === "editor") keys.editor.set(canonicalKeys(strokes), { strokes, command });
+      if (block.context === "editor") {
+        const key = canonicalKeys(strokes);
+        const was = keys.editor.get(key);
+        // (a command that falls through keeps what the key did before)
+        const under = command !== null && FALL_THROUGH.has(command) && was !== undefined ? (was.command !== null && FALL_THROUGH.has(was.command) ? was.under : (was.command ?? undefined)) : undefined;
+        keys.editor.set(key, under === undefined ? { strokes, command } : { strokes, command, under });
+      }
       else if (strokes.length > 1) {
         keys.problems.push(`The keymap's ${text} is a sequence of keys, which only the context "editor" takes yet.`);
       } else keys.page.set(canonical(strokes[0]!), command);
@@ -275,8 +307,23 @@ export function editorKeys(keys: Keys, app: AppCommands, apple: boolean, kind: K
   const bindings: KeyBinding[] = [];
   const byKey = new Map<string, { run: (view: EditorView) => boolean; prevent: boolean }>();
   const commands = commandsOf(kind);
-  for (const [name, { strokes, command }] of keys.editor) {
+  for (const [name, { strokes, command, under }] of keys.editor) {
     if (command === null) continue;
+    if (FALL_THROUGH.has(command)) {
+      // tried first while it is offered (not counted as a command when it
+      // is not: the key is the other's), then what the key did before
+      const appRun = app[command];
+      if (availableIn(command, kind) && appRun !== undefined) {
+        bindings.push({ key: toCodeMirror(strokes), run: () => offered(command) && around(command, appRun), preventDefault: false });
+      }
+      if (under === undefined || !availableIn(under, kind)) continue;
+      const ours = commands[under];
+      const other = app[under];
+      const run = ours?.run ?? (other === undefined ? undefined : () => other());
+      if (run === undefined) continue;
+      bindings.push({ key: toCodeMirror(strokes), run: (view) => around(under, () => inTurn(view, run)), preventDefault: ours === undefined || ours.prevent === true });
+      continue;
+    }
     // a command only a note has, in a file of text: the key does nothing
     // (no message: the command is not there); an outline's elsewhere: the
     // key is not taken
@@ -338,7 +385,9 @@ function namesOf(e: KeyboardEvent): string[] {
 export function editorCommandOf(keys: Keys, e: KeyboardEvent): string | null {
   for (const name of namesOf(e)) {
     const bound = keys.editor.get(name);
-    if (bound !== undefined) return bound.command;
+    // (Jupyter's keys are the text's alone: in the table editor, what the
+    // key did before them)
+    if (bound !== undefined) return bound.command !== null && FALL_THROUGH.has(bound.command) ? (bound.under ?? null) : bound.command;
   }
   return null;
 }
@@ -353,7 +402,10 @@ export function keysOf(keys: Keys): Map<string, Stroke[][]> {
     list.push(strokes);
     out.set(command, list);
   };
-  for (const { strokes, command } of keys.editor.values()) add(command, strokes);
+  for (const { strokes, command, under } of keys.editor.values()) {
+    add(command, strokes);
+    if (under !== undefined) add(under, strokes);
+  }
   for (const [text, command] of keys.page) {
     const strokes = parseKeys(text, false);
     if (typeof strokes !== "string") add(command, strokes);

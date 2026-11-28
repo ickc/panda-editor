@@ -25,7 +25,8 @@ tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "syn
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 proptest = "1.12"
 tempfile = "3"
-tokio-tungstenite = "0.30"
+# axum's version: one in the tree, for the tests' client and power mode's
+tokio-tungstenite = "0.29"
 tower = { version = "0.5", features = ["util"] }
 # the history database: SQLite, built in (no system library to match)
 rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache"] }
@@ -42,3 +43,12 @@ flate2 = "1"
 # names that differ only by Unicode normalization are one name on macOS and
 # Windows (the rules for names); already in the tree through pandadown
 unicode-normalization = "0.1.26"
+# power mode's Jupyter client (DESIGN, "Power mode: a Jupyter server"):
+# HTTP/1.1 by hyper's own client (hyper is axum's), TLS by the system's
+# library (Security.framework on macOS and iOS, SChannel on Windows,
+# OpenSSL on Linux)
+hyper = { version = "1.9", default-features = false }
+hyper-util = { version = "0.1", default-features = false }
+http-body-util = "0.1"
+native-tls = "0.2"
+tokio-native-tls = "0.3"

@@ -433,6 +433,8 @@ proptest! {
         let saved = nb.with_text(&text_for(&nb, &cells)).unwrap();
         let new = &saved.notebook;
         prop_assert_eq!(new.len(), nb.len());
+        // each cell followed to itself (power mode's running cell)
+        prop_assert_eq!(&saved.from, &(0..nb.len()).map(Some).collect::<Vec<_>>());
         let (old_b, new_b) = (cell_bytes(&nb), cell_bytes(new));
         for j in 0..nb.len() {
             if j != i {
@@ -494,6 +496,8 @@ proptest! {
         let got: Vec<(CellType, &str)> = new.cells.iter().map(|c| (c.cell.kind, c.cell.source.as_str())).collect();
         let want: Vec<(CellType, &str)> = cells.iter().map(|c| (c.kind, c.source.as_str())).collect();
         prop_assert_eq!(got, want);
+        // each cell followed to where it went, a new one to none
+        prop_assert_eq!(&saved.from, &origin);
         let (old_b, new_b) = (cell_bytes(&nb), cell_bytes(new));
         for (k, o) in origin.iter().enumerate() {
             if let Some(o) = o {

@@ -25,6 +25,43 @@ export interface CellShown {
   n: number;
   count?: number;
   outputs?: string[];
+  /** Power mode (added 2026-11-29): the connected kernel is running the
+   * cell, or will. */
+  run?: "running" | "queued";
+}
+
+/** A notebook's kernel's state (power mode, added 2026-11-29: DESIGN,
+ * "Power mode: a Jupyter server"); `disconnected` is said once, and the
+ * notebook then has no kernel. */
+export type KernelState = "connecting" | "starting" | "idle" | "busy" | "restarting" | "dead" | "disconnected";
+
+/** A notebook's kernel: its state, its name and the name it gives
+ * itself, the server's address as typed (never the token), how many cells
+ * it runs and has queued. */
+export interface KernelInfo {
+  state: KernelState;
+  name: string;
+  display: string;
+  address: string;
+  running?: number;
+  queued?: number;
+}
+
+/** A kernel a Jupyter server offers. */
+export interface KernelChoice {
+  name: string;
+  display: string;
+  language?: string;
+}
+
+/** The answer to `kernel-connect`: the kernel started, or, when the
+ * notebook's own is not on the server (or the server has no default),
+ * the choice (`wanted`: the notebook's). */
+export interface ConnectAnswer {
+  kernel?: KernelInfo;
+  kernels?: KernelChoice[];
+  default?: string;
+  wanted?: string;
 }
 
 /** One output of a code cell, as the page shows it (never run): its
@@ -127,7 +164,22 @@ export type Request =
   /** One value of what the page remembers, kept by the core (added
    * 2026-11-28; memory.ts): only the keys and values the core allows
    * (`bad-request` otherwise). */
-  | { t: "remember"; key: string; value: string };
+  | { t: "remember"; key: string; value: string }
+  /** Power mode (added 2026-11-29): the open notebook connected to a
+   * Jupyter server, a kernel started there (`kernel`: by name; without
+   * it, the notebook's own or the server's default). The token is sent
+   * here and nowhere else, never kept by the page. */
+  | { t: "kernel-connect"; path: string; address: string; token: string; kernel?: string }
+  /** The code cell holding `at` (UTF-16, in the text at `version`), or
+   * every code cell (`all`), queued to run. */
+  | { t: "kernel-run"; path: string; version: number; at: number }
+  | { t: "kernel-run"; path: string; version: number; all: true }
+  | { t: "kernel-interrupt"; path: string }
+  | { t: "kernel-restart"; path: string }
+  /** The core lets go of the kernel (it keeps running on the server). */
+  | { t: "kernel-disconnect"; path: string }
+  /** The kernel stopped on the server, then let go of. */
+  | { t: "kernel-shutdown"; path: string };
 
 /** An outliner's operation (the core's `outline.rs`). */
 export type OutlineOp = "done" | "cancelled" | "note" | "sort-due" | "archive" | "format" | "indent" | "outdent" | "up" | "down" | "markdown";
@@ -240,6 +292,9 @@ export interface HelloAnswer {
   memory?: Record<string, string>;
   /** The names of each kind of document (added 2026-11-27). */
   kinds?: KindNames[];
+  /** This build can run a notebook's cells through a Jupyter server
+   * (added 2026-11-29); absent, the page offers none of it. */
+  power?: boolean;
 }
 
 /** The person's settings (DESIGN, "The person's settings file"): the
@@ -399,6 +454,12 @@ export interface Answers {
   taskpaper: OutlineAnswer;
   "taskpaper-query": QueryAnswer;
   remember: Record<string, never>;
+  "kernel-connect": ConnectAnswer;
+  "kernel-run": { queued: number };
+  "kernel-interrupt": Record<string, never>;
+  "kernel-restart": Record<string, never>;
+  "kernel-disconnect": Record<string, never>;
+  "kernel-shutdown": Record<string, never>;
 }
 
 export type LineEnding = "lf" | "crlf" | "cr";
@@ -462,6 +523,10 @@ export type ServerEvent =
   /** The person's settings file changed: the settings in force, and what
    * in the file was not used. */
   | { t: "settings"; settings: Settings; notes?: string[] }
+  /** A notebook's kernel changed (power mode, added 2026-11-29), or is
+   * there after `open`; `message` (live events only): something the
+   * person should know, once. */
+  | ({ t: "kernel"; path: string; message?: string } & KernelInfo)
   /** An error that answers no request (a save that failed). */
   | { t: "error"; code: string; message: string };
 

@@ -27,6 +27,10 @@
       <div class="doc">
         <button id="file" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+P Meta+P" aria-label="Open a file by name" title="Open a file by name (Ctrl-P or Cmd-P)"></button>
         <span id="status" role="status" data-state="connecting">Connecting…</span>
+        <!-- Power mode (power.ts): the notebook's kernel, quietly; nothing
+             when there is none. Not read out at each change (busy, idle):
+             its title says the rest. -->
+        <span id="kernel" aria-live="off" hidden></span>
       </div>
       <!-- The right side (panels.ts) opened or closed, on a wide screen:
            its name is the panel it shows. -->
@@ -133,6 +137,30 @@
         <button type="button" class="copy">Copy</button>
         <button type="button" class="close">Close</button>
       </div>
+    </dialog>
+    <!-- Power mode (power.ts): a Jupyter server's address and token; the
+         token is sent to Panda's server once and kept nowhere by the
+         page. -->
+    <dialog id="kernel-connect" aria-labelledby="kernel-connect-title">
+      <form method="dialog" novalidate>
+        <h2 id="kernel-connect-title">Connect to a Jupyter server</h2>
+        <label>Address
+          <input name="address" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="http://127.0.0.1:8888" />
+        </label>
+        <p class="warn" aria-live="polite"></p>
+        <label>Token
+          <input name="token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" />
+        </label>
+        <div class="kernels" hidden>
+          <p class="wanted"></p>
+          <label>Kernel <select name="kernel"></select></label>
+        </div>
+        <p class="error" role="status"></p>
+        <div class="choices">
+          <button type="submit" class="connect prominent">Connect</button>
+          <button type="button" class="cancel">Cancel</button>
+        </div>
+      </form>
     </dialog>
     <script type="module" src="./src/main.ts"></script>
   </body>

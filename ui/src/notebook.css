@@ -60,3 +60,39 @@
   object-fit: contain;
   object-position: left center;
 }
+
+/* power mode: a code cell's run control, at its opening fence, while a
+   kernel is connected and markup is hidden (notebook.ts) */
+#editor .pd-run {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+  margin-left: 0.5rem;
+  padding: 0;
+  width: 1.6em;
+  height: 1.6em;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+}
+#editor .pd-run:hover,
+#editor .pd-run:focus-visible {
+  color: var(--text);
+  border-color: var(--text);
+}
+#editor .pd-run .icon {
+  width: 1em;
+  height: 1em;
+}
+@media (pointer: coarse) {
+  #editor .pd-run {
+    width: 2.2em;
+    height: 2.2em;
+  }
+}
+#editor .pd-out-count[data-run] {
+  color: var(--text);
+}
