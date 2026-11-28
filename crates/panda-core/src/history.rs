@@ -175,6 +175,23 @@ const SIZE: &str = "iif(typeof(t.bytes) = 'integer', t.bytes, length(t.bytes))";
 /// The text's row, its pieces and their list are written in the
 /// transaction of the version that needs them, so a kill leaves all or
 /// none.
+/// A note of the rename `n`, in its transaction.
+fn renamed_note(
+    tx: &rusqlite::Transaction,
+    whole_max: usize,
+    n: i64,
+    note: &LinkedNote,
+) -> Result<()> {
+    let before = keep(tx, &note.before, whole_max)?;
+    let after = keep(tx, &note.after, whole_max)?;
+    tx.execute(
+        "INSERT OR REPLACE INTO renamed_links (rename, path, links, before, after)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![n, note.path, note.links, before, after],
+    )?;
+    Ok(())
+}
+
 fn keep(tx: &rusqlite::Transaction, bytes: &[u8], whole_max: usize) -> Result<[u8; 32]> {
     let h = hash(bytes);
     let there: bool = tx
@@ -994,16 +1011,20 @@ impl History {
         )?;
         let n = tx.last_insert_rowid();
         for note in notes {
-            let before = keep(&tx, &note.before, self.whole_max)?;
-            let after = keep(&tx, &note.after, self.whole_max)?;
-            tx.execute(
-                "INSERT OR REPLACE INTO renamed_links (rename, path, links, before, after)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![n, note.path, note.links, before, after],
-            )?;
+            renamed_note(&tx, self.whole_max, n, note)?;
         }
         tx.commit()?;
         Ok(n)
+    }
+
+    /// Adds a note whose links the rename `n` changed (its texts before
+    /// and after) to it: a rename's notes are added one at a time, so that
+    /// none waits in memory for the others.
+    pub fn rename_note(&mut self, n: i64, note: &LinkedNote) -> Result<()> {
+        let tx = self.db.transaction()?;
+        renamed_note(&tx, self.whole_max, n, note)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// The renames that changed links and are not undone, newest first

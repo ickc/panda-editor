@@ -213,10 +213,12 @@ test("how large files open and edit in the grid (recorded, not asserted)", async
   test.setTimeout(240_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   const s = await secondary(page);
+  // (three rows fewer than the bound: the three rows inserted below
+  // stay within it, past which the grid goes to the text)
   for (const [rows, cols] of [
-    [1000, 10],
-    [5000, 2],
-    [250, 40],
+    [997, 10],
+    [4997, 2],
+    [247, 40],
   ] as const) {
     const name = nameOf(info, `csv-size-${rows}x${cols}`);
     const lines = [Array.from({ length: cols }, (_, c) => `head ${c}`).join(",")];

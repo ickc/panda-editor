@@ -260,7 +260,7 @@ export async function ask(view: EditorView, at: number, op: TableOp, o: AskOptio
           await new Promise((r) => setTimeout(r, 30 * (attempt + 1)));
           continue;
         }
-        if (e instanceof ProtocolError && e.code === "table") {
+        if (e instanceof ProtocolError && (e.code === "table" || e.code === "table-too-large")) {
           record("refused", { mode: "table", op: req.do });
           host.say(e.message);
           return "refused";
@@ -321,7 +321,7 @@ export async function readTable(
   view: EditorView,
   at: number | (() => number),
   cell?: [number, number],
-  why?: (message: string) => void,
+  why?: (message: string, tooLarge: boolean) => void,
 ): Promise<TableAnswer | "refused" | "offline" | null> {
   const host = view.state.facet(tableHost);
   if (host === null) return null;
@@ -340,8 +340,8 @@ export async function readTable(
         await new Promise((r) => setTimeout(r, 30 * (attempt + 1)));
         continue;
       }
-      if (e instanceof ProtocolError && e.code === "table") {
-        why?.(e.message);
+      if (e instanceof ProtocolError && (e.code === "table" || e.code === "table-too-large")) {
+        why?.(e.message, e.code === "table-too-large");
         return "refused";
       }
       return "offline";

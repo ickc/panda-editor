@@ -21,7 +21,7 @@ pub const EDITOR_LINES: usize = 30;
 pub const EDITOR_BYTES: usize = 8 << 10;
 
 /// The most text of outputs one `outputs` event carries (the page's
-/// connection holds 32 MB at most): beyond, an output's text is left to
+/// connection holds 40 MB at most): beyond, an output's text is left to
 /// the preview.
 pub const PAGE_BUDGET: usize = 4 << 20;
 

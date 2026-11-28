@@ -402,7 +402,8 @@ export class TableEditor {
     }
     const head = view.state.selection.main.head;
     let why = "";
-    const a = await readTable(view, head, undefined, (w) => (why = w));
+    let tooLarge = false;
+    const a = await readTable(view, head, undefined, (w, large) => ((why = w), (tooLarge = large)));
     if (a === "offline") {
       record("refused", { mode: "table-editor", why: "offline" });
       this.host.say("The table editor needs the server, which is not reachable.");
@@ -415,7 +416,8 @@ export class TableEditor {
     }
     if (a === null || a === "refused" || a.table === undefined) {
       record("refused", { mode: "table-editor", why: "not read as cells" });
-      this.host.say("This table cannot be read as cells (its lines do not line up): it stays as text.");
+      // (a table too large: the core's words, which say its size)
+      this.host.say(tooLarge ? why : "This table cannot be read as cells (its lines do not line up): it stays as text.");
       return false;
     }
     this.view = view;
@@ -671,7 +673,12 @@ export class TableEditor {
         if (r.answer.cell !== undefined) this.anchor = this.focus = r.answer.cell;
         this.render();
         this.focusActive();
-      } else this.refocus();
+      } else {
+        this.refocus();
+        // (refused, perhaps as too large: read again, so that a table past
+        // the bound goes to its text, saying why)
+        if (r === "refused") this.readAgain();
+      }
     });
   }
 
@@ -726,11 +733,12 @@ export class TableEditor {
       if (view === null) return;
       const at = () => Math.min(this.at, view.state.doc.length);
       let why = "";
-      let a = await readTable(view, at, undefined, (w) => (why = w));
+      let tooLarge = false;
+      let a = await readTable(view, at, undefined, (w, large) => ((why = w), (tooLarge = large)));
       // (once more, a moment later: another page's typing on its way)
       if (a === "refused") {
         await new Promise((r) => setTimeout(r, 200));
-        if (this.view === view) a = await readTable(view, at, undefined, (w) => (why = w));
+        if (this.view === view) a = await readTable(view, at, undefined, (w, large) => ((why = w), (tooLarge = large)));
       }
       if (this.view !== view) return;
       if (a === "offline" || a === null) return;
@@ -738,6 +746,13 @@ export class TableEditor {
         // (the file grew past what the grid shows: its text, saying why)
         this.dismiss(undefined, "csv not read");
         this.host.event(why || "This file cannot be shown as a table any more: it is shown as text.");
+        if (!this.host.narrow()) view.focus();
+        return;
+      }
+      if ((a === "refused" || a.table === undefined) && tooLarge) {
+        // (the table grew past the bound by other means: the core's words)
+        this.dismiss(undefined, "too large");
+        this.host.event(why);
         if (!this.host.narrow()) view.focus();
         return;
       }

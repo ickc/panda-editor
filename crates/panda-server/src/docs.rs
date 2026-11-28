@@ -95,7 +95,108 @@ pub const KEEP: usize = 1000;
 /// The most a connection may have waiting to be sent, in bytes. A page that
 /// reads more slowly than its documents change is disconnected rather than
 /// holding the server's memory; it reconnects and catches up with `pull`.
-pub const OUTBOX_LIMIT: usize = 32 << 20;
+/// 40 MB since 2026-11-28 (32 before): room for an opening at the bounds
+/// below, 20 + 4 + 10 MB, and the rest.
+pub const OUTBOX_LIMIT: usize = 40 << 20;
+
+/// The most a document's opening may send of its text, as JSON: a 16 MB
+/// file of quotes or control characters is far more as sent. Above it the
+/// document is not opened, in words
+/// (what cannot fit in [`OUTBOX_LIMIT`] dropped the page, which opened
+/// it again for ever).
+pub const OPEN_MAX: usize = 20 << 20;
+/// The most a document's whole styling (`styled`) may be, as JSON; above
+/// it the document has neither styling nor preview, and its pages are
+/// told why (`unshown`). Measured in the three engines (DESIGN, "Security
+/// rules"): every page is past usable in WebKit before its styling is
+/// this large, so it stays a guard.
+pub const STYLED_MAX: usize = 4 << 20;
+/// The most a document's whole preview (`rendered`) may be, as JSON;
+/// above it the document has no preview. 10 MB (6 at first): a notebook's
+/// preview of 50 to 500 tables of outputs is 8.4 MB (its outputs' budget)
+/// and stays usable. With [`OPEN_MAX`] and [`STYLED_MAX`], what an opening
+/// sends fits in [`OUTBOX_LIMIT`].
+pub const RENDERED_MAX: usize = 10 << 20;
+
+/// The length of a message as JSON, counted without making it.
+fn json_len(m: &Message) -> usize {
+    struct Count(usize);
+    impl io::Write for Count {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.0 += b.len();
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut c = Count(0);
+    let _ = serde_json::to_writer(&mut c, m);
+    c.0
+}
+
+/// The length of a text as a JSON string, its quotes included.
+fn json_str_len(text: &str) -> usize {
+    2 + text
+        .bytes()
+        .map(|b| match b {
+            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 2,
+            0..=0x1f => 6,
+            _ => 1,
+        })
+        .sum::<usize>()
+}
+
+/// A document's styling or preview not sent, as its pages are told.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Unshown {
+    styling: bool,
+    preview: bool,
+    message: String,
+}
+
+impl Unshown {
+    /// Neither, for the styling's size (as JSON).
+    fn styling(key: &str, size: usize) -> Unshown {
+        Unshown {
+            styling: true,
+            preview: true,
+            message: format!(
+                "{key} is too large to colour or preview: its colours would be {} to send, more than the {} MB a page is sent at once. Its text is edited and saved as usual.",
+                megabytes(size),
+                STYLED_MAX >> 20
+            ),
+        }
+    }
+
+    /// No preview, for its size (as JSON).
+    fn preview(key: &str, size: usize) -> Unshown {
+        Unshown {
+            styling: false,
+            preview: true,
+            message: format!(
+                "{key} is too large to preview: its preview would be {} to send, more than the {} MB a page is sent at once. Its text is edited and saved as usual.",
+                megabytes(size),
+                RENDERED_MAX >> 20
+            ),
+        }
+    }
+
+    fn event(&self, path: &str, version: u64) -> Message {
+        Message::Unshown {
+            path: path.to_string(),
+            version,
+            styling: self.styling,
+            preview: self.preview,
+            message: self.message.clone(),
+        }
+    }
+}
+
+/// A size in megabytes, in words ("25.5 MB").
+fn megabytes(n: usize) -> String {
+    format!("{:.1} MB", n as f64 / (1 << 20) as f64)
+}
 
 /// A connection, as the documents know it.
 pub type ConnId = u64;
@@ -179,6 +280,9 @@ pub struct Shared {
     conns: Mutex<HashMap<ConnId, Outbox>>,
     /// A file opened alone: its folders of Panda's own (canonical).
     lone: Option<Lone>,
+    /// The documents in memory, loaded or not yet dropped by their tasks
+    /// (for the tests: a document let go of is dropped).
+    alive: AtomicUsize,
 }
 
 impl Shared {
@@ -302,6 +406,12 @@ impl Gate {
     }
 }
 
+impl Drop for Doc {
+    fn drop(&mut self) {
+        self.shared.alive.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl Drop for Pass<'_> {
     fn drop(&mut self) {
         *lock(&self.0.inside) -= 1;
@@ -360,6 +470,10 @@ struct State {
     /// A page removed the file: the document is closed (no follower, no
     /// save, no render), its text in the trash and the history.
     trashed: bool,
+    /// Let go of: no page followed it, its text saved; it is not in
+    /// `open` any more, its tasks end, and `open` loads the file again
+    /// (a rename's notes).
+    unloaded: bool,
     /// A notebook's carrier: the notebook its file holds (read when the
     /// document was loaded, after a change from outside, a restore; made
     /// by each save), into which the next save puts the text. `None` for
@@ -388,6 +502,9 @@ struct State {
     /// The styling must be made again though the text did not change (a
     /// cell's outputs or its run changed).
     restyle: bool,
+    /// The styling or the preview is too large to send (`None`: both are
+    /// sent).
+    unshown: Option<Unshown>,
 }
 
 /// What a save writes: the file's bytes (in `snapshot`), and for a
@@ -437,6 +554,7 @@ impl Docs {
                 failed: AtomicBool::new(false),
                 conns: Mutex::new(HashMap::new()),
                 lone,
+                alive: AtomicUsize::new(0),
             }),
             open: Mutex::new(HashMap::new()),
             loading: Mutex::new(()),
@@ -506,19 +624,39 @@ impl Docs {
         };
         {
             let mut s = lock(&doc.state);
+            if s.unloaded {
+                // (let go of meanwhile: loaded again)
+                drop(s);
+                return self.open(conn, id, path, tx);
+            }
             if s.trashed || doc.file() != file {
                 return Err((
                     ErrorCode::NotFound,
                     format!("{path} was renamed or removed just now"),
                 ));
             }
+            let text = s.doc.text();
+            let size = json_str_len(&text);
+            if size > OPEN_MAX {
+                return Err((
+                    ErrorCode::Io,
+                    format!(
+                        "{path} is too large to send to a page ({} as sent, up to {} MB): it is not opened for editing",
+                        megabytes(size),
+                        OPEN_MAX >> 20
+                    ),
+                ));
+            }
             let answer = Answer::Open {
                 path: path.to_string(),
                 version: s.doc.version(),
-                text: s.doc.text(),
+                text,
                 kind: doc.kind(),
             };
             tx.send(&Message::ok(id, answer));
+            if let Some(u) = &s.unshown {
+                tx.send(&u.event(path, s.doc.version()));
+            }
             if let Some((version, tokens)) = &s.styled {
                 // (a notebook's outputs before the cells that name them)
                 if let Some(shown) = &s.shown
@@ -556,7 +694,9 @@ impl Docs {
                     message: None,
                 });
             }
-            if s.rendered.as_ref().map(|r| r.0) != Some(s.doc.version()) {
+            // (`restyle`: a notebook's outputs changed while no page
+            // followed it, which the renderer leaves until one does)
+            if s.rendered.as_ref().map(|r| r.0) != Some(s.doc.version()) || s.restyle {
                 doc.render.notify_one();
             }
             s.followers.insert(
@@ -859,6 +999,15 @@ impl Docs {
         })
     }
 
+    /// How many documents are loaded, and how many are in memory (for
+    /// the tests: a rename's notes are let go of, and dropped).
+    pub fn loaded_count(&self) -> (usize, usize) {
+        (
+            lock(&self.open).len(),
+            self.shared.alive.load(Ordering::SeqCst),
+        )
+    }
+
     /// The text of an open document whose file is `file`, if one is open.
     fn open_text(&self, file: &Path) -> Option<String> {
         let doc = lock(&self.open).get(file).cloned()?;
@@ -899,9 +1048,15 @@ impl Docs {
         }
         paths.sort();
         paths.dedup();
-        let mut changed = LinksChanged::default();
-        let mut kept = Vec::new();
-        let mut done = Vec::new();
+        // the rename first, each note's texts added to it as it is changed
+        let mut changed = LinksChanged {
+            n: self.shared.db(|h| h.record_rename(&mv.from, &mv.to, &[])),
+            ..LinksChanged::default()
+        };
+        // One note at a time: its
+        // links changed (journaled), its texts in the history, saved now
+        // (not after the pause: the vault holds the rename whole), and let
+        // go of when no page has it open, so that the memory is one note's.
         for old in paths {
             let now = mv.map(&old).unwrap_or_else(|| old.clone());
             let doc = self
@@ -920,35 +1075,59 @@ impl Docs {
             let before = s.doc.text();
             let edits = links::edits(&before, &old, world);
             if edits.is_empty() {
+                drop(s);
+                self.let_go(&doc);
                 continue;
             }
+            let n = u32::try_from(edits.len()).unwrap_or(u32::MAX);
             let update = Update {
                 client: LINKS_CLIENT.to_string(),
                 changes: links::change_set(&before, &edits),
             };
+            drop(edits);
             let version = s.doc.version();
             if !matches!(doc.change(&mut s, version, vec![update], None), Ok(true)) {
                 changed.skipped += 1;
                 continue;
             }
-            let n = u32::try_from(edits.len()).unwrap_or(u32::MAX);
             changed.notes += 1;
             changed.links += n;
-            kept.push(LinkedNote {
+            let note = LinkedNote {
                 path: now,
                 links: n,
                 before: before.into_bytes(),
                 after: s.doc.text().into_bytes(),
-            });
+            };
             drop(s);
-            done.push(doc);
-        }
-        changed.n = self.shared.db(|h| h.record_rename(&mv.from, &mv.to, &kept));
-        // saved now, not after the pause: the vault holds the rename whole
-        for doc in done {
+            if let Some(r) = changed.n {
+                self.shared.db(|h| h.rename_note(r, &note));
+            }
+            drop(note);
             let _ = doc.sync(true);
+            self.let_go(&doc);
         }
         changed
+    }
+
+    /// Lets go of a document that no page follows and whose text is saved
+    /// (`loading` held by the caller): out of `open`, its tasks ended; the
+    /// next `open` loads its file again. Kept otherwise.
+    fn let_go(&self, doc: &Arc<Doc>) {
+        let mut s = lock(&doc.state);
+        if !s.followers.is_empty() || s.doc.unsaved() || s.trashed || s.kernel.is_some() {
+            return;
+        }
+        s.unloaded = true;
+        let file = doc.file();
+        let mut open = lock(&self.open);
+        if open.get(&file).is_some_and(|d| Arc::ptr_eq(d, doc)) {
+            open.remove(&file);
+        }
+        drop(open);
+        drop(s);
+        // (its tasks wake, see `unloaded` and end)
+        doc.save.notify_one();
+        doc.render.notify_one();
     }
 
     /// `renames`: the renames that changed links and are not undone.
@@ -976,7 +1155,6 @@ impl Docs {
         let path = self.rename_locked(&entry.to, &entry.from)?;
         let back = links::Move::new(entry.to.clone(), entry.from.clone());
         let mut changed = LinksChanged::default();
-        let mut done = Vec::new();
         for note in &entry.notes {
             let now = back.map(&note.path).unwrap_or_else(|| note.path.clone());
             let doc = self
@@ -1008,13 +1186,16 @@ impl Docs {
                 changed.notes += 1;
                 changed.links += note.links;
                 drop(s);
-                done.push(doc);
+                // (saved now, and let go of when no page has it open, as
+                // the rename's notes are)
+                let _ = doc.sync(true);
+                self.let_go(&doc);
+            } else {
+                drop(s);
+                self.let_go(&doc);
             }
         }
         self.shared.db(|h| h.rename_undone(n));
-        for doc in done {
-            let _ = doc.sync(true);
-        }
         Ok(Renamed {
             path,
             links: None,
@@ -1445,6 +1626,7 @@ impl Doc {
                 stamp: None,
                 gone: false,
                 trashed: false,
+                unloaded: false,
                 carrier,
                 changed_at: Instant::now(),
                 shown: None,
@@ -1455,12 +1637,14 @@ impl Doc {
                 kernel: None,
                 link: None,
                 restyle: false,
+                unshown: None,
             }),
             save: Notify::new(),
             flush: AtomicBool::new(false),
             io: Mutex::new(()),
             render: Notify::new(),
         });
+        doc.shared.alive.fetch_add(1, Ordering::SeqCst);
         // (must run within the runtime: `open` runs on its blocking threads)
         tokio::spawn(doc.clone().saver());
         tokio::spawn(doc.clone().renderer());
@@ -1607,6 +1791,9 @@ impl Doc {
         }
         let s = lock(&self.state);
         tx.send(&Message::ok(id, Answer::Done {}));
+        if let Some(u) = &s.unshown {
+            return tx.send(&u.event(path, s.doc.version()));
+        }
         match &s.rendered {
             Some((version, r)) => tx.send(&whole(path, *version, r)),
             None => self.render.notify_one(),
@@ -1622,6 +1809,9 @@ impl Doc {
         }
         let s = lock(&self.state);
         tx.send(&Message::ok(id, Answer::Done {}));
+        if let Some(u) = &s.unshown {
+            return tx.send(&u.event(path, s.doc.version()));
+        }
         match &s.styled {
             Some((version, tokens)) => tx.send(&all_tokens(path, *version, tokens)),
             None => self.render.notify_one(),
@@ -1651,9 +1841,9 @@ impl Doc {
         };
         if csv {
             let d = panda_core::csv::Delimiter::of(&self.key());
-            return panda_core::csv::answer(&text, d, request).map_err(|r| (ErrorCode::Table, r.0));
+            return panda_core::csv::answer(&text, d, request).map_err(refused);
         }
-        table::answer(&text, self.shared.extensions, request).map_err(|r| (ErrorCode::Table, r.0))
+        table::answer(&text, self.shared.extensions, request).map_err(refused)
     }
 
     /// `taskpaper` (off the async threads): the edits an outliner's
@@ -1913,7 +2103,7 @@ impl Doc {
         let file = self.file();
         let (read, refused) = self.read_disk(&file);
         let mut s = lock(&self.state);
-        if s.trashed {
+        if s.trashed || s.unloaded {
             return Ok(None);
         }
         self.follow_disk(&mut s, read);
@@ -2461,8 +2651,11 @@ impl Doc {
     async fn saver(self: Arc<Self>) {
         loop {
             self.save.notified().await;
-            if lock(&self.state).trashed {
-                return;
+            {
+                let s = lock(&self.state);
+                if s.trashed || s.unloaded {
+                    return;
+                }
             }
             // A notebook waits longer for a pause (its every save is the
             // whole file in the history, and Jupyter may be reading it);
@@ -2487,6 +2680,14 @@ impl Doc {
             }
             let doc = self.clone();
             let saved = tokio::task::spawn_blocking(move || doc.save_or_hold(flushing)).await;
+            {
+                // (let go of or removed meanwhile: the wake-up that said so
+                // was taken by the pause above)
+                let s = lock(&self.state);
+                if s.trashed || s.unloaded {
+                    return;
+                }
+            }
             if let Ok(Ok(Some(wait))) = saved {
                 // held (it would take outputs away): asked again after the
                 // text has been quiet long enough
@@ -2515,10 +2716,15 @@ impl Doc {
             self.render.notified().await;
             let (version, text, carrier) = {
                 let mut s = lock(&self.state);
-                if s.trashed {
+                if s.trashed || s.unloaded {
                     return;
                 }
                 if s.rendered.as_ref().map(|r| r.0) == Some(s.doc.version()) && !s.restyle {
+                    continue;
+                }
+                // no page to show it to (a rename's change of a note's
+                // links): `open` asks for it when a page comes
+                if s.followers.is_empty() {
                     continue;
                 }
                 // a file of text has no styling and no preview: the page
@@ -2585,8 +2791,21 @@ impl Doc {
             };
             made = now;
             let shown = made.as_ref().map(|(_, _, shown)| shown.clone());
+            // (too large to send: neither styling nor preview)
+            let size = json_len(&all_tokens(&self.key(), version, &styling));
+            if size > STYLED_MAX {
+                let mut s = lock(&self.state);
+                s.styled = None;
+                s.rendered = None;
+                self.unshown(&mut s, Some(Unshown::styling(&self.key(), size)));
+                continue;
+            }
             {
                 let mut s = lock(&self.state);
+                if s.unshown.as_ref().is_some_and(|u| u.styling) {
+                    // (small enough again: sent whole, the preview below)
+                    self.unshown(&mut s, None);
+                }
                 // A notebook's outputs the followers were not sent, before
                 // the cells that name them: each once.
                 if let Some(shown) = &shown {
@@ -2660,7 +2879,16 @@ impl Doc {
                     continue;
                 }
             };
+            let size = json_len(&whole(&self.key(), version, &r));
             let mut s = lock(&self.state);
+            if size > RENDERED_MAX {
+                s.rendered = None;
+                self.unshown(&mut s, Some(Unshown::preview(&self.key(), size)));
+                continue;
+            }
+            if s.unshown.is_some() {
+                self.unshown(&mut s, None);
+            }
             // Every follower was sent the last rendering (on opening the
             // document, or when it was made), so what changed since is
             // enough: typing changes a block or two of a long document.
@@ -2682,6 +2910,22 @@ impl Doc {
             });
             s.rendered = Some((version, r));
         }
+    }
+
+    /// What is not sent of the document now (`None`: everything), told to
+    /// its pages when it changes.
+    fn unshown(&self, s: &mut State, now: Option<Unshown>) {
+        if s.unshown == now {
+            return;
+        }
+        let told = now.clone().unwrap_or(Unshown {
+            styling: false,
+            preview: false,
+            message: String::new(),
+        });
+        s.unshown = now;
+        let version = s.doc.version();
+        s.broadcast(|path| told.event(path, version));
     }
 
     /// The bytes of an output's image (`GET /output/`): only when the
@@ -2991,6 +3235,14 @@ fn hashes(cells: &[Option<panda_core::protocol::CellShown>]) -> impl Iterator<It
         .flat_map(|c| c.outputs.iter().map(String::as_str))
 }
 
+/// A table's refusal as the protocol's: `table-too-large` for its size.
+fn refused(r: table::Refused) -> Refusal {
+    match r.1 {
+        true => (ErrorCode::TableTooLarge, r.0),
+        false => (ErrorCode::Table, r.0),
+    }
+}
+
 /// A whole rendering as its event.
 fn whole(path: &str, version: u64, r: &render::Rendered) -> Message {
     Message::Rendered {
@@ -3029,7 +3281,7 @@ mod tests {
         let big = Message::Notice {
             message: "x".repeat(1 << 20),
         };
-        for _ in 0..31 {
+        for _ in 0..(OUTBOX_LIMIT >> 20) - 1 {
             outbox.send(&big);
         }
         let first = rx.try_recv().unwrap();

@@ -12,7 +12,7 @@
 
 import { expect, type Page } from "@playwright/test";
 
-import { fromMenu, hrefOf, newContext, preview, test, writeDoc } from "./helpers";
+import { fromMenu, hrefOf, newContext, preview, readDoc, test, writeDoc } from "./helpers";
 
 const JUPYTER = process.env.PANDA_JUPYTER_URL ?? "";
 const TOKEN = process.env.PANDA_JUPYTER_TOKEN ?? "";
@@ -161,6 +161,34 @@ test("a long loop interrupted", async ({ page }, info) => {
   // the cell queued after it is not run
   await expect(page.locator("#kernel")).toHaveAttribute("data-state", "idle", { timeout: 20_000 });
   await expect(page.locator("pre.pd-out-text", { hasText: "after" })).toHaveCount(0);
+  await shutDown(page);
+});
+
+test("a cell that floods its outputs does not drop the page", async ({ page }, info) => {
+  test.setTimeout(120_000);
+  let sockets = 0;
+  page.on("websocket", () => sockets++);
+  const name = `t/${info.project.name}-power/flood.ipynb`;
+  // 30 MB printed as fast as Python can (a cell keeps 8 MB), then images
+  writeDoc(
+    name,
+    notebook([
+      code("a1", "import sys\nfor i in range(300000):\n    print('x' * 100)\nsys.stdout.flush()"),
+      code("b2", "from IPython.display import display, HTML\nfor i in range(3000):\n    display(HTML('<b>%d</b>' % i + 'y' * 2000))"),
+      code("c3", "print('after')"),
+    ]),
+  );
+  await open(page, name, "import sys");
+  await connect(page);
+  await line(page, "import sys").click();
+  await run(page, "notebook.run_all");
+  await expect(page.locator("#kernel")).toHaveAttribute("data-state", "busy", { timeout: 20_000 });
+  await expect(page.locator("#kernel")).toHaveAttribute("data-state", "idle", { timeout: 90_000 });
+  // the last cell ran, and its output is in the file (the cells' outputs
+  // are far below, out of the editor's drawn lines)
+  await expect.poll(() => readDoc(name).toString().includes('"after\\n"'), { timeout: 60_000 }).toBe(true);
+  await expect(page.locator("#status")).toHaveAttribute("data-state", /saved|saving/);
+  expect(sockets).toBe(1);
   await shutDown(page);
 });
 

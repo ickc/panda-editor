@@ -520,6 +520,10 @@ export type ServerEvent =
    * (for a file opened alone, a name in `folder`). */
   | { t: "conflict"; path: string; copy: string; folder?: string }
   | { t: "notice"; message: string }
+  /** The document's styling (and with it its preview), or its preview,
+   * is too large to send to a page: not sent, and `message` says why;
+   * both false, they are sent again. */
+  | { t: "unshown"; path: string; version: number; styling: boolean; preview: boolean; message: string }
   /** The person's settings file changed: the settings in force, and what
    * in the file was not used. */
   | { t: "settings"; settings: Settings; notes?: string[] }

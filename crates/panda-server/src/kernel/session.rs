@@ -245,6 +245,11 @@ async fn connect_link(
         Err(e) => return Err(failed(doc, &info, e)),
     };
     let id = created["id"].as_str().unwrap_or_default().to_string();
+    // (before its first use, the DELETE below included: it goes into
+    // addresses, and comes from the server)
+    if let Err(e) = super::client::check_kernel_id(&id) {
+        return Err(failed(doc, &info, e));
+    }
     let session = random_hex(16);
     let ws = match server.channels(&id, &session).await {
         Ok(ws) => ws,

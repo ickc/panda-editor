@@ -16,6 +16,22 @@ import type { Parser, Tree } from "@lezer/common";
 
 import { languageName, onCodeArrived, parserFor, shared, tokensOf, treeOf } from "./code";
 
+/** The longest code coloured in the preview, in characters (DESIGN,
+ * "Code coloured", measured in the three engines: at 500,000 a key typed
+ * in the block costs the preview up to 86 ms and the first colouring
+ * stalls the page up to 0.96 s, in the slowest engine; at 1,000,000, 0.67
+ * and 2.3 s; one python block of 6 MB froze the page for 15 s).
+ * A longer block is shown plain there,
+ * and the page is told (`onCodeTooLong`); the editor still colours it. */
+export const PREVIEW_CODE_MAX = 500_000;
+
+let tooLong: ((chars: number) => void) | null = null;
+
+/** `f` is told the length of each block left plain for its length. */
+export function onCodeTooLong(f: (chars: number) => void): void {
+  tooLong = f;
+}
+
 /** How long a pass works before it lets the browser handle a key. */
 const SLICE_MS = 8;
 
@@ -117,6 +133,10 @@ export function colour(code: Element): boolean {
   if (parser === null || code.childElementCount > 0) return true;
   const text = code.textContent ?? "";
   if (text === "") return true;
+  if (text.length > PREVIEW_CODE_MAX) {
+    tooLong?.(text.length);
+    return true;
+  }
   const cls = pre.classList[0]!;
   const tree = treeOf(languageName(cls), parser, text);
   const runs = runsOf(text, 0, text.length).map(([a, b]) => runOf(code.ownerDocument, text, tree, a, b));
@@ -155,6 +175,8 @@ export function patch(old: ChildNode, fresh: ChildNode): boolean {
   const parser = parserOf(freshPre);
   if (parser == null) return false;
   const text = freshPre.textContent ?? "";
+  // (grown past the bound: shown plain, as `fresh`, which says so)
+  if (text.length > PREVIEW_CODE_MAX) return false;
   const tree = treeOf(languageName(c.cls), parser, text);
   // the runs the change touched, and the text they are now
   const [head, tail] = shared(c.text, text);

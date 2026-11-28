@@ -20,7 +20,7 @@ import * as path from "node:path";
 
 import { expect, type Page } from "@playwright/test";
 
-import { editorText, hrefOf, openDoc, preview, readDoc, test, toEnd, vault, writeDoc } from "./helpers";
+import { docName, editorText, hrefOf, openDoc, preview, readDoc, test, toEnd, vault, writeDoc } from "./helpers";
 import { relay } from "./relay";
 
 const NARROW = { width: 600, height: 800 };
@@ -616,5 +616,43 @@ test.describe("an address that begins to serve another folder", () => {
     net.state.otherVault = false;
     await expect.poll(() => readDoc(name).toString(), { timeout: 20_000 }).toBe(`${text}unsent words`);
     await expect(alert).toBeHidden();
+  });
+});
+
+test.describe("a file too large to send whole", () => {
+  test.beforeEach(({}, info) => {
+    test.skip(!["webkit", "chromium", "firefox"].includes(info.project.name), "the desktop engines");
+  });
+
+  test("a note whose colours would be too large opens without them, says why, and stays connected", async ({ page }, info) => {
+    const net = await relay(page);
+    const name = docName(info, "too-dense");
+    // 1 MB of list items: 6.5 MB of colours, over the 4 MB a page is sent
+    writeDoc(name, "- *a* **b** `c` [d](e) @f\n".repeat(40_000));
+    await page.goto(hrefOf(name));
+    await expect(notice(page)).toContainText("is too large to colour or preview", { timeout: 20_000 });
+    await expect(page.locator(".cm-content .cm-line").first()).toHaveText("- *a* **b** `c` [d](e) @f");
+    // no colours: the line has no spans of the server's styling
+    expect(await page.locator(".cm-content .cm-line").first().locator("span").count()).toBe(0);
+    await page.locator(".cm-content").click();
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+Home" : "Control+Home");
+    await page.keyboard.type("# D\n");
+    await expect.poll(() => readDoc(name).subarray(0, 4).toString(), { timeout: 20_000 }).toBe("# D\n");
+    expect(net.state.connections).toBe(1);
+  });
+
+  test("a file whose opening drops the connection each time is not opened again", async ({ page }, info) => {
+    test.setTimeout(60_000);
+    const net = await relay(page);
+    const { first } = await twoNotes(page, info.project.name, "net-drops");
+    net.state.dropOpens = true;
+    await page.goto(hrefOf(first));
+    await expect(notice(page)).toContainText(`${first} is not opened again`, { timeout: 30_000 });
+    await expect(notice(page)).toContainText("Reload the page to try again");
+    // connected, and no more opening
+    await expect(page.locator("#status")).not.toHaveAttribute("data-state", /reconnecting|offline/);
+    const now = net.state.connections;
+    await page.waitForTimeout(2_000);
+    expect(net.state.connections).toBe(now);
   });
 });

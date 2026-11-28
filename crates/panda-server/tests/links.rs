@@ -326,3 +326,56 @@ async fn an_undo_keeps_a_line_changed_since() {
     // that line as typed (its link to a name gone now), the other back
     holds(&s, "x.md", "[a](a2.md) here\n\n[again](a.md)\n").await;
 }
+
+/// The notes whose links a rename changes are not kept loaded when no
+/// page has them open: changed, saved and let go of one at a time
+/// (five notes of 13 MB took 4.3 GB,
+/// 2.9 GB of it kept). A note a page has open stays, and follows; the
+/// undo lets go of its notes too, and a note let go of opens again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renames_notes_are_not_left_loaded() {
+    let s = start().await;
+    write(&s, "x.md", "# x\n");
+    for i in 0..5 {
+        write(&s, &format!("n{i}.md"), "[a](x.md) [b](x.md)\n");
+    }
+    let mut c = Client::connect(&s).await;
+    c.request(json!({"t": "open", "path": "n0.md"})).await;
+    assert_eq!(s.state.docs.loaded_count(), (1, 1));
+    let a = c
+        .request(json!({"t": "rename", "from": "x.md", "to": "d/x.md", "links": "change"}))
+        .await;
+    assert_eq!(a["changed"]["notes"], 5, "{a}");
+    assert_eq!(a["changed"]["links"], 10, "{a}");
+    // saved, and only the open one loaded
+    for i in 0..5 {
+        assert_eq!(read(&s, &format!("n{i}.md")), "[a](d/x.md) [b](d/x.md)\n");
+    }
+    let dropped = || async {
+        for _ in 0..200 {
+            if s.state.docs.loaded_count() == (1, 1) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    };
+    // (their tasks end a moment later)
+    assert!(dropped().await, "{:?}", s.state.docs.loaded_count());
+    let u = c
+        .wait(|m| m["t"] == "updates" && m["path"] == "n0.md")
+        .await;
+    assert_eq!(u["updates"][0]["client"], "links");
+    // the undo: the same
+    let r = c.request(json!({"t": "renames"})).await;
+    let n = r["renames"][0]["n"].clone();
+    let a = c.request(json!({"t": "undo-rename", "n": n})).await;
+    assert_eq!(a["changed"]["notes"], 5, "{a}");
+    for i in 0..5 {
+        assert_eq!(read(&s, &format!("n{i}.md")), "[a](x.md) [b](x.md)\n");
+    }
+    assert!(dropped().await, "{:?}", s.state.docs.loaded_count());
+    // a note let go of opens again, from its file
+    let o = c.request(json!({"t": "open", "path": "n3.md"})).await;
+    assert_eq!(o["text"], "[a](x.md) [b](x.md)\n", "{o}");
+}

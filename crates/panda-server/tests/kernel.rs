@@ -37,6 +37,8 @@ enum Script {
     Oversized,
     /// 12 MB of output in pieces, then as `Normal`
     Flood,
+    /// the kernel started is given an id that is a path of the server's
+    BadId,
 }
 
 struct Fake {
@@ -116,7 +118,11 @@ async fn fake(script: Script, auth: &'static str) -> Fake {
                     return answer(&mut s, "200 OK", "", &specs.to_string()).await;
                 }
                 if first.starts_with("POST /api/kernels ") {
-                    let k = json!({"id": "k1", "name": "python3", "execution_state": "idle"});
+                    let id = match script {
+                        Script::BadId => "../../api/shutdown?x=",
+                        _ => "k1",
+                    };
+                    let k = json!({"id": id, "name": "python3", "execution_state": "idle"});
                     return answer(&mut s, "201 Created", "", &k.to_string()).await;
                 }
                 if first.starts_with("POST /api/kernels/k1/interrupt")
@@ -209,7 +215,7 @@ async fn fake(script: Script, auth: &'static str) -> Fake {
                                     let _ = ws.send(out(&piece)).await;
                                 }
                             }
-                            Script::Normal => {}
+                            Script::Normal | Script::BadId => {}
                         }
                         let _ = ws.send(out("last\n")).await;
                         let _ = ws
@@ -587,4 +593,33 @@ async fn a_flood_is_cut_at_the_cells_bound() {
     assert!(t.len() <= (8 << 20) + 4096, "{}", t.len());
     assert!(t.contains("was cut here"));
     assert!(!t.contains("last"));
+}
+
+/// The id the server gives the kernel it started is checked before it is
+/// used at all: one that is not letters, digits and `-` is refused in
+/// words, and never put in an address
+/// (it was put in a `DELETE` first).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kernels_id_is_checked_before_it_is_used() {
+    let f = fake(Script::BadId, TOKEN).await;
+    let (s, mut c, _, _) = opened().await;
+    let e = connect(&mut c, &format!("http://{}", f.addr), TOKEN).await;
+    assert_eq!(e["code"], "kernel", "{e}");
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("named a kernel Panda cannot use"),
+        "{e}"
+    );
+    let heads = f.heads.lock().unwrap().clone();
+    assert!(heads.iter().any(|h| h.starts_with("POST /api/kernels ")));
+    for h in &heads {
+        let first = h.lines().next().unwrap_or_default();
+        assert!(
+            !first.contains("shutdown") && !first.starts_with("DELETE"),
+            "{first}"
+        );
+    }
+    token_nowhere(&s);
 }

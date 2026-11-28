@@ -32,8 +32,10 @@ use crate::table::{
 
 /// The most rows the table editor opens a file with (DESIGN, "CSV files
 /// in the table editor": measured in the three engines, where the grid's
-/// time grows with its cells; above it the file opens as text). Only
-/// `read` is bounded: a grid that is open is not closed by its own edits.
+/// time grows with its cells; above it the file opens as text). Every
+/// operation is bounded, `read` and `read-after` too, and [`model`] never
+/// builds a table above it (DESIGN, "Security rules": a short file can be
+/// a wide one).
 pub const MAX_ROWS: usize = 5_000;
 /// The most cells (rows by the widest row's columns).
 pub const MAX_CELLS: usize = 10_000;
@@ -199,9 +201,8 @@ pub fn encode(value: &str, d: Delimiter) -> Result<String, Refused> {
     match d {
         Delimiter::Tab => {
             if v.contains(['\t', '\n']) {
-                return Err(Refused(
-                    "A cell of a TSV file cannot hold a tab or a line break: nothing was written."
-                        .into(),
+                return Err(Refused::new(
+                    "A cell of a TSV file cannot hold a tab or a line break: nothing was written.",
                 ));
             }
             Ok(v)
@@ -249,15 +250,15 @@ struct Done {
 }
 
 fn refuse<T>(why: &str) -> Result<T, Refused> {
-    Err(Refused(why.to_owned()))
+    Err(Refused::new(why.to_owned()))
 }
 
 /// Refuses a file too large for the grid, in the words the page shows.
 fn check_size(rows: usize, cols: usize) -> Result<(), Refused> {
-    if rows > MAX_ROWS || rows.saturating_mul(cols) > MAX_CELLS {
-        return Err(Refused(format!(
-            "This file is too large for the table ({rows} rows, {} cells; the table shows up to {MAX_ROWS} rows and {MAX_CELLS} cells): it is shown as text.",
-            rows.saturating_mul(cols)
+    let cells = rows.saturating_mul(cols);
+    if rows > MAX_ROWS || cells > MAX_CELLS {
+        return Err(Refused::too_large(format!(
+            "This file is too large for the table ({rows} rows, {cells} cells; the table shows up to {MAX_ROWS} rows and {MAX_CELLS} cells): it is shown as text."
         )));
     }
     Ok(())
@@ -413,10 +414,12 @@ fn operate(
 }
 
 /// The table as a page gets it: every cell of one row and column, the
-/// missing ones of a short row empty; the first row the head.
-fn model(text: &str, s: &Sheet) -> Model {
+/// missing ones of a short row empty; the first row the head. Refused
+/// above the bound, before a cell is made.
+fn model(text: &str, s: &Sheet) -> Result<Model, Refused> {
     let nrows = s.rows.len().max(1);
     let ncols = s.columns();
+    check_size(nrows, ncols)?;
     let mut cells = Vec::with_capacity(nrows * ncols);
     for row in 0..nrows {
         for col in 0..ncols {
@@ -439,7 +442,7 @@ fn model(text: &str, s: &Sheet) -> Model {
             rows: nrows - 1,
         });
     }
-    Model {
+    Ok(Model {
         kind: "csv".into(),
         columns: vec![
             ModelColumn {
@@ -454,7 +457,7 @@ fn model(text: &str, s: &Sheet) -> Model {
         from: 0,
         to: units_of(text, text.len()),
         caption: None,
-    }
+    })
 }
 
 /// The cell that holds byte `at`.
@@ -508,11 +511,10 @@ fn diff(a: &str, b: &str) -> (Range<usize>, String) {
 /// are UTF-16 code units, as the protocol's.
 pub fn answer(text: &str, d: Delimiter, req: &Request) -> Result<Answer, Refused> {
     let s = read(text, d);
-    if req.op == Op::Read {
-        check_size(s.rows.len().max(1), s.columns())?;
-    }
-    let at =
-        byte_of(text, req.at).ok_or_else(|| Refused("That place is not in the text.".into()))?;
+    // (every operation: a file replaced by a wide one while the grid is
+    // shown is refused as `read` is, before anything is built)
+    check_size(s.rows.len().max(1), s.columns())?;
+    let at = byte_of(text, req.at).ok_or_else(|| Refused::new("That place is not in the text."))?;
     let cell = req.cell.unwrap_or_else(|| cell_at(&s, at));
     let mut out = Answer {
         edit: None,
@@ -526,7 +528,7 @@ pub fn answer(text: &str, d: Delimiter, req: &Request) -> Result<Answer, Refused
     if req.op == Op::Read {
         let end = units_of(text, cell_end(&s, cell));
         out.cursor = Some([end, end]);
-        out.table = Some(model(text, &s));
+        out.table = Some(model(text, &s)?);
         return Ok(out);
     }
     let done = operate(text, &s, d, cell, &req.op)?;
@@ -542,8 +544,10 @@ pub fn answer(text: &str, d: Delimiter, req: &Request) -> Result<Answer, Refused
             insert,
         });
     }
+    // (an edit that takes the table past the bound is made, with no
+    // table: the grid reads again, is refused, and goes to the text)
     if req.read_after {
-        out.table = Some(model(&done.text, &after));
+        out.table = model(&done.text, &after).ok();
     }
     Ok(out)
 }

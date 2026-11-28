@@ -302,6 +302,50 @@ fn too_large_is_refused_in_words() {
     assert!(ask(&fits, Delimiter::Comma, [0, 0], Op::Read).is_ok());
 }
 
+/// The bound holds for every operation, `read-after` too, and `model`
+/// builds nothing above it: a short file that is a wide one (a row of
+/// commas, then empty rows) is refused in words, before its cells are
+/// made.
+#[test]
+fn every_operation_is_bounded() {
+    let wide = format!("{}\n{}", ",".repeat(200), "\n".repeat(200));
+    assert!(wide.len() < 1_000);
+    for op in [
+        Op::Read,
+        Op::InsertRow { below: true },
+        Op::DeleteRow,
+        Op::InsertColumn { right: true },
+        Op::MoveColumn { right: true },
+        Op::SetText { text: "x".into() },
+    ] {
+        let e = ask(&wide, Delimiter::Comma, [0, 0], op.clone()).unwrap_err();
+        assert!(e.0.contains("too large for the table"), "{op:?}: {}", e.0);
+    }
+    // an edit that takes it past the bound is made, with no table (the
+    // grid reads again, is refused, and goes to the text)
+    let full = "a\n".repeat(MAX_ROWS);
+    let a = ask(
+        &full,
+        Delimiter::Comma,
+        [0, 0],
+        Op::InsertRow { below: true },
+    )
+    .unwrap();
+    assert!(a.edit.is_some() && a.table.is_none());
+    assert!(
+        ask(
+            &full,
+            Delimiter::Comma,
+            [0, 0],
+            Op::SetText { text: "b".into() }
+        )
+        .is_ok()
+    );
+    // the model itself refuses
+    let s = read(&wide, Delimiter::Comma);
+    assert!(model(&wide, &s).is_err());
+}
+
 /// pandoc's readings of the fixtures (`tests/csv/`, made and read by
 /// `scripts/csv-fixtures`): the cells agree, as pandoc's reader
 /// normalises a cell's spaces (its text is inlines), except where the

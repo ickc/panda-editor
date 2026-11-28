@@ -470,6 +470,16 @@ pub enum Message {
     /// Something the person should know that answers no request (the
     /// history database failed and this run keeps it in memory).
     Notice { message: String },
+    /// A document's styling (and with it its preview), or its preview, is
+    /// too large to send to a page: not sent, and `message` says why; both
+    /// false, they are sent again (added 2026-11-28).
+    Unshown {
+        path: String,
+        version: u64,
+        styling: bool,
+        preview: bool,
+        message: String,
+    },
     /// The person's settings file changed (`user.rs`): the settings now in
     /// force, and a sentence for each thing in the file that was not used.
     Settings {
@@ -946,6 +956,10 @@ pub enum ErrorCode {
     /// A table's operation that could not be done (added 2026-11-27): the
     /// message says why, in words for the person.
     Table,
+    /// A table's operation refused for the table's size (added
+    /// 2026-11-28): the page shows the text, with
+    /// the message.
+    TableTooLarge,
     /// A TaskPaper operation that could not be done (added 2026-11-27):
     /// the message says why, in words for the person.
     #[serde(rename = "taskpaper")]

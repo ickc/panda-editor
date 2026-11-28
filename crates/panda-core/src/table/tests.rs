@@ -1099,3 +1099,63 @@ proptest::proptest! {
         }
     }
 }
+
+/// A table above the CSV's bound is refused before its model is built,
+/// in words, by every command; typing in it is typing
+/// (a 24 KB pipe table answered `read` with
+/// 200,000 cells).
+#[test]
+fn a_table_above_the_bound_is_refused_in_words() {
+    let n = 3_000;
+    let wide = format!(
+        "# t\n\n|{}\n|{}\n{}",
+        "a|".repeat(n),
+        "-|".repeat(n),
+        "|x|\n".repeat(n)
+    );
+    assert!(wide.len() < 25_000);
+    let at = wide.find("|a").unwrap() + 1;
+    let ext = default_extensions();
+    let flags = Flags {
+        keep_pipe: true,
+        read_after: true,
+    };
+    for o in [
+        Op::Read,
+        Op::Next,
+        Op::InsertRow { below: true },
+        Op::Realign,
+        Op::ToGrid,
+    ] {
+        let Err(e) = apply_with(&wide, ext, at, None, &op(o.clone()), flags) else {
+            panic!("{o:?} was done");
+        };
+        assert!(
+            e.0.contains("too large for the table's commands"),
+            "{o:?}: {}",
+            e.0
+        );
+    }
+    // typed: the text as typed
+    let d = apply_with(
+        &wide,
+        ext,
+        at,
+        None,
+        &ByteOp::Replace(at, at, "b".into()),
+        flags,
+    )
+    .unwrap();
+    assert_eq!(d.edit, Some((at..at, "b".to_string())));
+    // a grid table of 101 rows by 100 columns, too
+    let sep = format!("+{}\n", "-+".repeat(100));
+    let row = format!("|{}\n", "x|".repeat(100));
+    let grid = format!("{sep}{}", format!("{row}{sep}").repeat(101));
+    let Err(e) = apply_with(&grid, ext, 3, None, &op(Op::Read), flags) else {
+        panic!("a grid table of 10,100 cells was read");
+    };
+    assert!(e.0.contains("101 rows, 10100 cells"), "{}", e.0);
+    // up to the bound: read
+    let fits = format!("{sep}{}", format!("{row}{sep}").repeat(100));
+    assert!(apply_with(&fits, ext, 3, None, &op(Op::Read), flags).is_ok());
+}

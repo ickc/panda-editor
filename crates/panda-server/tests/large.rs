@@ -116,3 +116,103 @@ async fn a_removal_or_a_rename_does_not_copy_a_huge_file_into_the_history() {
         .collect();
     assert_eq!(paths, ["moved/small.md"]);
 }
+
+/// Whether a `styled` or `rendered` event of `path` came within `ms`.
+async fn styled_or_rendered(c: &mut Client, path: &str, ms: u64) -> Vec<String> {
+    let mut got = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_millis(ms), async {
+        loop {
+            let m = c
+                .wait(|m| (m["t"] == "styled" || m["t"] == "rendered") && m["path"] == path)
+                .await;
+            got.push(m["t"].as_str().unwrap().to_string());
+        }
+    })
+    .await;
+    got
+}
+
+/// What a page is sent of a document fits in what a connection may hold
+/// (a dense 5 MB note's styling and
+/// preview were 70 MB, over the 32 MB, so the page was dropped and opened
+/// it again for ever). A document whose styling would pass 4 MB is opened
+/// without styling or preview, its preview over 10 MB without a preview,
+/// told why once (`unshown`); its text is edited and saved as ever. A text
+/// over 20 MB as sent is not opened, in words.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_cannot_be_sent_is_not_sent() {
+    let s = start().await;
+    // 1 MB of list items with emphasis, code and a link: 6.5 MB of styling
+    let dense = "- *a* **b** `c` [d](e) @f\n".repeat(40_000);
+    std::fs::write(s.file("dense.md"), &dense).unwrap();
+    // 8 MB of code: a little styling, a preview of 12 MB
+    let code = format!("```\n{}```\n", "x = 1 < 2 and \"q\"\n".repeat(400_000));
+    std::fs::write(s.file("code.md"), &code).unwrap();
+    // 4 MB of control characters: 24 MB as sent
+    std::fs::write(s.file("ctl.md"), "\u{1}".repeat(4 << 20)).unwrap();
+    let mut c = Client::connect(&s).await;
+    let a = c.request(json!({"t": "open", "path": "dense.md"})).await;
+    let v = a["version"].as_u64().unwrap();
+    let u = c.event("unshown").await;
+    assert_eq!(
+        (&u["styling"], &u["preview"]),
+        (&json!(true), &json!(true)),
+        "{u}"
+    );
+    let m = u["message"].as_str().unwrap();
+    assert!(
+        m.starts_with("dense.md is too large to colour or preview") && m.contains("4 MB"),
+        "{m}"
+    );
+    assert!(styled_or_rendered(&mut c, "dense.md", 500).await.is_empty());
+    // edited and saved as ever; told once
+    let r = c
+        .request(json!({"t": "push", "path": "dense.md", "version": v,
+            "updates": [{"client": "t", "changes": [[0, "# D", ""], dense.len()]}]}))
+        .await;
+    assert_eq!(r["accepted"], true, "{r}");
+    c.request(json!({"t": "close", "path": "dense.md"})).await;
+    for _ in 0..200 {
+        if std::fs::read_to_string(s.file("dense.md"))
+            .unwrap()
+            .starts_with("# D\n")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        std::fs::read_to_string(s.file("dense.md"))
+            .unwrap()
+            .starts_with("# D\n")
+    );
+    assert!(!c.pending.iter().any(|m| m["t"] == "unshown"));
+    // styled, but no preview
+    c.request(json!({"t": "open", "path": "code.md"})).await;
+    let u = c.event("unshown").await;
+    assert_eq!(
+        (&u["styling"], &u["preview"]),
+        (&json!(false), &json!(true)),
+        "{u}"
+    );
+    assert!(
+        u["message"]
+            .as_str()
+            .unwrap()
+            .contains("too large to preview")
+    );
+    assert_eq!(styled_or_rendered(&mut c, "code.md", 500).await, ["styled"]);
+    // not opened, in words
+    let a = c.request(json!({"t": "open", "path": "ctl.md"})).await;
+    assert_eq!(a["t"], "error", "{a}");
+    assert!(
+        a["message"]
+            .as_str()
+            .unwrap()
+            .contains("too large to send to a page"),
+        "{a}"
+    );
+    // the connection held all along
+    let a = c.request(json!({"t": "list"})).await;
+    assert!(a["files"].is_array());
+}

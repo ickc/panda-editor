@@ -55,6 +55,7 @@ import { alias, record, recording, report, setRecording, whenRecording } from ".
 import { Renderings } from "./rendering";
 import { ReportDialog } from "./report";
 import { Stylings, tableOf } from "./spans";
+import { onCodeTooLong, PREVIEW_CODE_MAX } from "./codepreview";
 import { StatusLine } from "./status";
 import { FileTree } from "./tree";
 
@@ -797,6 +798,8 @@ function openMade(path: string): void {
 function closeRemoved(path: string, trash: string): void {
   const unsent = session?.unsent() ?? null;
   status.clear("removed-on-disk");
+  status.clear("unshown");
+  status.clear("code-plain");
   tableEditor.dismiss(undefined, "its note was removed");
   session?.close();
   session = null;
@@ -939,6 +942,8 @@ async function openFromHash(again = false): Promise<void> {
   else tableEditor.dismiss("another note opened (what was done in the table is in its note)");
   if (session !== null) record("note", { closed: alias(session.path), why: "another opened" });
   status.clear("removed-on-disk");
+  status.clear("unshown");
+  status.clear("code-plain");
   session?.close();
   session = null;
   power.opened("");
@@ -954,6 +959,7 @@ async function openFromHash(again = false): Promise<void> {
   // the notes stay)
   status.say("");
   try {
+    asking(path);
     const opened = await conn.request({ t: "open", path });
     if (placeOfHash(location.hash).path !== path) {
       // another file was asked for meanwhile
@@ -1160,6 +1166,38 @@ conn.onOtherVault((hello) => {
   );
 });
 
+/** A file whose opening drops the connection (one too large to send,
+ * which the server should refuse: DESIGN, "Security rules"): the file
+ * asked for last and when, and how many times in a row the connection
+ * dropped within `DROP_MS` of that. At `DROPS_MAX` the page stops
+ * opening it again at each reconnection, and says so. */
+const DROP_MS = 10_000;
+const DROPS_MAX = 3;
+let asked = { path: "", at: 0 };
+let drops = 0;
+function asking(path: string): void {
+  if (path !== asked.path) drops = 0;
+  asked = { path, at: Date.now() };
+}
+let wasOpen = false;
+conn.onStatus((s) => {
+  // (an open connection that dropped: not a reconnection that failed)
+  const dropped = wasOpen && s !== "open";
+  wasOpen = s === "open";
+  if (!dropped) return;
+  if (asked.path !== "" && Date.now() - asked.at < DROP_MS) drops++;
+  else drops = 0;
+});
+
+// a code block too long to colour in the preview (codepreview.ts): said
+// while its note is open
+onCodeTooLong((chars) =>
+  status.raise(
+    "code-plain",
+    `A code block of ${chars.toLocaleString("en")} characters is not coloured in the preview (it colours blocks of up to ${PREVIEW_CODE_MAX.toLocaleString("en")}); the editor still colours it.`,
+  ),
+);
+
 conn.onReady((hello) => {
   connected = true;
   if (otherVaultSaid) {
@@ -1190,8 +1228,21 @@ conn.onReady((hello) => {
   retryMath();
   retryCode();
   sendKeptElsewhere();
+  // a file whose opening dropped the connection each time is not opened
+  // again (DESIGN, "Security rules")
+  const next = session?.path ?? placeOfHash(location.hash).path;
+  if (drops >= DROPS_MAX && next !== "" && next === asked.path) {
+    record("refused", { mode: "open", why: "dropped after opening" });
+    status.raise(
+      "opening",
+      `${next} is not opened again: the connection to the server dropped each time just after it opened (${drops} times). Reload the page to try again, or open another file.`,
+    );
+    showStatus();
+    return;
+  }
   if (session !== null) {
     const s = session;
+    asking(s.path);
     s.resume(hello)
       .then(() => {
         // another note was asked for while the connection was away
@@ -1338,6 +1389,20 @@ conn.onEvent((e) => {
       else void conn.request({ t: "style", path: e.path }).catch(() => {});
       break;
     }
+    case "unshown":
+      // too large to send (DESIGN, "Security rules"): no colours and no
+      // preview, or no preview; the text is edited as ever
+      if (e.styling) {
+        stylings.clear();
+        session.style(e.version, tableOf([]));
+      }
+      if (e.preview) {
+        renderings.clear();
+        preview.clear();
+      }
+      if (e.styling || e.preview) status.raise("unshown", e.message);
+      else status.clear("unshown");
+      break;
     case "saved":
       status.fail("");
       markRemoved(false);

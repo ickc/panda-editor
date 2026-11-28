@@ -442,14 +442,7 @@ impl Server {
     /// `session_id` lets the server replay what the kernel said while a
     /// connection was being made again.
     pub async fn channels(&self, kernel: &str, session: &str) -> Result<Channels, String> {
-        if kernel.is_empty()
-            || kernel.len() > 64
-            || !kernel
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        {
-            return Err("The Jupyter server named a kernel Panda cannot use.".into());
-        }
+        check_kernel_id(kernel)?;
         let a = &self.address;
         let url = format!(
             "{}://{}{}api/kernels/{kernel}/channels?session_id={session}",
@@ -527,6 +520,21 @@ fn redirect_host(location: &str) -> String {
             .take(16)
             .collect::<String>()
     )
+}
+
+/// Refuses a kernel's id that is not 1 to 64 letters, digits and `-`
+/// (Jupyter's are UUIDs): it goes into addresses, and comes from the
+/// server. Checked before its first use.
+pub fn check_kernel_id(kernel: &str) -> Result<(), String> {
+    if kernel.is_empty()
+        || kernel.len() > 64
+        || !kernel
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err("The Jupyter server named a kernel Panda cannot use.".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

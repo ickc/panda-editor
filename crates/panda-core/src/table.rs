@@ -22,6 +22,7 @@ use pandadown::panir::Alignment;
 use pandadown::table::{self, Caption, Cell, Misfit, PartKind, Table, TableError, TableKind};
 use serde::{Deserialize, Serialize};
 
+use crate::csv::{MAX_CELLS, MAX_ROWS};
 use crate::render::Extensions;
 
 /// An alignment as the protocol names it.
@@ -274,16 +275,29 @@ pub struct Answer {
 
 /// Why nothing was done, in words for the person (the status line).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Refused(pub String);
+pub struct Refused(pub String, pub bool);
+
+impl Refused {
+    /// Refused, in these words.
+    pub fn new(why: impl Into<String>) -> Refused {
+        Refused(why.into(), false)
+    }
+
+    /// Refused for the table's size (the second field; the protocol's
+    /// `table-too-large`): the page then shows the text, saying why.
+    pub fn too_large(why: impl Into<String>) -> Refused {
+        Refused(why.into(), true)
+    }
+}
 
 fn refuse<T>(why: &str) -> Result<T, Refused> {
-    Err(Refused(why.to_owned()))
+    Err(Refused::new(why.to_owned()))
 }
 
 /// [`apply`] with the protocol's places (UTF-16 code units).
 pub fn answer(text: &str, ext: Extensions, req: &Request) -> Result<Answer, Refused> {
     let byte =
-        |u: u32| byte_of(text, u).ok_or_else(|| Refused("That place is not in the text.".into()));
+        |u: u32| byte_of(text, u).ok_or_else(|| Refused::new("That place is not in the text."));
     let at = byte(req.at)?;
     let op = match &req.op {
         Op::Replace {
@@ -430,8 +444,23 @@ pub fn apply_with(
     };
     let Some(t) = table::table_at(text, at, &opts) else {
         return plain()
-            .ok_or_else(|| Refused("There is no table here that can be read as cells.".into()));
+            .ok_or_else(|| Refused::new("There is no table here that can be read as cells."));
     };
+    // a table above the bound (pandadown pads a pipe table's short rows
+    // to its width, and ends the table where the padding would pass
+    // 200,000 cells: a 24 KB table 3,000 columns wide is 67 rows, 201,000
+    // cells, not the 9 million of its 3,000 lines; read in about 0.1 s and
+    // tens of MB): counted before the model is built;
+    // typed as text, every other operation refused in words (DESIGN,
+    // "Security rules"; the CSV's bound, measured in the grid)
+    let (rows, cells) = (t.rows.len(), t.rows.len().saturating_mul(t.columns.len()));
+    if rows > MAX_ROWS || cells > MAX_CELLS {
+        return plain().ok_or_else(|| {
+            Refused::too_large(format!(
+                "This table is too large for the table's commands ({rows} rows, {cells} cells; they work on up to {MAX_ROWS} rows and {MAX_CELLS} cells): it is edited as text."
+            ))
+        });
+    }
     if let ByteOp::Other(Op::Read) = op {
         let layout = Layout::of(text, &t);
         let place = match t.kind {
@@ -488,7 +517,9 @@ pub fn apply_with(
         },
         (None, Some(l)) => match l.place(&t, at) {
             Some(p) => p,
-            None => return plain().ok_or_else(|| Refused("The cursor is not in a cell.".into())),
+            None => {
+                return plain().ok_or_else(|| Refused::new("The cursor is not in a cell."));
+            }
         },
         (None, None) => pipe_place(text, &t, at),
     };
@@ -497,7 +528,7 @@ pub fn apply_with(
     let nrows = t.rows.len();
     let ncols = t.columns.len();
     let base = sourced(text, &t);
-    let model_err = |e: TableError, what: &str| Refused(why(&e, what));
+    let model_err = |e: TableError, what: &str| Refused::new(why(&e, what));
     // the new table, and the cursor: a cell (row, column) and a place in
     // its text (`None`: the text's end)
     // (the text the cell is given, where the cursor's place is counted in
@@ -1002,7 +1033,7 @@ impl Layout {
         (from, to, at): (usize, usize, usize),
         k: usize,
     ) -> Result<(String, usize, usize), Refused> {
-        let crosses = || Refused("A change across cells is not made in a table.".into());
+        let crosses = || Refused::new("A change across cells is not made in a table.");
         let s = source_text(text, &t.cells[k]);
         if self.line_at(from) != self.line_at(to) {
             return Err(crosses());

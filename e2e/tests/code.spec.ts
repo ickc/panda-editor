@@ -221,6 +221,24 @@ test("a long block in the preview: as tall as plain, and changed in place by typ
   expect(Math.abs(now! - plain! - line)).toBeLessThanOrEqual(1);
 });
 
+test("a block longer than 500,000 characters is plain in the preview, coloured in the editor, and said", async ({ page }, info) => {
+  test.setTimeout(60_000);
+  const name = docName(info, "code-preview-bound");
+  const lines = (n: number) => Array.from({ length: n }, (_, k) => `x${k} = foo(1, "s")  # ${"c".repeat(10)}`).join("\n");
+  const short = lines(560);
+  const long = lines(17_000);
+  expect(long.length).toBeGreaterThan(500_000);
+  writeDoc(name, ["```python", long.replace(/^x/gm, "y"), "```", "", "```python", short, "```", ""].join("\n"));
+  await page.goto(hrefOf(name));
+  const f = preview(page);
+  await expect(f.locator("pre.python").nth(1).locator(".tok-string").first()).toHaveText('"s"', { timeout: 20_000 });
+  await expect(f.locator("pre.python").first()).toContainText("y0 = foo");
+  expect(await f.locator("pre.python").first().locator("span").count()).toBe(0);
+  await expect(page.locator("#notice")).toContainText("is not coloured in the preview");
+  // the editor colours it
+  await expect.poll(() => tokens(line(page, "y0 = foo"), "string")).toEqual(['"s"']);
+});
+
 pageTest("a language's code that failed to arrive is fetched again, saying nothing", async ({ page }, info) => {
   test.skip(!["webkit", "chromium", "firefox"].includes(info.project.name), "the desktop engines");
   let requests = 0;

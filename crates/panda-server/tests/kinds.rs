@@ -562,3 +562,47 @@ async fn a_csv_file_is_one_table_of_its_text() {
         .await;
     assert_eq!(a["path"], "folk.csv", "{a}");
 }
+
+/// A CSV file replaced on disk by a wide one while its grid is shown (a
+/// `git pull`): the grid's next operation, with `read-after`, is refused
+/// in words as `read` is, and the server goes on
+/// (the operation built every cell and aborted the server
+/// on a wider file).
+#[tokio::test]
+async fn a_csv_file_grown_wide_on_disk_is_refused_in_words() {
+    let s = start().await;
+    std::fs::write(s.file("d.csv"), "a,b\n1,2\n").unwrap();
+    let mut c = Client::connect(&s).await;
+    let a = c.request(json!({"t": "open", "path": "d.csv"})).await;
+    let v = a["version"].as_u64().unwrap();
+    let a = c
+        .request(
+            json!({"t": "table", "path": "d.csv", "version": v, "at": 0, "op": {"do": "read"}}),
+        )
+        .await;
+    assert_eq!(a["table"]["rows"], 2, "{a}");
+    // (1,000 columns by 1,001 rows from 2 KB)
+    let wide = format!("{}\n{}", ",".repeat(999), "\n".repeat(1_000));
+    std::fs::write(s.file("d.csv"), &wide).unwrap();
+    c.wait(|m| m["t"] == "updates" && m["updates"][0]["client"] == "disk")
+        .await;
+    let v = v + 1;
+    for op in [
+        json!({"do": "insert-row", "below": true}),
+        json!({"do": "read"}),
+    ] {
+        let a = c
+            .request(json!({"t": "table", "path": "d.csv", "version": v, "at": 0, "cell": [0, 0], "op": op, "read-after": true}))
+            .await;
+        assert_eq!(a["code"], "table-too-large", "{op}: {a}");
+        assert!(
+            a["message"]
+                .as_str()
+                .unwrap()
+                .contains("too large for the table"),
+            "{a}"
+        );
+    }
+    let a = c.request(json!({"t": "list"})).await;
+    assert!(a["files"].is_array(), "{a}");
+}
