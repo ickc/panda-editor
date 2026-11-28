@@ -386,7 +386,18 @@ async fn http_routes_and_headers() {
     assert!(page.contains("content-security-policy: default-src 'self'; script-src 'self'"));
     assert!(page.contains("x-content-type-options: nosniff"));
     let (_, preview) = http_get(s.addr, "/preview.html", &[]).await;
-    assert!(preview.contains("content-security-policy: default-src 'none'"));
+    assert!(preview.contains("content-security-policy: default-src 'none'; img-src 'self' blob:"));
+    // the sealed frame of plotly figures: scripts with no origin, nothing
+    // in or out; another page of the build gets no such policy
+    let (status, frame) = http_get(s.addr, "/assets/figure-frame-0123456789ab.html", &[]).await;
+    assert_eq!(status, 200);
+    assert!(
+        frame.contains("content-security-policy: sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline';"),
+        "{frame}"
+    );
+    assert!(frame.contains("img-src data: blob:; base-uri 'none'; form-action 'none'"));
+    let (_, other) = http_get(s.addr, "/assets/other-0123456789ab.html", &[]).await;
+    assert!(!other.contains("allow-scripts"), "{other}");
     // the page is checked each time, cheaply; the built files are kept
     assert!(page.contains("cache-control: no-cache"));
     let etag = page

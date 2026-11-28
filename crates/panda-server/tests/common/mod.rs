@@ -116,6 +116,17 @@ async fn start_inner(
         "console.log('a line of the page');\n".repeat(100),
     )
     .unwrap();
+    // the sealed frame that draws plotly figures, as the build names it
+    std::fs::write(
+        ui.path().join("assets/figure-frame-0123456789ab.html"),
+        "<!doctype html><title>f</title>",
+    )
+    .unwrap();
+    std::fs::write(
+        ui.path().join("assets/other-0123456789ab.html"),
+        "<!doctype html><title>o</title>",
+    )
+    .unwrap();
     let data = tempfile::tempdir().unwrap();
     let state = AppState::new(Config {
         vault: vault.path().to_path_buf(),

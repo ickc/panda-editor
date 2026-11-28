@@ -30,12 +30,19 @@
 // preview's are; the frame's policy and sandbox hold for it as for the
 // rest (no script, nothing from another host, no form sent).
 //
+// A notebook's plotly figure (DESIGN, "Plotly figures as pictures") comes
+// as an empty `div` with its JSON's address (`data-panda-figure`): this
+// page draws it (figures.ts, in a sealed frame of its own, never this
+// one) and puts its picture there, an `<img>` of a `blob:` SVG, or a
+// sentence saying why not.
+//
 // Where each block came from (blocks.ts): the HTML is filled with a comment
 // before each piece the core named, and `map()` finds them.
 
 import { serverAddress } from "./address";
 import { BlockMap, type Lines, markPieces } from "./blocks";
 import { CodeColourer } from "./codepreview";
+import { showFigure } from "./figureload";
 import { blockOf, type Block, type Formula, Typesetter } from "./typesetter";
 
 export interface LinkClick {
@@ -291,7 +298,7 @@ export class Preview {
     if (node.nodeType !== Node.ELEMENT_NODE) return node;
     let top: ChildNode = node;
     const root = node as Element;
-    const wanted = "img[src], [*|href], base, input, table, div[data-panda-html]";
+    const wanted = "img[src], [*|href], base, input, table, div[data-panda-html], div[data-panda-figure]";
     const all = [root, ...root.querySelectorAll(wanted)].filter((e, i) => i > 0 || e.matches(wanted));
     // relative images are the vault's files, beside the document
     const base = serverAddress(`vault/${this.dir ? this.dir + "/" : ""}`);
@@ -314,6 +321,14 @@ export class Preview {
         box.append(e);
       } else if (html && tag === "div" && e.hasAttribute("data-panda-html")) {
         contain(e, doc, base);
+      } else if (html && tag === "div" && e.hasAttribute("data-panda-figure")) {
+        // a plotly figure: its picture, drawn by this page (figures.ts),
+        // put in place of the words
+        const address = new URL(e.getAttribute("data-panda-figure") ?? "", base).href;
+        showFigure(e as HTMLElement, address, e.getAttribute("data-panda-hash") ?? "", "nb-unshown", true, () => {
+          this.blockMap?.stale();
+          this.changed();
+        });
       } else if (html && tag === "input" && e.getAttribute("type") === "checkbox") {
         // a task list's box: the preview shows the source, it does not
         // change it

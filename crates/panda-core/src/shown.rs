@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::notebook::{Notebook, Output, OutputKind, Outputs, ReprKind};
+use crate::notebook::{FIGURE, Notebook, Output, OutputKind, Outputs, ReprKind};
 use crate::protocol::{CellShown, ShownItem, ShownOutput};
 use crate::render::{self, Extensions};
 
@@ -29,26 +29,27 @@ pub const PAGE_BUDGET: usize = 4 << 20;
 /// beyond, an output is named, not shown.
 pub const PREVIEW_BUDGET: usize = 8 << 20;
 
-/// The image types an output's image is served as (and only those: the
-/// address can only ever give an image).
-pub const IMAGE_TYPES: &[(&str, &str)] = &[
+/// The types an output is served as (and only those: the address can only
+/// ever give an image, or a plotly figure's JSON for the page to draw).
+pub const OUTPUT_TYPES: &[(&str, &str)] = &[
     ("png", "image/png"),
     ("jpeg", "image/jpeg"),
     ("gif", "image/gif"),
     ("webp", "image/webp"),
     ("svg", "image/svg+xml"),
+    ("plotly", FIGURE),
 ];
 
-/// An output's image type by its name in an address (`png`), or `None`.
-pub fn image_type(name: &str) -> Option<&'static str> {
-    IMAGE_TYPES
+/// An output's type by its name in an address (`png`), or `None`.
+pub fn output_type(name: &str) -> Option<&'static str> {
+    OUTPUT_TYPES
         .iter()
         .find(|(n, _)| *n == name)
         .map(|(_, m)| *m)
 }
 
 fn image_name(mime: &str) -> Option<&'static str> {
-    IMAGE_TYPES
+    OUTPUT_TYPES
         .iter()
         .find(|(_, m)| *m == mime)
         .map(|(n, _)| *n)
@@ -269,6 +270,8 @@ fn for_page(o: &Output, index: usize) -> ShownOutput {
                 text: None,
                 more: false,
                 size: None,
+                width: None,
+                height: None,
             };
             match &r.kind {
                 ReprKind::Text { text, full } => {
@@ -280,6 +283,16 @@ fn for_page(o: &Output, index: usize) -> ShownOutput {
                 ReprKind::Image { bytes } => {
                     item.how = "image".into();
                     item.size = Some(*bytes);
+                }
+                ReprKind::Figure {
+                    bytes,
+                    width,
+                    height,
+                } => {
+                    item.how = "figure".into();
+                    item.size = Some(*bytes);
+                    item.width = Some(*width);
+                    item.height = Some(*height);
                 }
                 ReprKind::Html { .. } => item.how = "html".into(),
                 ReprKind::TooLarge { bytes } => {
@@ -375,14 +388,17 @@ fn output_html(o: &Output, address: &dyn Fn(&str) -> String, extensions: Extensi
             escape(t)
         ),
         OutputKind::ExecuteResult { .. } | OutputKind::DisplayData => {
-            // the richest representation shown, in Jupyter's order
+            // the richest representation shown, in Jupyter's order; a
+            // plotly figure before its HTML (which runs scripts the preview
+            // does not), after a picture already made (nothing to draw)
             let rank = |mime: &str, k: &ReprKind| match k {
                 ReprKind::Image { .. } => Some(0),
-                ReprKind::Html { .. } => Some(1),
-                ReprKind::Text { .. } if mime == "text/markdown" => Some(2),
-                ReprKind::Text { .. } if mime == "text/latex" => Some(3),
-                ReprKind::Text { .. } if mime == "text/plain" => Some(4),
-                ReprKind::TooLarge { .. } => Some(5),
+                ReprKind::Figure { .. } => Some(1),
+                ReprKind::Html { .. } => Some(2),
+                ReprKind::Text { .. } if mime == "text/markdown" => Some(3),
+                ReprKind::Text { .. } if mime == "text/latex" => Some(4),
+                ReprKind::Text { .. } if mime == "text/plain" => Some(5),
+                ReprKind::TooLarge { .. } => Some(6),
                 _ => None,
             };
             let best = o
@@ -395,6 +411,16 @@ fn output_html(o: &Output, address: &dyn Fn(&str) -> String, extensions: Extensi
                 Some((mime, ReprKind::Image { .. })) => format!(
                     "<p class=\"nb-image\"><img src=\"{}\" alt=\"\" /></p>\n",
                     escape(&address(mime))
+                ),
+                // (drawn by the page, with plotly.js in a sealed frame, as a
+                // picture it puts in place of the words; DESIGN, "Plotly
+                // figures as pictures")
+                // (its place held at its picture's size, as wide as the
+                // preview allows: no jump when the picture comes)
+                Some((mime, ReprKind::Figure { width, height, .. })) => format!(
+                    "<div class=\"nb-figure\" style=\"width: min(100%, {width}px); aspect-ratio: {width} / {height}\" data-panda-figure=\"{}\" data-panda-hash=\"{}\"><p class=\"nb-unshown\">A plotly figure: being drawn.</p></div>\n",
+                    escape(&address(mime)),
+                    escape(&o.hash)
                 ),
                 // (parsed by the page on its own, into a shadow root: its
                 // markup cannot reach the rest of the preview)
@@ -455,8 +481,14 @@ mod tests {
             escape("<a href=\"x\">'&'</a>"),
             "&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;"
         );
-        assert_eq!(image_type("svg"), Some("image/svg+xml"));
-        assert_eq!(image_type("html"), None);
+        assert_eq!(output_type("svg"), Some("image/svg+xml"));
+        assert_eq!(output_type("plotly"), Some(FIGURE));
+        assert_eq!(output_type("html"), None);
+        assert_eq!(output_type("json"), None);
+        assert_eq!(
+            image_address("n.ipynb", 2, 0, FIGURE, "h"),
+            "../output/n.ipynb?cell=2&output=0&type=plotly&hash=h"
+        );
     }
 
     #[test]

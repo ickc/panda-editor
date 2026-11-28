@@ -145,6 +145,29 @@ test("connect through the dialog; run with Shift-Enter and with the control; [*]
   await expect(page.locator(".pd-run")).toHaveCount(0);
 });
 
+test("a cell that makes a plotly figure shows its picture when it has run", async ({ page }, info) => {
+  test.setTimeout(90_000);
+  const name = `t/${info.project.name}-power/plotly.ipynb`;
+  // (plotly's default renderer in a kernel: the figure as data only)
+  writeDoc(name, notebook([md("a1", "# A figure"), code("b2", "import plotly.graph_objects as go\ngo.Figure(go.Bar(x=['a', 'b', 'c'], y=[3, 1, 2]))")]));
+  await open(page, name, "# A figure");
+  await connect(page);
+  await line(page, "go.Figure").click();
+  await page.keyboard.press("Shift+Enter");
+  const img = outs(page).first().locator(".pd-out-figure img");
+  await expect(img).toHaveCount(1, { timeout: 30_000 });
+  const shown = preview(page).locator(".nb-figure img");
+  await expect(shown).toHaveCount(1, { timeout: 20_000 });
+  for (const i of [img, shown]) {
+    await expect.poll(() => i.evaluate((e) => (e as HTMLImageElement).complete && (e as HTMLImageElement).naturalWidth > 0)).toBe(true);
+  }
+  // its output is the figure's JSON (plotly's renderer), saved in the file
+
+  await expect.poll(() => JSON.stringify(JSON.parse(readDoc(name).toString()))).toContain("application/vnd.plotly.v1+json");
+
+  await shutDown(page);
+});
+
 test("a long loop interrupted", async ({ page }, info) => {
   test.setTimeout(90_000);
   const name = `t/${info.project.name}-power/loop.ipynb`;

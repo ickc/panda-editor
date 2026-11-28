@@ -7,6 +7,10 @@
 // reach the page does not ship: development tools (Vite, TypeScript,
 // Playwright), and what a package lists but the page never imports
 // (MathJax lists its build tools, rimraf and glob, under BlueOak-1.0.0).
+// A prebuilt bundle that ships (plotly.js's, which the sealed frame draws
+// figures with; DESIGN, "Plotly figures as pictures") declares nothing it
+// holds: what it holds is listed in ui/plotly-bundled.json (made by
+// scripts/plotly-bundled.mjs), and each of those is checked too.
 //
 //     node scripts/check-js-licences.mjs     # after building the interface
 
@@ -21,6 +25,13 @@ const ALLOWED = new Set([
   "Zlib",
   "Unicode-3.0",
   "MPL-2.0",
+  // polytope-closest-point, in plotly.js's bundle (its 3D traces, through
+  // its stackgl_modules): the Boost Software License, named in
+  // decision 9
+  "BSL-1.0",
+  // gl-format-compiler-error, in plotly.js's bundle (the same): a
+  // public-domain dedication, named in decision 9
+  "Unlicense",
 ]);
 
 /** Whether an SPDX expression (ids, AND, OR, parentheses) is satisfied by
@@ -75,8 +86,27 @@ for (const folder of shipped) {
     bad++;
   }
 }
+// what plotly's bundle holds, made for the version that ships
+const bundle = JSON.parse(readFileSync(new URL("../ui/figure-bundle.json", import.meta.url), "utf8"));
+const bundleFolder = `node_modules/${bundle.package}`;
+let inside = 0;
+if (shipped.includes(bundleFolder)) {
+  const held = JSON.parse(readFileSync(new URL("../ui/plotly-bundled.json", import.meta.url), "utf8"));
+  const ships = `${bundle.package}@${lock.packages?.[bundleFolder]?.version}`;
+  if (held.bundle !== ships) {
+    console.error(`ui/plotly-bundled.json lists ${held.bundle}, the page ships ${ships}: run scripts/plotly-bundled.mjs`);
+    bad++;
+  }
+  for (const pkg of held.packages) {
+    inside++;
+    if (!allowed(pkg.license)) {
+      console.error(`${pkg.name}@${pkg.version} (in ${bundle.package}${pkg.via ? ", " + pkg.via : ""}): ${pkg.license || "no licence declared"}`);
+      bad++;
+    }
+  }
+}
 if (bad > 0) {
   console.error(`${bad} shipped package(s) without a permissive licence (DESIGN, decision 9)`);
   process.exit(1);
 }
-console.log(`JavaScript licences ok: ${shipped.length} shipped packages`);
+console.log(`JavaScript licences ok: ${shipped.length} shipped packages${inside > 0 ? `, ${inside} inside ${bundle.package}` : ""}`);

@@ -16,6 +16,22 @@ pub const TEXT_MAX_LINES: usize = 2_000;
 pub const HTML_MAX: usize = 1 << 20;
 /// The largest image decoded for showing (the vault's cap on a file).
 pub const IMAGE_MAX: usize = 16 << 20;
+/// A plotly figure as data (plotly's own MIME type: since plotly 6 the
+/// only one a kernel's output holds by default), drawn by the page with
+/// plotly.js in a sealed frame (DESIGN, "Plotly figures as pictures").
+pub const FIGURE: &str = "application/vnd.plotly.v1+json";
+/// The largest figure drawn, as its JSON's bytes in the file: beyond, it
+/// is named, not drawn. Measured (DESIGN, "Plotly figures as pictures"):
+/// up to 18 MB a figure is a picture within 4.5 s in the three engines
+/// (WebGL's line of 400,000 points in Chromium the slowest), 36 MB took
+/// up to 9.5 s.
+pub const FIGURE_MAX: usize = 16 << 20;
+/// A figure's picture's size when its layout gives none (plotly's own for
+/// a static picture), and the sides a layout may give (the sealed frame
+/// draws within the same: `ui/frame/figure.js`).
+pub const FIGURE_WIDTH: u32 = 700;
+pub const FIGURE_HEIGHT: u32 = 450;
+pub const FIGURE_SIDE: std::ops::RangeInclusive<f64> = 10.0..=4000.0;
 
 /// A code cell's execution count and outputs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,7 +87,19 @@ pub enum ReprKind {
     /// An image: its bytes come from [`super::Notebook::image`]; `bytes`
     /// is its size as stored (base64, or the SVG's text).
     Image { bytes: usize },
-    /// Too large to show ([`HTML_MAX`], [`IMAGE_MAX`]): its size.
+    /// A plotly figure ([`FIGURE`]): its JSON comes from
+    /// [`super::Notebook::image`]; `bytes` is its size in the file, and
+    /// `width` and `height` its picture's, in pixels (its layout's, where
+    /// it gives them within [`FIGURE_SIDE`], else plotly's own for a
+    /// picture, [`FIGURE_WIDTH`] by [`FIGURE_HEIGHT`]), so that its place
+    /// is held at its size before it is drawn.
+    Figure {
+        bytes: usize,
+        width: u32,
+        height: u32,
+    },
+    /// Too large to show ([`HTML_MAX`], [`IMAGE_MAX`], [`FIGURE_MAX`]):
+    /// its size.
     TooLarge { bytes: usize },
     /// A type Panda does not show.
     Unshown,
@@ -264,6 +292,35 @@ fn repr_of(b: &[u8], mime: &str, v: &Node) -> ReprKind {
                 None => ReprKind::Unshown,
             }
         }
+        FIGURE => {
+            // an object (as nbformat keeps a JSON type), never a string
+            if !matches!(v.kind, Kind::Obj(_) | Kind::Deep) {
+                return ReprKind::Unshown;
+            }
+            let bytes = v.end - v.start;
+            if bytes > FIGURE_MAX {
+                return ReprKind::TooLarge { bytes };
+            }
+            let layout = v.get("layout");
+            let side = |k: &str, dflt: u32| {
+                layout
+                    .and_then(|l| l.get(k))
+                    .filter(|n| matches!(n.kind, Kind::Num))
+                    .and_then(|n| {
+                        std::str::from_utf8(&b[n.start..n.end])
+                            .ok()?
+                            .parse::<f64>()
+                            .ok()
+                    })
+                    .filter(|x| FIGURE_SIDE.contains(x))
+                    .map_or(dflt, |x| x.round() as u32)
+            };
+            ReprKind::Figure {
+                bytes,
+                width: side("width", FIGURE_WIDTH),
+                height: side("height", FIGURE_HEIGHT),
+            }
+        }
         m if IMAGES.contains(&m) => {
             // base64 holds three bytes in four characters
             let decoded = if m == "image/svg+xml" {
@@ -281,13 +338,18 @@ fn repr_of(b: &[u8], mime: &str, v: &Node) -> ReprKind {
     }
 }
 
-/// An output's image, decoded.
+/// An output's image, decoded; or its plotly figure ([`FIGURE`]), its
+/// JSON's bytes as the file holds them (an object within [`FIGURE_MAX`]).
 pub fn image_of(b: &[u8], cell: &Node, output: usize, mime: &str) -> Option<Vec<u8>> {
-    if !IMAGES.contains(&mime) {
+    if !IMAGES.contains(&mime) && mime != FIGURE {
         return None;
     }
     let o = cell.get("outputs")?.items()?.get(output)?;
     let v = o.get("data")?.get(mime)?;
+    if mime == FIGURE {
+        return (matches!(v.kind, Kind::Obj(_) | Kind::Deep) && v.end - v.start <= FIGURE_MAX)
+            .then(|| b[v.start..v.end].to_vec());
+    }
     if mime == "image/svg+xml" {
         let t = text_of(b, v)?;
         return (t.len() <= IMAGE_MAX).then(|| t.into_bytes());

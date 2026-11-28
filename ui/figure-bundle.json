@@ -1,0 +1,7 @@
+{
+  "//": "The plotly.js bundle the sealed frame draws figures with (DESIGN, 'Plotly figures as pictures'): the one place it is chosen. `package` is the npm package the page ships (its version: ui/package.json), `file` the bundle in it; `source` and `entry` the package and the entry point it is built from, which scripts/plotly-bundled.mjs reads to list what the bundle holds (ui/plotly-bundled.json). The strict bundle: every trace type, and no eval (its WebGL code generated ahead), so the frame's policy needs no 'unsafe-eval'.",
+  "package": "plotly.js-strict-dist-min",
+  "file": "plotly-strict.min.js",
+  "source": "plotly.js",
+  "entry": "lib/index-strict.js"
+}

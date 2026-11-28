@@ -390,3 +390,11 @@ pre.nb-error {
 :root {
   --preview-loaded: 1;
 }
+/* a plotly figure's picture (figures.ts) */
+.nb-figure {
+  margin: 0.3rem 0;
+}
+.nb-figure img {
+  max-width: 100%;
+  height: auto;
+}

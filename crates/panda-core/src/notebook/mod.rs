@@ -27,7 +27,8 @@ use similar::{Algorithm, DiffOp, capture_diff_slices_deadline};
 
 pub use jupytext::{Cell, CellType, JUPYTEXT_VERSION};
 pub use outputs::{
-    HTML_MAX, IMAGE_MAX, Output, OutputKind, Outputs, Repr, ReprKind, TEXT_MAX, TEXT_MAX_LINES,
+    FIGURE, FIGURE_MAX, HTML_MAX, IMAGE_MAX, Output, OutputKind, Outputs, Repr, ReprKind, TEXT_MAX,
+    TEXT_MAX_LINES,
 };
 pub use py::{Map, Val as Value};
 pub use text::{TextNotebook, ipynb_to_text, is_text_notebook, read_text_notebook, text_to_ipynb};
@@ -1056,7 +1057,8 @@ impl Notebook {
 
     /// The bytes of an output's image (`mime` one of the image types), its
     /// base64 decoded now: `None` if it is not there, not valid, or larger
-    /// than [`IMAGE_MAX`].
+    /// than [`IMAGE_MAX`]. With `mime` [`FIGURE`], the figure's JSON as
+    /// the file holds it (an object within [`FIGURE_MAX`]).
     pub fn image(&self, cell: usize, output: usize, mime: &str) -> Option<Vec<u8>> {
         let node = self.cell_nodes().get(cell)?;
         outputs::image_of(&self.bytes, node, output, mime)

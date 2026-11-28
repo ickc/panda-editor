@@ -61,6 +61,13 @@
   object-position: left center;
 }
 
+/* a plotly figure's picture (figures.ts): as tall as the box, as wide as
+   its proportions make it */
+#editor .pd-out-figure img {
+  width: auto;
+  height: 100%;
+}
+
 /* power mode: a code cell's run control, at its opening fence, while a
    kernel is connected and markup is hidden (notebook.ts) */
 #editor .pd-run {

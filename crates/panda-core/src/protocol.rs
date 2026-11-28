@@ -780,18 +780,25 @@ pub struct ShownOutput {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShownItem {
     pub mime: String,
-    /// `text` (`text`), `image` (fetched by its address), `html` (shown in
-    /// the preview only), `large` (too large to show: `size`), `none` (a
-    /// type Panda does not show).
+    /// `text` (`text`), `image` (fetched by its address), `figure` (a
+    /// plotly figure: its JSON fetched by its address and drawn by the
+    /// page), `html` (shown in the preview only), `large` (too large to
+    /// show: `size`), `none` (a type Panda does not show).
     pub how: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     /// The text is cut: the whole is longer (the preview shows more).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
-    /// Its size in the file, in bytes (an image, one too large).
+    /// Its size in the file, in bytes (an image, a figure, one too large).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<usize>,
+    /// A figure's picture's size, in pixels (its layout's, or plotly's
+    /// own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
 }
 
 /// A version of a file in the history.
@@ -1397,6 +1404,8 @@ mod tests {
                         text: Some("<b>x</b>".into()),
                         more: true,
                         size: None,
+                        width: None,
+                        height: None,
                     }],
                 }],
             },

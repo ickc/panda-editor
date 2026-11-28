@@ -263,6 +263,185 @@ async fn a_notebook_opens_styled_with_its_outputs() {
     }
 }
 
+/// A notebook whose code cells hold plotly figures (`plotly_mimetype`'s
+/// output: the figure as data), one beside HTML, one over the bound.
+fn figures_notebook(big: usize) -> String {
+    let fig = json!({"data": [{"type": "bar", "x": ["a", "b"], "y": [1, 2]}], "layout": {"title": {"text": "<script>x</script>"}}});
+    // its own size (and one out of bounds, taken as plotly's own)
+    let sized = json!({"data": [{"type": "bar", "y": [1]}], "layout": {"width": 500.4, "height": 300, "title": "s"}});
+    let unbounded =
+        json!({"data": [{"type": "bar", "y": [1]}], "layout": {"width": 1e9, "height": "300"}});
+    let large = json!({"data": [{"type": "scatter", "name": "x".repeat(big)}]});
+    let cell = |id: &str, outputs: Value| json!({"cell_type": "code", "execution_count": 1, "id": id, "metadata": {}, "outputs": outputs, "source": ["fig.show()"]});
+    let output = |data: Value| json!({"data": data, "metadata": {}, "output_type": "display_data"});
+    serde_json::to_string_pretty(&json!({
+        "cells": [
+            {"cell_type": "markdown", "id": "aa11", "metadata": {}, "source": ["# Figures"]},
+            cell("bb22", json!([output(json!({"application/vnd.plotly.v1+json": fig}))])),
+            cell("cc33", json!([output(json!({
+                "application/vnd.plotly.v1+json": fig,
+                "text/html": ["<div>html</div><script>run()</script>"],
+                "text/plain": ["Figure()"]
+            }))])),
+            cell("dd44", json!([output(json!({"application/vnd.plotly.v1+json": large}))])),
+            // a figure given as a string (no kernel writes it so): not shown
+            cell("ee55", json!([output(json!({"application/vnd.plotly.v1+json": "{}"}))])),
+            cell("ff66", json!([output(json!({"application/vnd.plotly.v1+json": sized}))])),
+            cell("gg77", json!([output(json!({"application/vnd.plotly.v1+json": unbounded}))])),
+        ],
+        "metadata": {},
+        "nbformat": 4,
+        "nbformat_minor": 5
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_plotly_figure_is_served_as_its_json_by_address() {
+    let s = start().await;
+    // a figure larger than the bound (one long name: quick to read)
+    let big = panda_core::notebook::FIGURE_MAX + 1000;
+    let text = figures_notebook(big);
+    std::fs::write(s.file("f.ipynb"), &text).unwrap();
+    std::fs::write(s.file("g.ipynb"), &text).unwrap();
+    let nb = Notebook::read(text.clone().into_bytes()).unwrap();
+    let hash = |cell: usize| nb.outputs(cell).unwrap().outputs[0].hash.clone();
+    let mut c = Client::connect(&s).await;
+    c.request(json!({"t": "open", "path": "f.ipynb"})).await;
+    let outputs = c.wait(|m| m["t"] == "outputs").await;
+    let o = outputs["outputs"].as_array().unwrap();
+    let item = |h: &str, mime: &str| {
+        o.iter()
+            .find(|x| x["hash"] == h)
+            .and_then(|x| {
+                x["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|i| i["mime"] == mime)
+            })
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    // a figure: its kind and size, never its data
+    let one = item(&hash(1), "application/vnd.plotly.v1+json");
+    assert_eq!(one["how"], "figure", "{outputs}");
+    assert!(one["size"].as_u64().unwrap() > 50);
+    assert_eq!(
+        (one["width"].clone(), one["height"].clone()),
+        (json!(700), json!(450))
+    );
+    let sized = item(&hash(5), "application/vnd.plotly.v1+json");
+    assert_eq!(
+        (sized["width"].clone(), sized["height"].clone()),
+        (json!(500), json!(300))
+    );
+    let unbounded = item(&hash(6), "application/vnd.plotly.v1+json");
+    assert_eq!(
+        (unbounded["width"].clone(), unbounded["height"].clone()),
+        (json!(700), json!(450))
+    );
+    assert!(!outputs.to_string().contains("<script>"), "{outputs}");
+    assert_eq!(item(&hash(2), "text/html")["how"], "html");
+    assert_eq!(
+        item(&hash(3), "application/vnd.plotly.v1+json")["how"],
+        "large"
+    );
+    assert_eq!(
+        item(&hash(4), "application/vnd.plotly.v1+json")["how"],
+        "none"
+    );
+    // the preview: a place for the picture, by address, before the HTML
+    let r = c
+        .wait(|m| m["t"] == "rendered" && m["path"] == "f.ipynb")
+        .await;
+    let html = r["html"].as_str().unwrap();
+    let address = |cell: usize| {
+        format!(
+            "/output/f.ipynb?cell={cell}&output=0&type=plotly&hash={}",
+            hash(cell)
+        )
+    };
+    for cell in [1, 2] {
+        let a = format!(
+            "data-panda-figure=\"..{}\"",
+            address(cell).replace('&', "&amp;")
+        );
+        assert!(html.contains(&a), "{a}: {html}");
+    }
+    assert!(!html.contains("data-panda-html"), "{html}");
+    // its place held at its size
+    assert!(
+        html.contains("style=\"width: min(100%, 500px); aspect-ratio: 500 / 300\""),
+        "{html}"
+    );
+    assert!(html.contains("too large to show"), "{html}");
+    assert!(
+        html.contains("application/vnd.plotly.v1+json: not shown"),
+        "{html}"
+    );
+    // its JSON, as the file holds it, with an image's headers
+    let (status, answer) = http_get(s.addr, &address(1), &[]).await;
+    assert_eq!(status, 200, "{answer}");
+    let lower = answer.to_ascii_lowercase();
+    for header in [
+        "content-type: application/vnd.plotly.v1+json",
+        "content-security-policy: sandbox",
+        "x-content-type-options: nosniff",
+        "cross-origin-resource-policy: same-origin",
+        "cache-control: private, max-age=31536000, immutable",
+    ] {
+        assert!(lower.contains(header), "{header}: {answer}");
+    }
+    let body = answer.split("\r\n\r\n").nth(1).unwrap();
+    let served: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(served["data"][0]["type"], "bar");
+    // nothing else: another hash, cell or output, an image's type for a
+    // figure, a figure's for an image, one over the bound, one given as a
+    // string, a notebook not open, a path out of the vault
+    for bad in [
+        format!(
+            "/output/f.ipynb?cell=1&output=0&type=plotly&hash={}",
+            hash(2)
+        ),
+        format!(
+            "/output/f.ipynb?cell=2&output=0&type=plotly&hash={}",
+            hash(1)
+        ),
+        format!(
+            "/output/f.ipynb?cell=1&output=1&type=plotly&hash={}",
+            hash(1)
+        ),
+        format!("/output/f.ipynb?cell=1&output=0&type=png&hash={}", hash(1)),
+        format!("/output/f.ipynb?cell=1&output=0&type=json&hash={}", hash(1)),
+        format!("/output/f.ipynb?cell=1&output=0&type=html&hash={}", hash(1)),
+        address(3),
+        address(4),
+        format!(
+            "/output/g.ipynb?cell=1&output=0&type=plotly&hash={}",
+            hash(1)
+        ),
+        format!(
+            "/output/../f.ipynb?cell=1&output=0&type=plotly&hash={}",
+            hash(1)
+        ),
+        format!(
+            "/output/%2e%2e/f.ipynb?cell=1&output=0&type=plotly&hash={}",
+            hash(1)
+        ),
+        format!(
+            "/output/..%2ff.ipynb?cell=1&output=0&type=plotly&hash={}",
+            hash(1)
+        ),
+    ] {
+        let (status, _) = http_get(s.addr, &bad, &[]).await;
+        assert!(
+            status == 404 || status == 403 || status == 400,
+            "{bad}: {status}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_file_that_is_not_a_notebook_is_refused_in_words_and_untouched() {
     let s = start().await;

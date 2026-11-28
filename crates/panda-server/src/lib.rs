@@ -463,15 +463,41 @@ pub fn read_secret_file(file: &Path) -> std::io::Result<String> {
 
 /// The interface's page: only its own scripts, and connections to this
 /// server.
+///
+/// `blob:` images: the plotly figures the page drew (DESIGN, "Plotly
+/// figures as pictures"), an SVG made by its sealed frame, which only this
+/// page's own script can make an address of, in an `<img>` (in which no
+/// script runs and nothing is fetched).
 const PAGE_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-     img-src 'self' data:; connect-src 'self'; frame-src 'self'; object-src 'none'; \
+     img-src 'self' data: blob:; connect-src 'self'; frame-src 'self'; object-src 'none'; \
      base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 /// The preview's frame (`preview.html`; DESIGN, decision 7): no script at
 /// all, images and styles from this server only, no forms, no `<base>`.
 /// The page fills its body; the frame's `sandbox` stops scripts as well.
-const PREVIEW_CSP: &str = "default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; \
+/// `blob:` images: the plotly figures the page drew, as in [`PAGE_CSP`]
+/// (the frame has no script to make one).
+const PREVIEW_CSP: &str = "default-src 'none'; img-src 'self' blob:; style-src 'self' 'unsafe-inline'; \
      font-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'; \
      frame-ancestors 'self'";
+/// The sealed frame that draws plotly figures (`assets/figure-frame-….html`,
+/// made by the interface's build; DESIGN, "Plotly figures as pictures"):
+/// scripts, with no origin (`sandbox allow-scripts`, also when opened on
+/// its own), and nothing in or out: no request of any kind, no form, no
+/// `<base>`. Its own `<meta>` policy adds the hashes of its two scripts,
+/// the only ones that run (both policies hold: a script must pass each).
+const FRAME_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; \
+     style-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'; \
+     frame-ancestors 'self'";
+/// The sealed frame's file, as the build names it.
+fn is_figure_frame(rel: &str) -> bool {
+    rel.strip_prefix("assets/figure-frame-")
+        .and_then(|r| r.strip_suffix(".html"))
+        .is_some_and(|h| {
+            !h.is_empty()
+                && h.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
+}
 /// A vault's file opened on its own: whatever it is (an SVG with a
 /// script, an HTML file), it runs in a sandbox with no origin.
 const VAULT_CSP: &str = "sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'";
@@ -733,8 +759,12 @@ async fn vault_file(
 /// must be open): only when its cell `N`'s output `M` is there with the
 /// hash `H` and has an image of that type, one of `png`, `jpeg`, `gif`,
 /// `webp`, `svg` (served as an image's type only, so that it can only ever
-/// be an image), with the vault's files' headers (a sandbox), and kept by
-/// the browser for good: the hash names its bytes.
+/// be an image), or `plotly`, a plotly figure's JSON (as its own type,
+/// `application/vnd.plotly.v1+json`, which no browser runs or shows as a
+/// page: the page fetches it for its sealed frame to draw; 2026-11-28,
+/// DESIGN, "Plotly figures as pictures"), with the vault's files' headers
+/// (a sandbox), and kept by the browser for good: the hash names its
+/// bytes.
 async fn output_image(
     State(state): State<Arc<AppState>>,
     UrlPath(path): UrlPath<String>,
@@ -746,7 +776,7 @@ async fn output_image(
         number("output"),
         query
             .get("type")
-            .and_then(|t| panda_core::shown::image_type(t)),
+            .and_then(|t| panda_core::shown::output_type(t)),
         query.get("hash").cloned(),
     ) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -796,6 +826,7 @@ async fn ui_file(
     let csp = match rel {
         "index.html" => Some(PAGE_CSP),
         "preview.html" => Some(PREVIEW_CSP),
+        rel if is_figure_frame(rel) => Some(FRAME_CSP),
         _ => None,
     };
     match vault::confine(&state.ui, rel) {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -9,6 +10,85 @@ const GENERATED: Record<string, string> = {
   // scripts/icons.mjs: the icons, from Tabler Icons
   "src/icondata.ts": "node_modules/@tabler/icons",
 };
+
+/** Packages that ship outside the page's chunks (the sealed frame's). */
+const SHIPPED_ELSEWHERE = new Set<string>();
+
+/** What plotly's bundle holds (scripts/plotly-bundled.mjs). */
+interface Bundled {
+  bundle: string;
+  packages: { name: string; version: string; license: string; declared?: string; via: string; text: string }[];
+}
+
+/** The sealed frame that draws plotly figures (DESIGN, "Plotly figures as
+ * pictures"): one page, `assets/figure-frame-<hash>.html`, holding the
+ * map outlines plotly.js would fetch, plotly.js (the bundle that
+ * figure-bundle.json names) and frame/figure.js, each inline, and a
+ * policy that runs those three scripts only, by their hashes, and lets
+ * nothing in or out (the server adds its own: FRAME_CSP). The page names
+ * it through `virtual:figure-frame`; it is fetched only when a figure is
+ * first drawn, never with the page. */
+function figureFrame(): Plugin {
+  const id = "virtual:figure-frame";
+  let made: { name: string; html: string } | null = null;
+  let building = false;
+  const make = (): { name: string; html: string } => {
+    if (made !== null) return made;
+    const dir = import.meta.dirname;
+    const choice = JSON.parse(readFileSync(join(dir, "figure-bundle.json"), "utf8")) as { package: string; file: string };
+    const library = readFileSync(join(dir, "node_modules", choice.package, choice.file), "utf8");
+    // (a script's text ends at `</script`, and `<script` after `<!--`
+    // would change where: neither may be in it)
+    if (/<\/?script/i.test(library)) throw new Error(`${choice.file} holds "<script" or "</script": it cannot be put inline`);
+    // the coarse outlines (110m), all of them: the detailed ones (50m)
+    // weigh 3.3 MB more, and a figure that asks for them says so
+    const topo = join(dir, "node_modules/sane-topojson/dist");
+    const outlines: Record<string, unknown> = {};
+    for (const f of readdirSync(topo).sort()) {
+      const m = /^(.+_110m)\.json$/.exec(f);
+      if (m) outlines[m[1]!] = JSON.parse(readFileSync(join(topo, f), "utf8"));
+    }
+    const assets = `window.PlotlyGeoAssets={topojson:${JSON.stringify(outlines).replace(/</g, "\\u003c")}};`;
+    const own = readFileSync(join(dir, "frame/figure.js"), "utf8");
+    const scripts = [assets, library, own];
+    const hashes = scripts.map((s) => `'sha256-${createHash("sha256").update(s).digest("base64")}'`).join(" ");
+    const policy = `default-src 'none'; script-src ${hashes}; style-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'`;
+    const html =
+      `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">` +
+      `<title>Figures</title></head><body><div id="g"></div>` +
+      scripts.map((s) => `<script>${s}</script>`).join("") +
+      `</body></html>\n`;
+    const name = `assets/figure-frame-${createHash("sha256").update(html).digest("hex").slice(0, 12)}.html`;
+    SHIPPED_ELSEWHERE.add(`node_modules/${choice.package}`);
+    SHIPPED_ELSEWHERE.add("node_modules/sane-topojson");
+    made = { name, html };
+    return made;
+  };
+  return {
+    name: "figure-frame",
+    configResolved(config) {
+      building = config.command === "build";
+    },
+    resolveId: (source) => (source === id ? "\0" + id : null),
+    load(source) {
+      if (source !== "\0" + id) return null;
+      const { name, html } = make();
+      if (building) {
+        this.emitFile({ type: "asset", fileName: name, source: html });
+      }
+      return `export default ${JSON.stringify(name)};`;
+    },
+    configureServer(server) {
+      // `npm run dev`: the same page at the same address
+      server.middlewares.use((req, res, next) => {
+        const { name, html } = make();
+        if (req.url !== `/${name}`) return next();
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.end(html);
+      });
+    },
+  };
+}
 
 /** Writes `dist/shipped.json`: the folders (as `node_modules/...`, the
  * lock file's keys) of the packages whose code is in the built page, for
@@ -32,6 +112,7 @@ function shippedPackages(): Plugin {
           if (from !== undefined) folders.add(from);
         }
       }
+      for (const f of SHIPPED_ELSEWHERE) folders.add(f);
       const sorted = [...folders].sort();
       this.emitFile({ type: "asset", fileName: "shipped.json", source: JSON.stringify(sorted, null, 1) });
       const texts = sorted.map((folder) => {
@@ -41,6 +122,14 @@ function shippedPackages(): Plugin {
         const text = file ? readFileSync(join(dir, file), "utf8").trim() : `(no licence file; package.json: ${folder})`;
         return `${pkg.name} ${pkg.version}\n\n${text}\n`;
       });
+      // what plotly's bundle holds, as its own list says
+      if (folders.has(`node_modules/${JSON.parse(readFileSync(join(import.meta.dirname, "figure-bundle.json"), "utf8")).package}`)) {
+        const held = JSON.parse(readFileSync(join(import.meta.dirname, "plotly-bundled.json"), "utf8")) as Bundled;
+        for (const p of held.packages) {
+          const text = p.text || `(no licence file in the package; it declares ${p.declared ?? p.license})`;
+          texts.push(`${p.name} ${p.version} (in ${held.bundle}${p.via ? ", " + p.via : ""})\n\n${text}\n`);
+        }
+      }
       this.emitFile({
         type: "asset",
         fileName: "third-party-licences.txt",
@@ -58,7 +147,7 @@ export default defineConfig({
   // every address relative to the page's own, so that it works under a
   // secret path too (the macOS application's window: src/address.ts)
   base: "./",
-  plugins: [shippedPackages()],
+  plugins: [figureFrame(), shippedPackages()],
   resolve: {
     alias: [
       // MathJax's SVG output imports its default font through this name;

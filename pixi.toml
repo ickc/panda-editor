@@ -16,13 +16,15 @@ cargo-deny = "0.22.*"
 deny = "cargo deny check licenses bans sources && cargo deny --manifest-path crates/panda-app/Cargo.toml --target aarch64-apple-darwin --target x86_64-apple-darwin check advisories licenses bans sources"
 
 # A real Jupyter server for power mode's tests (DESIGN, "Power mode: a
-# Jupyter server"): the server and a Python kernel, nothing else.
+# Jupyter server"): the server and a Python kernel, and plotly (a cell
+# that makes a figure: DESIGN, "Plotly figures as pictures").
 # `crates/panda-server/tests/jupyter.rs` and the end-to-end tests start it
 # as `pixi run -e jupyter jupyter server …` on loopback, in folders of
 # their own (JUPYTER_DATA_DIR and the like), and stop it.
 [feature.jupyter.dependencies]
 jupyter_server = "2.*"
 ipykernel = "*"
+plotly = "7.*"
 
 [environments]
 jupyter = { features = ["jupyter"], no-default-feature = true }

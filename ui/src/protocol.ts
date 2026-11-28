@@ -79,14 +79,19 @@ export interface ShownOutput {
 }
 
 /** One representation: `text` (cut for the editor: `more` when the whole
- * is longer), `image` (by its address), `html` (the preview's only),
- * `large` (too large to show), `none` (a type Panda does not show). */
+ * is longer), `image` (by its address), `figure` (a plotly figure: its
+ * JSON by its address, drawn here: figures.ts), `html` (the preview's
+ * only), `large` (too large to show), `none` (a type Panda does not
+ * show). */
 export interface ShownItem {
   mime: string;
-  how: "text" | "image" | "html" | "large" | "none";
+  how: "text" | "image" | "figure" | "html" | "large" | "none";
   text?: string;
   more?: boolean;
   size?: number;
+  /** A figure's picture's size, in pixels. */
+  width?: number;
+  height?: number;
 }
 
 export interface FileEntry {

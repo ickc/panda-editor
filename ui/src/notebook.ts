@@ -13,6 +13,7 @@ import { type EditorState, type Extension, Facet, type Range, StateEffect, State
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 
 import { serverAddress } from "./address";
+import { showFigure } from "./figureload";
 import { icon } from "./icons";
 import { type CellPlace, contentLine } from "./jupyter";
 import "./notebook.css";
@@ -40,10 +41,13 @@ const IMAGE_TYPES: Readonly<Record<string, string>> = {
   "image/gif": "gif",
   "image/webp": "webp",
   "image/svg+xml": "svg",
+  // a plotly figure's JSON, which figures.ts draws
+  "application/vnd.plotly.v1+json": "plotly",
 };
 
-/** The address of an output's image: the server's `output/` route, which
- * serves it only when the cell, the output and the hash agree. */
+/** The address of an output's image (or plotly figure): the server's
+ * `output/` route, which serves it only when the cell, the output and the
+ * hash agree. */
 export function outputAddress(path: string, cell: number, output: ShownOutput, mime: string): string {
   const parts = path.split("/").map(encodeURIComponent).join("/");
   const type = IMAGE_TYPES[mime] ?? "png";
@@ -96,6 +100,13 @@ function outputNodes(o: ShownOutput, cell: number, path: string): HTMLElement[] 
         img.addEventListener("error", () => img.replaceWith(note("This image could not be shown.")), { once: true });
         img.src = outputAddress(path, cell, o, image.mime);
         box.append(img);
+        return [box];
+      }
+      // a plotly figure: drawn as a picture where an image would be
+      const figure = o.items.find((i) => i.how === "figure");
+      if (figure !== undefined) {
+        const box = el("div", "pd-out-image pd-out-figure");
+        showFigure(box, outputAddress(path, cell, o, figure.mime), o.hash, "pd-out-note", false);
         return [box];
       }
       const plain = o.items.find((i) => i.how === "text" && i.mime === "text/plain");
