@@ -16,7 +16,7 @@ export interface UpdateJSON {
  * by the file's name. Absent from an older core: Markdown. A notebook
  * (`.ipynb`, since 2026-11-27: DESIGN, "Notebooks in the editor") is its
  * text, Jupytext's Markdown. */
-export type Kind = "markdown" | "text" | "taskpaper" | "notebook";
+export type Kind = "markdown" | "text" | "taskpaper" | "notebook" | "csv";
 
 /** What is shown under a notebook's code cell (`styled`'s `cells`): the
  * cell's place in the notebook, its execution count, its outputs by their
@@ -232,7 +232,7 @@ export type TableOp =
 
 /** A table as cells (`read`, or `read-after`). */
 export interface TableModel {
-  kind: "grid" | "pipe";
+  kind: "grid" | "pipe" | "csv";
   columns: { align: "default" | "left" | "center" | "right"; width: number }[];
   parts: { kind: "head" | "body" | "foot"; rows: number }[];
   rows: number;

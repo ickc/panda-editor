@@ -570,13 +570,21 @@ export function outlineOnly(name: string): boolean {
  * (and following what is at the cursor for both: a link, a tag). */
 export function availableIn(name: string, kind: Kind): boolean {
   if (outlineOnly(name)) return kind === "taskpaper";
+  // a CSV file's: its two views, and the table editor's row and column
+  // commands (DESIGN, "CSV files in the table editor")
+  if (name.startsWith("csv.")) return kind === "csv";
+  if (kind === "csv" && CSV_TABLE.test(name)) return true;
   if (notebookOnly(name)) return kind === "notebook";
   // (a note made a notebook: "Save a copy as a notebook")
   if (name === "note.copy_notebook") return kind === "markdown";
-  if (name === "link.follow" || name === "view.preview") return kind !== "text";
+  if (name === "link.follow" || name === "view.preview") return kind !== "text" && kind !== "csv";
   // (a notebook's Markdown cells are Markdown: lists, formats, tables)
   return kind === "markdown" || kind === "notebook" || !markdownOnly(name);
 }
+
+/** The table editor's commands a CSV file has: rows and columns
+ * inserted, moved and deleted, the editor opened, its menu. */
+const CSV_TABLE = /^table\.(insert|move|delete)_(row|column)(_above|_below|_left|_right|_up|_down)?$|^table\.(open_editor|menu)$/;
 
 /** Whether the command `name` is a notebook's own (DESIGN, "Notebooks in
  * the editor"). */
@@ -705,6 +713,8 @@ export const TITLES: Readonly<Record<string, string>> = {
   "table.to_grid": "Table: make the pipe table a grid table",
   "table.insert": "Table: insert a new table",
   "table.open_editor": "Table: open the table editor",
+  "csv.show_text": "Show as text",
+  "csv.show_table": "Show as table",
   "table.merge": "Table: merge the selected cells",
   "table.split": "Table: split the merged cell",
   "table.row_head": "Table: make the row a head row",

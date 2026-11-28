@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod changes;
+pub mod csv;
 pub mod document;
 pub mod encoding;
 pub mod files;

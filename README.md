@@ -35,7 +35,7 @@ text, Jupytext's Markdown, their outputs shown and never run).
   preview), the preview in
   a sandboxed frame, the status line, one pane at a time on a phone with
   the menu a drawer; the look is "ink and paper" (two grounds, no hue;
-  code alone has a palette); a file of code or plain text (`.py`, `.csv`,
+  code alone has a palette); a file of code or plain text (`.py`, `.txt`,
   `Makefile`…) opens in the same editor as text, without Markdown:
   coloured by its language, with line numbers (DESIGN.md, "Kinds, and
   files of text"; files of text under `node_modules`, `target`, `dist`,
@@ -142,6 +142,16 @@ Tab, Escape) and a toolbar (rows, columns, head, body and foot,
 alignment, merge, split, undo, the caption). Every change is written to
 the note at once; a pipe table stays one until it is given what it
 cannot hold. DESIGN.md, "The table editor", has it.
+
+A CSV or TSV file (`.csv`, `.tsv`) opens in the same grid, its first row
+the head: an edit changes on disk the cells it touches and nothing else
+(a cell is quoted only when it needs it, every other cell keeps its
+bytes, the file keeps its line endings); rows and columns are inserted,
+deleted and moved from the "⋯" menu or a cell's; "Show as text" (or
+Escape) shows the file's text and "Show as table" (or
+`secondary-alt-enter`) the grid again. A file of more than 5,000 rows or
+10,000 cells opens as text, saying so. DESIGN.md, "CSV files in the table
+editor", has it.
 
 `secondary-shift-p` (or F1) lists every command by its name, with its
 keys: type a few words, Enter runs it.

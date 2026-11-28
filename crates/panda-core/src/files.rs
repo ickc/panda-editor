@@ -104,7 +104,9 @@ pub fn note_path(rel: &str) -> String {
 pub fn document_path(from: &str, to: &str) -> String {
     match kind_of(from) {
         Some(Kind::Markdown) => note_path(to),
-        Some(Kind::Text | Kind::TaskPaper | Kind::Notebook) if kind_of(to).is_none() => {
+        Some(Kind::Text | Kind::TaskPaper | Kind::Notebook | Kind::Csv)
+            if kind_of(to).is_none() =>
+        {
             let (_, name) = split(from);
             match name.rsplit_once('.') {
                 Some((stem, ext)) if !stem.is_empty() => format!("{to}.{ext}"),

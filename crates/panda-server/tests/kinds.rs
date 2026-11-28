@@ -108,7 +108,7 @@ async fn the_core_says_each_files_kind() {
             pair("code/run.py", "text"),
             pair("crate/main.rs", "text"),
             pair("crlf.md", "markdown"),
-            pair("data.csv", "text"),
+            pair("data.csv", "csv"),
             pair("latin1.md", "markdown"),
             pair("node_modules/pkg/README.md", "markdown"),
             pair("paper.Rmd", "markdown"),
@@ -411,4 +411,154 @@ async fn made_renamed_removed_and_found_by_kind() {
         std::fs::read(s.file("script.py")).unwrap(),
         b"import os\nprint(os.sep)\n"
     );
+}
+
+/// A change of `text` (UTF-16 places) as a push's changes.
+fn change(text: &str, from: usize, to: usize, insert: &str) -> Value {
+    let mut c = vec![];
+    if from > 0 {
+        c.push(json!(from));
+    }
+    let mut ins = vec![json!(to - from)];
+    ins.extend(insert.split('\n').map(|l| json!(l)));
+    c.push(Value::Array(ins));
+    let rest = utf16_len(text) - to;
+    if rest > 0 {
+        c.push(json!(rest));
+    }
+    Value::Array(c)
+}
+
+/// A CSV or TSV file (DESIGN, "CSV files in the table editor"): its own
+/// kind, its text the document's as for every kind (bytes, line endings,
+/// the byte order mark, merges with another program's change), no styling
+/// or preview, and the `table` request reads and changes it as one table:
+/// a cell set changes that cell's bytes and nothing else.
+#[tokio::test]
+async fn a_csv_file_is_one_table_of_its_text() {
+    let s = start_with(Duration::from_secs(60), None).await;
+    let bytes = "\u{feff}name,note\r\n\"Ann\",\"x, y\"\r\nBob,2"
+        .as_bytes()
+        .to_vec();
+    std::fs::write(s.file("people.csv"), &bytes).unwrap();
+    std::fs::write(s.file("t.tsv"), "a\tb\n\"q\"\t2\n").unwrap();
+    std::fs::write(s.file("latin1.csv"), b"caf\xe9,1\n").unwrap();
+    let mut c = Client::connect(&s).await;
+    let a = c.request(json!({"t": "open", "path": "latin1.csv"})).await;
+    assert_eq!(a["code"], "not-utf8", "{a}");
+    let a = c.request(json!({"t": "open", "path": "people.csv"})).await;
+    assert_eq!(a["kind"], "csv", "{a}");
+    let text = a["text"].as_str().unwrap().to_string();
+    assert_eq!(text, "name,note\n\"Ann\",\"x, y\"\nBob,2");
+    let version = a["version"].as_u64().unwrap();
+    // closed untouched: the file untouched
+    c.request(json!({"t": "close", "path": "people.csv"})).await;
+    assert_eq!(std::fs::read(s.file("people.csv")).unwrap(), bytes);
+    let a = c.request(json!({"t": "open", "path": "people.csv"})).await;
+    assert_eq!(a["version"].as_u64().unwrap(), version);
+    assert!(!styled_or_rendered(&mut c, "people.csv", 300).await);
+    for r in [
+        json!({"t": "render", "path": "people.csv"}),
+        json!({"t": "style", "path": "people.csv"}),
+    ] {
+        let a = c.request(r.clone()).await;
+        assert_eq!(a["code"], "not-markdown", "{r}: {a}");
+    }
+    // read as a table: the first row the head, the cells' values
+    let a = c
+        .request(json!({"t": "table", "path": "people.csv", "version": version, "at": 0, "op": {"do": "read"}}))
+        .await;
+    let m = &a["table"];
+    assert_eq!(m["kind"], "csv", "{a}");
+    assert_eq!(m["rows"], 3);
+    assert_eq!(
+        m["parts"],
+        json!([{"kind": "head", "rows": 1}, {"kind": "body", "rows": 2}])
+    );
+    assert_eq!(m["cells"][3]["text"], "x, y");
+    // what a CSV has not is refused in words
+    let a = c
+        .request(json!({"t": "table", "path": "people.csv", "version": version, "at": 0, "cell": [0, 0], "op": {"do": "merge", "rows": 1, "cols": 2}}))
+        .await;
+    assert_eq!(a["code"], "table", "{a}");
+    assert!(
+        a["message"].as_str().unwrap().contains("no merged cells"),
+        "{a}"
+    );
+    // a cell set: the edit is that cell's text only, quoted as it needs
+    let a = c
+        .request(json!({"t": "table", "path": "people.csv", "version": version, "at": 0, "cell": [2, 1], "op": {"do": "set-text", "text": "say \"3\""}, "read-after": true}))
+        .await;
+    let e = &a["edit"];
+    assert_eq!(e["insert"], "\"say \"\"3\"\"\"", "{a}");
+    let (from, to) = (
+        e["from"].as_u64().unwrap() as usize,
+        e["to"].as_u64().unwrap() as usize,
+    );
+    assert_eq!(&text[from..to], "2");
+    let r = c
+        .request(json!({"t": "push", "path": "people.csv", "version": version,
+            "updates": [{"client": "c", "changes": change(&text, from, to, e["insert"].as_str().unwrap())}]}))
+        .await;
+    assert_eq!(r["accepted"], true, "{r}");
+    // another program changes the head meanwhile: merged (rule 6), the
+    // file's endings and mark kept (rule 4)
+    std::fs::write(
+        s.file("people.csv"),
+        "\u{feff}Name,note\r\n\"Ann\",\"x, y\"\r\nBob,2".as_bytes(),
+    )
+    .unwrap();
+    c.wait(|m| m["t"] == "updates" && m["updates"][0]["client"] == "disk")
+        .await;
+    c.request(json!({"t": "close", "path": "people.csv"})).await;
+    let want = "\u{feff}Name,note\r\n\"Ann\",\"x, y\"\r\nBob,\"say \"\"3\"\"\"".as_bytes();
+    for _ in 0..100 {
+        if std::fs::read(s.file("people.csv")).unwrap() == want {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        String::from_utf8(std::fs::read(s.file("people.csv")).unwrap()).unwrap(),
+        String::from_utf8(want.to_vec()).unwrap()
+    );
+    // a TSV: tabs, no quoting; a tab in a cell refused in words
+    let a = c.request(json!({"t": "open", "path": "t.tsv"})).await;
+    assert_eq!(a["kind"], "csv");
+    let v = a["version"].as_u64().unwrap();
+    let a = c
+        .request(
+            json!({"t": "table", "path": "t.tsv", "version": v, "at": 0, "op": {"do": "read"}}),
+        )
+        .await;
+    assert_eq!(a["table"]["cells"][2]["text"], "\"q\"", "{a}");
+    let a = c
+        .request(json!({"t": "table", "path": "t.tsv", "version": v, "at": 0, "cell": [1, 1], "op": {"do": "set-text", "text": "a\tb"}}))
+        .await;
+    assert!(
+        a["message"].as_str().unwrap().contains("cannot hold a tab"),
+        "{a}"
+    );
+    let a = c
+        .request(json!({"t": "table", "path": "t.tsv", "version": v, "at": 0, "cell": [1, 1], "op": {"do": "set-text", "text": "x,y"}}))
+        .await;
+    assert_eq!(a["edit"]["insert"], "x,y", "{a}");
+    // renamed to a name of text: a file of text then
+    let a = c
+        .request(json!({"t": "rename", "from": "t.tsv", "to": "t.txt"}))
+        .await;
+    assert_eq!(a["path"], "t.txt", "{a}");
+    let m = c.event("renamed").await;
+    assert_eq!(m["kind"], "text");
+    let a = c
+        .request(
+            json!({"t": "table", "path": "t.txt", "version": v, "at": 0, "op": {"do": "read"}}),
+        )
+        .await;
+    assert_eq!(a["code"], "not-markdown", "{a}");
+    // a name with no extension keeps the CSV's
+    let a = c
+        .request(json!({"t": "rename", "from": "people.csv", "to": "folk"}))
+        .await;
+    assert_eq!(a["path"], "folk.csv", "{a}");
 }

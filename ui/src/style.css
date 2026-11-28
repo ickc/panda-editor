@@ -1421,6 +1421,9 @@ body[data-right="closed"] #editor .cm-content {
 #editor .pd-table-open::before {
   content: "Edit table";
 }
+#editor .pd-csv-open::before {
+  content: "Show as table";
+}
 @media (pointer: coarse) {
   #editor .pd-table-open {
     padding: 0.35rem 0.7rem;

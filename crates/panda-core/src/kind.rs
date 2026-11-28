@@ -5,7 +5,7 @@
 //! how it is kept: every integrity rule holds alike for every kind.
 //!
 //! A new kind is one more variant here and its names in [`kind_of`]; the
-//! newest is `notebook` (DESIGN, "Notebooks in the editor").
+//! newest is `csv` (DESIGN, "CSV files in the table editor").
 
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -31,6 +31,10 @@ pub enum Kind {
     /// into it at each save; styled and rendered cell by cell, its
     /// outputs shown, never run.
     Notebook,
+    /// A CSV or TSV file (`.csv`, `.tsv`; DESIGN, "CSV files in the table
+    /// editor"): its text, edited in the table editor's grid through the
+    /// `table` request (`csv.rs`), or as plain text.
+    Csv,
 }
 
 impl Kind {
@@ -41,6 +45,7 @@ impl Kind {
             Kind::Text => "text",
             Kind::TaskPaper => "taskpaper",
             Kind::Notebook => "notebook",
+            Kind::Csv => "csv",
         }
     }
 }
@@ -55,6 +60,9 @@ pub const TASKPAPER_EXTENSIONS: &[&str] = &["taskpaper"];
 /// A Jupyter notebook's extension. (A Markdown file with Jupytext's
 /// header is a note: its kind is its name's.)
 pub const NOTEBOOK_EXTENSIONS: &[&str] = &["ipynb"];
+
+/// Comma- and tab-separated values.
+pub const CSV_EXTENSIONS: &[&str] = &["csv", "tsv"];
 
 /// Folders of what a build makes or a package manager fetches: under a
 /// folder of one of these names, files of text are not listed (Markdown
@@ -120,6 +128,7 @@ pub fn kind_of(name: &str) -> Option<Kind> {
         Some(ext) if MARKDOWN_EXTENSIONS.contains(&ext.as_str()) => Some(Kind::Markdown),
         Some(ext) if TASKPAPER_EXTENSIONS.contains(&ext.as_str()) => Some(Kind::TaskPaper),
         Some(ext) if NOTEBOOK_EXTENSIONS.contains(&ext.as_str()) => Some(Kind::Notebook),
+        Some(ext) if CSV_EXTENSIONS.contains(&ext.as_str()) => Some(Kind::Csv),
         Some(ext) if text_files().extensions.contains(&ext) => Some(Kind::Text),
         _ if text_files().names.contains(&name.to_ascii_lowercase()) => Some(Kind::Text),
         _ => None,
@@ -134,6 +143,7 @@ pub fn has_known_extension(name: &str) -> bool {
         MARKDOWN_EXTENSIONS.contains(&ext.as_str())
             || TASKPAPER_EXTENSIONS.contains(&ext.as_str())
             || NOTEBOOK_EXTENSIONS.contains(&ext.as_str())
+            || CSV_EXTENSIONS.contains(&ext.as_str())
             || text_files().extensions.contains(&ext)
     })
 }
@@ -185,6 +195,11 @@ pub fn all_names() -> Vec<KindNames> {
                 .collect(),
             names: vec![],
         },
+        KindNames {
+            kind: Kind::Csv,
+            extensions: CSV_EXTENSIONS.iter().map(|e| (*e).to_string()).collect(),
+            names: vec![],
+        },
     ]
 }
 
@@ -211,7 +226,6 @@ mod tests {
             "lib.rs",
             "x.json",
             "notes.txt",
-            "data.csv",
             "a.toml",
             "paper.tex",
             "refs.bib",
@@ -230,6 +244,11 @@ mod tests {
             assert_eq!(kind_of(name), Some(Kind::TaskPaper), "{name}");
         }
         assert_eq!(Kind::TaskPaper.name(), "taskpaper");
+        for name in ["data.csv", "d/Table.TSV", "x.Csv"] {
+            assert_eq!(kind_of(name), Some(Kind::Csv), "{name}");
+        }
+        assert_eq!(serde_json::to_string(&Kind::Csv).unwrap(), r#""csv""#);
+        assert!(has_known_extension("data.tsv"));
         for name in ["a.ipynb", "d/Run.IPYNB"] {
             assert_eq!(kind_of(name), Some(Kind::Notebook), "{name}");
         }
@@ -289,5 +308,8 @@ mod tests {
         }
         assert!(!t.extensions.contains("ipynb"));
         assert!(!t.extensions.contains("taskpaper"));
+        for e in CSV_EXTENSIONS {
+            assert!(!t.extensions.contains(*e), "{e} is CSV's");
+        }
     }
 }

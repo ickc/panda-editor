@@ -313,14 +313,15 @@ export async function ask(view: EditorView, at: number, op: TableOp, o: AskOptio
 
 /** The table at `at` as cells (the core's `read`; with `cell`, the cursor
  * at the end of that cell's text), of the text as the editor has it:
- * "refused" when there is none there that the model reads, "offline" when
- * the core cannot be reached, null without a core. `at` may be asked for
- * when the request goes (a place followed through the text's changes).
- * Nothing is changed. */
+ * "refused" when there is none there that the model reads (`why` is given
+ * the core's words), "offline" when the core cannot be reached, null
+ * without a core. `at` may be asked for when the request goes (a place
+ * followed through the text's changes). Nothing is changed. */
 export async function readTable(
   view: EditorView,
   at: number | (() => number),
   cell?: [number, number],
+  why?: (message: string) => void,
 ): Promise<TableAnswer | "refused" | "offline" | null> {
   const host = view.state.facet(tableHost);
   if (host === null) return null;
@@ -339,7 +340,10 @@ export async function readTable(
         await new Promise((r) => setTimeout(r, 30 * (attempt + 1)));
         continue;
       }
-      if (e instanceof ProtocolError && e.code === "table") return "refused";
+      if (e instanceof ProtocolError && e.code === "table") {
+        why?.(e.message);
+        return "refused";
+      }
       return "offline";
     }
   }

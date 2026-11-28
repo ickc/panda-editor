@@ -24,7 +24,7 @@
 .xquery .xqy .xsd .xsl .xu .xy .yaml .yml .ys .z80
 
 # Plain text, and code CodeMirror colours by none of its languages
-.txt .csv .tsv .log .conf .cfg .ini .toml .bib .bst .sty .cls .dtx .ins
+.txt .log .conf .cfg .ini .toml .bib .bst .sty .cls .dtx .ins
 .rst .adoc .org .jsonc .json5 .jsonl .ndjson .mk .bat .cmd .zsh .fish .nix
 .tf .hcl .typ .srt .vtt
 

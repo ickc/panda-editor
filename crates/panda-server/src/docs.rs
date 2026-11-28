@@ -1508,7 +1508,7 @@ impl Doc {
     fn styled_kind(&self) -> Result<(), Refusal> {
         match self.kind() {
             Kind::Markdown | Kind::TaskPaper | Kind::Notebook => Ok(()),
-            Kind::Text => Err((
+            Kind::Text | Kind::Csv => Err((
                 ErrorCode::NotMarkdown,
                 format!(
                     "{} is code or plain text: it has no preview or styling",
@@ -1631,9 +1631,14 @@ impl Doc {
     /// `table` (off the async threads): the edit an operation on a table
     /// of the text at `version` makes (`panda_core::table`); the document
     /// is not changed (the page applies the edit as its own typing).
-    /// Refused when the document is at another version.
+    /// Refused when the document is at another version. A CSV or TSV
+    /// file is one table, its whole text (`panda_core::csv`; DESIGN, "CSV
+    /// files in the table editor").
     pub fn table(&self, version: u64, request: &table::Request) -> Result<table::Answer, Refusal> {
-        self.markdown_only()?;
+        let csv = self.kind() == Kind::Csv;
+        if !csv {
+            self.markdown_only()?;
+        }
         let text = {
             let s = lock(&self.state);
             if s.doc.version() != version {
@@ -1644,6 +1649,10 @@ impl Doc {
             }
             s.doc.text()
         };
+        if csv {
+            let d = panda_core::csv::Delimiter::of(&self.key());
+            return panda_core::csv::answer(&text, d, request).map_err(|r| (ErrorCode::Table, r.0));
+        }
         table::answer(&text, self.shared.extensions, request).map_err(|r| (ErrorCode::Table, r.0))
     }
 
@@ -2514,7 +2523,7 @@ impl Doc {
                 }
                 // a file of text has no styling and no preview: the page
                 // shows its text alone (DESIGN, "Kinds, and files of text")
-                if self.kind() == Kind::Text {
+                if matches!(self.kind(), Kind::Text | Kind::Csv) {
                     continue;
                 }
                 s.restyle = false;

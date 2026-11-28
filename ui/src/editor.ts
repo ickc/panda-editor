@@ -195,7 +195,9 @@ export class Session {
     this.savedText = this.confirmed;
     this.saved = opened.version;
     this.kind = opened.kind ?? "markdown";
-    this.text = this.kind === "text" ? new TextMode(path) : null;
+    // (a CSV file's text view is a file of text's, uncoloured; its grid
+    // asks the core through the tables' host)
+    this.text = this.kind === "text" || this.kind === "csv" ? new TextMode(path) : null;
     this.view = new EditorView({ parent, state: this.makeState(opened.text, opened.version) });
     this.unwatch = conn.onStatus((s) => {
       if (s !== "open") this.following = false;
@@ -210,7 +212,7 @@ export class Session {
     // note has, and an outliner's keys, box and filter (outline.ts).
     const kindOwn: Extension =
       this.text !== null
-        ? this.text.extension()
+        ? [this.text.extension(), this.kind === "csv" ? tableHost.of(this.tables()) : []]
         : this.kind === "taskpaper"
           ? [
               this.look.of([styling(this.styles), codeColours()]),

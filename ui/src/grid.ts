@@ -27,6 +27,12 @@
 // WebKit gives a clicked button no focus, so the focus is often nowhere),
 // and the focus goes back to the active cell after every button. Undo and
 // redo stop at the state the editor opened on.
+//
+// A CSV or TSV file (DESIGN, "CSV files in the table editor") is one table,
+// its whole text, and the grid is its main view: opened with the file,
+// "Show as text" (and Escape) where Close is, no caption, and only what a
+// CSV has (rows and columns; no merged cells, alignment or parts). Its
+// undo is the whole text's.
 
 import { redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
 import { type EditorState, type Extension, StateField } from "@codemirror/state";
@@ -59,7 +65,7 @@ const LINE_ICONS: Readonly<Record<string, IconName>> = {
 };
 
 /** The menu (a cell's, and the line's "⋯"): every command of the table
- * editor, in groups. */
+ * editor, in groups (a CSV file's: the first three). */
 const MENU: readonly (readonly string[])[] = [
   ["table.insert_row_above", "table.insert_row_below", "table.insert_column_left", "table.insert_column_right"],
   ["table.move_row_up", "table.move_row_down", "table.move_column_left", "table.move_column_right"],
@@ -159,6 +165,8 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLEl
 
 export class TableEditor {
   private view: EditorView | null = null;
+  /** The table is a CSV or TSV file's whole text (`open`'s `csv`). */
+  private csv = false;
   private model: TableModel | null = null;
   /** A place in the table, in the editor's text, followed through every
    * change of the text: where the core is asked. */
@@ -248,6 +256,8 @@ export class TableEditor {
       return b;
     };
     button("close", "Close", "Close the table editor (Escape)", () => void this.close());
+    // (a CSV file's grid is its view: the other view is its text)
+    button("as-text", "Show as text", "Show as text (Escape)", () => void this.close()).hidden = true;
     for (const [name, text] of LINE) button(name, text, wordsOf(name), () => this.run(name));
     // a phone's substitutes for Shift and Option-Enter, on touch only (the
     // style sheet): Extend while no cell is edited, Line while one is
@@ -367,27 +377,40 @@ export class TableEditor {
     return this.view !== null;
   }
 
+  /** Whether what is open is a CSV file's grid. */
+  isCsv(): boolean {
+    return this.view !== null && this.csv;
+  }
+
   /** Opens the table at the editor's cursor (a pipe table or a grid
    * table), the cell the cursor is in selected; outside a table, a new
    * one is made after the block the cursor is in (one step of undo), and
-   * opened on its first cell. */
-  async open(view: EditorView): Promise<boolean> {
+   * opened on its first cell. `csv`: the text is a CSV or TSV file, one
+   * table (a file too large for the grid stays text, and the core's words
+   * say why). */
+  async open(view: EditorView, csv = false): Promise<boolean> {
     if (this.view === view) {
       this.focusActive();
       return true;
     }
     if (this.view !== null) this.dismiss(undefined, "opened on another note");
-    if (tableAt(view.state, view.state.selection.main.head) === null) {
+    if (!csv && tableAt(view.state, view.state.selection.main.head) === null) {
       if (view.state.readOnly) return false;
       // (the core says why where it cannot make one: in code)
       const made = await ask(view, view.state.selection.main.head, { do: "new" });
       if (made === null || typeof made !== "object") return false;
     }
     const head = view.state.selection.main.head;
-    const a = await readTable(view, head);
+    let why = "";
+    const a = await readTable(view, head, undefined, (w) => (why = w));
     if (a === "offline") {
       record("refused", { mode: "table-editor", why: "offline" });
       this.host.say("The table editor needs the server, which is not reachable.");
+      return false;
+    }
+    if (csv && (a === null || a === "refused" || a.table === undefined)) {
+      record("refused", { mode: "table-editor", why: "csv not read" });
+      this.host.say(why || "This file cannot be shown as a table: it is shown as text.");
       return false;
     }
     if (a === null || a === "refused" || a.table === undefined) {
@@ -396,6 +419,7 @@ export class TableEditor {
       return false;
     }
     this.view = view;
+    this.csv = csv;
     this.opened++;
     this.model = a.table;
     this.at = a.table.from;
@@ -413,8 +437,12 @@ export class TableEditor {
     }
     const k = this.host.keys("table.menu");
     this.buttons.get("more")?.setAttribute("title", k === "" ? "More of the table's commands" : `More of the table's commands (${k})`);
-    this.undoBase = undoDepth(view.state);
-    this.redoBase = redoDepth(view.state);
+    // (a CSV file's undo is the whole text's: its text is the table)
+    this.undoBase = csv ? 0 : undoDepth(view.state);
+    this.redoBase = csv ? 0 : redoDepth(view.state);
+    this.buttons.get("close")!.hidden = csv;
+    this.buttons.get("as-text")!.hidden = !csv;
+    this.captionField.hidden = csv;
     this.lines = null;
     this.panel.hidden = false;
     document.body.dataset["tableEditor"] = "";
@@ -571,9 +599,11 @@ export class TableEditor {
         else {
           record("refused", { mode: "table-editor", command: name, why: "no step of its own left" });
           this.host.say(
-            back
-              ? "Nothing more to undo in the table editor: the table is as it was when the editor opened. Close it (Escape) to undo in the text."
-              : "Nothing more to redo in the table editor.",
+            !back
+              ? "Nothing more to redo in the table editor."
+              : this.csv
+                ? "Nothing more to undo."
+                : "Nothing more to undo in the table editor: the table is as it was when the editor opened. Close it (Escape) to undo in the text.",
           );
         }
         this.refocus();
@@ -695,14 +725,22 @@ export class TableEditor {
       const view = this.view;
       if (view === null) return;
       const at = () => Math.min(this.at, view.state.doc.length);
-      let a = await readTable(view, at);
+      let why = "";
+      let a = await readTable(view, at, undefined, (w) => (why = w));
       // (once more, a moment later: another page's typing on its way)
       if (a === "refused") {
         await new Promise((r) => setTimeout(r, 200));
-        if (this.view === view) a = await readTable(view, at);
+        if (this.view === view) a = await readTable(view, at, undefined, (w) => (why = w));
       }
       if (this.view !== view) return;
       if (a === "offline" || a === null) return;
+      if ((a === "refused" || a.table === undefined) && this.csv) {
+        // (the file grew past what the grid shows: its text, saying why)
+        this.dismiss(undefined, "csv not read");
+        this.host.event(why || "This file cannot be shown as a table any more: it is shown as text.");
+        if (!this.host.narrow()) view.focus();
+        return;
+      }
       if (a === "refused" || a.table === undefined) {
         this.dismiss("the table is not in the note any more (it was changed or removed elsewhere)");
         if (!this.host.narrow()) view.focus();
@@ -929,6 +967,12 @@ export class TableEditor {
     if (m === null || c === null) return false;
     const part = this.partOf(c.row);
     const r = this.rect();
+    // (a CSV file's rows move across its head: the head is its first row)
+    if (this.csv) {
+      if (name === "table.move_row_up") return c.row > 0;
+      if (name === "table.move_row_down") return c.row + 1 < m.rows;
+      if (name === "table.merge" || name === "table.split") return false;
+    }
     switch (name) {
       case "table.delete_row":
         return m.rows > 1;
@@ -998,7 +1042,7 @@ export class TableEditor {
    * selection's: each command with its words and keys, what would be
    * refused disabled, the alignment and the part checked. */
   private openMenu(place: MenuPlace): void {
-    const items: MenuItems = MENU.flatMap((group, i) => [
+    const items: MenuItems = (this.csv ? MENU.slice(0, 3) : MENU).flatMap((group, i) => [
       ...(i > 0 ? [null] : []),
       ...group.map((name) => ({
         label: wordsOf(name),
@@ -1281,7 +1325,7 @@ export class TableEditor {
       const p = this.beside(arrow[0], arrow[1]);
       if (p !== null) this.moveTo(p, e.shiftKey);
       // (down from the last row: the caption, under the grid)
-      else if (arrow[0] > 0 && !e.shiftKey) this.captionField.focus();
+      else if (arrow[0] > 0 && !e.shiftKey && !this.csv) this.captionField.focus();
     } else if ((e.key === "Enter" || e.key === "F2") && plain && !e.shiftKey) this.edit(false);
     else if (e.key === "Tab" && plain) this.step(!e.shiftKey);
     else if ((e.key === "Backspace" || e.key === "Delete") && plain) {
@@ -1361,8 +1405,10 @@ function same(a: Point, b: Point): boolean {
  * phone, which puts the cursor there): it opens the table editor. It is a
  * widget after the end of the table's first line, so that it covers no
  * text (a tooltip above flipped below a table on the note's first line,
- * over its second). */
-export function tableButton(open: (view: EditorView) => void, keys: () => string): Extension {
+ * over its second). `csv`: a CSV file shown as text, its button "Show as
+ * table" after its first line, always. */
+export function tableButton(open: (view: EditorView) => void, keys: () => string, csv = false): Extension {
+  const words = csv ? "Show as table" : "Open the table editor";
   class Button extends WidgetType {
     override eq(): boolean {
       return true;
@@ -1370,12 +1416,12 @@ export function tableButton(open: (view: EditorView) => void, keys: () => string
     toDOM(view: EditorView): HTMLElement {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "pd-table-open";
+      b.className = csv ? "pd-table-open pd-csv-open" : "pd-table-open";
       // (its words drawn by the style sheet: the line's text, as read from
       // the page, stays the note's)
       const k = keys();
-      b.title = k === "" ? "Open the table editor" : `Open the table editor (${k})`;
-      b.setAttribute("aria-label", "Open the table editor");
+      b.title = k === "" ? words : `${words} (${k})`;
+      b.setAttribute("aria-label", words);
       b.addEventListener("mousedown", (e) => e.preventDefault());
       b.addEventListener("click", (e) => {
         e.preventDefault();
@@ -1388,6 +1434,7 @@ export function tableButton(open: (view: EditorView) => void, keys: () => string
     }
   }
   const place = (state: EditorState): number | null => {
+    if (csv) return state.doc.line(1).to;
     const t = state.selection.ranges.length === 1 ? tableAt(state, state.selection.main.head) : null;
     return t === null ? null : state.doc.lineAt(Math.min(t.from, state.doc.length)).to;
   };

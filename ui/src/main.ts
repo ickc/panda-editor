@@ -317,7 +317,19 @@ const app: AppCommands = {
   "table.open_editor": () => {
     const view = session?.view;
     if (view === undefined) return false;
-    void tableEditor.open(view);
+    void tableEditor.open(view, session?.kind === "csv");
+    return true;
+  },
+  // a CSV file's two views (DESIGN, "CSV files in the table editor")
+  "csv.show_table": () => {
+    const s = session;
+    if (s === null || s.kind !== "csv") return false;
+    void tableEditor.open(s.view, true);
+    return true;
+  },
+  "csv.show_text": () => {
+    if (!tableEditor.isCsv()) return false;
+    void tableEditor.close();
     return true;
   },
   "table.merge": inTableEditor("table.merge"),
@@ -478,7 +490,11 @@ function listedCommands(): { name: string; title: string; keys: string }[] {
   const bound = keysOf(keys);
   // (a file of text: without the commands only a note has)
   const kind = session?.kind ?? "markdown";
-  const names = [...new Set([...Object.keys(commandsOf(kind)), ...Object.keys(app)])].filter((n) => availableIn(n, kind) && power.offers(n));
+  // (a CSV file's table commands while its grid is open; its view's
+  // switch, the other view)
+  const csvNow = (n: string) =>
+    kind !== "csv" || n === "table.open_editor" || (n === "csv.show_text" ? tableEditor.isOpen() : n === "csv.show_table" ? !tableEditor.isOpen() : !n.startsWith("table.") || tableEditor.isOpen());
+  const names = [...new Set([...Object.keys(commandsOf(kind)), ...Object.keys(app)])].filter((n) => availableIn(n, kind) && power.offers(n) && csvNow(n));
   return names.map((name) => ({
     name,
     title: TITLES[name] ?? name,
@@ -500,7 +516,7 @@ function runCommand(name: string): void {
           ? `“${title}” is a TaskPaper outline’s: this file is not one.`
           : notebookOnly(name)
             ? `“${title}” is a notebook’s: this file is not one.`
-            : `“${title}” is a note’s: this file is ${kind === "taskpaper" ? "a TaskPaper outline" : kind === "notebook" ? "a notebook" : "code or plain text"}.`,
+            : `“${title}” is a note’s: this file is ${kind === "taskpaper" ? "a TaskPaper outline" : kind === "notebook" ? "a notebook" : kind === "csv" ? "a CSV file" : "code or plain text"}.`,
       );
       return false;
     }
@@ -883,7 +899,8 @@ function showKind(kind: Kind): void {
   document.body.dataset["kind"] = kind;
   // a file of text has no preview: the side is closed rather than show
   // a panel with nothing in it; History still opens
-  rightSide.setAbsent(kind === "text" ? ["preview"] : []);
+  // (nor a CSV file: its grid is its view)
+  rightSide.setAbsent(kind === "text" || kind === "csv" ? ["preview"] : []);
 }
 
 /** Opens the file the address names, if it is not open (or, `again`, even
@@ -917,7 +934,9 @@ async function openFromHash(again = false): Promise<void> {
   // its editor: sent as kept typing is (found by the soak, seed 303).
   const left = session?.kept() ?? null;
   // (a close the person did not ask for is an event: it stays)
-  tableEditor.dismiss("another note opened (what was done in the table is in its note)");
+  // (a CSV file's grid is its view: it goes with the file, unsaid)
+  if (tableEditor.isCsv()) tableEditor.dismiss(undefined, "another file opened");
+  else tableEditor.dismiss("another note opened (what was done in the table is in its note)");
   if (session !== null) record("note", { closed: alias(session.path), why: "another opened" });
   status.clear("removed-on-disk");
   session?.close();
@@ -968,7 +987,15 @@ async function openFromHash(again = false): Promise<void> {
             // a code cell's run control (power mode)
             kind === "notebook" ? cellRunner.of((at) => power.runAt(at)) : [],
           ]
-        : [],
+        : kind === "csv"
+          ? [
+              tableButton(
+                (view) => void tableEditor.open(view, true),
+                () => (keysOf(keys).get("table.open_editor") ?? []).map((k) => shownKeys(k, apple)).join(", "),
+                true,
+              ),
+            ]
+          : [],
     );
     // (its kernel, if one is connected, comes in a `kernel` event)
     power.opened(path);
@@ -998,6 +1025,9 @@ async function openFromHash(again = false): Promise<void> {
     status.clear("opening");
     record("note", { opened: alias(path) });
     if (fragment) preview.scrollLater(fragment);
+    // a CSV file opens in the table editor's grid, its main view (a file
+    // too large for it stays text, saying why)
+    if (kind === "csv") void tableEditor.open(session.view, true);
   } catch (e) {
     if (e instanceof ConnectionLost) {
       // the connection dropped while it was asked for: it is asked for
@@ -1257,7 +1287,7 @@ conn.onEvent((e) => {
         session.rename(e.to);
         window.history.replaceState(null, "", hrefOf(e.to));
         record("note", { renamed: alias(e.path), to: alias(e.to) });
-        const said = `${e.path} was renamed to ${e.to}, and opened again as ${e.kind === "markdown" ? "a note" : e.kind === "taskpaper" ? "a TaskPaper outline" : e.kind === "notebook" ? "a notebook" : "a file of code or plain text"}.`;
+        const said = `${e.path} was renamed to ${e.to}, and opened again as ${e.kind === "markdown" ? "a note" : e.kind === "taskpaper" ? "a TaskPaper outline" : e.kind === "notebook" ? "a notebook" : e.kind === "csv" ? "a CSV file" : "a file of code or plain text"}.`;
         void openFromHash(true).then(() => status.say(said));
         break;
       }

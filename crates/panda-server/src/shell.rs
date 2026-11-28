@@ -399,6 +399,7 @@ pub fn save_filter(name: &str) -> Option<(&'static str, String)> {
         panda_core::Kind::Text => "Text",
         panda_core::Kind::TaskPaper => "TaskPaper",
         panda_core::Kind::Notebook => "Jupyter notebook",
+        panda_core::Kind::Csv => "Comma- or tab-separated values",
     };
     Some((what, ext.to_string()))
 }
