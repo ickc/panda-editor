@@ -28,10 +28,15 @@ export interface MenuItem {
 
 /** What else a menu may be told: the button that opened it (a press on
  * it does not count as one elsewhere, so that it can close the menu
- * itself), and what to do when it closes (`chosen`: by a choice). */
+ * itself), what to do when it closes (`chosen`: by a choice), and where
+ * the focus goes back to when what had it is gone from the page (`back`:
+ * the files' tree draws its items again when the list changes, also
+ * while its menu is open, and the item that had the focus is then
+ * another element of the same path). */
 export interface MenuOptions {
   opener?: Element | undefined;
   closed?: ((chosen: boolean) => void) | undefined;
+  back?: (() => HTMLElement | null) | undefined;
 }
 
 /** Items, with null between groups (a rule). */
@@ -106,7 +111,7 @@ export function showMenu(items: MenuItems, place: MenuPlace, label: string, opti
       finish(true, false);
       item.run();
       // a command that put the focus nowhere: back where the person was
-      if (focusLost() && before?.isConnected) before.focus({ preventScroll: true });
+      if (focusLost()) where()?.focus({ preventScroll: true });
     });
     buttons.push(b);
     root.append(b);
@@ -145,6 +150,8 @@ export function showMenu(items: MenuItems, place: MenuPlace, label: string, opti
   // (the keyboard's menu key, pressed again: not the browser's menu)
   root.addEventListener("contextmenu", (e) => e.preventDefault());
   const away = () => finish(false, false);
+  // where the focus goes back: what had it, or what stands for it now
+  const where = (): HTMLElement | null => (before?.isConnected ? before : (options.back?.() ?? null));
 
   function finish(chosen: boolean, back: boolean): void {
     if (open?.root !== root) return;
@@ -152,7 +159,7 @@ export function showMenu(items: MenuItems, place: MenuPlace, label: string, opti
     document.removeEventListener("pointerdown", outside, true);
     window.removeEventListener("blur", away);
     root.remove();
-    if (back && before?.isConnected) before.focus({ preventScroll: true });
+    if (back) where()?.focus({ preventScroll: true });
     options.closed?.(chosen);
   }
 

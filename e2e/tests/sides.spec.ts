@@ -138,6 +138,29 @@ test("Panda's menu: the right side's panels and the view's switches, by keyboard
   await expect(page.locator("#preview-pane")).toBeVisible();
 });
 
+test("the tree's menu gives the focus back to its item when the tree was drawn again under it", async ({ page }, info) => {
+  const dir = `t/${info.project.name}-sides-redrawn`;
+  writeDoc(`${dir}/other.md`, "# Other\n");
+  await open(page, `${dir}/note.md`, "# Note\n");
+  const item = (p: string) => page.locator(`#tree [role="treeitem"][data-path="${p}"]`);
+  const menu = page.getByRole("menu", { name: /^Notes and folders/ });
+  await expect(item(`${dir}/other.md`)).toBeVisible();
+  await item(`${dir}/other.md`).locator("> .row").click({ button: "right" });
+  await expect(menu).toBeVisible();
+  // a file made by another program while the menu is open: the tree is
+  // drawn again, every item a new element
+  writeDoc(`${dir}/made-meanwhile.md`, "# Made meanwhile\n");
+  await expect(item(`${dir}/made-meanwhile.md`)).toBeVisible();
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(item(`${dir}/other.md`)).toBeFocused();
+  // and the menu's commands still act on that item
+  await page.keyboard.press("Shift+F10");
+  await expect(page.getByRole("menu", { name: `Notes and folders: ${dir}/other.md` })).toBeVisible();
+  await page.keyboard.press("Escape");
+});
+
 test("the tree's menu: a right click, the menu key, and ⋯", async ({ page }, info) => {
   const dir = `t/${info.project.name}-sides-tree`;
   writeDoc(`${dir}/other.md`, "# Other\n");

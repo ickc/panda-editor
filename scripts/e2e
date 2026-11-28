@@ -22,8 +22,12 @@ repo=$(pwd)
 image=mcr.microsoft.com/playwright:v1.65.1-noble
 
 cargo build --release --quiet -p panda-server
-(cd ui && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && npm run --silent build >/dev/null)
-(cd e2e && { [ -d node_modules ] || npm ci --no-audit --no-fund; })
+# (packages installed again when the lock file changed since: scripts/ci-local)
+npm_ready() {
+    { [ -d node_modules ] && [ ! package-lock.json -nt node_modules/.package-lock.json ]; } || npm ci --no-audit --no-fund
+}
+(cd ui && npm_ready && npm run --silent build >/dev/null)
+(cd e2e && npm_ready)
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/panda-e2e.XXXXXX")
 server=""

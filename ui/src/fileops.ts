@@ -110,7 +110,13 @@ export class FileActions {
       ],
       at,
       t === null ? "Notes and folders" : `Notes and folders: ${t.path}`,
-      { opener: fromMore ? this.more : undefined, closed: () => this.more.setAttribute("aria-expanded", "false") },
+      {
+        opener: fromMore ? this.more : undefined,
+        closed: () => this.more.setAttribute("aria-expanded", "false"),
+        // (the tree drawn again while the menu was open, a file made
+        // elsewhere at that moment: the item is another element now)
+        back: fromMore || t === null ? undefined : () => this.tree.itemElement(t.path),
+      },
     );
   }
 

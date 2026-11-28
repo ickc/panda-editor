@@ -8,8 +8,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 npm_ready() {
-    # installs from the lock file when the folder has none yet
-    (cd "$1" && { [ -d node_modules ] || npm ci --no-audit --no-fund; })
+    # installs from the lock file when the folder has none yet, or the
+    # lock file changed since (a merge that added a dependency: the build
+    # then failed on a package that was not there)
+    (cd "$1" && { { [ -d node_modules ] && [ ! package-lock.json -nt node_modules/.package-lock.json ]; } || npm ci --no-audit --no-fund; })
 }
 
 lint_() {
