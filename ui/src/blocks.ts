@@ -192,6 +192,22 @@ export class BlockMap {
     return i >= 0 ? this.lines[i]! : null;
   }
 
+  /** The piece a node is in, when it has lines: its lines, and its nodes
+   * (the comment's siblings up to the next one). */
+  pieceOf(node: Node): { lines: readonly [number, number]; nodes: ChildNode[] } | null {
+    const i = lastAt(
+      this.marks,
+      (m) => (m === node || m.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING ? 0 : 1),
+      0,
+    );
+    const lines = i >= 0 ? this.lines[i]! : null;
+    if (lines === null) return null;
+    const nodes: ChildNode[] = [];
+    const next = this.marks[i + 1] ?? null;
+    for (let n = this.marks[i]!.nextSibling; n !== null && n !== next; n = n.nextSibling) nodes.push(n);
+    return { lines, nodes };
+  }
+
   /** The elements of the piece that has `line` (none: in no piece). */
   elementsAt(line: number): Element[] {
     const r = this.ranged[lastAt(this.ranged, (x) => x.first, line)];

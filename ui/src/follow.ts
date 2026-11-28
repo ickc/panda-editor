@@ -20,11 +20,17 @@
 //   position, its selection) and does nothing otherwise.
 // - A click in the preview that is not on a link leaves a collapsed
 //   selection where it landed, in the three engines: once the button is up
-//   (the frame's `:active` is gone), the editor's cursor goes to the first
-//   line of that block, and the editor takes the focus. A selection that is
-//   not collapsed is the person selecting text: left alone.
+//   (the frame's `:active` is gone) and no second click came for a moment,
+//   the editor's cursor goes to the first line of that block, and the
+//   editor takes the focus. A double click selects a word: the editor
+//   selects that word (wordpick.ts, wordplace.ts) once no third click came.
+//   It is told from a drag by its event where the frame's events reach
+//   this page (Chromium, Firefox), and in WebKit by the selection: one
+//   whole word, all at once. Any other selection that is not collapsed (a
+//   drag, a triple click) is the person selecting text: left alone.
 // - A pane that is hidden (one pane at a time on a narrow screen) is never
-//   moved; switching panes lands on the place that matches the other's.
+//   moved; switching panes lands on the place that matches the other's, or
+//   on the word double-tapped in the preview.
 // - Following can be switched off (remembered: memory.ts); the cursor's
 //   block is marked in the preview and clicks place the cursor either way.
 
@@ -34,6 +40,7 @@ import { EditorView, type ViewUpdate } from "@codemirror/view";
 import { recall, remember, watch } from "./memory";
 import type { Pane } from "./layout";
 import type { Preview } from "./preview";
+import { isOneWord, wordPlace } from "./wordpick";
 
 /** The fractional line at the top of the editor's visible area (12.5: half
  * of line 12 is above it). The first line's share begins at the very top,
@@ -88,6 +95,23 @@ function visible(e: Element): boolean {
   return e.getClientRects().length > 0;
 }
 
+/** How long, after a click's button is up, a second click is waited for
+ * (a double click), and after a double click's, a third (a triple click
+ * selects a paragraph, and moves nothing). */
+const CLICKS_MS = 300;
+
+/** A selection: its anchor and focus. */
+type Seen = [Node | null, number, Node | null, number];
+
+interface Gesture {
+  /** A double click on a word (else a click). */
+  word: boolean;
+  /** A link was followed meanwhile: the click was the link's. */
+  link: boolean;
+  /** When its button was up. */
+  up: number | null;
+}
+
 export class Follow {
   private view: EditorView | null = null;
   private detach: () => void = () => {};
@@ -102,9 +126,23 @@ export class Follow {
   private dirty = false;
   private ticking = false;
   private pointerIn = false;
-  /** The selection last seen in the frame (a click moves it). */
-  private lastNode: Node | null = null;
-  private lastOffset = -1;
+  /** The selection last seen in the frame (a click moves it), and
+   * whether it was collapsed ("none": not looked at since the frame had
+   * the focus). */
+  private lastSeen: Seen = [null, -1, null, -1];
+  private seen: "none" | "collapsed" | "range" = "none";
+  /** A click or a double click waiting for its button, then for no other
+   * click to come. */
+  private gesture: Gesture | null = null;
+  /** The frame's documents whose events this page listens to. */
+  private readonly listened = new WeakSet<Document>();
+  /** The frame's events reach this page (not in WebKit). */
+  private events = false;
+  /** A double click's event came since the last single click's. */
+  private doubled = false;
+  /** On a narrow screen: where a double tap in the preview put the hidden
+   * editor's selection, to be shown when the editor is. */
+  private landing: number | null = null;
   /** The preview's count of links followed, when last looked at. */
   private lastLinks = 0;
   /** On a narrow screen: the line the pane being left showed. */
@@ -217,6 +255,7 @@ export class Follow {
   /** On a narrow screen, before `from` is hidden and `to` shown. */
   leaving(from: Pane): void {
     this.leftAt = null;
+    if (from === "editor") this.landing = null;
     if (!this.on || this.view === null) return;
     if (from === "editor" && visible(this.view.scrollDOM)) this.leftAt = editorTop(this.view);
     const doc = this.preview.shown();
@@ -231,6 +270,17 @@ export class Follow {
   shown(to: Pane): void {
     const line = this.leftAt;
     this.leftAt = null;
+    // a word double-tapped in the preview: the editor lands on it
+    const word = this.landing;
+    this.landing = null;
+    if (to === "editor" && word !== null && this.view !== null) {
+      const view = this.view;
+      this.leader = "editor";
+      requestAnimationFrame(() => {
+        if (this.view === view) view.dispatch({ effects: EditorView.scrollIntoView(Math.min(word, view.state.doc.length), { y: "center" }) });
+      });
+      return;
+    }
     if (line === null || this.view === null) return;
     const view = this.view;
     if (to === "preview") {
@@ -324,32 +374,108 @@ export class Follow {
     }
     const focused = document.activeElement === this.frame;
     if (doc !== null && focused) this.clicked(doc);
+    else {
+      this.seen = "none";
+      this.gesture = null;
+    }
     if (focused || (this.on && this.leader === "preview" && this.pointerIn)) this.kick();
   }
 
-  /** A click in the preview, seen by the selection it left. */
+  /** The frame's events reach this page (Chromium, Firefox): a double
+   * click is told by its event there. */
+  private listen(doc: Document): void {
+    if (this.listened.has(doc)) return;
+    this.listened.add(doc);
+    doc.addEventListener(
+      "mousedown",
+      (e) => {
+        this.events = true;
+        if (e.detail <= 1) this.doubled = false;
+        // a third click (a paragraph): no word
+        if (e.detail >= 3) this.gesture = null;
+      },
+      true,
+    );
+    doc.addEventListener("dblclick", () => (this.doubled = true), true);
+  }
+
+  /** A click or a double click in the preview, seen by the selection it
+   * left (and, where the engine tells this page, by its events): acted
+   * on once the button is up and no other click came for `CLICKS_MS`. */
   private clicked(doc: Document): void {
+    this.listen(doc);
     const sel = doc.getSelection();
     const node = sel?.anchorNode ?? null;
-    if (sel === null || node === null) return;
-    if (!sel.isCollapsed || doc.body.matches(":active")) return;
-    if (node === this.lastNode && sel.anchorOffset === this.lastOffset) return;
-    this.lastNode = node;
-    this.lastOffset = sel.anchorOffset;
-    // a click on a link is followed (preview.ts), not a place: the
-    // selection may land beside it, so the link's being followed says so
+    // a link followed since last looked at (preview.ts): the click was the
+    // link's, not a place (the selection may land beside it)
     const links = this.preview.linksFollowed;
-    const link = links !== this.lastLinks;
+    const linked = links !== this.lastLinks;
     this.lastLinks = links;
+    if (this.gesture !== null && linked) this.gesture.link = true;
+    if (sel === null || node === null || sel.rangeCount === 0) {
+      this.gesture = null;
+      return;
+    }
+    const before = this.seen;
+    this.seen = sel.isCollapsed ? "collapsed" : "range";
+    const key: Seen = [node, sel.anchorOffset, sel.focusNode, sel.focusOffset];
+    if (key.some((v, i) => v !== this.lastSeen[i])) {
+      this.lastSeen = key;
+      if (sel.isCollapsed) this.gesture = { word: false, link: linked, up: null };
+      else {
+        // one word, all at once (a drag grows a letter at a time, and
+        // starts collapsed: that selection is the person's, left alone);
+        // where the events are heard, the double click's event says so
+        const word = isOneWord(sel.getRangeAt(0)) && (this.events || before !== "range");
+        this.gesture = word ? { word: true, link: linked, up: null } : null;
+      }
+    }
+    const g = this.gesture;
+    if (g === null) return;
+    if (doc.body.matches(":active")) {
+      g.up = null;
+      return;
+    }
+    const now = performance.now();
+    g.up ??= now;
+    if (now - g.up < CLICKS_MS) return;
+    this.gesture = null;
+    if (g.link || (g.word && this.events && !this.doubled)) return;
     const el = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
-    if (link || el === null || el.closest("details.panda-link") !== null) return;
+    if (el === null || el.closest("details.panda-link") !== null) return;
+    if (g.word) this.toWord(sel.getRangeAt(0));
+    else this.toBlock(node);
+  }
+
+  /** A click: the cursor at the first line of its block. */
+  private toBlock(node: Node): void {
     const lines = this.preview.map()?.linesOf(node) ?? null;
     const view = this.view;
     if (lines === null || view === null) return;
-    const at = view.state.doc.line(Math.min(lines[0], view.state.doc.lines)).from;
+    this.select(view, view.state.doc.line(Math.min(lines[0], view.state.doc.lines)).from);
+  }
+
+  /** A double click on a word: that word selected, or the first line of
+   * its block when it is not found in the text. */
+  private toWord(range: Range): void {
+    const piece = this.preview.map()?.pieceOf(range.startContainer) ?? null;
+    const view = this.view;
+    if (piece === null || view === null) return;
+    const text = view.state.doc;
+    const first = text.line(Math.min(piece.lines[0], text.lines));
+    const last = text.line(Math.min(piece.lines[1], text.lines));
+    const place = wordPlace(range, piece.nodes, text.sliceString(first.from, last.to));
+    if (place === null) this.select(view, first.from);
+    else this.select(view, first.from + place[0], first.from + place[1]);
+  }
+
+  /** Puts the editor's selection at `anchor`..`head` and gives it the
+   * focus; a hidden editor (one pane at a time) lands there when shown. */
+  private select(view: EditorView, anchor: number, head = anchor): void {
     this.leader = "editor";
     this.cursorMoved = false;
-    view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "nearest" }) });
-    view.focus();
+    view.dispatch({ selection: { anchor, head }, effects: EditorView.scrollIntoView(head, { y: "nearest" }) });
+    if (visible(view.scrollDOM)) view.focus();
+    else this.landing = head;
   }
 }
