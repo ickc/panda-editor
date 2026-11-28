@@ -56,12 +56,12 @@
    not touch the task's first letter) */
 #editor .pd-outline-box::before {
   left: 0;
-  width: 0.85em;
-  height: 0.85em;
-  margin: -0.425em 0 0 0;
+  width: 0.78em;
+  height: 0.78em;
+  margin: -0.39em 0 0 0;
 }
 #editor .pd-outline-box[aria-checked="true"]::after {
-  left: 0.425em;
+  left: 0.39em;
 }
 /* a thematic break: a rule across the line, in the line's own height */
 #editor .pd-rule {
