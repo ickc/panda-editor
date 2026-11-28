@@ -19,19 +19,24 @@ test("versions listed, shown and restored", async ({ page }, info) => {
   await expectOnDisk(name, "First\nsecond third");
   await expectState(page, "saved");
 
-  // the right side's header: History beside Preview
-  await page.locator("#read-head").getByRole("button", { name: "History", exact: true }).click();
+  // the right sidebar's header: History beside Contents; the preview
+  // stays, a pane of its own
+  await page.locator("#right-toggle").click();
+  await page.locator("#right-head").getByRole("button", { name: "History", exact: true }).click();
   const dialog = page.getByRole("region", { name: `History of ${name}` });
   await expect(dialog).toBeVisible();
-  await expect(page.locator("#preview-pane")).toBeHidden();
+  await expect(page.locator("#preview-pane")).toBeVisible();
   const versions = dialog.getByRole("list", { name: "Versions" }).getByRole("button");
   await expect(versions).toHaveCount(3);
   await expect(versions.nth(0)).toContainText("saved, 18 bytes");
   await expect(versions.nth(2)).toContainText("as first opened, 6 bytes");
   // a click on the switch leaves the focus in the text (focus.ts); asked
   // for from the menu (or a key), the first version is focused; by
-  // keyboard down to the oldest
+  // keyboard down to the oldest (the menu's History chosen while it shows
+  // closes the sidebar; from Contents it
+  // shows it)
   await expect(page.locator(".cm-content")).toBeFocused();
+  await page.locator("#right-head").getByRole("button", { name: "Contents", exact: true }).click();
   await fromMenu(page, "History");
   await expect(versions.nth(0)).toBeFocused();
   await page.keyboard.press("Tab");
@@ -66,8 +71,8 @@ test("versions listed, shown and restored", async ({ page }, info) => {
   await openDoc(page, other, "Other\n");
   await expect(page.getByRole("region", { name: `History of ${other}` })).toBeVisible();
   await expect(page.getByRole("region", { name: `History of ${other}` }).getByRole("list", { name: "Versions" }).getByRole("button")).toHaveCount(1);
-  // Preview again; remembered by this browser
-  await page.locator("#read-head").getByRole("button", { name: "Preview", exact: true }).click();
-  await expect(page.locator("#preview-pane")).toBeVisible();
+  // Contents again
+  await page.locator("#right-head").getByRole("button", { name: "Contents", exact: true }).click();
+  await expect(page.locator("#contents-pane")).toBeVisible();
   await expect(page.locator("#history-pane")).toBeHidden();
 });

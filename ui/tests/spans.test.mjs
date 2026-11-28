@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { drawnIn, halfTypedUnderline, heldHeadings, hiddenIn, spansIn, spansNamed, Stylings, tableOf } from "../src/spans.ts";
+import { depthsOf, drawnIn, halfTypedUnderline, headingAt, headingsIn, heldHeadings, hiddenIn, spansIn, spansNamed, Stylings, tableOf } from "../src/spans.ts";
 
 // `# Hi *you*`: a heading (style 0) with its marker (2), emphasis (1) with
 // its two markers (3)
@@ -459,4 +459,124 @@ test("an underline typed on purpose, and a heading of one line, are never held",
   const text = "Title\n=\nnext";
   assert.deepEqual(heldOf(text, [[0, 8, "heading-1"], [6, 7, "heading-marker"]], 3), []);
   assert.deepEqual(heldOf(text, [[0, 8, "heading-1"], [6, 7, "heading-marker"]], 2), [0, 1]);
+});
+
+// The contents (contents.ts): the headings, their words as shown with
+// markup hidden, their depth, the one the cursor is under.
+const CNAMES = [
+  "heading-1", "heading-2", "heading-3", "heading-marker", "emphasis", "emphasis-marker", "attributes", "block-quote",
+  "link", "link-text", "link-marker", "link-destination", "cell-markdown", "cell-code", "code-block",
+  "tp-project", "tp-body", "tp-colon", "tp-tag", "tp-tag-name", "tp-task",
+];
+function headingsOf(text, spans) {
+  const tokens = [];
+  const open = [];
+  let last = 0;
+  const put = (at, what) => {
+    tokens.push(at - last, what);
+    last = at;
+  };
+  for (const [start, end, name] of spans) {
+    while (open.length > 0 && open[open.length - 1] <= start) put(open.pop(), 0);
+    put(start, CNAMES.indexOf(name) + 1);
+    open.push(end);
+  }
+  while (open.length > 0) put(open.pop(), 0);
+  return headingsIn(tableOf(tokens), CNAMES, (a, b) => text.slice(a, b));
+}
+
+test("a note's headings: their words, their levels, not those in a quote", () => {
+  const text = "# A *b* {#x}\n\nSet\n---\n\n> # Quoted\n\n### [Link](u) ##\n";
+  const at = (s) => text.indexOf(s);
+  const got = headingsOf(text, [
+    [0, 12, "heading-1"],
+    [0, 1, "heading-marker"],
+    [4, 7, "emphasis"],
+    [4, 5, "emphasis-marker"],
+    [6, 7, "emphasis-marker"],
+    [8, 12, "attributes"],
+    [at("Set"), at("---") + 3, "heading-2"],
+    [at("---"), at("---") + 3, "heading-marker"],
+    [at("> #"), at("Quoted") + 6, "block-quote"],
+    [at("# Quoted"), at("Quoted") + 6, "heading-1"],
+    [at("### "), at(" ##\n") + 3, "heading-3"],
+    [at("### "), at("### ") + 3, "heading-marker"],
+    [at("[Link]"), at("(u)") + 3, "link"],
+    [at("[Link]"), at("[Link]") + 1, "link-marker"],
+    [at("Link"), at("Link") + 4, "link-text"],
+    [at("](u)"), at("(u)") + 3, "link-destination"],
+    [at(" ##\n") + 1, at(" ##\n") + 3, "heading-marker"],
+  ]);
+  assert.deepEqual(
+    got.map((h) => [h.level, h.text]),
+    [
+      [1, "A b"],
+      [2, "Set"],
+      [3, "Link"],
+    ],
+  );
+  // a setext heading's place is its first line
+  assert.deepEqual([got[1].from, got[1].to], [at("Set"), at("Set") + 3]);
+  assert.deepEqual(depthsOf(got), [0, 1, 2]);
+  assert.deepEqual(depthsOf([{ level: 1 }, { level: 3 }, { level: 2 }, { level: 1 }, { level: 2 }]), [0, 1, 1, 0, 1]);
+  assert.deepEqual(depthsOf([{ level: 2 }, { level: 1 }, { level: 3 }]), [0, 0, 1]);
+  // the section the cursor is in
+  assert.equal(headingAt(got, 0), 0);
+  assert.equal(headingAt(got, at("Set") - 1), 0);
+  assert.equal(headingAt(got, at("Set")), 1);
+  assert.equal(headingAt(got, text.length), 2);
+  assert.equal(headingAt([{ from: 5 }], 2), -1);
+  assert.equal(headingAt([], 2), -1);
+});
+
+test("a notebook's Markdown cells' headings; a TaskPaper outline's projects", () => {
+  const nb = "# Cell\n\n```python\n# not one\n```\n";
+  assert.deepEqual(
+    headingsOf(nb, [
+      [0, 6, "cell-markdown"],
+      [0, 6, "heading-1"],
+      [0, 1, "heading-marker"],
+      [8, nb.length - 1, "cell-code"],
+      [8, nb.length - 1, "code-block"],
+    ]).map((h) => h.text),
+    ["Cell"],
+  );
+  const tp = "Home: @weekend\n\t- milk\n\tShop:\n";
+  const at = (s) => tp.indexOf(s);
+  const got = headingsOf(tp, [
+    [0, 14, "tp-project"],
+    [0, 4, "tp-body"],
+    [4, 5, "tp-colon"],
+    [6, 14, "tp-tag"],
+    [6, 14, "tp-tag-name"],
+    [at("\t- "), at("milk") + 4, "tp-task"],
+    [at("\tShop"), at("Shop:") + 5, "tp-project"],
+    [at("Shop"), at("Shop") + 4, "tp-body"],
+    [at("Shop:") + 4, at("Shop:") + 5, "tp-colon"],
+  ]);
+  assert.deepEqual(
+    got.map((h) => [h.level, h.text]),
+    [
+      [1, "Home"],
+      [2, "Shop"],
+    ],
+  );
+});
+
+test("the core's words of the headings, and a patch of them", () => {
+  // `# A *b*`, its words given: those, not the text's
+  const t = tableOf(heading, [], [], ["A b (the core's)"]);
+  assert.equal(t.headings[0], "A b (the core's)");
+  const s = new Stylings();
+  s.take({ path: "a.md", version: 1, tokens: heading, headings: ["one", "two", "three", "four"] });
+  assert.deepEqual(s.headings, ["one", "two", "three", "four"]);
+  // a patch of the tokens with none: the same words
+  s.take({ path: "a.md", version: 2, base: 1, keep: [10, 0], tokens: [] });
+  assert.deepEqual(s.headings, ["one", "two", "three", "four"]);
+  // one changed, the others kept
+  s.take({ path: "a.md", version: 3, base: 2, keep: [10, 0], tokens: [], headings: ["TWO", "new"], "headings-keep": [1, 2] });
+  assert.deepEqual(s.headings, ["one", "TWO", "new", "three", "four"]);
+  // whole again
+  s.take({ path: "a.md", version: 4, tokens: heading });
+  assert.deepEqual(s.headings, []);
 });

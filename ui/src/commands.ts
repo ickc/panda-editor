@@ -577,7 +577,7 @@ export function availableIn(name: string, kind: Kind): boolean {
   if (notebookOnly(name)) return kind === "notebook";
   // (a note made a notebook: "Save a copy as a notebook")
   if (name === "note.copy_notebook") return kind === "markdown";
-  if (name === "link.follow" || name === "view.preview") return kind !== "text" && kind !== "csv";
+  if (name === "link.follow" || name === "view.preview" || name === "view.contents") return kind !== "text" && kind !== "csv";
   // (a notebook's Markdown cells are Markdown: lists, formats, tables)
   return kind === "markdown" || kind === "notebook" || !markdownOnly(name);
 }
@@ -755,9 +755,10 @@ export const TITLES: Readonly<Record<string, string>> = {
   "commands.show": "Show every command",
   "debug.record": "Turn the event record on or off",
   "debug.report": "Save a report (for an issue)",
-  "view.right": "View: show or close the right side",
-  "view.preview": "View: the preview on the right (again: closed)",
-  "view.history": "View: this note’s history on the right (again: closed)",
+  "view.right": "View: show or close the right sidebar",
+  "view.preview": "View: show or hide the preview",
+  "view.contents": "View: this note’s contents in the right sidebar (again: closed)",
+  "view.history": "View: this note’s history in the right sidebar (again: closed)",
   "view.files": "View: show or hide the files",
   "view.hide_markup": "View: hide markup away from the cursor (on or off)",
   "view.follow": "View: reading follows writing (on or off)",

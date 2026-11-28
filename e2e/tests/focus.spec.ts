@@ -3,7 +3,7 @@
 // the menus and the dialogs is used with the pointer, the text's keys
 // still work: typing goes into the text, the secondary key and Z undoes
 // it, the command list's key opens it and Escape closes it, the focus back
-// in the text, and the right side's key acts. In every engine; in WebKit
+// in the text, and the right sidebar's key acts. In every engine; in WebKit
 // under Safari's focus rule (focusrule.ts), where a clicked button takes
 // no focus and what had it loses it.
 
@@ -18,7 +18,7 @@ async function secondary(page: Page): Promise<string> {
 }
 
 /** The text's keys work: typing, undo, the command list and Escape, the
- * right side's key. */
+ * right sidebar's key. */
 async function keysWork(page: Page): Promise<void> {
   const mod = await secondary(page);
   // (Linux's WebKit types into the text's selection even with the focus
@@ -42,10 +42,28 @@ async function keysWork(page: Page): Promise<void> {
 /** What is clicked, and closed again where it opens something. */
 const CONTROLS: Record<string, (page: Page) => Promise<void>> = {
   "the Files button": async (page) => page.locator("#files-toggle").click(),
-  "the right side's button": async (page) => page.locator("#right-toggle").click(),
-  "the History switch of the right side": async (page) => {
-    await page.locator('#read-head button[data-panel="history"]').click();
+  "the preview's button": async (page) => {
+    await page.locator("#preview-toggle").click();
+    await expect(page.locator("#preview-pane")).toBeHidden();
+  },
+  "the right sidebar's button": async (page) => page.locator("#right-toggle").click(),
+  "the History switch of the right sidebar": async (page) => {
+    await page.locator("#right-toggle").click();
+    await page.locator('#right-head button[data-panel="history"]').click();
     await expect(page.locator("#history-pane")).toBeVisible();
+  },
+  "the Contents switch of the right sidebar": async (page) => {
+    await page.locator("#right-toggle").click();
+    await page.locator('#right-head button[data-panel="history"]').click();
+    await page.locator('#right-head button[data-panel="contents"]').click();
+    await expect(page.locator("#contents-pane")).toBeVisible();
+  },
+  "an entry of the contents, then Escape": async (page) => {
+    await page.locator("#right-toggle").click();
+    const entry = page.locator("#contents-pane [role=treeitem]", { hasText: "Focus" });
+    await entry.click();
+    await expect(entry).toBeFocused();
+    await page.keyboard.press("Escape");
   },
   "Panda's menu, closed by Escape": async (page) => {
     await page.locator("#mark").click();
@@ -59,7 +77,8 @@ const CONTROLS: Record<string, (page: Page) => Promise<void>> = {
     await page.locator("#mark").click();
     await expect(page.locator(".pd-menu")).toHaveCount(0);
   },
-  "Panda's menu: Right side closed": async (page) => fromMenu(page, "Right side closed"),
+  "Panda's menu: Right sidebar closed": async (page) => fromMenu(page, "Right sidebar closed"),
+  "Panda's menu: Preview": async (page) => fromMenu(page, "Preview"),
   "Panda's menu: Hide markup": async (page) => {
     await fromMenu(page, "Hide markup");
     // (and shown again, for the text's comparison)
@@ -94,7 +113,8 @@ const CONTROLS: Record<string, (page: Page) => Promise<void>> = {
     // (a version made)
     await page.keyboard.type(" More.");
     await expect(page.locator("#status")).toHaveAttribute("data-state", "saved");
-    await page.locator('#read-head button[data-panel="history"]').click();
+    await page.locator("#right-toggle").click();
+    await page.locator('#right-head button[data-panel="history"]').click();
     const version = page.locator("#history-pane li button").first();
     await version.click();
     await expect(version).toHaveAttribute("aria-pressed", "true");

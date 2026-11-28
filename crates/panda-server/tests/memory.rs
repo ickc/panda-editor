@@ -19,7 +19,8 @@ async fn remembered_in_the_data_folder_and_sent_with_hello() {
     assert_eq!(hello["memory"], json!({}));
     for (k, v) in [
         ("left", "hidden"),
-        ("right", "closed"),
+        ("preview", "hidden"),
+        ("panel", "closed"),
         ("markup", "shown"),
         ("follow", "off"),
         ("record", "on"),
@@ -35,7 +36,7 @@ async fn remembered_in_the_data_folder_and_sent_with_hello() {
         .await;
     assert_eq!(
         hello["memory"],
-        json!({"left": "hidden", "right": "closed", "markup": "shown", "follow": "off", "record": "on", "last": "a/b.md"})
+        json!({"left": "hidden", "preview": "hidden", "panel": "closed", "markup": "shown", "follow": "off", "record": "on", "last": "a/b.md"})
     );
     // in the data folder, the last note in the vault's own folder there;
     // nothing in the vault
@@ -60,7 +61,8 @@ async fn the_page_may_write_only_what_is_allowed() {
     for (k, v) in [
         ("theme", "ink"),
         ("left", "sideways"),
-        ("right", "../x"),
+        ("panel", "../x"),
+        ("preview", "closed"),
         ("last", "a\u{0}b"),
     ] {
         let a = c
@@ -107,7 +109,9 @@ fn kept_across_runs_and_left_out_with_no_memory() {
             assert_eq!(a["t"], "ok");
         });
     }
-    // the next run (the macOS application's next launch) sends them
+    // the next run (the macOS application's next launch) sends them; the
+    // one right side of before as the preview and the right sidebar's
+    // panel
     {
         let (_server, addr) = spawn_server(vault.path(), data.path(), 0);
         rt.block_on(async {
@@ -115,7 +119,10 @@ fn kept_across_runs_and_left_out_with_no_memory() {
             let hello = c
                 .request(json!({"t": "hello", "protocol": 0, "client": "x"}))
                 .await;
-            assert_eq!(hello["memory"], json!({"right": "history", "last": "a.md"}));
+            assert_eq!(
+                hello["memory"],
+                json!({"preview": "shown", "panel": "history", "last": "a.md"})
+            );
         });
     }
     // --no-memory: none sent, none written, a value still checked
@@ -129,7 +136,7 @@ fn kept_across_runs_and_left_out_with_no_memory() {
                 .await;
             assert!(hello.get("memory").is_none(), "{hello}");
             let a = c
-                .request(json!({"t": "remember", "key": "right", "value": "closed"}))
+                .request(json!({"t": "remember", "key": "panel", "value": "closed"}))
                 .await;
             assert_eq!(a["t"], "ok");
             let a = c

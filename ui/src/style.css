@@ -5,17 +5,21 @@
    the other ground (selected, pressed, highlighted: `text` behind,
    `ground` written on it). The seal is for trouble only, with words.
 
-   On a wide screen three columns, each with a header of one height: the
-   left side (the files; it can be hidden), the editor, the right side (the
-   preview or the history; it can be closed, and the editor takes the
-   room). Under 720 px (layout.ts has the same width) one bar, one pane at
-   a time, and the files a drawer over a scrim. The mark is Panda's menu
-   in both; the Files button shows the files.
+   On a wide screen four regions, each with a header of one height: the
+   left sidebar (the files; it can be hidden), the editor's pane and the
+   preview's under one bar (the preview can be hidden, and the editor
+   takes the room), the right sidebar (Contents or History; it can be
+   closed). Under 720 px (layout.ts has the same width) one bar, one pane
+   at a time (the editor or the preview), the files a drawer from the left
+   and the right sidebar a drawer from the right, over a scrim. The mark
+   is Panda's menu in both; the Files button shows the files.
    The page's height is the visible area's (--app-height, set from
    visualViewport), so that an on-screen keyboard does not cover the
    editor. */
 :root {
   --side: 16rem;
+  /* the right sidebar's width (fixed) */
+  --right: 18rem;
   --head: calc(52px + env(safe-area-inset-top));
   --mark-col: 3.5rem;
   --target: 2.25rem;
@@ -38,9 +42,19 @@ body {
   margin: 0;
   overflow: hidden;
 }
+/* a tablet's width: the sidebars narrower, so that the editor and the
+   preview keep some room with both open */
+@media (min-width: 720px) and (max-width: 1179.98px) {
+  :root {
+    --side: 14rem;
+    --right: 15rem;
+  }
+}
 body {
+  --side-w: calc(var(--side) - var(--mark-col));
+  --right-w: var(--right);
   display: grid;
-  grid-template-columns: [mark] var(--mark-col) [side] calc(var(--side) - var(--mark-col)) [write] minmax(0, 1fr) [read] minmax(0, 1fr);
+  grid-template-columns: [mark] var(--mark-col) [side] var(--side-w) [write] minmax(0, 1fr) [right] var(--right-w);
   grid-template-rows: [head] var(--head) [alert] auto [notice] auto [main] minmax(0, 1fr);
   font-size: 14px;
   line-height: 1.4;
@@ -48,14 +62,11 @@ body {
   background: var(--ground);
 }
 body[data-sidebar="hidden"] {
-  grid-template-columns: [mark] var(--mark-col) [side] 0 [write] minmax(0, calc(50% - var(--mark-col))) [read] minmax(0, 1fr);
+  --side-w: 0px;
 }
-/* the right side closed: the editor takes its room */
+/* the right sidebar closed: the editor and the preview take its room */
 body[data-right="closed"] {
-  grid-template-columns: [mark] var(--mark-col) [side] calc(var(--side) - var(--mark-col)) [write] minmax(0, 1fr) [read] 0;
-}
-body[data-sidebar="hidden"][data-right="closed"] {
-  grid-template-columns: [mark] var(--mark-col) [side] 0 [write] minmax(0, 1fr) [read] 0;
+  --right-w: 0px;
 }
 ::selection {
   background: var(--selection);
@@ -192,7 +203,8 @@ button.icon-words {
 }
 @media (prefers-reduced-motion: reduce) {
   .mark img,
-  #sidebar {
+  #sidebar,
+  #right-sidebar {
     transition: none !important;
   }
 }
@@ -211,11 +223,11 @@ button.icon-words {
   background: var(--ground);
 }
 body[data-sidebar="hidden"] #bar {
-  grid-column: mark / read;
+  grid-column: mark / right;
   padding-left: var(--mark-col);
 }
-/* the sides shown or hidden: Files at the left, the right side's panel at
-   the right; pressed (the other ground) while shown */
+/* the sides shown or hidden: Files at the left; the preview and the right
+   sidebar at the right; pressed while shown */
 .side-toggle {
   flex: none;
   padding: 0 0.6rem;
@@ -313,33 +325,6 @@ body[data-sidebar="hidden"] #bar {
   color: var(--seal);
   font-weight: 700;
 }
-/* the right side's header: its panels, the one shown pressed */
-#read-head {
-  grid-column: read;
-  grid-row: head;
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
-  min-width: 0;
-  padding: env(safe-area-inset-top) 1rem 0;
-  border-bottom: 1px solid var(--line);
-  color: var(--muted);
-  background: var(--ground);
-  overflow: hidden;
-}
-#read-head button {
-  border: 0;
-  padding: 0 0.6rem;
-}
-#read-head button[aria-pressed="true"] {
-  color: var(--text);
-  font-weight: 650;
-  text-decoration: underline;
-  text-underline-offset: 0.35em;
-}
-body[data-right="closed"] #read-head {
-  display: none;
-}
 #panes {
   display: none;
 }
@@ -348,12 +333,12 @@ body[data-right="closed"] #read-head {
    saved. */
 #alert,
 #notice {
-  grid-column: write / -1;
+  grid-column: write / right;
   padding: 0.6rem max(1rem, env(safe-area-inset-right)) 0.6rem 1.25rem;
 }
 body[data-sidebar="hidden"] #alert,
 body[data-sidebar="hidden"] #notice {
-  grid-column: 1 / -1;
+  grid-column: 1 / right;
   padding-left: max(1.25rem, env(safe-area-inset-left));
 }
 #alert {
@@ -669,14 +654,14 @@ body[data-sidebar="hidden"] #sidebar {
 
 /* ---- the editor and the preview ---- */
 #work {
-  grid-column: write / -1;
+  grid-column: write / right;
   grid-row: main;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   min-height: 0;
 }
 body[data-sidebar="hidden"] #work {
-  grid-column: 1 / -1;
+  grid-column: 1 / right;
 }
 #editor {
   min-width: 0;
@@ -1057,22 +1042,153 @@ body[data-kind="text"] #editor {
 #editor .ps-hard-break {
   background: var(--line);
 }
-/* the right side's panels: one shows at a time, in its column */
+/* the preview's pane, beside the editor's */
 .panel {
   min-width: 0;
   min-height: 0;
   background: var(--ground);
 }
-body[data-right="closed"] #work {
+body[data-preview="hidden"] #work {
   grid-template-columns: minmax(0, 1fr);
 }
-/* The right side closed on a wide screen: the text keeps a measure to
-   read (80 of its characters, its margins besides), in the middle. */
-body[data-right="closed"] #editor .cm-content {
+body[data-preview="hidden"] #preview-pane {
+  display: none;
+}
+/* The preview hidden on a wide screen: the text keeps a measure to read
+   (80 of its characters, its margins besides), in the middle. */
+body[data-preview="hidden"] #editor .cm-content {
   box-sizing: content-box;
   width: 100%;
   max-width: 80ch;
   margin: 0 auto;
+}
+/* ---- the right sidebar: as the left one, on the right ---- */
+#right-sidebar {
+  grid-column: right;
+  grid-row: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--line);
+  padding-right: env(safe-area-inset-right);
+  color: var(--text);
+  background: var(--raised);
+}
+body[data-right="closed"] #right-sidebar {
+  display: none;
+}
+/* its header: a switch between its panels, the one shown pressed */
+#right-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  box-sizing: border-box;
+  height: var(--head);
+  padding: env(safe-area-inset-top) 0.75rem 0;
+  overflow: hidden;
+}
+#right-head button {
+  border: 0;
+  padding: 0 0.6rem;
+  color: var(--muted);
+}
+#right-head button[aria-pressed="true"] {
+  color: var(--text);
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 0.35em;
+}
+.side-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+/* The contents: the headings, nested by level; the cursor's section's
+   marked as the tree marks the open note. */
+#contents-pane {
+  overflow: auto;
+  padding: 0 0 1rem;
+}
+#contents-pane .summary {
+  margin: 0.5rem 1rem;
+}
+#contents-pane ul {
+  list-style: none;
+  margin: 0;
+  padding: 0 0.5rem;
+}
+#contents-pane ul:focus {
+  outline: none;
+}
+/* one line an entry, cut with an ellipsis (the whole words its
+   tooltip); an arrow before a heading with headings under it, turned
+   while unfolded */
+#contents-pane [role="treeitem"] {
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0.3rem 0.6rem 0.3rem calc(0.2rem + var(--depth, 0) * 0.9rem);
+  border-radius: 8px;
+  line-height: 1.35;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+}
+#contents-pane .words {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#contents-pane .arrow {
+  flex: none;
+  width: 1.1em;
+  height: 1.1em;
+  padding: 0.1em;
+  color: var(--muted);
+  visibility: hidden;
+  transition: transform 0.1s;
+}
+#contents-pane [aria-expanded] > .arrow {
+  visibility: visible;
+}
+#contents-pane [aria-expanded="true"] > .arrow {
+  transform: rotate(90deg);
+}
+#contents-pane [aria-current] > .arrow {
+  color: inherit;
+}
+#right-head .fold-all {
+  margin-left: auto;
+  color: var(--muted);
+  text-decoration: none;
+}
+#contents-pane [role="treeitem"][aria-level="1"] {
+  font-weight: 650;
+}
+#contents-pane [role="treeitem"].untitled {
+  color: var(--muted);
+  font-style: italic;
+}
+#contents-pane [role="treeitem"]:hover {
+  background: var(--line);
+}
+#contents-pane [role="treeitem"][aria-current] {
+  color: var(--ground);
+  background: var(--text);
+}
+#contents-pane [role="treeitem"]:focus {
+  outline: none;
+}
+#contents-pane [role="treeitem"]:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+#contents-pane [role="treeitem"][aria-current]:focus-visible {
+  outline-color: var(--ground);
+  outline-offset: -4px;
 }
 /* This note's versions: the list, then the text of the one chosen. */
 #history-pane:not([hidden]) {
@@ -1798,7 +1914,7 @@ dialog::backdrop {
     line-height: 1.2;
     pointer-events: none;
   }
-  #read-head,
+  #preview-toggle,
   #right-toggle {
     display: none;
   }
@@ -1858,12 +1974,43 @@ dialog::backdrop {
   body[data-pane="preview"] #table-editor {
     display: none !important;
   }
+  /* (Read shows the preview whatever the wide window's switch says) */
+  body[data-preview="hidden"][data-pane="preview"] #preview-pane {
+    display: block;
+  }
   .panel {
     grid-column: 1;
   }
   /* (one pane: the text's measure is the phone's) */
-  body[data-right="closed"] #editor .cm-content {
+  body[data-preview="hidden"] #editor .cm-content {
     max-width: none;
+  }
+  /* the right sidebar: a drawer from the right, as the files' from the
+     left; open while it shows a panel (panels.ts: nothing is remembered
+     of it here) */
+  #right-sidebar,
+  body[data-right="closed"] #right-sidebar {
+    display: flex;
+    position: fixed;
+    top: 0;
+    right: 0;
+    z-index: 4;
+    width: min(85vw, 24rem);
+    height: var(--app-height, 100dvh);
+    box-sizing: border-box;
+    visibility: hidden;
+    transform: translateX(100%);
+    transition:
+      transform 150ms ease,
+      visibility 0s 150ms;
+  }
+  body:not([data-right="closed"]) #right-sidebar {
+    visibility: visible;
+    transform: none;
+    transition: transform 150ms ease;
+  }
+  #right-head {
+    padding-right: max(0.75rem, env(safe-area-inset-right));
   }
   /* the drawer */
   #sidebar,

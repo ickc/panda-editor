@@ -1,5 +1,6 @@
 // What the page remembers (DESIGN, "What the page remembers"): whether the
-// files show, the right side's panel or closed, the view's switches, the
+// files show, whether the preview does, the right sidebar's panel or
+// closed, the view's switches, the
 // event record's switch, the last note of the vault, and (power mode) the
 // address of the Jupyter server last connected to, never its token. The core keeps
 // them in the data folder of its device, sends them with `hello` and is
@@ -19,9 +20,9 @@
 // copy is lost, nothing else.
 
 /** The values the page remembers; each module reads and watches its own. */
-export type Key = "left" | "right" | "markup" | "follow" | "record" | "last" | "jupyter";
+export type Key = "left" | "preview" | "panel" | "markup" | "follow" | "record" | "last" | "jupyter";
 
-const KEYS: readonly Key[] = ["left", "right", "markup", "follow", "record", "last", "jupyter"];
+const KEYS: readonly Key[] = ["left", "preview", "panel", "markup", "follow", "record", "last", "jupyter"];
 /** The keys whose values are the vault's (the core keeps them in the
  * vault's folder of its data folder; the browser's copy is named after the
  * vault). */
@@ -75,6 +76,32 @@ function writeCopy(key: Key, value: string): void {
 for (const k of KEYS) {
   const v = readCopy(k);
   if (v !== null) values.set(k, v);
+}
+// A copy from before 2026-11-28 has the one right side (`right`: a panel,
+// the preview among them, or `closed`): it is the preview's switch and the
+// right sidebar's panel now, as the core maps its own (memory.rs).
+{
+  let right: string | null = null;
+  try {
+    right = window.localStorage.getItem(`${PREFIX}right`);
+  } catch {
+    // (no storage: nothing to map)
+  }
+  if (right !== null) {
+    const [preview, panel] = fromRight(right);
+    if (!values.has("preview")) values.set("preview", preview);
+    if (!values.has("panel")) values.set("panel", panel);
+  }
+}
+
+/** The one right side of before as the preview's switch and the right
+ * sidebar's panel: `preview`, the preview shown and the sidebar closed;
+ * `closed`, both closed; a panel (the history), the sidebar on it with the
+ * preview shown. */
+export function fromRight(right: string): [string, string] {
+  if (right === "closed") return ["hidden", "closed"];
+  if (right === "preview") return ["shown", "closed"];
+  return ["shown", right];
 }
 
 /** The value remembered under `key`, or null. */

@@ -33,13 +33,15 @@ async function openNote(page: Page, name: string): Promise<void> {
 test("side by side: writing on ink, reading on paper, whatever the system", async ({ page }, info) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await openNote(page, docName(info, "look-wide"));
+  // (the right sidebar open: on the writing side's ground, as the files)
+  await page.locator("#right-toggle").click();
   for (const colorScheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme });
     await expect.poll(() => background(page, "#editor")).toBe(INK);
     await expect.poll(() => background(page, "#bar")).toBe(INK);
     await expect.poll(() => background(page, "#sidebar")).toBe(INK_RAISED);
     await expect.poll(() => background(page, "#preview-pane")).toBe(PAPER);
-    await expect.poll(() => background(page, "#read-head")).toBe(PAPER);
+    await expect.poll(() => background(page, "#right-sidebar")).toBe(INK_RAISED);
     await expect.poll(() => previewBackground(page)).toBe(PAPER);
     await expect.poll(() => themeColor(page)).toBe(INK);
     // the mark drawn white on ink

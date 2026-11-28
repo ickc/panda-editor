@@ -291,7 +291,7 @@ test("a large outline opens, types and filters smoothly: 20,000 lines", async ({
   await expect(line(page, "Project 0:").first()).toHaveClass(/ps-tp-project/, { timeout: 30_000 });
   const openMs = Date.now() - t0;
   // keys: from each key to its character drawn; frames between; with the
-  // preview open and following, then with the right side closed
+  // preview open and following, then with the preview hidden
   await line(page, "task 0.4 ").click();
   await page.keyboard.press("End");
   const mod = await secondary(page);
@@ -328,11 +328,13 @@ test("a large outline opens, types and filters smoothly: 20,000 lines", async ({
     return { keys, frames };
   };
   const open1 = await typing("qwertyuiopasdfghjklz");
-  await page.keyboard.press(`${mod}+Alt+b`);
+  // (the preview's key: secondary-shift-v)
+  await page.keyboard.press(`${mod}+Shift+v`);
   await expect(page.locator("#preview")).toBeHidden();
   await page.waitForTimeout(500);
   const closed = await typing("mnbvcxzlkjhgfdsapoiu");
-  await page.keyboard.press(`${mod}+Alt+b`);
+  // (the preview's key: secondary-shift-v)
+  await page.keyboard.press(`${mod}+Shift+v`);
   await expect(page.locator("#preview")).toBeVisible();
   // a filter: from the query typed to its rows shown
   await page.keyboard.press(`${mod}+Alt+f`);
@@ -377,8 +379,8 @@ test("a large outline opens, types and filters smoothly: 20,000 lines", async ({
   info.annotations.push({ type: "20,000 lines: from the address to its first line styled, ms", description: String(openMs) });
   info.annotations.push({ type: "20,000 lines: a key to its character drawn, ms (preview open)", description: summary(open1.keys) });
   info.annotations.push({ type: "20,000 lines: frames while typing, ms between them (preview open)", description: frameSummary(open1.frames) });
-  info.annotations.push({ type: "20,000 lines: a key to its character drawn, ms (right side closed)", description: summary(closed.keys) });
-  info.annotations.push({ type: "20,000 lines: frames while typing, ms between them (right side closed)", description: frameSummary(closed.frames) });
+  info.annotations.push({ type: "20,000 lines: a key to its character drawn, ms (preview hidden)", description: summary(closed.keys) });
+  info.annotations.push({ type: "20,000 lines: frames while typing, ms between them (preview hidden)", description: frameSummary(closed.frames) });
   info.annotations.push({ type: "20,000 lines: a filter typed to its rows shown", description: filters.join("; ") });
   info.annotations.push({ type: "20,000 lines: two keys typed while filtered, to drawn, ms", description: String(filteredKey) });
 });

@@ -1,16 +1,16 @@
-// The page's layout. On a wide screen three columns: the left side (the
-// files, which can be hidden), the editor, and the right side (panels.ts,
-// which can be closed). Under 720 px one pane at a time, writing or the
-// right side's panel (the switch in the bar), and the files a drawer from
-// the left over a scrim. The Files button in the bar shows or hides them
-// in both. The page's height is kept to what the on-screen keyboard leaves
+// The page's layout. On a wide screen four regions: the left sidebar (the
+// files, which can be hidden), the editor's pane, the preview's (which can
+// be hidden) and the right sidebar (panels.ts, which can be closed). Under
+// 720 px one pane at a time, writing or reading (the switch in the bar),
+// the files a drawer from the left and the right sidebar one from the
+// right, over a scrim. The Files button in the bar shows or hides the
+// files in both. The page's height is kept to what the on-screen keyboard leaves
 // visible (`visualViewport`), so that the line being typed is not hidden
 // behind it.
 
 import { recall, remember, watch } from "./memory";
 
-/** On a narrow screen, the pane shown: the editor, or the right side's
- * panel ("preview" whichever panel it is). */
+/** On a narrow screen, the pane shown: the editor, or the preview. */
 export type Pane = "editor" | "preview";
 
 /** The width under which one pane is shown at a time (style.css has the
@@ -23,9 +23,12 @@ export class Layout {
   private drawer = false;
   /** What a change of the layout tells (look.ts: the grounds follow). */
   onChange: () => void = () => {};
-  /** Called before the right side's pane is shown on a narrow screen (it
-   * opens, if it was closed). */
-  onRead: () => void = () => {};
+  /** Whether the right sidebar is open (on a narrow screen, its drawer),
+   * and how it is closed (the scrim, Escape): main.ts gives them. */
+  rightOpen: () => boolean = () => false;
+  closeRight: () => void = () => {};
+  /** Called when the screen becomes narrow or wide. */
+  onNarrow: (narrow: boolean) => void = () => {};
 
   constructor(
     private readonly body: HTMLElement,
@@ -33,6 +36,8 @@ export class Layout {
     /** The Files button: it shows or hides the files. */
     private readonly opener: HTMLButtonElement,
     private readonly menu: HTMLElement,
+    /** The right sidebar: on a narrow screen, a drawer. */
+    private readonly aside: HTMLElement,
     private readonly scrim: HTMLElement,
     /** Called when the visible area changes size (the keyboard came or
      * went), to keep the cursor in view. */
@@ -49,11 +54,18 @@ export class Layout {
       if (b !== null) this.show(b.dataset["pane"] as Pane);
     });
     opener.addEventListener("click", () => this.toggleMenu());
-    scrim.addEventListener("click", () => this.closeMenu());
+    scrim.addEventListener("click", () => {
+      this.closeMenu();
+      if (this.rightDrawer) this.closeRight();
+    });
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && this.drawer && !e.defaultPrevented && document.querySelector("dialog[open]") === null) {
+      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]") !== null) return;
+      if (this.drawer) {
         e.preventDefault();
         this.closeMenu();
+      } else if (this.rightDrawer) {
+        e.preventDefault();
+        this.closeRight();
       }
     });
     // the files are shown at first on a screen wide enough for three panes
@@ -67,6 +79,7 @@ export class Layout {
     this.narrowQuery.addEventListener("change", () => {
       // a drawer open on a phone turned to a wide screen: just the column
       this.setDrawer(false, false);
+      this.onNarrow(this.narrow);
       this.update();
     });
     this.update();
@@ -75,6 +88,17 @@ export class Layout {
 
   get narrow(): boolean {
     return this.narrowQuery.matches;
+  }
+
+  /** On a narrow screen, whether the right sidebar's drawer is open. */
+  private get rightDrawer(): boolean {
+    return this.narrow && this.rightOpen();
+  }
+
+  /** The right sidebar opened or closed (panels.ts): on a narrow screen
+   * the scrim and the rest of the page follow. */
+  rightChanged(): void {
+    this.update();
   }
 
   /** Whether the menu shows: the drawer open, or the files' column. */
@@ -86,7 +110,6 @@ export class Layout {
   show(pane: Pane): void {
     const from = this.pane;
     const switched = this.narrow && from !== pane;
-    if (pane === "preview" && this.narrow) this.onRead();
     if (switched) this.switching.leaving(from);
     this.body.dataset["pane"] = pane;
     if (switched) this.switching.shown(pane);
@@ -141,17 +164,20 @@ export class Layout {
    * read them, and tells look.ts. */
   private update(): void {
     const drawer = this.narrow && this.drawer;
+    const right = this.rightDrawer;
     this.body.toggleAttribute("data-drawer", drawer);
-    this.scrim.hidden = !drawer;
+    this.scrim.hidden = !drawer && !right;
     this.opener.setAttribute("aria-expanded", String(this.menuShown));
     for (const b of this.panes.querySelectorAll<HTMLElement>("button[data-pane]")) {
       b.setAttribute("aria-pressed", String(b.dataset["pane"] === this.pane));
     }
-    // while the drawer is open, the rest of the page is out of reach (but
+    // while a drawer is open, the rest of the page is out of reach (but
     // the dialogs and the menus, menu.ts's)
     for (const e of this.body.children) {
-      if (e === this.menu || e === this.scrim || e.tagName === "DIALOG" || e.tagName === "SCRIPT" || e.classList.contains("pd-menu")) continue;
-      (e as HTMLElement).inert = drawer;
+      if (e === this.scrim || e.tagName === "DIALOG" || e.tagName === "SCRIPT" || e.classList.contains("pd-menu")) continue;
+      if (e === this.menu) (e as HTMLElement).inert = right;
+      else if (e === this.aside) (e as HTMLElement).inert = drawer || (this.narrow && !right);
+      else (e as HTMLElement).inert = drawer || right;
     }
     this.onChange();
   }

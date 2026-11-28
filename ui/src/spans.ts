@@ -27,6 +27,11 @@ export interface StyledEvent {
   /** A notebook's: what is shown under each code cell, in order (in a
    * patch, only when they changed). */
   cells?: (CellShown | null)[];
+  /** Each heading's words (in a patch, only when they changed: with
+   * `headings-keep`, those between the first and the last of the base's
+   * kept). */
+  headings?: string[];
+  "headings-keep"?: [number, number];
 }
 
 /** The spans of a text, in its order (an outer one before those in it). */
@@ -44,10 +49,14 @@ export interface SpanTable {
   /** A notebook's: what is shown under each `cell-code` span, in order
    * (null: nothing; those past the end, nothing). */
   cells?: readonly (CellShown | null)[];
+  /** Each heading span's words, as the core's reader stringifies them, in
+   * order (absent: none sent; the page then reads them from the text). */
+  headings?: readonly string[];
 }
 
 export class Stylings {
-  private last: { path: string; version: number; tokens: number[]; languages: string[]; cells: (CellShown | null)[] } | null = null;
+  private last: { path: string; version: number; tokens: number[]; languages: string[]; cells: (CellShown | null)[]; headings: string[] } | null =
+    null;
 
   /** All the tokens after `e`; or null when `e` is a patch of tokens this
    * page does not have (the page then asks for them whole: the `style`
@@ -58,8 +67,23 @@ export class Stylings {
     // (a patch without them keeps those of its base)
     const languages = e.languages ?? (e.keep === undefined ? [] : (this.last?.languages ?? []));
     const cells = e.cells ?? (e.keep === undefined ? [] : (this.last?.cells ?? []));
-    this.last = { path: e.path, version: e.version, tokens, languages, cells };
+    const before = this.last?.headings ?? [];
+    const keep = e["headings-keep"];
+    const headings =
+      e.headings === undefined
+        ? e.keep === undefined
+          ? []
+          : before
+        : keep === undefined
+          ? e.headings
+          : [...before.slice(0, keep[0]), ...e.headings, ...before.slice(before.length - keep[1])];
+    this.last = { path: e.path, version: e.version, tokens, languages, cells, headings };
     return tokens;
+  }
+
+  /** The headings' words of the tokens `take` gave last. */
+  get headings(): string[] {
+    return this.last?.headings ?? [];
   }
 
   /** A notebook's code cells of the tokens `take` gave last. */
@@ -90,10 +114,16 @@ export class Stylings {
 /** The spans the tokens say. (Tokens that do not pair, which the core
  * never sends, are read as far as they make sense: an end with nothing
  * open is skipped, and what is left open ends at the last token.) */
-export function tableOf(tokens: number[], languages: readonly string[] = [], cells: readonly (CellShown | null)[] = []): SpanTable {
+export function tableOf(
+  tokens: number[],
+  languages: readonly string[] = [],
+  cells: readonly (CellShown | null)[] = [],
+  headings: readonly string[] = [],
+): SpanTable {
   const t: SpanTable = { start: [], end: [], style: [], parent: [] };
   if (languages.length > 0) t.languages = languages;
   if (cells.length > 0) t.cells = cells;
+  if (headings.length > 0) t.headings = headings;
   const open: number[] = [];
   let at = 0;
   for (let i = 0; i + 1 < tokens.length; i += 2) {
@@ -568,4 +598,102 @@ export function codeBlocksIn(
     out.push({ span: i, language, lines });
   }
   return out;
+}
+
+/** A heading of the text, for the contents (contents.ts; DESIGN, "The
+ * sides by purpose"): its level (1 to 6; a TaskPaper project's, one more
+ * than the tabs before it), where it starts and where its first line ends
+ * (the spans' places), and its words as they are shown with markup
+ * hidden. */
+export interface Heading {
+  level: number;
+  from: number;
+  to: number;
+  text: string;
+}
+
+/** What is left out of a heading's words besides what markup hidden
+ * hides: its `#`s (a closing run too, and a setext heading's line) and its
+ * attributes; of a TaskPaper project, its colon and its tags. */
+const NOT_WORDS = new Set(["heading-marker", "attributes", "tp-colon", "tp-tag"]);
+
+/** The headings of the text, in its order: a note's (and a notebook's
+ * Markdown cells'), but those in a block quote, which are no section of
+ * it; a TaskPaper outline's projects. `read` gives the text between two
+ * of the spans' places. One pass over the spans, and over the few inside
+ * each heading. */
+export function headingsIn(t: SpanTable, names: readonly string[], read: (from: number, to: number) => string): Heading[] {
+  // each style's level: a heading's, -1 for a project, 0 for the rest
+  const levels = names.map((n) => (/^heading-[1-6]$/.test(n) ? Number(n.slice(8)) : n === "tp-project" ? -1 : 0));
+  const quote = names.indexOf("block-quote");
+  const out: Heading[] = [];
+  const n = t.start.length;
+  // the k-th heading span's words, as the core's reader stringifies them
+  let k = -1;
+  for (let i = 0; i < n; i++) {
+    let level = levels[t.style[i]!] ?? 0;
+    if (level === 0) continue;
+    if (level > 0) k++;
+    let quoted = false;
+    for (let p = t.parent[i]!; p >= 0 && !quoted; p = t.parent[p]!) quoted = t.style[p] === quote;
+    if (quoted) continue;
+    const from = t.start[i]!;
+    const whole = read(from, t.end[i]!);
+    const nl = whole.indexOf("\n");
+    const to = nl < 0 ? t.end[i]! : from + nl;
+    if (level < 0) {
+      let tabs = 0;
+      while (whole.charCodeAt(tabs) === 9) tabs++;
+      level = tabs + 1;
+    }
+    const words = (levels[t.style[i]!] ?? 0) > 0 ? t.headings?.[k] : undefined;
+    if (words !== undefined) {
+      out.push({ level, from, to, text: words });
+      continue;
+    }
+    // (no words from the core: read from the text) what is not its words: the spans in it named above, and what markup
+    // hidden hides away from the cursor
+    const inner: number[] = [];
+    for (let j = i + 1; j < n && t.start[j]! < t.end[i]!; j++) inner.push(j);
+    const cuts: [number, number][] = [];
+    for (const j of inner) if (NOT_WORDS.has(names[t.style[j]!] ?? "")) cuts.push([t.start[j]!, t.end[j]!]);
+    for (const h of hiddenIn(t, names, inner, () => false)) cuts.push([h.from, h.to]);
+    cuts.sort((a, b) => a[0] - b[0]);
+    let text = "";
+    let at = from;
+    for (const [a, b] of cuts) {
+      if (a >= to) break;
+      if (a > at) text += whole.slice(at - from, a - from);
+      at = Math.max(at, b);
+    }
+    if (at < to) text += whole.slice(at - from, to - from);
+    text = text.replace(/\s+/g, " ").trim();
+    if (levels[t.style[i]!] === -1) text = text.replace(/:$/, "").trim();
+    out.push({ level, from, to, text });
+  }
+  return out;
+}
+
+/** How deep each heading is drawn: under the nearest heading before it
+ * of a lower level (`# A` then `### B`: B one step in, not two). */
+export function depthsOf(headings: readonly Heading[]): number[] {
+  const open: number[] = [];
+  return headings.map((h) => {
+    while (open.length > 0 && open[open.length - 1]! >= h.level) open.pop();
+    open.push(h.level);
+    return open.length - 1;
+  });
+}
+
+/** The heading whose section `pos` is in: the last that starts at or
+ * before it; -1 before the first. */
+export function headingAt(headings: readonly Heading[], pos: number): number {
+  let lo = 0;
+  let hi = headings.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (headings[mid]!.from <= pos) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo - 1;
 }

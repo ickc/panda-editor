@@ -13,6 +13,8 @@ const stored = new Map([
   ["panda:left", "hidden"],
   ["panda:markup", "shown"],
   ["panda:last:Notes", "a.md"],
+  // the one right side of before 2026-11-28
+  ["panda:right", "history"],
 ]);
 globalThis.window = {
   localStorage: {
@@ -34,6 +36,11 @@ const settle = () => new Promise((r) => setTimeout(r, 0));
 test("the copy first; the core's values at the first hello; the copy's extras sent", async () => {
   assert.equal(memory.recall("left"), "hidden");
   assert.equal(memory.recall("markup"), "shown");
+  // the one right side of before: the preview shown, the sidebar on History
+  assert.equal(memory.recall("preview"), "shown");
+  assert.equal(memory.recall("panel"), "history");
+  assert.deepEqual(memory.fromRight("closed"), ["hidden", "closed"]);
+  assert.deepEqual(memory.fromRight("preview"), ["shown", "closed"]);
   // a vault's value is known once hello names the vault
   assert.equal(memory.recall("last"), null);
   const seen = [];
@@ -41,43 +48,43 @@ test("the copy first; the core's values at the first hello; the copy's extras se
   // changed before the core answered: this one wins
   memory.remember("follow", "off");
   assert.deepEqual(told, []);
-  memory.hello({ vault: "Notes", memory: { left: "shown", follow: "on", right: "closed" } });
+  memory.hello({ vault: "Notes", memory: { left: "shown", follow: "on", panel: "closed" } });
   await settle();
   assert.equal(memory.recall("left"), "shown");
   assert.deepEqual(seen, ["shown"]);
-  assert.equal(memory.recall("right"), "closed");
+  assert.equal(memory.recall("panel"), "closed");
   assert.equal(memory.recall("follow"), "off");
   assert.equal(memory.recall("last"), "a.md");
   // the copy is the core's now
   assert.equal(stored.get("panda:left"), "shown");
   // what the core lacked, and the change made meanwhile, were sent
-  assert.deepEqual(told.sort(), ["follow=off", "last=a.md", "markup=shown"]);
+  assert.deepEqual(told.sort(), ["follow=off", "last=a.md", "markup=shown", "preview=shown"]);
 });
 
 test("later hellos do not change what the person sees", async () => {
   told.length = 0;
-  memory.hello({ vault: "Notes", memory: { left: "hidden", right: "preview" } });
+  memory.hello({ vault: "Notes", memory: { left: "hidden", panel: "history" } });
   await settle();
   assert.equal(memory.recall("left"), "shown");
-  assert.equal(memory.recall("right"), "closed");
+  assert.equal(memory.recall("panel"), "closed");
   assert.deepEqual(told, []);
 });
 
 test("a value lost with the connection is sent after the next hello; a refused one is not", async () => {
   told.length = 0;
   answer = () => Promise.reject(new Error("lost"));
-  memory.remember("right", "history");
+  memory.remember("panel", "history");
   await settle();
-  assert.deepEqual(told, ["right=history"]);
+  assert.deepEqual(told, ["panel=history"]);
   // nothing more is sent until the connection is back
   memory.remember("record", "on");
   await settle();
-  assert.deepEqual(told, ["right=history"]);
+  assert.deepEqual(told, ["panel=history"]);
   answer = (key) => Promise.resolve(key !== "record");
   memory.hello({ vault: "Notes", memory: {} });
   await settle();
   await settle();
-  assert.deepEqual(told.sort(), ["record=on", "right=history", "right=history"].sort());
+  assert.deepEqual(told.sort(), ["record=on", "panel=history", "panel=history"].sort());
   told.length = 0;
   memory.hello({ vault: "Notes", memory: {} });
   await settle();

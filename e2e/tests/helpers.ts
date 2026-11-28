@@ -124,14 +124,49 @@ export async function toStart(page: Page): Promise<void> {
 
 export const preview = (page: Page) => page.frameLocator("#preview");
 
+/** The editor's whole text, drawn or not (read through CodeMirror's
+ * view). */
+export function editorDoc(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    type View = { state: { doc: { toString: () => string } } };
+    const content = document.querySelector(".cm-content") as unknown as { cmTile?: { root?: { view?: View } } };
+    return content?.cmTile?.root?.view?.state.doc.toString() ?? "";
+  });
+}
+
+/** The editor's cursor: its line's text, whether that line is in the
+ * editor's visible area, and whether the editor has the focus (read
+ * through CodeMirror's view). */
+export function editorCursor(page: Page): Promise<{ line: string; inView: boolean; focused: boolean }> {
+  return page.evaluate(() => {
+    type View = {
+      state: { selection: { main: { head: number } }; doc: { lineAt: (p: number) => { text: string } } };
+      hasFocus: boolean;
+      coordsAtPos: (p: number) => { top: number; bottom: number } | null;
+      scrollDOM: HTMLElement;
+    };
+    const content = document.querySelector(".cm-content") as unknown as { cmTile?: { root?: { view?: View } } };
+    const view = content.cmTile!.root!.view!;
+    const head = view.state.selection.main.head;
+    const at = view.coordsAtPos(head);
+    const box = view.scrollDOM.getBoundingClientRect();
+    return {
+      line: view.state.doc.lineAt(head).text,
+      inView: at !== null && at.top >= box.top - 1 && at.bottom <= box.bottom + 1,
+      focused: view.hasFocus,
+    };
+  });
+}
+
 /** A menu's item (menu.ts) by the beginning of its words. */
 export function menuItem(page: Page, words: string): Locator {
   const start = words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return page.locator('.pd-menu [role^="menuitem"]', { hasText: new RegExp(`^${start}`) });
 }
 
-/** Chooses `words` in Panda's menu, which the mark opens: the right
- * side's panels ("History", "Right side closed"), the view's switches
+/** Chooses `words` in Panda's menu, which the mark opens: the preview
+ * ("Preview"), the right sidebar's panels ("Contents", "History", "Right
+ * sidebar closed"), the view's switches
  * ("Hide markup", "Reading follows writing"), "Every command…". */
 export async function fromMenu(page: Page, words: string): Promise<void> {
   await page.locator("#mark").click();

@@ -1,6 +1,7 @@
 // Small screens (layout.ts, style.css): under 720 px one bar, one pane at
-// a time with a switch between writing and the right side's panel, and the
-// files a drawer that the Files button opens; text fields at 16 px (Safari zooms into smaller
+// a time with a switch between writing and reading, the files a drawer
+// from the left that the Files button opens and the right sidebar one from
+// the right that Panda's menu opens; text fields at 16 px (Safari zooms into smaller
 // ones); targets a finger can hit; the page's height follows the visible
 // area (`visualViewport`) so that the line being typed stays in view. Run
 // in the three engines at a phone's width, and with Playwright's iPhone and
@@ -9,7 +10,7 @@
 
 import { expect, type Page } from "@playwright/test";
 
-import { editorText, expectOnDisk, fromMenu, heightOf, hrefOf, menuItem, test, writeDoc } from "./helpers";
+import { editorCursor, editorDoc, editorText, expectOnDisk, fromMenu, heightOf, hrefOf, menuItem, test, writeDoc } from "./helpers";
 
 const PHONE = { width: 390, height: 760 };
 
@@ -92,32 +93,65 @@ test("one pane at a time, the menu a drawer, and a clear switch", async ({ page 
   }
 });
 
-test("the right side on a phone: Read shows its panel, closed is Write", async ({ page }, info) => {
+test("the right sidebar on a phone: a drawer from the right; a heading chosen shows it where one is", async ({ page }, info) => {
   test.skip(info.project.name === "ipad", "an iPad is wide");
   await phone(page, info.project.name);
   const name = `t/${info.project.name}-small-right.md`;
-  writeDoc(name, "# Right\n");
+  const filler = Array.from({ length: 60 }, (_, i) => `Line ${i}.`).join("\n\n");
+  const text = `# Top\n\n${filler}\n\n## Far down\n\nThe end.\n`;
+  writeDoc(name, text);
   await page.goto(hrefOf(name));
-  await expect.poll(() => editorText(page)).toBe("# Right\n");
+  await expect.poll(() => editorDoc(page)).toBe(text);
   const panes = page.getByRole("group", { name: "Write or read" });
-  // the history from Panda's menu: the second pane, named after it
-  await fromMenu(page, "History");
-  await expect(panes.getByRole("button", { name: "History" })).toBeVisible();
-  await panes.getByRole("button", { name: "History" }).click();
-  await expect(page.locator("#history-pane")).toBeVisible();
-  await expect(page.locator("#editor")).toBeHidden();
-  // the side closed: the editor shows; Read opens it again, with its panel
-  await fromMenu(page, "Right side closed");
-  await expect(page.locator("#editor")).toBeVisible();
-  await expect(page.locator("#history-pane")).toBeHidden();
+  // Write / Read is the editor and the preview, as before
+  await expect(panes.getByRole("button")).toHaveText(["Write", "Read"]);
+  // Contents from Panda's menu: a drawer from the right, over a scrim
+  await fromMenu(page, "Contents");
+  const aside = page.locator("#right-sidebar");
+  await expect(page.locator("#contents-pane")).toBeVisible();
+  await expect.poll(async () => {
+    const b = await aside.boundingBox();
+    return b === null ? -1 : Math.round(b.x + b.width);
+  }).toBe(page.viewportSize()!.width);
+  await expect(page.locator("#scrim")).toBeVisible();
+  // the rest of the page out of reach meanwhile
+  expect(await page.locator("#bar").evaluate((b) => (b as HTMLElement).inert)).toBe(true);
+  // a heading chosen: the drawer closes, the editor at that heading
+  await page.locator("#contents-pane [role=treeitem]", { hasText: "Far down" }).click();
   await expect(page.locator("body")).toHaveAttribute("data-right", "closed");
-  await panes.getByRole("button", { name: "History" }).click();
-  await expect(page.locator("#history-pane")).toBeVisible();
-  await expect(page.locator("body")).toHaveAttribute("data-right", "history");
-  // back to the preview, the button "Read" again
-  await fromMenu(page, "Preview");
+  await expect(page.locator("#scrim")).toBeHidden();
+  await expect.poll(async () => (await editorCursor(page)).line).toBe("## Far down");
+  expect((await editorCursor(page)).inView).toBe(true);
+  // reading: a heading chosen shows it in the preview
+  await panes.getByRole("button", { name: "Read" }).click();
   await expect(page.locator("#preview-pane")).toBeVisible();
-  await expect(panes.getByRole("button", { name: "Read" })).toHaveAttribute("aria-pressed", "true");
+  await fromMenu(page, "Contents");
+  await page.locator("#contents-pane [role=treeitem]", { hasText: "Top" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-right", "closed");
+  await expect(page.locator("#preview-pane")).toBeVisible();
+  const inFrame = (words: string) =>
+    page
+      .frameLocator("#preview")
+      .locator("h1, h2", { hasText: words })
+      .evaluate((h) => {
+        const r = h.getBoundingClientRect();
+        return r.top >= -1 && r.bottom <= h.ownerDocument.defaultView!.innerHeight + 1;
+      });
+  await expect.poll(() => inFrame("Top")).toBe(true);
+  await fromMenu(page, "Contents");
+  await page.locator("#contents-pane [role=treeitem]", { hasText: "Far down" }).click();
+  await expect.poll(() => inFrame("Far down")).toBe(true);
+  // History, a drawer too; the scrim closes it, nothing remembered of it
+  await fromMenu(page, "History");
+  await expect(page.locator("#history-pane")).toBeVisible();
+  await page.locator("#scrim").click({ position: { x: 10, y: 300 } });
+  await expect(page.locator("body")).toHaveAttribute("data-right", "closed");
+  await fromMenu(page, "History");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("body")).toHaveAttribute("data-right", "closed");
+  await page.reload();
+  await expect.poll(() => editorDoc(page)).toBe(text);
+  await expect(page.locator("body")).toHaveAttribute("data-right", "closed");
   expect(await noSideways(page)).toBe(true);
 });
 
@@ -191,10 +225,20 @@ test("a tablet: the editor and the preview side by side, the files on demand", a
   await page.reload();
   await expect.poll(() => visiblePanes(page)).toEqual(["files", "editor", "preview"]);
   // touch targets
-  for (const target of [page.locator("#tree .row").first(), toggle, page.locator("#file"), page.locator("#mark"), page.locator("#right-toggle")]) {
+  for (const target of [page.locator("#tree .row").first(), toggle, page.locator("#file"), page.locator("#mark"), page.locator("#preview-toggle"), page.locator("#right-toggle")]) {
     expect(await heightOf(target)).toBeGreaterThanOrEqual(44);
   }
   expect(await noSideways(page)).toBe(true);
+  // the right sidebar a column here too, narrower than on a desktop's
+  // width; the files hidden, the editor and the preview keep room
+  await toggle.click();
+  await page.locator("#right-toggle").click();
+  await expect(page.locator("#contents-pane [role=treeitem]")).toHaveText(["Tablet"]);
+  expect((await page.locator("#right-sidebar").boundingBox())!.width).toBeLessThanOrEqual(15 * 16 + 1);
+  expect((await page.locator("#editor").boundingBox())!.width).toBeGreaterThan(250);
+  expect(await noSideways(page)).toBe(true);
+  await page.locator("#right-toggle").click();
+  await toggle.click();
 });
 
 test("a task's box is ticked by a tap, which does not raise the keyboard", async ({ page, hasTouch }, info) => {

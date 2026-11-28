@@ -47,8 +47,8 @@ a proxy that adds it, as `tailscale serve ... http://127.0.0.1:PORT/SECRET`
 does). --settings is the person's
 settings file, JSON (default: the platform's configuration folder's
 settings.json, ~/.config/panda on Linux); read at start and watched, never
-written. --no-memory: what the page remembers (the files shown, the right
-side, the view's switches, the last note) is not kept in the data folder;
+written. --no-memory: what the page remembers (the files shown, the preview,
+the right sidebar, the view's switches, the last note) is not kept in the data folder;
 each browser keeps its own where it can (for a server many test pages share
 at once). --trusted: FOLDER is trusted for this run, its notebooks' cells
 may run (power mode), whatever this device's list of trusted libraries

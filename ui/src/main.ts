@@ -3,7 +3,7 @@
 // `#path` (with `#fragment` after it for a place in it), so that reload,
 // back and forward work and an address can be opened on another device.
 
-import type { EditorView } from "@codemirror/view";
+import { EditorView } from "@codemirror/view";
 
 import { serverAddress } from "./address";
 import "./style.css";
@@ -11,6 +11,7 @@ import "./drawn.css";
 
 import { availableIn, commandsOf, notebookOnly, outlineOnly, TITLES } from "./commands";
 import { Connection } from "./connection";
+import { Contents } from "./contents";
 import { type Kept, keptIn, keptText, Session, sendKept } from "./editor";
 import { type EditorLink, followLinks, linkAtPos, noteCompletion } from "./editorlinks";
 import { askOutline } from "./outline";
@@ -46,7 +47,7 @@ import { onCodeLoading, retryCode } from "./code";
 import { onMathLoading, retryMath } from "./mathload";
 import { DEFAULT_LOOK, Look } from "./look";
 import { connect as connectMemory, hello as memoryHello, recall, remember, watch } from "./memory";
-import { type Panel, RightSide } from "./panels";
+import { type Panel, PreviewSwitch, RightSidebar } from "./panels";
 import { hrefOf, type LinkTarget, placeOfHash, resolveLink, resolveWikilink } from "./paths";
 import { closeMenu, type MenuItems, showMenu } from "./menu";
 import { type LinkClick, Preview } from "./preview";
@@ -81,6 +82,7 @@ const layout = new Layout(
   element("panes"),
   filesToggle,
   element("sidebar"),
+  element("right-sidebar"),
   element("scrim"),
   () => session?.keepCursorInView(),
   { leaving: (p) => following.leaving(p), shown: (p) => following.shown(p) },
@@ -129,8 +131,8 @@ const look = new Look(layout, preview, {
   bar: element("bar"),
   mark: element("mark"),
   menu: element("sidebar"),
-  readHead: element("read-head"),
-  panels: [element("preview-pane"), element("history-pane")],
+  aside: element("right-sidebar"),
+  reading: element("preview-pane"),
 });
 /** The person's settings file, for Panda's menu's last line. */
 let settingsPath = "";
@@ -139,7 +141,8 @@ let settingsPath = "";
 let hidesMarkup = recall("markup") !== "shown";
 function setMarkup(hide: boolean): void {
   hidesMarkup = hide;
-  // (on the page, as the sides are: `data-sidebar`, `data-right`)
+  // (on the page, as the sides are: `data-sidebar`, `data-preview`,
+  // `data-right`)
   document.body.dataset["markup"] = hide ? "hidden" : "shown";
   session?.hideMarkup(hidesMarkup);
 }
@@ -175,7 +178,7 @@ const history = new History(
     if (session?.path !== p) go(p);
   },
 );
-/** This note's versions: a panel of the right side. */
+/** This note's versions: a panel of the right sidebar. */
 const noteHistory = new History(element("history-pane"), conn, (t) => status.say(t));
 let actions: FileActions | null = null;
 actions = new FileActions(
@@ -198,14 +201,29 @@ if (recall("record") === "on") setRecording(true);
 watch("record", (v) => setRecording(v === "on"));
 
 let session: Session | null = null;
-/** The right side (panels.ts): the preview, this note's history. */
-const previewPanel: Panel = {
-  name: "preview",
-  title: "Preview",
-  element: element("preview-pane"),
-  // (placed again from the editor once it shows)
-  mount: () => following.previewChanged(),
-  unmount: () => {},
+/** The preview's pane (panels.ts): shown or hidden on a wide window. */
+const previewSwitch = new PreviewSwitch(document.body, () => following.previewChanged());
+/** The right sidebar (panels.ts): this note's contents, its history. */
+/** The contents' button that folds all or unfolds all, in the sidebar's
+ * header while they show (an icon, its words saying what it will do). */
+const foldAll = document.createElement("button");
+foldAll.type = "button";
+foldAll.className = "fold-all icon-only";
+const contents = new Contents(
+  element("contents-pane"),
+  foldAll,
+  (pos, focus) => goToHeading(pos, focus),
+  () => {
+    if (layout.narrow) rightSidebar.close();
+    else session?.view.focus();
+  },
+);
+const contentsPanel: Panel = {
+  name: "contents",
+  title: "Contents",
+  element: element("contents-pane"),
+  mount: (focus) => contents.mount(focus),
+  unmount: () => contents.unmount(),
 };
 const historyPanel: Panel = {
   name: "history",
@@ -220,15 +238,41 @@ function showNoteHistory(focus = false): void {
   if (session === null) noteHistory.empty();
   else void noteHistory.show(session.path, focus);
 }
-const rightSide = new RightSide(document.body, element("read-head"), [previewPanel, historyPanel]);
+const rightSidebar = new RightSidebar(document.body, element("right-head"), [contentsPanel, historyPanel], layout.narrow);
+element("right-head").append(foldAll);
+/** An entry of the contents chosen: the editor's cursor at its heading,
+ * in view, the preview following as for any move of the cursor; on a
+ * narrow screen the drawer closes and the pane that shows shows the
+ * heading. It never changes the text. */
+function goToHeading(pos: number, focus: boolean): void {
+  const s = session;
+  if (s === null) return;
+  following.cursorPlaced();
+  s.view.dispatch({
+    selection: { anchor: pos },
+    effects: EditorView.scrollIntoView(pos, { y: "start", yMargin: 24 }),
+    userEvent: "select.contents",
+  });
+  if (layout.narrow) {
+    rightSidebar.close();
+    if (layout.pane === "preview") following.showLine(s.view.state.doc.lineAt(pos).number);
+    return;
+  }
+  if (focus) s.view.focus();
+}
+const previewToggle = element<HTMLButtonElement>("preview-toggle");
+// (icons alone: their words are their names and tooltips, DESIGN "Icons")
+iconButton(previewToggle, "eye", "Preview", "Show or hide the preview");
+previewToggle.addEventListener("click", () => previewSwitch.toggle());
 const rightToggle = element<HTMLButtonElement>("right-toggle");
-// (an icon alone: its name is the panel it shows or would show, showRight)
+// (its name is the panel it shows or would show, showRight)
 rightToggle.replaceChildren(icon("layout-sidebar-right"));
 rightToggle.classList.add("icon-only");
-rightToggle.addEventListener("click", () => rightSide.toggle());
-const readButton = element("panes").querySelector<HTMLButtonElement>('button[data-pane="preview"]')!;
-/** Panda's menu (the mark's, menu.ts): the right side's panel, the view's
- * switches, every command, where the settings file is. */
+rightToggle.addEventListener("click", () => rightSidebar.toggle());
+const panes = element("panes");
+/** Panda's menu (the mark's, menu.ts): the preview, the right sidebar's
+ * panels, the view's switches, every command, where the settings file
+ * is. */
 const mark = element<HTMLButtonElement>("mark");
 let markMenu = false;
 /** A command's first key, as the keyboard says it ("" for none). */
@@ -236,20 +280,29 @@ function keyOf(name: string): string {
   return (keysOf(keys).get(name) ?? []).map((k) => shownKeys(k, apple))[0] ?? "";
 }
 function pandaMenu(): MenuItems {
-  const open = rightSide.current?.name ?? "closed";
+  const open = rightSidebar.current?.name ?? "closed";
+  const narrow = layout.narrow;
   // (restricted: the shield's choice, the only place for it on a phone)
   const trust = library.menuItem();
   return [
     ...(trust === null ? [] : [{ ...trust, keys: "" }, null]),
-    ...rightSide.panels.filter((p) => !rightSide.isAbsent(p.name)).map((p) => ({
-      label: p.title,
-      keys: keyOf(`view.${p.name}`),
-      checked: open === p.name,
-      run: () => rightSide.show(p.name, true),
-    })),
-    // (chosen again when it is closed, it opens the side with its last
+    // (a phone's Write / Read is its preview's switch)
+    ...(narrow || previewSwitch.isAbsent
+      ? []
+      : [{ label: "Preview", keys: keyOf("view.preview"), checked: previewSwitch.isOn, toggle: true, run: () => previewSwitch.toggle() }]),
+    // chosen again, each closes the sidebar;
+    // on a phone each opens its drawer
+    ...rightSidebar.panels
+      .filter((p) => !rightSidebar.isAbsent(p.name))
+      .map((p) => ({
+        label: p.title,
+        keys: keyOf(`view.${p.name}`),
+        checked: open === p.name,
+        run: () => rightSidebar.toggleWith(p.name),
+      })),
+    // (chosen again when it is closed, it opens the sidebar with its last
     // panel)
-    { label: "Right side closed", keys: "", checked: open === "closed", run: () => rightSide.toggle() },
+    ...(narrow ? [] : [{ label: "Right sidebar closed", keys: "", checked: open === "closed", run: () => rightSidebar.toggle() }]),
     null,
     { label: "Hide markup", keys: keyOf("view.hide_markup"), checked: hidesMarkup, toggle: true, run: switchMarkup },
     { label: "Reading follows writing", keys: keyOf("view.follow"), checked: following.isOn, toggle: true, run: () => following.switch() },
@@ -271,22 +324,35 @@ mark.addEventListener("click", () => {
     },
   });
 });
-/** What shows the right side's state: the bar's button, the narrow
- * switch's second half; on a narrow screen, the side closed is the
- * editor shown. */
+/** What shows the preview's and the right sidebar's state: the bar's two
+ * buttons; on a narrow screen, the switch Write / Read (gone for a
+ * document with no preview) and the drawer's scrim. */
 function showRight(): void {
-  const open = rightSide.current;
-  rightToggle.setAttribute("aria-label", rightSide.next.title);
+  const open = rightSidebar.current;
+  rightToggle.setAttribute("aria-label", rightSidebar.next.title);
   rightToggle.setAttribute("aria-pressed", String(open !== null));
-  readButton.textContent = rightSide.next === previewPanel ? "Read" : rightSide.next.title;
-  if (open === null && layout.narrow && layout.pane === "preview") layout.show("editor");
+  rightToggle.setAttribute("aria-expanded", String(open !== null));
+  foldAll.hidden = open !== contentsPanel;
+  previewToggle.setAttribute("aria-pressed", String(previewSwitch.isOn));
+  previewToggle.hidden = previewSwitch.isAbsent;
+  panes.hidden = previewSwitch.isAbsent;
+  if (previewSwitch.isAbsent && layout.narrow && layout.pane === "preview") layout.show("editor");
+  layout.rightChanged();
 }
-rightSide.onChange = showRight;
-// on a narrow screen "Read" opens the side if it was closed
-layout.onRead = () => {
-  if (rightSide.current === null) rightSide.show(rightSide.next.name);
-};
+rightSidebar.onChange = showRight;
+previewSwitch.onChange = showRight;
+layout.rightOpen = () => rightSidebar.current !== null;
+layout.closeRight = () => rightSidebar.close();
+layout.onNarrow = (narrow) => rightSidebar.setNarrow(narrow);
 showRight();
+/** The preview's command: on a wide window its pane shown or hidden; on a
+ * narrow one, Write or Read. */
+function togglePreview(): boolean {
+  if (previewSwitch.isAbsent) return false;
+  if (layout.narrow) layout.show(layout.pane === "preview" ? "editor" : "preview");
+  else previewSwitch.toggle();
+  return true;
+}
 /** The table editor (grid.ts): a panel over the editor's pane. */
 const tableEditor = new TableEditor(element("table-editor"), {
   keys: (name) => (keysOf(keys).get(name) ?? []).map((k) => shownKeys(k, apple)).join(", "),
@@ -429,7 +495,8 @@ const app: AppCommands = {
     return true;
   },
   // the sides (panels.ts, layout.ts) and the view's switches
-  ...rightSide.commands(),
+  ...rightSidebar.commands(),
+  "view.preview": togglePreview,
   "view.files": () => {
     layout.toggleFiles();
     return true;
@@ -828,6 +895,7 @@ function closeRemoved(path: string, trash: string): void {
   tableEditor.dismiss(undefined, "its note was removed");
   session?.close();
   session = null;
+  contents.attach(null, "markdown");
   power.opened("");
   showNoteHistory();
   editorBox.replaceChildren();
@@ -922,13 +990,16 @@ function markRemoved(removed: boolean): void {
 }
 
 /** What the page shows for the open document's kind: a file of text has
- * no preview, and the right side says so instead of a blank frame. */
+ * no preview and no contents. */
 function showKind(kind: Kind): void {
   document.body.dataset["kind"] = kind;
-  // a file of text has no preview: the side is closed rather than show
-  // a panel with nothing in it; History still opens
-  // (nor a CSV file: its grid is its view)
-  rightSide.setAbsent(kind === "text" || kind === "csv" ? ["preview"] : []);
+  // a file of text has no preview: its pane is hidden rather than show
+  // nothing, nor contents: the sidebar closes if it
+  // showed them; History still opens (nor a CSV file: its grid is its
+  // view)
+  const plain = kind === "text" || kind === "csv";
+  previewSwitch.setAbsent(plain);
+  rightSidebar.setAbsent(plain ? ["contents"] : []);
 }
 
 /** Opens the file the address names, if it is not open (or, `again`, even
@@ -971,6 +1042,7 @@ async function openFromHash(again = false): Promise<void> {
   status.clear("code-plain");
   session?.close();
   session = null;
+  contents.attach(null, "markdown");
   power.opened("");
   if (left !== null) {
     kept.push({ ...left, vault: vaultId, name: vault });
@@ -1039,9 +1111,11 @@ async function openFromHash(again = false): Promise<void> {
       s.adopt(k, lastHello).catch(() => {});
     }
     following.attach(session.view);
+    contents.attach(session.view, kind);
     session.onUpdate = (u) => {
       following.editorUpdated(u);
       tableEditor.editorUpdated(u);
+      contents.editorUpdated(u);
     };
     const first = !openedOnce;
     openedOnce = true;
@@ -1120,7 +1194,9 @@ function applySettings(settings: Settings | undefined): string[] {
   session?.setKeys(editorKeys(keys, app, apple, session.kind));
   settingsPath = settings?.file ?? "";
   const rightKey = keyOf("view.right");
-  rightToggle.title = `Show or close the right side${rightKey === "" ? "" : ` (${rightKey})`}`;
+  rightToggle.title = `Show or close the right sidebar: Contents, History${rightKey === "" ? "" : ` (${rightKey})`}`;
+  const previewKey = keyOf("view.preview");
+  previewToggle.title = `Show or hide the preview${previewKey === "" ? "" : ` (${previewKey})`}`;
   return keys.problems;
 }
 
@@ -1414,7 +1490,7 @@ conn.onEvent((e) => {
       break;
     case "styled": {
       const tokens = stylings.take(e);
-      if (tokens !== null) session.style(e.version, tableOf(tokens, stylings.languages, stylings.cells));
+      if (tokens !== null) session.style(e.version, tableOf(tokens, stylings.languages, stylings.cells, stylings.headings));
       // a patch of tokens this page does not have: all of them, then
       else void conn.request({ t: "style", path: e.path }).catch(() => {});
       break;

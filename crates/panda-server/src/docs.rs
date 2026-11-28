@@ -2883,11 +2883,15 @@ impl Doc {
                         let languages =
                             (old.languages != styling.languages).then(|| styling.languages.clone());
                         let cells = (old.cells != styling.cells).then(|| styling.cells.clone());
-                        (*base, p, languages, cells)
+                        // (the headings only when they changed, and then
+                        // only those between the ones kept: a key in a
+                        // heading of a long note sends that one)
+                        let headings = headings_patch(&old.headings, &styling.headings);
+                        (*base, p, languages, cells, headings)
                     })
                 });
                 s.broadcast(|path| match &patch {
-                    Some((base, p, languages, cells)) => Message::Styled {
+                    Some((base, p, languages, cells, headings)) => Message::Styled {
                         path: path.to_string(),
                         version,
                         tokens: p.tokens.clone(),
@@ -2895,6 +2899,8 @@ impl Doc {
                         keep: Some(p.keep),
                         languages: languages.clone(),
                         cells: cells.clone(),
+                        headings: headings.as_ref().map(|h| h.1.clone()),
+                        headings_keep: headings.as_ref().map(|h| h.0),
                     },
                     None => all_tokens(path, version, &styling),
                 });
@@ -3290,7 +3296,27 @@ fn all_tokens(path: &str, version: u64, styling: &style::Styling) -> Message {
         keep: None,
         languages: (!styling.languages.is_empty()).then(|| styling.languages.clone()),
         cells: (!styling.cells.is_empty()).then(|| styling.cells.clone()),
+        headings: (!styling.headings.is_empty()).then(|| styling.headings.clone()),
+        headings_keep: None,
     }
+}
+
+/// What turns the headings' words `old` into `new`: how many are kept at
+/// the start and at the end, and those between; None when they are the
+/// same.
+fn headings_patch(old: &[String], new: &[String]) -> Option<([u32; 2], Vec<String>)> {
+    if old == new {
+        return None;
+    }
+    let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let tail = old[head..]
+        .iter()
+        .rev()
+        .zip(new[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let n = |x: usize| u32::try_from(x).unwrap_or(u32::MAX);
+    Some(([n(head), n(tail)], new[head..new.len() - tail].to_vec()))
 }
 
 /// The outputs a notebook's cells name, in order.

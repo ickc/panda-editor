@@ -56,11 +56,13 @@ test("a file of code: coloured, typed in, saved byte for byte, no preview", asyn
   expect(gutter).not.toBe(text);
   // nothing of Markdown: no styled span
   await expect(page.locator(".cm-content [class*='ps-']")).toHaveCount(0);
-  // no preview: the right side closed, and no
-  // Preview in its switch; History still opens it, and closes it again
-  await expect(page.locator("body")).toHaveAttribute("data-right", "closed");
+  // no preview: its pane hidden, its button gone, no
+  // Contents in the right sidebar's switch; History still opens the
+  // sidebar, and closes it again
+  await expect(page.locator("body")).toHaveAttribute("data-preview", "hidden");
   await expect(page.locator("#preview")).toBeHidden();
-  await expect(page.locator("button[data-panel=preview]")).toBeHidden();
+  await expect(page.locator("#preview-toggle")).toBeHidden();
+  await expect(page.locator("button[data-panel=contents]")).toBeHidden();
   await page.keyboard.press("F1");
   const list = page.getByRole("dialog", { name: "Run a command" });
   await list.getByRole("combobox").fill("this note’s history");
@@ -68,7 +70,7 @@ test("a file of code: coloured, typed in, saved byte for byte, no preview", asyn
   await page.keyboard.press("Enter");
   await expect(page.locator("body")).toHaveAttribute("data-right", "history");
   await page.keyboard.press("F1");
-  await list.getByRole("combobox").fill("the preview on the right");
+  await list.getByRole("combobox").fill("show or hide the preview");
   await expect(page.locator("#quick-summary")).toHaveText("No command’s name holds those words.");
   await page.keyboard.press("Escape");
   await page.keyboard.press("F1");
@@ -130,7 +132,7 @@ test("a note and a file of code, one after the other: each is as it should be", 
     await expect(page.locator("body")).toHaveAttribute("data-kind", "text");
     await expect.poll(() => tokens(line(page, "let s"), "keyword")).toEqual(["let"]);
     await expect(page.locator(".cm-content [class*='ps-']")).toHaveCount(0);
-    await expect(page.locator("body")).toHaveAttribute("data-right", "closed");
+    await expect(page.locator("body")).toHaveAttribute("data-preview", "hidden");
   }
   // back to the note: its styling and its preview are back
   await page.goBack();
@@ -206,7 +208,7 @@ test("a file of code renamed and removed; a note renamed to code opens again as 
   await field(page).press("Enter");
   await expect(page.locator("#file")).toHaveText(`${dir}/b.sh`);
   await expect(page.locator("body")).toHaveAttribute("data-kind", "text");
-  await expect(page.locator("body")).toHaveAttribute("data-right", "closed");
+  await expect(page.locator("body")).toHaveAttribute("data-preview", "hidden");
   await expect(page.locator(".cm-content [class*='ps-']")).toHaveCount(0);
   await expect(page.locator("#notice p")).toContainText(`${dir}/b.md was renamed to ${dir}/b.sh`);
   await toEnd(page);

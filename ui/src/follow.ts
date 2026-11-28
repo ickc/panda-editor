@@ -236,6 +236,21 @@ export class Follow {
     }
   }
 
+  /** The cursor is about to be placed from outside the text (an entry of
+   * the contents): the editor leads, and the preview follows its cursor
+   * as after a key. */
+  cursorPlaced(): void {
+    this.lead("editor");
+    this.cursorMoved = true;
+  }
+
+  /** Puts `line` at the preview's top, the editor hidden (a heading chosen
+   * on a narrow screen while reading). */
+  showLine(line: number): void {
+    this.leader = "preview";
+    this.placePreview(line);
+  }
+
   /** The preview's content changed. */
   previewChanged(): void {
     this.dirty = true;

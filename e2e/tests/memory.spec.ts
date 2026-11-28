@@ -2,8 +2,9 @@
 // remembers"; memory.ts, crates/panda-core/src/memory.rs): on the server
 // under a secret path, which keeps it in its data folder as the macOS
 // application does, a browser that forgets everything at every start (the
-// application's web view) finds the files hidden, the right side closed,
-// following off and the last note as the page before left them. In the
+// application's web view) finds the files hidden, the preview hidden, the
+// right sidebar on Contents, following off and the last note as the page
+// before left them. In the
 // project that runs last, alone (the values are the server's, for every
 // page of it).
 
@@ -30,8 +31,10 @@ test("a browser that forgot everything finds the page as it was left", async ({ 
   await expect(page.locator(".cm-content")).toContainText("Left here");
   await page.locator("#files-toggle").click();
   await expect(page.locator("#sidebar")).toBeHidden();
+  await page.locator("#preview-toggle").click();
+  await expect(page.locator("body")).toHaveAttribute("data-preview", "hidden");
   await page.locator("#right-toggle").click();
-  await expect(page.locator("body")).toHaveAttribute("data-right", "closed");
+  await expect(page.locator("body")).toHaveAttribute("data-right", "contents");
   await fromMenu(page, "Reading follows writing");
   await expect(page.locator("body")).toHaveAttribute("data-follow", "off");
   // (the core told: its `hello` says so)
@@ -46,10 +49,10 @@ test("a browser that forgot everything finds the page as it was left", async ({ 
         ws.send(JSON.stringify({ t: "hello", id: 1, protocol: 0, client: "probe" }));
         const memory = await answer;
         ws.close();
-        return [memory["left"], memory["right"], memory["follow"], memory["last"]];
+        return [memory["left"], memory["preview"], memory["panel"], memory["follow"], memory["last"]];
       }, `${base.replace(/^http/, "ws")}ws`),
     )
-    .toEqual(["hidden", "closed", "off", name]);
+    .toEqual(["hidden", "hidden", "contents", "off", name]);
   await first.close();
 
   // a new browser, its storage empty, at the page's address with no note
@@ -59,11 +62,15 @@ test("a browser that forgot everything finds the page as it was left", async ({ 
   await expect(again.locator(".cm-content")).toContainText("Left here");
   await expect(again.locator("#file")).toHaveText(name);
   await expect(again.locator("body")).toHaveAttribute("data-sidebar", "hidden");
-  await expect(again.locator("body")).toHaveAttribute("data-right", "closed");
+  await expect(again.locator("body")).toHaveAttribute("data-preview", "hidden");
+  await expect(again.locator("body")).toHaveAttribute("data-right", "contents");
+  await expect(again.locator("#contents-pane [role=treeitem]")).toHaveText(["Left here"]);
   await expect(again.locator("body")).toHaveAttribute("data-follow", "off");
   // put back, for whoever comes next
   await again.locator("#files-toggle").click();
+  await again.locator("#preview-toggle").click();
   await again.locator("#right-toggle").click();
+  await expect(again.locator("body")).toHaveAttribute("data-right", "closed");
   await fromMenu(again, "Reading follows writing");
   await expect(again.locator("body")).toHaveAttribute("data-follow", "on");
   await next.close();

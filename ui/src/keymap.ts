@@ -41,9 +41,14 @@ const COMMON: Block[] = [
       // for a private window on Linux and Windows; F1 is there for it)
       "secondary-shift-p": "commands.show",
       f1: "commands.show",
-      // the right side shown or closed: VS Code's key for its second side
-      // bar (Option-Command-B on a Mac; no text key of the system's)
+      // the right sidebar shown or closed: VS Code's key for its second
+      // side bar (Option-Command-B on a Mac; no text key of the system's)
       "secondary-alt-b": "view.right",
+      // the preview shown or hidden: VS Code's key for Markdown's preview
+      // (Command-Shift-V on a Mac: no text key of the system's, nor
+      // Safari's; elsewhere the browsers' paste as plain text, which in
+      // Panda's text of plain text is Ctrl-V's paste)
+      "secondary-shift-v": "view.preview",
       "secondary-shift-f": "note.search",
       "secondary-s": "note.save",
       "secondary-f": "find.open",

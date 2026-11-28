@@ -4,7 +4,7 @@
 // text it replaced stays in the history, so a restore is undone by
 // restoring the version before it.
 //
-// Two places show it. The open note's is a panel of the right side
+// Two places show it. The open note's is a panel of the right sidebar
 // (panels.ts; "History"), which follows the note open. The notes removed
 // (to the trash) and the renames that changed links are the vault's, a
 // dialog the files' menu opens ("Removed, renamed…"): choosing a removed

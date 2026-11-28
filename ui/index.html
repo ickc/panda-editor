@@ -13,13 +13,14 @@
     <link rel="stylesheet" href="grounds.css" />
   </head>
   <body data-pane="editor">
-    <!-- The mark: Panda's menu (menu.ts; the right side, the view's
-         switches, the commands, where the settings are), the same
-         everywhere. -->
+    <!-- The mark: Panda's menu (menu.ts; the preview, the right sidebar,
+         the view's switches, the commands, where the settings are), the
+         same everywhere. -->
     <button id="mark" class="mark" type="button" aria-label="Panda’s menu: the view, the commands, the settings" aria-haspopup="menu" aria-controls="pd-menu" aria-expanded="false">
       <img src="mark.svg" alt="" width="44" height="44" />
     </button>
-    <!-- The writing side's header; on a narrow screen, the one bar. -->
+    <!-- The bar over the editor and the preview; on a narrow screen, the
+         one bar. -->
     <header id="bar">
       <!-- The left side: the files (a column, or a drawer on a narrow
            screen), shown or hidden. -->
@@ -37,18 +38,18 @@
              it. -->
         <button id="trust" type="button" aria-haspopup="dialog" hidden></button>
       </div>
-      <!-- The right side (panels.ts) opened or closed, on a wide screen:
-           its name is the panel it shows. -->
-      <button id="right-toggle" type="button" class="side-toggle" aria-pressed="true">Preview</button>
-      <!-- On a narrow screen one pane at a time: writing, or the right
-           side's panel. -->
+      <!-- On a wide screen: the preview's pane shown or hidden, and the
+           right sidebar (panels.ts) opened or closed, its name the panel
+           it shows or would show. -->
+      <button id="preview-toggle" type="button" class="side-toggle" aria-pressed="true">Preview</button>
+      <button id="right-toggle" type="button" class="side-toggle" aria-controls="right-sidebar" aria-pressed="false">Contents</button>
+      <!-- On a narrow screen one pane at a time: writing, or the
+           preview. -->
       <div id="panes" role="group" aria-label="Write or read">
         <button type="button" data-pane="editor" aria-pressed="true">Write</button>
         <button type="button" data-pane="preview" aria-pressed="false">Read</button>
       </div>
     </header>
-    <!-- The right side's header: a switch between its panels. -->
-    <div id="read-head" role="group" aria-label="The right side’s panel"></div>
     <div id="alert" role="alert" hidden></div>
     <!-- The messages (status.ts): what stays true for now, what happened
          to the notes (each until it is dismissed), and the answer to the
@@ -82,7 +83,8 @@
       <!-- The table editor (grid.ts): over the editor's pane, the preview
            beside it. -->
       <section id="table-editor" aria-label="Table editor" hidden></section>
-      <!-- The right side's panels (panels.ts): one shows at a time. -->
+      <!-- The preview's pane (panels.ts's PreviewSwitch), beside the
+           editor's. -->
       <section id="preview-pane" class="panel" aria-label="Preview">
         <!-- The preview: scripts are off (no allow-scripts); same origin so
              that this page can fill it in place; its own policy (preview.html
@@ -91,15 +93,27 @@
         <!-- In its place for a file of code or plain text (data-kind on the
              body: main.ts's showKind). -->
       </section>
+    </main>
+    <!-- The right sidebar (panels.ts): this note's contents or its
+         history, one at a time; a drawer from the right on a narrow
+         screen. -->
+    <aside id="right-sidebar" aria-label="Right sidebar">
+      <!-- Its header: a switch between its panels. -->
+      <div id="right-head" class="head" role="group" aria-label="The right sidebar’s panel"></div>
+      <!-- The open document's headings (contents.ts). -->
+      <section id="contents-pane" class="side-panel" aria-label="Contents">
+        <p class="summary"></p>
+        <ul role="tree" aria-label="Headings" tabindex="-1"></ul>
+      </section>
       <!-- This note's versions (history.ts). -->
-      <section id="history-pane" class="panel" aria-labelledby="history-pane-title">
+      <section id="history-pane" class="side-panel" aria-labelledby="history-pane-title">
         <h2 id="history-pane-title">History</h2>
         <p class="summary" aria-live="polite"></p>
         <ul aria-label="Versions"></ul>
         <pre aria-label="The chosen version's text"></pre>
         <button type="button" class="restore" hidden>Restore</button>
       </section>
-    </main>
+    </aside>
     <dialog id="quick-open" aria-label="Open a file">
       <div class="quick-row">
         <input id="quick-input" type="text" placeholder="Type part of a file’s name or path" aria-label="File name or path" />

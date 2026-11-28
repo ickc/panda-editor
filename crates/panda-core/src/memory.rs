@@ -1,6 +1,7 @@
 //! What the page remembers (DESIGN.md, "What the page remembers"): a few
-//! values of the page's state (whether the files show, the right side's
-//! panel, the view's switches, the last note), kept by the core in the
+//! values of the page's state (whether the files show, whether the
+//! preview does, the right sidebar's panel, the view's switches, the last
+//! note), kept by the core in the
 //! data folder of this device, never in the vault. Two files: the
 //! device's (`DATA/memory.json`, for every vault served from that data
 //! folder) and the vault's (`DATA/ID/memory.json`, the values that are
@@ -45,7 +46,7 @@ enum Kind {
     /// One of these words.
     OneOf(&'static [&'static str]),
     /// A panel's name (1 to 32 lower-case ASCII letters) or `closed`: the
-    /// right side's panels are the page's, and one added later needs no
+    /// right sidebar's panels are the page's, and one added later needs no
     /// change here.
     Panel,
     /// A note's path, or empty: at most `VALUE_MAX` bytes, no control
@@ -63,7 +64,13 @@ enum Kind {
 const KEYS: &[(&str, Scope, Kind)] = &[
     // the files (the left side) shown on a wide screen
     ("left", Scope::Device, Kind::OneOf(&["shown", "hidden"])),
-    // the right side's panel, or `closed`
+    // the preview's pane shown or hidden on a wide window (2026-11-28)
+    ("preview", Scope::Device, Kind::OneOf(&["shown", "hidden"])),
+    // the right sidebar's panel, or `closed` (2026-11-28)
+    ("panel", Scope::Device, Kind::Panel),
+    // before 2026-11-28, the one right side's panel (the preview among
+    // them) or `closed`: still read, and sent as `preview` and `panel`
+    // (`values`); a page of now never writes it
     ("right", Scope::Device, Kind::Panel),
     // markup hidden away from the cursor
     ("markup", Scope::Device, Kind::OneOf(&["hidden", "shown"])),
@@ -104,6 +111,19 @@ pub fn check(key: &str, value: &str) -> Result<Scope, String> {
         Ok(*scope)
     } else {
         Err(format!("{value:?} is not a value of {key:?}"))
+    }
+}
+
+/// What a device remembered of the one right side before 2026-11-28 (a
+/// panel's name, the preview among them, or `closed`) as the preview's
+/// switch and the right sidebar's panel: the preview shown with the
+/// sidebar closed; the history (any other panel) as the sidebar's panel,
+/// the preview shown; `closed`, both closed.
+fn from_right(right: &str) -> (&'static str, String) {
+    match right {
+        "closed" => ("hidden", "closed".into()),
+        "preview" => ("shown", "closed".into()),
+        panel => ("shown", panel.into()),
     }
 }
 
@@ -177,6 +197,12 @@ impl Memory {
         }
         let mut all = self.device.clone();
         all.extend(self.vault.iter().map(|(k, v)| (k.clone(), v.clone())));
+        if let Some(right) = all.remove("right") {
+            let (preview, panel) = from_right(&right);
+            all.entry("preview".into())
+                .or_insert_with(|| preview.into());
+            all.entry("panel".into()).or_insert(panel);
+        }
         all
     }
 
@@ -237,6 +263,9 @@ mod tests {
         assert_eq!(check("right", "preview"), Ok(Scope::Device));
         assert_eq!(check("right", "outline"), Ok(Scope::Device));
         assert_eq!(check("right", "closed"), Ok(Scope::Device));
+        assert_eq!(check("preview", "hidden"), Ok(Scope::Device));
+        assert_eq!(check("panel", "contents"), Ok(Scope::Device));
+        assert_eq!(check("panel", "closed"), Ok(Scope::Device));
         assert_eq!(check("last", "a/b.md"), Ok(Scope::Vault));
         assert_eq!(check("last", ""), Ok(Scope::Vault));
         for (k, v) in [
@@ -245,6 +274,8 @@ mod tests {
             ("right", "Preview"),
             ("right", "a-b"),
             ("right", &"x".repeat(33)),
+            ("preview", "closed"),
+            ("panel", "Contents"),
             ("markup", "on"),
             ("last", "a\nb.md"),
             ("last", &"a".repeat(VALUE_MAX + 1)),
@@ -263,12 +294,12 @@ mod tests {
         let mut m = Memory::open(Some(data.path()), Some(&vault_dir));
         assert!(m.values().is_empty());
         m.remember("left", "hidden").unwrap();
-        m.remember("right", "closed").unwrap();
+        m.remember("panel", "closed").unwrap();
         m.remember("last", "notes/a.md").unwrap();
         let mut again = Memory::open(Some(data.path()), Some(&vault_dir));
         let v = again.values();
         assert_eq!(v["left"], "hidden");
-        assert_eq!(v["right"], "closed");
+        assert_eq!(v["panel"], "closed");
         assert_eq!(v["last"], "notes/a.md");
         // the vault's value in the vault's file, the rest in the device's
         let device = fs::read_to_string(data.path().join(MEMORY_FILE)).unwrap();
@@ -281,6 +312,36 @@ mod tests {
         let v = Memory::open(Some(data.path()), Some(&other)).values();
         assert_eq!(v.get("left").map(String::as_str), Some("hidden"));
         assert_eq!(v.get("last"), None);
+    }
+
+    #[test]
+    fn the_one_right_side_of_before_maps_over() {
+        let data = tempfile::tempdir().unwrap();
+        let file = data.path().join(MEMORY_FILE);
+        for (right, preview, panel) in [
+            ("preview", "shown", "closed"),
+            ("history", "shown", "history"),
+            ("closed", "hidden", "closed"),
+        ] {
+            fs::write(&file, format!(r#"{{"left":"hidden","right":"{right}"}}"#)).unwrap();
+            let v = Memory::open(Some(data.path()), None).values();
+            assert_eq!(
+                v.get("preview").map(String::as_str),
+                Some(preview),
+                "{right}"
+            );
+            assert_eq!(v.get("panel").map(String::as_str), Some(panel), "{right}");
+            assert_eq!(v.get("right"), None);
+            assert_eq!(v["left"], "hidden");
+        }
+        // what was remembered since wins over the old value
+        let mut m = Memory::open(Some(data.path()), None);
+        m.remember("panel", "contents").unwrap();
+        let v = m.values();
+        assert_eq!(v["panel"], "contents");
+        assert_eq!(v["preview"], "hidden");
+        m.remember("preview", "shown").unwrap();
+        assert_eq!(m.values()["preview"], "shown");
     }
 
     #[test]

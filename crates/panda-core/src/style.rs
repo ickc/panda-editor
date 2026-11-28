@@ -18,7 +18,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use pandadown::panir::Block;
+use pandadown::panir::{self, Block, Inline, Visit, VisitMut};
 use pandadown::{Options, Span, SpanKind};
 use serde::{Deserialize, Serialize};
 
@@ -281,6 +281,132 @@ pub struct Styling {
     /// A notebook's: for each `cell-code` span, in order, what is shown
     /// under it; the `None`s at the end left out.
     pub cells: Vec<Option<CellShown>>,
+    /// For each heading span (`heading-1` to `heading-6`) of `tokens`, in
+    /// order, its words for the contents (DESIGN, "The sides by
+    /// purpose"): the reader's `stringify` of the heading (panir's, as
+    /// pandoc's Lua `pandoc.utils.stringify`: no markup, a link's text, an
+    /// image's description, a note left out, smart quotes as read), but a
+    /// formula kept as its TeX between `$`. Empty for an outline.
+    pub headings: Vec<String>,
+}
+
+/// The longest heading's words sent: a page shows one line of them.
+const HEADING_MAX: usize = 512;
+
+/// A heading's words: its `stringify`, a formula as `$TeX$`.
+fn heading_words(content: &[Inline]) -> String {
+    struct Dollars;
+    impl VisitMut for Dollars {
+        fn visit_inline(&mut self, x: &mut Inline) {
+            if let Inline::Math(m) = x {
+                *x = Inline::Str(format!("${}$", m.text.as_str()).as_str().into());
+            } else {
+                panir::walk_inline(self, x);
+            }
+        }
+    }
+    let mut content = content.to_vec();
+    panir::walk_inlines(&mut Dollars, &mut content);
+    let words = panir::stringify(&content);
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    match words.char_indices().nth(HEADING_MAX) {
+        Some((at, _)) => words[..at].to_string(),
+        None => words,
+    }
+}
+
+/// The words of every heading of a document, in its order.
+fn headings_of(doc: &panir::Pandoc) -> Vec<String> {
+    struct Headings(Vec<String>);
+    impl Visit for Headings {
+        fn visit_block(&mut self, x: &Block) {
+            match x {
+                Block::Header(h) => self.0.push(heading_words(&h.content)),
+                _ => panir::walk_block_ref(self, x),
+            }
+        }
+    }
+    let mut h = Headings(Vec::new());
+    for b in &doc.blocks {
+        h.visit_block(b);
+    }
+    h.0
+}
+
+/// The words of the headings at `ranges` of `text`: the reader's tree of
+/// the whole (`opts` as the spans were read), its headings paired with
+/// the spans in order; where they do not pair (which the reader's rule,
+/// a span exactly where the tree has its construct, makes rare), each
+/// heading read on its own.
+///
+/// Reading the whole tree costs more than the spans (a note of 2,000
+/// headings: 7.5 ms, against 2.8): what it gave is kept for a few texts by
+/// what it depends on, the headings' own text and the definitions' (a
+/// reference link's, a note's label), so that a key typed in a paragraph
+/// reads no tree.
+fn heading_texts(
+    text: &str,
+    ranges: &[std::ops::Range<usize>],
+    definitions: &[std::ops::Range<usize>],
+    opts: &Options,
+) -> Vec<String> {
+    use std::sync::Mutex;
+    static KEPT: Mutex<Vec<(String, Vec<String>)>> = Mutex::new(Vec::new());
+    if ranges.is_empty() {
+        return Vec::new();
+    }
+    let mut key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        opts.extensions.hash(&mut h);
+        format!("{:x}\0", h.finish())
+    };
+    for (i, list) in [ranges, definitions].into_iter().enumerate() {
+        key.push(if i == 0 { '\u{1}' } else { '\u{2}' });
+        for r in list {
+            key.push_str(text.get(r.clone()).unwrap_or_default());
+            key.push('\0');
+        }
+    }
+    if let Ok(kept) = KEPT.lock()
+        && let Some((_, h)) = kept.iter().find(|(k, _)| *k == key)
+    {
+        return h.clone();
+    }
+    let words = read_heading_texts(text, ranges, opts);
+    if let Ok(mut kept) = KEPT.lock() {
+        // (a few documents' at once: the open ones of a page or two)
+        if kept.len() >= 8 {
+            kept.remove(0);
+        }
+        kept.push((key, words.clone()));
+    }
+    words
+}
+
+fn read_heading_texts(
+    text: &str,
+    ranges: &[std::ops::Range<usize>],
+    opts: &Options,
+) -> Vec<String> {
+    let all = headings_of(&pandadown::parse_with(text, opts));
+    if all.len() == ranges.len() {
+        return all;
+    }
+    let own = Options::new(opts.extensions);
+    ranges
+        .iter()
+        .map(|r| {
+            text.get(r.clone())
+                .map(|t| {
+                    headings_of(&pandadown::parse_with(t, &own))
+                        .into_iter()
+                        .next()
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default()
+        })
+        .collect()
 }
 
 /// The longest language kept: a class longer than this names no language
@@ -318,7 +444,7 @@ pub fn styling(text: &str, extensions: Extensions) -> Styling {
     let opts = Options::new(extensions);
     let mut b = Builder::new(text);
     b.read(0..text.len(), &opts);
-    b.finish()
+    b.finish(&opts)
 }
 
 /// Where the grid tables that pandadown's table model reads begin in
@@ -345,6 +471,10 @@ struct Builder<'a> {
     last: u32,
     languages: Vec<String>,
     cells: Vec<Option<CellShown>>,
+    /// Where each heading span is, in the text's bytes.
+    headings: Vec<std::ops::Range<usize>>,
+    /// Where the link reference definitions and the notes' are.
+    definitions: Vec<std::ops::Range<usize>>,
     /// The languages of the info strings met (a document's blocks mostly
     /// share a few).
     known: HashMap<String, String>,
@@ -363,6 +493,8 @@ impl<'a> Builder<'a> {
             last: 0,
             languages: Vec::new(),
             cells: Vec::new(),
+            headings: Vec::new(),
+            definitions: Vec::new(),
             known: HashMap::new(),
         }
     }
@@ -387,6 +519,20 @@ impl<'a> Builder<'a> {
         // where the open spans end
         let mut open: Vec<usize> = Vec::new();
         for s in spans {
+            if matches!(
+                s.kind,
+                SpanKind::LinkDefinition | SpanKind::FootnoteDefinition
+            ) {
+                // (a note's label only: what its text says is no
+                // heading's)
+                let r = at + s.range.start..at + s.range.end;
+                let label = self
+                    .text
+                    .get(r.clone())
+                    .and_then(|t| t.find("]:"))
+                    .map_or(r.end, |n| r.start + n + 2);
+                self.definitions.push(r.start..label.min(r.end));
+            }
             let Some(id) = style(s.kind) else { continue };
             while let Some(&end) = open.last()
                 && end <= s.range.start
@@ -403,6 +549,7 @@ impl<'a> Builder<'a> {
             self.token(at + s.range.start, id as u32 + 1);
             open.push(end);
             match s.kind {
+                SpanKind::Heading(_) => self.headings.push(at + s.range.start..at + end),
                 SpanKind::CodeBlock => self.languages.push(String::new()),
                 // (inside the code block it belongs to, the last one)
                 SpanKind::InfoString => {
@@ -429,7 +576,8 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn finish(mut self) -> Styling {
+    fn finish(mut self, opts: &Options) -> Styling {
+        let headings = heading_texts(self.text, &self.headings, &self.definitions, opts);
         while self.languages.last().is_some_and(String::is_empty) {
             self.languages.pop();
         }
@@ -440,6 +588,7 @@ impl<'a> Builder<'a> {
             tokens: self.out,
             languages: self.languages,
             cells: self.cells,
+            headings,
         }
     }
 }
@@ -474,15 +623,15 @@ pub fn notebook(
     // the Markdown cells' spans, read as one document, in the text's
     // offsets; each cell takes its own in turn
     let fragments = crate::render::markdown_fragments(&crate::render::readable_cells(text, layout));
-    let (shared, shared_grids) = match fragments.is_empty() {
+    let shared_opts = Options {
+        fragments,
+        ..Options::new(extensions)
+    };
+    let (shared, shared_grids) = match shared_opts.fragments.is_empty() {
         true => (Vec::new(), Vec::new()),
         false => {
-            let opts = Options {
-                fragments,
-                ..Options::new(extensions)
-            };
-            let spans = pandadown::source_spans(text, &opts);
-            let grids = grids(text, &spans, &opts);
+            let spans = pandadown::source_spans(text, &shared_opts);
+            let grids = grids(text, &spans, &shared_opts);
             (spans, grids)
         }
     };
@@ -524,7 +673,8 @@ pub fn notebook(
             b.cells.push(s);
         }
     }
-    b.finish()
+    // (the headings are the Markdown cells', read as one document)
+    b.finish(&shared_opts)
 }
 
 /// The tokens of a TaskPaper outline (DESIGN, "TaskPaper"), from
@@ -620,6 +770,7 @@ pub fn taskpaper(text: &str) -> Styling {
         tokens: out,
         languages: Vec::new(),
         cells: Vec::new(),
+        headings: Vec::new(),
     }
 }
 
@@ -660,6 +811,76 @@ pub fn patch(old: &[u32], new: &[u32]) -> Option<Patch> {
 mod tests {
     use super::*;
     use crate::render::{default_extensions, extensions};
+
+    #[test]
+    fn a_headings_words_are_the_readers_stringify() {
+        let text = "# A *b* **c** {#x}\n\n## [Link](http://x.org) and `code`\n\n\
+                    ### ![An image](i.png) note[^1]\n\n#### Euler: $e^{i\\pi}$ \"quoted\"\n\n\
+                    > # Quoted\n\nSetext\n------\n\n[^1]: The note.\n";
+        let s = styling(text, default_extensions());
+        assert_eq!(
+            s.headings,
+            [
+                "A b c",
+                "Link and code",
+                "An image note",
+                "Euler: $e^{i\\pi}$ \u{201c}quoted\u{201d}",
+                "Quoted",
+                "Setext",
+            ]
+        );
+        // one for each heading span, in order
+        let spans = spans(&s.tokens);
+        assert_eq!(
+            spans
+                .iter()
+                .filter(|x| x.2.starts_with("heading-") && x.2 != "heading-marker")
+                .count(),
+            6
+        );
+        assert!(
+            styling("No heading.\n", default_extensions())
+                .headings
+                .is_empty()
+        );
+        assert!(taskpaper("A:\n").headings.is_empty());
+    }
+
+    /// By hand (`cargo test --release -p panda-core -- --ignored
+    /// headings_cost --nocapture`): a note of 2,000 headings styled, with
+    /// and without its headings' words.
+    #[test]
+    #[ignore]
+    fn headings_cost() {
+        let mut text = String::new();
+        for i in 0..2000 {
+            text.push_str(&format!(
+                "{} Heading *number* {i}\n\nA paragraph under heading {i}, with a [link](x.md).\n\n",
+                "#".repeat(i % 3 + 1)
+            ));
+        }
+        let opts = Options::new(default_extensions());
+        let time = |f: &dyn Fn()| {
+            let t = std::time::Instant::now();
+            for _ in 0..20 {
+                f();
+            }
+            t.elapsed().as_secs_f64() * 1000.0 / 20.0
+        };
+        let all = time(&|| {
+            styling(&text, default_extensions());
+        });
+        let spans = time(&|| {
+            pandadown::source_spans(&text, &opts);
+        });
+        let tree = time(&|| {
+            headings_of(&pandadown::parse_with(&text, &opts));
+        });
+        println!(
+            "{} bytes: styling {all:.1} ms, of it the spans {spans:.1} ms and the headings' words {tree:.1} ms",
+            text.len()
+        );
+    }
 
     /// The tokens read back, as a page reads them: each span's start and
     /// end (UTF-16 units) and its style's name, an outer span before those

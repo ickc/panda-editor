@@ -553,6 +553,11 @@ export type ServerEvent =
       /** A notebook's: what is shown under each `cell-code` span (null:
        * nothing); in a patch, only when they changed. */
       cells?: (CellShown | null)[];
+      /** Each heading's words, for the contents (added 2026-11-28); in a
+       * patch, only when they changed, and then with `headings-keep`:
+       * those between the first and last of the base's kept. */
+      headings?: string[];
+      "headings-keep"?: [number, number];
     }
   /** A notebook's outputs (never run), each once, before the `styled`
    * that first names them. */

@@ -1,8 +1,9 @@
 // Screenshots of the look, for a person to see (not compared): a phone
 // writing, reading, with the files' drawer and with Panda's menu open,
 // under the system's light and dark; an iPad upright; a wide screen with
-// the files shown and hidden, the right side closed, the history on it,
-// Panda's menu and the tree's menu open.
+// the files shown and hidden, the preview hidden, both sidebars (the
+// contents on the right), the history there, Panda's menu and the tree's
+// menu open; a phone's right drawer.
 // Written to e2e/test-results/look-shots/. In the project that runs last (after
 // the settings' tests), so that nothing else moves meanwhile; in a new browser, as a person's
 // (markup hidden).
@@ -79,6 +80,11 @@ test("the look, as pictures", async ({ browser }) => {
     await shot(browser, `phone-${colorScheme}-panda-menu`, { ...phone, colorScheme }, async (page) => {
       await page.locator("#mark").click();
     });
+    await shot(browser, `phone-${colorScheme}-contents`, { ...phone, colorScheme }, async (page) => {
+      await page.locator("#mark").click();
+      await page.locator('.pd-menu [role^="menuitem"]', { hasText: /^Contents/ }).click();
+      await expect(page.locator("#contents-pane [role=treeitem]")).toHaveCount(2);
+    });
   }
   const { defaultBrowserType: _, ...ipad } = devices["iPad Pro 11"];
   await shot(browser, "ipad-portrait", { ...ipad, colorScheme: "light" });
@@ -87,15 +93,27 @@ test("the look, as pictures", async ({ browser }) => {
   await shot(browser, "wide-files-hidden", wide, async (page) => {
     await page.locator("#files-toggle").click();
   });
-  await shot(browser, "wide-right-closed", wide, async (page) => {
-    await page.locator("#right-toggle").click();
+  await shot(browser, "wide-preview-hidden", wide, async (page) => {
+    await page.locator("#preview-toggle").click();
   });
-  await shot(browser, "wide-right-closed-files-hidden", wide, async (page) => {
+  await shot(browser, "wide-preview-hidden-files-hidden", wide, async (page) => {
+    await page.locator("#preview-toggle").click();
+    await page.locator("#files-toggle").click();
+  });
+  for (const colorScheme of ["light", "dark"] as const) {
+    await shot(browser, `wide-both-sidebars-${colorScheme}`, { ...wide, colorScheme }, async (page) => {
+      await page.locator("#right-toggle").click();
+      await expect(page.locator("#contents-pane [role=treeitem]")).toHaveCount(2);
+    });
+  }
+  await shot(browser, "wide-contents-preview-hidden", wide, async (page) => {
     await page.locator("#right-toggle").click();
+    await page.locator("#preview-toggle").click();
     await page.locator("#files-toggle").click();
   });
   await shot(browser, "wide-history", wide, async (page) => {
-    await page.locator("#read-head").getByRole("button", { name: "History" }).click();
+    await page.locator("#right-toggle").click();
+    await page.locator("#right-head").getByRole("button", { name: "History" }).click();
     await expect(page.locator("#history-pane li").first()).toBeVisible();
   });
   await shot(browser, "wide-panda-menu", { ...wide, colorScheme: "dark" }, async (page) => {

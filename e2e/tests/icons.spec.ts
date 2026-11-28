@@ -128,7 +128,8 @@ test("every button of the main views has an accessible name", async ({ page }, i
   if (!(await page.locator("#tree").isVisible())) await page.locator("#files-toggle").click();
   // the icons alone keep their words
   await expect(page.locator("#files-toggle")).toHaveAccessibleName("Files");
-  await expect(page.locator("#right-toggle")).toHaveAccessibleName("Preview");
+  await expect(page.locator("#preview-toggle")).toHaveAccessibleName("Preview");
+  await expect(page.locator("#right-toggle")).toHaveAccessibleName("Contents");
   await expect(page.locator("#file-more")).toHaveAccessibleName(/^More actions/);
   let n = await named(page, "a note");
   const s = (await page.locator("html").getAttribute("data-keyboard")) === "apple" ? "Meta" : "Control";
@@ -161,8 +162,11 @@ test("every button of the main views has an accessible name", async ({ page }, i
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await expect(page.locator("#table-editor")).toBeHidden();
-  // the history panel
-  await page.locator("#read-head").getByRole("button", { name: "History" }).click();
+  // the right sidebar: the contents, the history panel
+  await page.locator("#right-toggle").click();
+  await expect(page.locator("#contents-pane [role=treeitem]")).toHaveText(["Note"]);
+  n += await named(page, "the contents");
+  await page.locator("#right-head").getByRole("button", { name: "History" }).click();
   await expect(page.locator("#history-pane li").first()).toBeVisible();
   n += await named(page, "the history");
   // a TaskPaper outline with its filter, a file of code

@@ -386,6 +386,20 @@ pub enum Message {
         /// they are those of `base`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cells: Option<Vec<Option<CellShown>>>,
+        /// Each heading's words, for the contents (added 2026-11-28;
+        /// `style::Styling::headings`): one for each heading span of
+        /// `tokens`, in order; absent when there is none. In a patch,
+        /// absent when they are those of `base`; else, with
+        /// `headings-keep`, the words between the first `headings-keep[0]`
+        /// of `base`'s and its last `headings-keep[1]`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        headings: Option<Vec<String>>,
+        #[serde(
+            rename = "headings-keep",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        headings_keep: Option<[u32; 2]>,
     },
     /// A notebook's outputs, for the page to show under its code cells
     /// (added 2026-11-27): each output once, by its hash, sent before the
@@ -1189,6 +1203,8 @@ mod tests {
             keep: None,
             languages: None,
             cells: None,
+            headings: None,
+            headings_keep: None,
         };
         assert_eq!(
             m.to_json(),
@@ -1430,6 +1446,8 @@ mod tests {
                         run: None,
                     }),
                 ]),
+                headings: Some(vec!["A b".into()]),
+                headings_keep: Some([2, 3]),
             },
             Message::Outputs {
                 path: "a.ipynb".into(),
