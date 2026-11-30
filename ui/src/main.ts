@@ -27,7 +27,7 @@ import { Follow } from "./follow";
 import { TableEditor, tableButton } from "./grid";
 import { History } from "./history";
 import { icon, iconButton } from "./icons";
-import { images, keepPageOnDrop } from "./images";
+import { type ImageHooks, images, keepPageOnDrop } from "./images";
 import {
   type AppCommands,
   aroundCommands,
@@ -55,11 +55,12 @@ import { type LinkClick, Preview } from "./preview";
 import { ConnectionLost, type FileEntry, type HelloAnswer, type Kind, ProtocolError, type SearchHit, type Settings, type Style } from "./protocol";
 import { besideName, setKindNames } from "./kinds";
 import { alias, record, recording, report, setRecording, whenRecording } from "./record";
-import { Renderings } from "./rendering";
 import { ReportDialog } from "./report";
-import { Stylings, tableOf } from "./spans";
+import { tableOf } from "./spans";
 import { onCodeTooLong, PREVIEW_CODE_MAX } from "./codepreview";
 import { StatusLine } from "./status";
+import { Tab } from "./tab";
+import { Tabs } from "./tabs";
 import { FileTree } from "./tree";
 
 function element<T extends HTMLElement>(id: string): T {
@@ -71,6 +72,15 @@ function element<T extends HTMLElement>(id: string): T {
 // after a command run from a control, the focus back where the person
 // was (focus.ts)
 followFocus();
+/** The open notes (tabs.ts; DESIGN, "Tabs inside one page"): one tab for
+ * now, whose note an opening replaces. */
+const tabs = new Tabs<Tab>();
+/** The note every command and helper acts on: the focused group's current
+ * tab (the one way to it: there is no page-wide note). */
+function current(): Tab | null {
+  return tabs.current();
+}
+/** Where the group shows its current tab's editor. */
 const editorBox = element("editor");
 const libraryHeading = element("library");
 const fileName = element("file");
@@ -85,7 +95,7 @@ const layout = new Layout(
   element("sidebar"),
   element("right-sidebar"),
   element("scrim"),
-  () => session?.keepCursorInView(),
+  () => current()?.session.keepCursorInView(),
   { leaving: (p) => following.leaving(p), shown: (p) => following.shown(p) },
 );
 const tree = new FileTree(
@@ -117,10 +127,6 @@ const quickOpen = new QuickOpen(
     run: (name) => runCommand(name),
   },
 );
-/** The rendering the page has, to put the core's patches into. */
-const renderings = new Renderings();
-/** The tokens of the text's styling the page has, likewise. */
-const stylings = new Stylings();
 const preview = new Preview(
   element<HTMLIFrameElement>("preview"),
   follow,
@@ -145,7 +151,7 @@ function setMarkup(hide: boolean): void {
   // (on the page, as the sides are: `data-sidebar`, `data-preview`,
   // `data-right`)
   document.body.dataset["markup"] = hide ? "hidden" : "shown";
-  session?.hideMarkup(hidesMarkup);
+  for (const t of tabs.all()) t.session.hideMarkup(hidesMarkup);
 }
 setMarkup(hidesMarkup);
 function switchMarkup(): void {
@@ -176,7 +182,7 @@ const history = new History(
   conn,
   (t) => status.say(t),
   (p) => {
-    if (session?.path !== p) go(p);
+    if (current()?.path !== p) go(p);
   },
 );
 /** This note's versions: a panel of the right sidebar. */
@@ -201,7 +207,6 @@ const reportDialog = new ReportDialog(element<HTMLDialogElement>("report"), (t) 
 if (recall("record") === "on") setRecording(true);
 watch("record", (v) => setRecording(v === "on"));
 
-let session: Session | null = null;
 /** The preview's pane (panels.ts): shown or hidden on a wide window. */
 const previewSwitch = new PreviewSwitch(document.body, () => following.previewChanged());
 /** The right sidebar (panels.ts): this note's contents, its history. */
@@ -216,7 +221,7 @@ const contents = new Contents(
   (pos, focus) => goToHeading(pos, focus),
   () => {
     if (layout.narrow) rightSidebar.close();
-    else session?.view.focus();
+    else current()?.view.focus();
   },
 );
 const contentsPanel: Panel = {
@@ -236,8 +241,9 @@ const historyPanel: Panel = {
 /** The history panel follows the note open. */
 function showNoteHistory(focus = false): void {
   if (historyPanel.element.hidden) return;
-  if (session === null) noteHistory.empty();
-  else void noteHistory.show(session.path, focus);
+  const tab = current();
+  if (tab === null) noteHistory.empty();
+  else void noteHistory.show(tab.path, focus);
 }
 const rightSidebar = new RightSidebar(document.body, element("right-head"), [contentsPanel, historyPanel], layout.narrow);
 element("right-head").append(foldAll);
@@ -246,7 +252,7 @@ element("right-head").append(foldAll);
  * narrow screen the drawer closes and the pane that shows shows the
  * heading. It never changes the text. */
 function goToHeading(pos: number, focus: boolean): void {
-  const s = session;
+  const s = current();
   if (s === null) return;
   following.cursorPlaced();
   s.view.dispatch({
@@ -387,7 +393,7 @@ const library = new LibraryTrust(
     changed: () => {
       live.trustChanged();
       preview.trustChanged();
-      session?.addOutputs([]);
+      for (const t of tabs.all()) t.session.addOutputs([]);
     },
   },
   element<HTMLDialogElement>("trust-choice"),
@@ -441,7 +447,7 @@ const liveForEditor: LiveHooks = { open: (t) => live.show(t), trusted: () => lib
 const power = new Power(
   {
     conn,
-    session: () => session,
+    session: () => current()?.session ?? null,
     say: (t) => status.say(t),
     event: (t) => status.event(t),
     trusted: () => library.trusted,
@@ -462,22 +468,22 @@ const app: AppCommands = {
   ...power.commands(),
   ...library.commands(),
   "notebook.live": () => {
-    const view = session?.view;
-    if (view === undefined || session?.kind !== "notebook") return false;
-    const t = liveAtCursor(view.state);
+    const tab = current();
+    if (tab === null || tab.kind !== "notebook") return false;
+    const t = liveAtCursor(tab.view.state);
     if (typeof t === "string") status.say(t);
     else live.show(t);
     return true;
   },
   "table.open_editor": () => {
-    const view = session?.view;
-    if (view === undefined) return false;
-    void tableEditor.open(view, session?.kind === "csv");
+    const tab = current();
+    if (tab === null) return false;
+    void tableEditor.open(tab.view, tab.kind === "csv");
     return true;
   },
   // a CSV file's two views (DESIGN, "CSV files in the table editor")
   "csv.show_table": () => {
-    const s = session;
+    const s = current();
     if (s === null || s.kind !== "csv") return false;
     void tableEditor.open(s.view, true);
     return true;
@@ -505,7 +511,8 @@ const app: AppCommands = {
   // the quick-open searching the notes' text, with the text's selection
   // when it is a few words of one line (as VS Code's search does)
   "note.search": () => {
-    const sel = session?.view.state.sliceDoc(session.view.state.selection.main.from, session.view.state.selection.main.to) ?? "";
+    const state = current()?.view.state;
+    const sel = state?.sliceDoc(state.selection.main.from, state.selection.main.to) ?? "";
     quickOpen.show("text", sel.includes("\n") || sel.length > 200 ? "" : sel.trim());
     return true;
   },
@@ -514,7 +521,7 @@ const app: AppCommands = {
   "note.save": () => true,
   // the link the cursor is in, followed as a click in the preview would
   "link.follow": () => {
-    const view = session?.view;
+    const view = current()?.view;
     const at = view === undefined ? null : linkAtPos(view.state, view.state.selection.main.head);
     if (at === null) return false;
     follow(at.link);
@@ -522,7 +529,7 @@ const app: AppCommands = {
   },
   // a TaskPaper outline's copy as Markdown, beside it (DESIGN, "TaskPaper")
   "outline.copy_markdown": () => {
-    const s = session;
+    const s = current();
     if (s === null || s.kind !== "taskpaper") return false;
     void copyAsMarkdown(s.view, s.path);
     return true;
@@ -530,18 +537,18 @@ const app: AppCommands = {
   // a notebook's (DESIGN, "Notebooks in the editor"): a code cell below
   // the cursor's cell, and its text as a note; a note as a notebook
   "notebook.new_cell": () => {
-    const s = session;
+    const s = current();
     if (s === null || s.kind !== "notebook") return false;
     return newCodeCell(s.view);
   },
   "notebook.copy_markdown": () => {
-    const s = session;
+    const s = current();
     if (s === null || s.kind !== "notebook") return false;
     void saveCopy(s.path, s.view.state.doc.toString(), "md", "Markdown");
     return true;
   },
   "note.copy_notebook": () => {
-    const s = session;
+    const s = current();
     if (s === null || s.kind !== "markdown") return false;
     void saveCopy(s.path, s.view.state.doc.toString(), "ipynb", "a notebook");
     return true;
@@ -645,7 +652,7 @@ async function saveCopy(path: string, text: string, ext: string, what: string): 
 function listedCommands(): { name: string; title: string; keys: string }[] {
   const bound = keysOf(keys);
   // (a file of text: without the commands only a note has)
-  const kind = session?.kind ?? "markdown";
+  const kind = current()?.kind ?? "markdown";
   // (a CSV file's table commands while its grid is open; its view's
   // switch, the other view)
   const csvNow = (n: string) =>
@@ -665,7 +672,7 @@ function runCommand(name: string): void {
   runCommandNamed(name, () => {
     if (tableEditor.isOpen() && tableEditor.run(name)) return true;
     const title = TITLES[name] ?? name;
-    const kind = session?.kind ?? "markdown";
+    const kind = current()?.kind ?? "markdown";
     if (!availableIn(name, kind)) {
       status.say(
         outlineOnly(name)
@@ -690,7 +697,7 @@ function runCommand(name: string): void {
     }
     const ours = commandsOf(kind)[name];
     if (ours !== undefined) {
-      const view = session?.view;
+      const view = current()?.view;
       if (view === undefined) {
         status.say(`“${title}” acts in a note: open one first.`);
         return false;
@@ -752,9 +759,9 @@ let kept: (Kept & { library: string; name: string })[] = (() => {
   }
 })();
 function keepUnsentTyping(): void {
-  const mine = session?.kept() ?? null;
-  const all = kept.filter((k) => !(mine !== null && k.library === libraryId && k.path === mine.path));
-  if (mine !== null) all.push({ ...mine, library: libraryId, name: libraryName });
+  const mine = tabs.all().flatMap((t) => t.session.kept() ?? []);
+  const all = kept.filter((k) => !(k.library === libraryId && mine.some((m) => m.path === k.path)));
+  for (const m of mine) all.push({ ...m, library: libraryId, name: libraryName });
   try {
     if (all.length > 0) sessionStorage.setItem(KEPT, JSON.stringify(all));
     else sessionStorage.removeItem(KEPT);
@@ -779,9 +786,9 @@ function sendKeptElsewhere(): void {
       `This tab holds typing that never reached its server, in ${where}: another folder than the one served here now. Keep this tab: it is sent when that folder is served here again.`,
     );
   } else status.clear("elsewhere");
-  for (const k of kept.filter((x) => x.library === libraryId && x.path !== here && x.path !== session?.path)) {
+  for (const k of kept.filter((x) => x.library === libraryId && x.path !== here && tabs.find(x.path) === null)) {
     kept = kept.filter((x) => x !== k);
-    sendKept(conn, k, () => session?.path === k.path)
+    sendKept(conn, k, () => tabs.find(k.path) !== null)
       .then((a) => {
         status.clear(`unsent:${k.path}`);
         if (a.copy !== null) {
@@ -863,8 +870,9 @@ function showStatus(): void {
     if (!connected) status.set("connecting");
     else status.set(navigator.onLine === false ? "offline" : "reconnecting");
   } else if (status.failed) status.set("failed");
-  else if (session === null) status.set("idle");
-  else status.set(session.isSaved() ? "saved" : "saving");
+  else if (tabs.isEmpty) status.set("idle");
+  // (Saving… while any open note holds typing not yet on disk)
+  else status.set(tabs.all().every((t) => t.session.isSaved()) ? "saved" : "saving");
 }
 
 /** Opens `path` (at `fragment`) through the address, so that it is in
@@ -890,11 +898,12 @@ function openAt(hit: SearchHit): void {
  * screen), which has the focus where there is a keyboard to type with. */
 function goToPlace(path: string): void {
   const p = placeNext;
-  if (p === null || p.path !== path || session === null) return;
+  const tab = current();
+  if (p === null || p.path !== path || tab === null) return;
   placeNext = null;
   if (layout.narrow) layout.show("editor");
-  session.select(p.line, p.col, p.len);
-  if (!layout.narrow) session.view.focus();
+  tab.session.select(p.line, p.col, p.len);
+  if (!layout.narrow) tab.view.focus();
 }
 
 function setFiles(paths: string[]): void {
@@ -958,22 +967,20 @@ function openMade(path: string): void {
  * emptied, the person told, and the nearest note opens once the list has
  * followed. Typing that never reached the server is kept in a new note
  * beside it, which opens instead. */
-function closeRemoved(path: string, trash: string): void {
-  const unsent = session?.unsent() ?? null;
+function closeRemoved(tab: Tab, trash: string): void {
+  const path = tab.path;
+  const unsent = tab.session.unsent();
   status.clear("removed-on-disk");
   status.clear("unshown");
   status.clear("code-plain");
   tableEditor.dismiss(undefined, "its note was removed");
-  session?.close();
-  session = null;
+  closeTab(tab);
   live.close();
   contents.attach(null, "markdown");
   power.opened("");
   showNoteHistory();
   editorBox.replaceChildren();
   preview.clear();
-  renderings.clear();
-  stylings.clear();
   showName("");
   document.title = "Panda";
   if (recall("last") === path) remember("last", "");
@@ -1000,6 +1007,15 @@ function closeRemoved(path: string, trash: string): void {
   });
 }
 
+/** Takes `tab` out of the page: out of its group and the registry, its
+ * document no longer followed, its editor gone. Where it was in its
+ * group, for the note that takes its place. */
+function closeTab(tab: Tab): number {
+  const at = tabs.close(tab);
+  tab.close();
+  return at;
+}
+
 /** Writes `text` to a new note beside `path`; its path, or null. */
 async function keepUnsent(path: string, text: string): Promise<string | null> {
   for (let i = 1; i <= 9; i++) {
@@ -1017,7 +1033,7 @@ async function keepUnsent(path: string, text: string): Promise<string | null> {
  * or the files when there is none. */
 function openNearest(): void {
   const removed = afterRemoval;
-  if (removed === null || session !== null) return;
+  if (removed === null || !tabs.isEmpty) return;
   afterRemoval = null;
   const next = nearest(files, removed);
   if (next !== null) {
@@ -1053,11 +1069,12 @@ function showName(path: string, removed = false): void {
 /** Marks the file's name in the bar when its file was removed on disk,
  * and says so while it is (a state: its file back, or another note open,
  * it goes). */
-function markRemoved(removed: boolean): void {
-  if (session === null) return;
-  showName(session.path, removed);
+function markRemoved(tab: Tab, removed: boolean): void {
+  // (the bar's and the notice's: the current tab's)
+  if (tab !== current()) return;
+  showName(tab.path, removed);
   if (removed) {
-    status.raise("removed-on-disk", `${session.path} was removed on disk by another program. It stays open here, and your next edit writes it again.`);
+    status.raise("removed-on-disk", `${tab.path} was removed on disk by another program. It stays open here, and your next edit writes it again.`);
   } else status.clear("removed-on-disk");
 }
 
@@ -1079,9 +1096,10 @@ function showKind(kind: Kind): void {
  * this browser had open last. */
 async function openFromHash(again = false): Promise<void> {
   const { path, fragment } = placeOfHash(location.hash);
+  const open = current();
   if (conn.status !== "open") {
     // (it opens when the connection is back: `onReady`)
-    if (path !== "" && path !== session?.path) {
+    if (path !== "" && path !== open?.path) {
       layout.closeMenu();
       status.raise("opening", `${path} opens when the connection to the server is back.`);
     }
@@ -1095,7 +1113,7 @@ async function openFromHash(again = false): Promise<void> {
   }
   // (a file chosen in the drawer: it closes)
   layout.closeMenu();
-  if (path === session?.path && !again) {
+  if (path === open?.path && !again) {
     if (fragment && !preview.scrollTo(fragment)) preview.scrollLater(fragment);
     goToPlace(path);
     return;
@@ -1103,17 +1121,17 @@ async function openFromHash(again = false): Promise<void> {
   // What the note left holds unsent (a push waiting for its answer, or a
   // connection that looks open and carries nothing) is not dropped with
   // its editor: sent as kept typing is (found by the soak, seed 303).
-  const left = session?.kept() ?? null;
+  const left = open?.session.kept() ?? null;
   // (a close the person did not ask for is an event: it stays)
   // (a CSV file's grid is its view: it goes with the file, unsaid)
   if (tableEditor.isCsv()) tableEditor.dismiss(undefined, "another file opened");
   else tableEditor.dismiss("another note opened (what was done in the table is in its note)");
-  if (session !== null) record("note", { closed: alias(session.path), why: "another opened" });
+  if (open !== null) record("note", { closed: alias(open.path), why: "another opened" });
   status.clear("removed-on-disk");
   status.clear("unshown");
   status.clear("code-plain");
-  session?.close();
-  session = null;
+  // (the note opens in this tab, in the place of the one it showed)
+  const at = open === null ? undefined : closeTab(open);
   live.close();
   contents.attach(null, "markdown");
   power.opened("");
@@ -1123,8 +1141,6 @@ async function openFromHash(again = false): Promise<void> {
   }
   editorBox.replaceChildren();
   preview.clear();
-  renderings.clear();
-  stylings.clear();
   // (the answer was about the note left; states and what happened to
   // the notes stay)
   status.say("");
@@ -1136,9 +1152,13 @@ async function openFromHash(again = false): Promise<void> {
       conn.request({ t: "close", path }).catch(() => {});
       return;
     }
+    // (another opening of it finished first: that one shows)
+    if (tabs.find(path) !== null) return;
     const kind = opened.kind ?? "markdown";
     showKind(kind);
-    session = new Session(
+    // (the tab, for what its text asks of the page once it is made)
+    let made: Tab | null = null;
+    const session = new Session(
       editorBox,
       conn,
       path,
@@ -1154,8 +1174,8 @@ async function openFromHash(again = false): Promise<void> {
       kind === "markdown" || kind === "notebook"
         ? [
             followLinks(follow, apple),
-            noteCompletion(() => notes, () => session?.path ?? path),
-            images(imageHooks),
+            noteCompletion(() => notes, () => made?.path ?? path),
+            images(imageHooks(() => made)),
             tableButton(
               (view) => void tableEditor.open(view),
               () => (keysOf(keys).get("table.open_editor") ?? []).map((k) => shownKeys(k, apple)).join(", "),
@@ -1173,15 +1193,17 @@ async function openFromHash(again = false): Promise<void> {
             ]
           : [],
     );
+    const tab = new Tab(session);
+    made = tab;
+    tabs.open(tab, at);
     // (its kernel, if one is connected, comes in a `kernel` event)
     power.opened(path);
     // what this tab's page before had typed in it and not sent
     const k = kept.find((x) => x.library === libraryId && x.path === path);
     if (k !== undefined && lastHello !== null) {
       kept = kept.filter((x) => x !== k);
-      const s = session;
       // (lost again with the connection: sent as after any drop)
-      s.adopt(k, lastHello).catch(() => {});
+      session.adopt(k, lastHello).catch(() => {});
     }
     following.attach(session.view);
     contents.attach(session.view, kind);
@@ -1226,7 +1248,7 @@ async function openFromHash(again = false): Promise<void> {
 /** A click on a link of the preview (the frame is never navigated), or a
  * link of the text followed (editorlinks.ts): one rule for both. */
 function follow(link: LinkClick | EditorLink): void {
-  const from = session?.path ?? "";
+  const from = current()?.path ?? "";
   const target: LinkTarget =
     "none" in link
       ? { kind: "none", why: link.none }
@@ -1264,7 +1286,7 @@ function openTab(url: string): void {
 function applySettings(settings: Settings | undefined): string[] {
   look.set(settings ?? DEFAULT_LOOK);
   keys = resolve([...defaults(apple), ...(settings?.keymap ?? [])], apple, app);
-  session?.setKeys(editorKeys(keys, app, apple, session.kind));
+  for (const t of tabs.all()) t.session.setKeys(editorKeys(keys, app, apple, t.kind));
   settingsPath = settings?.file ?? "";
   const rightKey = keyOf("view.right");
   rightToggle.title = `Show or close the right sidebar: Contents, History${rightKey === "" ? "" : ` (${rightKey})`}`;
@@ -1329,14 +1351,14 @@ window.addEventListener("offline", showStatus);
 // again.
 let otherLibrarySaid = false;
 conn.onOtherLibrary((hello) => {
-  const s = session;
-  if (s === null || s.unsent() === null) {
+  const unsent = tabs.all().filter((t) => t.session.unsent() !== null);
+  if (unsent.length === 0) {
     location.reload();
     return;
   }
   otherLibrarySaid = true;
   status.fail(
-    `This address now serves another folder (${hello.library}). What you typed last in ${s.path} may not have been saved: copy it from this page before you reload. It is saved by itself if the first folder is served here again.`,
+    `This address now serves another folder (${hello.library}). What you typed last in ${unsent.map((t) => t.path).join(", ")} may not have been saved: copy it from this page before you reload. It is saved by itself if the first folder is served here again.`,
   );
 });
 
@@ -1405,7 +1427,7 @@ conn.onReady((hello) => {
   sendKeptElsewhere();
   // a file whose opening dropped the connection each time is not opened
   // again (DESIGN, "Security rules")
-  const next = session?.path ?? placeOfHash(location.hash).path;
+  const next = current()?.path ?? placeOfHash(location.hash).path;
   if (drops >= DROPS_MAX && next !== "" && next === asked.path) {
     record("refused", { mode: "open", why: "dropped after opening" });
     status.raise(
@@ -1415,31 +1437,49 @@ conn.onReady((hello) => {
     showStatus();
     return;
   }
-  if (session !== null) {
-    const s = session;
-    asking(s.path);
-    s.resume(hello)
-      .then(() => {
-        // another note was asked for while the connection was away
-        if (session === s && placeOfHash(location.hash).path !== s.path) void openFromHash();
-      })
-      .catch((e) => {
-        // removed (or renamed) while this page was away
-        if (e instanceof ProtocolError && e.code === "not-found" && session === s) closeRemoved(s.path, "");
-      });
-  }
-  else void openFromHash();
+  if (tabs.isEmpty) void openFromHash();
+  else void resumeTabs(hello);
 });
 
-/** What images pasted or dropped into the text need (images.ts). */
-const imageHooks = {
-  note: () => session?.path ?? "",
-  current: (view: unknown) => session?.view === view,
-  tell: (text: string) => status.say(text),
-  clear: (text: string) => {
-    if (status.answer === text) status.say("");
-  },
-};
+/** The connection's round of resuming the tabs (a newer one ends an
+ * older). */
+let resuming = 0;
+/** After a reconnection: every open note follows its document again and
+ * catches up, the current one first, then the others, one after another
+ * (each `open` brings its whole rendering and styling). */
+async function resumeTabs(hello: HelloAnswer): Promise<void> {
+  const round = ++resuming;
+  for (const tab of tabs.all()) {
+    if (round !== resuming) return;
+    // (closed meanwhile)
+    if (!tabs.has(tab)) continue;
+    asking(tab.path);
+    try {
+      await tab.session.resume(hello);
+      // another note was asked for while the connection was away
+      if (tab === current() && placeOfHash(location.hash).path !== tab.path) void openFromHash();
+    } catch (e) {
+      // removed (or renamed) while this page was away
+      if (e instanceof ProtocolError && e.code === "not-found" && tabs.has(tab)) closeRemoved(tab, "");
+    }
+  }
+}
+
+/** What images pasted or dropped into a tab's text need (images.ts):
+ * `tab` gives it once it is made. */
+function imageHooks(tab: () => Tab | null): ImageHooks {
+  return {
+    note: () => tab()?.path ?? "",
+    current: (view) => {
+      const t = tab();
+      return t !== null && tabs.has(t) && t.view === view;
+    },
+    tell: (text) => status.say(text),
+    clear: (text) => {
+      if (status.answer === text) status.say("");
+    },
+  };
+}
 keepPageOnDrop();
 
 // The formulas' code (mathload.ts): when it failed to arrive, the person
@@ -1487,7 +1527,7 @@ conn.onEvent((e) => {
   }
   if (e.t === "files") {
     filesChanged(e.present, e.gone, e.folders ?? []);
-    if (session !== null && e.present.some((f) => f.path === session?.path)) markRemoved(false);
+    for (const t of tabs.all()) if (e.present.some((f) => f.path === t.path)) markRemoved(t, false);
     openNearest();
     return;
   }
@@ -1507,10 +1547,21 @@ conn.onEvent((e) => {
     status.raise("settings", [...(e.notes ?? []), ...unknown].join(" "));
     return;
   }
-  if (session === null || e.path !== session.path) return;
+  // the others are a document's: its tab's, if it is open in this page
+  // (the preview, the bar and the notices show the current tab's)
+  const tab = tabs.find(e.path);
+  if (tab === null) return;
+  const shown = tab === current();
+  const session = tab.session;
   switch (e.t) {
     case "renamed":
-      if (e.kind !== undefined && e.kind !== session.kind) {
+      // (a tab not shown takes its new name; the bar, the address and the
+      // last note are the current tab's)
+      if (!shown) {
+        session.rename(e.to);
+        break;
+      }
+      if (e.kind !== undefined && e.kind !== tab.kind) {
         // a name of another kind (a note renamed `x.py`): opened again as
         // that kind, its typing not yet confirmed carried over as when
         // another note opens (DESIGN, "Kinds, and files of text")
@@ -1535,10 +1586,10 @@ conn.onEvent((e) => {
       status.say(`${e.path} was renamed to ${e.to}.`);
       break;
     case "trashed":
-      closeRemoved(e.path, e.trash);
+      closeRemoved(tab, e.trash);
       break;
     case "removed":
-      markRemoved(true);
+      markRemoved(tab, true);
       break;
     case "conflict":
       status.event(
@@ -1549,21 +1600,24 @@ conn.onEvent((e) => {
       session.receive(e.version, e.updates);
       break;
     case "rendered": {
-      const r = renderings.take(e);
-      if (r !== null) preview.show(e.path, r.html, r.blocks, e.keep);
+      const r = tab.renderings.take(e);
       // a patch of a rendering this page does not have: the whole, then
-      else void conn.request({ t: "render", path: e.path }).catch(() => {});
+      if (r === null) void conn.request({ t: "render", path: e.path }).catch(() => {});
+      else if (shown) preview.show(e.path, r.html, r.blocks, e.keep);
       break;
     }
     case "outputs":
       session.addOutputs(e.outputs);
       break;
     case "kernel":
+      // (power mode follows the current tab's notebook: it looks at the
+      // path itself)
       power.kernelEvent(e);
       break;
     case "styled": {
-      const tokens = stylings.take(e);
-      if (tokens !== null) session.style(e.version, tableOf(tokens, stylings.languages, stylings.cells, stylings.headings));
+      const st = tab.stylings;
+      const tokens = st.take(e);
+      if (tokens !== null) session.style(e.version, tableOf(tokens, st.languages, st.cells, st.headings));
       // a patch of tokens this page does not have: all of them, then
       else void conn.request({ t: "style", path: e.path }).catch(() => {});
       break;
@@ -1572,19 +1626,20 @@ conn.onEvent((e) => {
       // too large to send (DESIGN, "Security rules"): no colours and no
       // preview, or no preview; the text is edited as ever
       if (e.styling) {
-        stylings.clear();
+        tab.stylings.clear();
         session.style(e.version, tableOf([]));
       }
       if (e.preview) {
-        renderings.clear();
-        preview.clear();
+        tab.renderings.clear();
+        if (shown) preview.clear();
       }
+      if (!shown) break;
       if (e.styling || e.preview) status.raise("unshown", e.message);
       else status.clear("unshown");
       break;
     case "saved":
       status.fail("");
-      markRemoved(false);
+      markRemoved(tab, false);
       if (e.endings) {
         status.event(`${e.path} had mixed line endings: it was saved with ${e.endings.toUpperCase()} throughout.`);
       }
@@ -1598,7 +1653,7 @@ window.addEventListener("hashchange", () => void openFromHash());
 
 // The page's keys (keymap.ts): wherever the focus is in this page (in the
 // preview's frame the browser's own keys apply: it runs no script).
-listenForKeys(window, () => keys, app, () => session?.view ?? null, () => session?.kind ?? "markdown");
+listenForKeys(window, () => keys, app, () => current()?.view ?? null, () => current()?.kind ?? "markdown");
 fileName.addEventListener("click", () => quickOpen.show("names"));
 // the open note chosen again in the drawer: no address changes, but the
 // drawer closes as for any note chosen

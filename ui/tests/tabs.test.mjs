@@ -1,0 +1,120 @@
+// The open documents and the group that shows them (tabs.ts): a group's
+// order and current tab, the registry's one document per path, found by
+// its path through a rename, the order a reconnection resumes them in.
+// Run by Node, which reads the TypeScript file as it is:
+//
+//     node --experimental-strip-types --test ui/tests/tabs.test.mjs
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { TabGroup, Tabs } from "../src/tabs.ts";
+
+/** A tab as tabs.ts sees it: its path (a rename changes it). */
+const tab = (path) => ({ path });
+
+test("an empty page has no current tab", () => {
+  const t = new Tabs();
+  assert.equal(t.current(), null);
+  assert.equal(t.isEmpty, true);
+  assert.deepEqual(t.all(), []);
+  assert.equal(t.find("a.md"), null);
+});
+
+test("a tab opened is the current one, and found by its path", () => {
+  const t = new Tabs();
+  const a = tab("a.md");
+  t.open(a);
+  assert.equal(t.current(), a);
+  assert.equal(t.focused.current, a);
+  assert.equal(t.find("a.md"), a);
+  assert.equal(t.has(a), true);
+  assert.equal(t.isEmpty, false);
+});
+
+test("a note is open once in a page", () => {
+  const t = new Tabs();
+  t.open(tab("a.md"));
+  assert.throws(() => t.open(tab("a.md")));
+  assert.equal(t.all().length, 1);
+});
+
+test("a renamed document is found by its new path", () => {
+  const t = new Tabs();
+  const a = tab("a.md");
+  t.open(a);
+  a.path = "b.md";
+  assert.equal(t.find("a.md"), null);
+  assert.equal(t.find("b.md"), a);
+});
+
+test("opening in the place of the one closed: what an opening does with one tab", () => {
+  const t = new Tabs();
+  const a = tab("a.md");
+  t.open(a);
+  const at = t.close(a);
+  assert.equal(at, 0);
+  assert.equal(t.current(), null);
+  assert.equal(t.isEmpty, true);
+  const b = tab("b.md");
+  t.open(b, at);
+  assert.equal(t.current(), b);
+  assert.deepEqual(t.all(), [b]);
+  assert.equal(t.has(a), false);
+  assert.equal(t.find("a.md"), null);
+});
+
+test("a tab not there is not closed", () => {
+  const t = new Tabs();
+  t.open(tab("a.md"));
+  assert.equal(t.close(tab("a.md")), -1);
+  assert.equal(t.all().length, 1);
+});
+
+test("a group adds after its current tab, or at a place", () => {
+  const g = new TabGroup();
+  const [a, b, c, d] = ["a", "b", "c", "d"];
+  g.add(a);
+  g.add(b);
+  assert.deepEqual(g.tabs, [a, b]);
+  g.show(a);
+  g.add(c);
+  assert.deepEqual(g.tabs, [a, c, b]);
+  assert.equal(g.current, c);
+  g.add(d, 0);
+  assert.deepEqual(g.tabs, [d, a, c, b]);
+  assert.equal(g.current, d);
+  assert.throws(() => g.add(d));
+  assert.throws(() => g.show("e"));
+});
+
+test("a group's current tab closed: the one on its right shows, else on its left", () => {
+  const g = new TabGroup();
+  const [a, b, c] = ["a", "b", "c"];
+  for (const x of [a, b, c]) g.add(x);
+  g.show(b);
+  assert.equal(g.remove(b), 1);
+  assert.equal(g.current, c);
+  assert.equal(g.remove(c), 1);
+  assert.equal(g.current, a);
+  assert.equal(g.remove(a), 0);
+  assert.equal(g.current, null);
+});
+
+test("another tab closed leaves the current one", () => {
+  const g = new TabGroup();
+  const [a, b] = ["a", "b"];
+  g.add(a);
+  g.add(b);
+  g.remove(a);
+  assert.equal(g.current, b);
+});
+
+test("every open document, the current one first, then the others in their order", () => {
+  const t = new Tabs();
+  const [a, b, c] = [tab("a.md"), tab("b.md"), tab("c.md")];
+  t.open(a);
+  t.open(b);
+  t.open(c);
+  t.focused.show(b);
+  assert.deepEqual(t.all(), [b, a, c]);
+});

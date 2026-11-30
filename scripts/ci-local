@@ -54,6 +54,8 @@ ui_() {
     node --experimental-strip-types --test ui/tests/jupyter.test.mjs >/dev/null
     # the icons: generated from the package installed, the file table's
     node --experimental-strip-types --test ui/tests/icons.test.mjs >/dev/null
+    # the open documents and the group that shows them (tabs.ts)
+    node --experimental-strip-types --test ui/tests/tabs.test.mjs >/dev/null
     # the two grounds' contrast, read from ui/public/grounds.css
     node --test ui/tests/grounds.test.mjs >/dev/null
     npm_ready e2e
