@@ -1550,7 +1550,7 @@ conn.onEvent((e) => {
       break;
     case "rendered": {
       const r = renderings.take(e);
-      if (r !== null) preview.show(e.path, r.html, r.blocks);
+      if (r !== null) preview.show(e.path, r.html, r.blocks, e.keep);
       // a patch of a rendering this page does not have: the whole, then
       else void conn.request({ t: "render", path: e.path }).catch(() => {});
       break;

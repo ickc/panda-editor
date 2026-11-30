@@ -23,13 +23,18 @@ export type Lines = readonly [number, number] | null;
 const MARK =
   "panda:" + Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
 
-/** `html` with the marking comment before each piece, and each piece's
- * lines; null when `blocks` does not fit `html` (the HTML is then shown
- * without a map). */
-export function markPieces(html: string, blocks: readonly number[] | undefined): { html: string; lines: Lines[] } | null {
+/** `html` with the marking comment before each piece, each piece's
+ * lines, and where each piece starts in `html` (and, last, its length);
+ * null when `blocks` does not fit `html` (the HTML is then shown without a
+ * map). */
+export function markPieces(
+  html: string,
+  blocks: readonly number[] | undefined,
+): { html: string; lines: Lines[]; starts: number[] } | null {
   if (blocks === undefined || blocks.length % 3 !== 0) return null;
   const parts: string[] = [];
   const lines: Lines[] = [];
+  const starts: number[] = [];
   let at = 0;
   let last = 0;
   for (let i = 0; i < blocks.length; i += 3) {
@@ -38,13 +43,109 @@ export function markPieces(html: string, blocks: readonly number[] | undefined):
     const [n, gap, span] = [blocks[i]!, blocks[i + 1]!, blocks[i + 2]!];
     if (at + n > html.length) return null;
     parts.push(`<!--${MARK}-->`, html.slice(at, at + n));
+    starts.push(at);
     if (gap > 0) {
       lines.push([last + gap, last + gap + span]);
       last += gap + span;
     } else lines.push(null);
     at += n;
   }
-  return at === html.length ? { html: parts.join(""), lines } : null;
+  starts.push(at);
+  return at === html.length ? { html: parts.join(""), lines, starts } : null;
+}
+
+// Parsing a few pieces instead of the whole (DESIGN, "A key's time in a
+// large document"). The frame parses the HTML in a template; a piece
+// parsed alone is parsed as in the whole when the parser is in the same
+// state at its start: in the body, no element open, no formatting
+// element to reopen (`<p><b>x</p>` leaves a `<b>` that the next text is
+// put in), and the tokenizer reading text. A probe after each marking
+// comment tests it: the comment is a top-level node only with no element
+// open (and when the tokenizer read it as a comment), and a paragraph of
+// the probe's text, `<p>PROBE</p>`, is a top-level paragraph of that text
+// alone only with no formatting element to reopen; after it the parser is
+// in that state again, so that the probes change nothing else. A parse
+// whose every comment and probe passes is the parse without the probes,
+// the probes taken out; and when every piece's start passes, a run of
+// pieces parsed alone, with a probe at each start (and a comment and a
+// probe at its end, when pieces follow), is parsed as in the whole.
+
+/** The probes' text: random too, so that a document cannot forge one. */
+const PROBE = MARK + "-probe";
+
+/** The start tags with which the parser of a template's content does not
+ * go into the body (and those of a whole page). */
+const NOT_BODY = new Set(["caption", "col", "colgroup", "tbody", "tfoot", "thead", "tr", "td", "th", "template", "html", "head", "body", "frameset"]);
+
+/** Whether `html` (marked) begins, past comments and white space, with a
+ * start tag that puts the template's parser in the body: then a probe at
+ * its start changes nothing (before that tag, both read comments and
+ * white space alike). */
+export function startsInBody(html: string): boolean {
+  let at = 0;
+  for (;;) {
+    while (at < html.length && /[ \t\n\f\r]/.test(html[at]!)) at++;
+    if (!html.startsWith("<!--", at)) break;
+    const end = html.indexOf("-->", at + 4);
+    if (end < 0) return false;
+    at = end + 3;
+  }
+  const m = /^<([a-zA-Z][^\s/>]*)/.exec(html.slice(at, at + 64));
+  return m !== null && !NOT_BODY.has(m[1]!.toLowerCase());
+}
+
+/** The pieces `from` to `to` of `html` (unmarked; `starts` from
+ * `markPieces`), each marked and probed; with `end`, a comment and a
+ * probe after them. */
+export function probedPieces(html: string, starts: readonly number[], from: number, to: number, end: boolean): string {
+  const parts: string[] = [];
+  const probe = `<!--${MARK}--><p>${PROBE}</p>`;
+  for (let i = from; i < to; i++) parts.push(probe, html.slice(starts[i], starts[i + 1]));
+  if (end) parts.push(probe);
+  return parts.join("");
+}
+
+/** `markPieces`'s HTML with a probe after each comment. */
+export function probedWhole(marked: string): string {
+  return marked.replaceAll(`<!--${MARK}-->`, `<!--${MARK}--><p>${PROBE}</p>`);
+}
+
+/** Whether a node is a probe (a top-level paragraph of the probe's text
+ * alone). */
+function isProbe(node: Node | undefined): boolean {
+  return (
+    node !== undefined &&
+    node.nodeType === Node.ELEMENT_NODE &&
+    (node as Element).localName === "p" &&
+    (node as Element).attributes.length === 0 &&
+    node.childNodes.length === 1 &&
+    node.firstChild!.nodeType === Node.TEXT_NODE &&
+    node.firstChild!.nodeValue === PROBE
+  );
+}
+
+/** The top-level nodes of a parse of `probedPieces(…, end)` of `pieces`
+ * pieces, the probes (and the end's comment) taken out; null when a
+ * comment or a probe did not pass. */
+export function unprobed(nodes: readonly ChildNode[], pieces: number, end: boolean): ChildNode[] | null {
+  const out: ChildNode[] = [];
+  let marks = 0;
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i]!;
+    if (!isMark(n)) {
+      out.push(n);
+      continue;
+    }
+    if (!isProbe(nodes[i + 1])) return null;
+    marks++;
+    if (end && marks === pieces + 1) {
+      // the end: its comment and probe last
+      return i + 2 === nodes.length ? out : null;
+    }
+    out.push(n);
+    i++;
+  }
+  return !end && marks === pieces ? out : null;
 }
 
 /** Whether a node is one of the marking comments. */
@@ -87,7 +188,9 @@ export class BlockMap {
 
   /** Null when the comments found are not one per piece (a raw-text
    * element, `<textarea>` say, took some as text). */
-  static of(doc: Document, lines: readonly Lines[]): BlockMap | null {
+  static of(doc: Document, lines: readonly Lines[], found?: readonly Comment[]): BlockMap | null {
+    // (the comments, when the preview knows them all: the body's children)
+    if (found !== undefined && found.length === lines.length) return new BlockMap(doc, [...found], lines);
     const marks: Comment[] = [];
     // (the frame's own `NodeFilter.SHOW_COMMENT`: 128)
     const walker = doc.createTreeWalker(doc.body, 128);
@@ -129,11 +232,7 @@ export class BlockMap {
     // that lines to places and back are monotonic)
     let floor = 0;
     for (const r of this.ranged) {
-      range.setStartAfter(this.marks[r.piece]!);
-      const next = this.marks[r.piece + 1];
-      if (next !== undefined) range.setEndBefore(next);
-      else range.setEnd(this.doc.body, this.doc.body.childNodes.length);
-      const box = range.getBoundingClientRect();
+      const box = this.boxOf(r.piece, range);
       if (box.width === 0 && box.height === 0) continue;
       const top = Math.max(box.top + scrollY, floor);
       floor = Math.max(box.bottom + scrollY, top);
@@ -144,6 +243,52 @@ export class BlockMap {
     if (placed[0]?.first === 1) placed[0].top = 0;
     this.placed = placed;
     return placed;
+  }
+
+  /** The bounding box of piece `i`'s content (`range`: one to reuse).
+   * A `Range` from its comment to the next, whose ends are the body and
+   * an offset, costs in WebKit a walk of the body's children to find the
+   * offset of a node: over thousands of pieces the time grew with the
+   * square of the document's (2 s a key at 1.5 MB, DESIGN, "A key's time
+   * in a large document"). So, when both comments are the body's children
+   * (always, but where raw HTML put one elsewhere), the box is made from
+   * the nodes between them by the CSSOM's rule for a range (the union of
+   * the boxes that are not empty, or the first box if all are): each
+   * element's boxes, and a text's by a range within it. (A range of
+   * WebKit and Chromium adds the boxes of the text inside the elements,
+   * which are within theirs unless it overflows them; Firefox's does
+   * not.) */
+  private boxOf(i: number, range: Range): DOMRect {
+    const mark = this.marks[i]!;
+    const next = this.marks[i + 1];
+    const body = this.doc.body;
+    if (mark.parentNode !== body || (next !== undefined && next.parentNode !== body)) {
+      range.setStartAfter(mark);
+      if (next !== undefined) range.setEndBefore(next);
+      else range.setEnd(body, body.childNodes.length);
+      return range.getBoundingClientRect();
+    }
+    let first: DOMRect | null = null;
+    let [top, left, bottom, right] = [Infinity, Infinity, -Infinity, -Infinity];
+    const add = (rects: DOMRectList) => {
+      for (const b of rects) {
+        first ??= b;
+        if (b.width === 0 || b.height === 0) continue;
+        top = Math.min(top, b.top);
+        left = Math.min(left, b.left);
+        bottom = Math.max(bottom, b.bottom);
+        right = Math.max(right, b.right);
+      }
+    };
+    for (let n = mark.nextSibling; n !== null && n !== next; n = n.nextSibling) {
+      if (n.nodeType === Node.ELEMENT_NODE) add((n as Element).getClientRects());
+      else if (n.nodeType === Node.TEXT_NODE) {
+        range.selectNodeContents(n);
+        add(range.getClientRects());
+      }
+    }
+    if (top === Infinity) return first ?? new DOMRect(0, 0, 0, 0);
+    return new DOMRect(left, top, right - left, bottom - top);
   }
 
   /** The stretch a line or a place is in, as [line, place] at its start

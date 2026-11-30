@@ -47,11 +47,11 @@
 // before each piece the core named, and `map()` finds them.
 
 import { serverAddress } from "./address";
-import { BlockMap, type Lines, markPieces } from "./blocks";
+import { BlockMap, isMark, type Lines, markPieces, probedPieces, probedWhole, startsInBody, unprobed } from "./blocks";
 import { CodeColourer } from "./codepreview";
 import { showFigure } from "./figureload";
 import { FIGURE_TITLE, type LiveTarget, SCRIPTS_RESTRICTED, SCRIPTS_TRUSTED } from "./live";
-import { blockOf, type Block, type Formula, Typesetter } from "./typesetter";
+import { blockOf, blockWith, type Block, type Formula, Typesetter } from "./typesetter";
 
 export interface LinkClick {
   /** The address as the document wrote it. */
@@ -61,6 +61,12 @@ export interface LinkClick {
 }
 
 const XLINK = "http://www.w3.org/1999/xlink";
+
+/** The elements `prepare` changes. */
+const PREPARED = "img[src], [*|href], base, input, table, div[data-panda-html], div[data-panda-figure], div[data-panda-live]";
+
+/** The blocks whose children are made again one by one (`Preview.morph`). */
+const CONTAINERS = new Set(["ul", "ol", "dl", "div", "blockquote"]);
 
 /** Whether both style sheets of the frame's page have loaded: each sets a
  * property that says so. (A sheet that failed to load still has a
@@ -79,6 +85,10 @@ export class Preview {
   /** The frame's document that `blocks` belong to. */
   private doc: Document | null = null;
   private blocks: Block[] = [];
+  /** Each piece's comment's place in `blocks`, while every piece's start
+   * is known to be parsed as alone (blocks.ts, the probes): a patch's
+   * pieces are then parsed alone; null: the whole is parsed. */
+  private pieceAt: number[] | null = null;
   /** Each link's activator (`<details>`), and where it goes. */
   private readonly links = new WeakMap<Element, LinkClick>();
   /** Each live activator (`<details>`), and what it opens. */
@@ -99,6 +109,9 @@ export class Preview {
   private blockMap: BlockMap | null = null;
   /** How many links were followed (a click on one is not a place). */
   linksFollowed = 0;
+  /** A container block's shell (its tag and attributes) and its
+   * children's keys, as the core sent them (`morph`). */
+  private readonly parts = new WeakMap<ChildNode, { shell: string; keys: string[] }>();
   /** The elements marked as the cursor's block. */
   private marked: Element[] = [];
   /** Sets the frame's root's look (look.ts: its ground, fonts, size). */
@@ -184,8 +197,10 @@ export class Preview {
   }
 
   /** Shows pandoc's HTML for the file at `path` (relative to the library),
-   * with where its pieces came from (`rendered`'s `blocks`). */
-  show(path: string, html: string, blocks?: readonly number[]): void {
+   * with where its pieces came from (`rendered`'s `blocks`); `keep`: the
+   * pieces kept at the start and at the end of the rendering shown before
+   * (a patch's: rendering.ts), whose HTML is the same. */
+  show(path: string, html: string, blocks?: readonly number[], keep?: readonly [number, number]): void {
     if (path !== this.path) {
       this.path = path;
       this.dir = path.split("/").slice(0, -1).map(encodeURIComponent).join("/");
@@ -194,7 +209,10 @@ export class Preview {
     const marked = markPieces(html, blocks);
     this.html = marked?.html ?? html;
     this.lines = marked?.lines ?? null;
-    this.fill();
+    const doc = this.document();
+    // (only the pieces between those kept, when each piece's start was
+    // found to be parsed as alone: `pieceAt`)
+    if (!(marked !== null && keep !== undefined && doc !== null && this.fillPieces(doc, html, marked.starts, keep))) this.fill();
     if (this.pending && this.scrollTo(this.pending)) this.pending = "";
   }
 
@@ -203,6 +221,7 @@ export class Preview {
     this.typesetter.cancel();
     this.colourer.cancel();
     this.blocks = [];
+    this.pieceAt = null;
     this.html = "";
     this.lines = null;
     this.blockMap = null;
@@ -230,7 +249,7 @@ export class Preview {
   map(): BlockMap | null {
     const doc = this.document();
     if (doc === null || this.lines === null || doc !== this.doc) return null;
-    this.blockMap ??= BlockMap.of(doc, this.lines);
+    this.blockMap ??= BlockMap.of(doc, this.lines, this.pieceAt?.map((i) => this.blocks[i]!.node as Comment));
     return this.blockMap;
   }
 
@@ -261,31 +280,100 @@ export class Preview {
       this.addStyles(doc);
       this.watchLinks(doc);
     }
-    // parsed by the frame's document, in a template: inert until inserted
+    // parsed by the frame's document, in a template: inert until inserted;
+    // probed when it can be (blocks.ts), so that the pieces a key changes
+    // can be parsed alone after
     const t = doc.createElement("template");
-    t.innerHTML = this.html;
-    const fresh = Array.from(t.content.childNodes);
-    const keys = fresh.map(keyOf);
+    const pieces = this.lines?.length ?? 0;
+    let fresh: ChildNode[] | null = null;
+    if (pieces > 0 && startsInBody(this.html)) {
+      t.innerHTML = probedWhole(this.html);
+      fresh = unprobed(Array.from(t.content.childNodes), pieces, false);
+    }
+    const clean = fresh !== null;
+    if (fresh === null) {
+      t.innerHTML = this.html;
+      fresh = Array.from(t.content.childNodes);
+    }
+    this.replace(doc, 0, this.blocks.length, fresh, fresh.map(keyOf));
+    this.pieceAt = clean ? this.findPieces(pieces) : null;
+  }
+
+  /** Each piece's comment's place among the top-level nodes (`blocks`);
+   * null when they are not all there. */
+  private findPieces(pieces: number): number[] | null {
+    const at: number[] = [];
+    this.blocks.forEach((b, i) => isMark(b.node) && at.push(i));
+    return at.length === pieces ? at : null;
+  }
+
+  /** Shows a rendering that keeps the first `keep[0]` and the last
+   * `keep[1]` pieces of the one shown, parsing the pieces between alone
+   * (`html` unmarked, `starts` its pieces'); false when it cannot (the
+   * whole is then parsed). */
+  private fillPieces(doc: Document, html: string, starts: readonly number[], keep: readonly [number, number]): boolean {
+    const at = this.pieceAt;
+    if (at === null || doc !== this.doc) return false;
+    const [head, tail] = keep;
+    const pieces = starts.length - 1;
+    const between = pieces - head - tail;
+    if (head + tail > at.length || between < 0) return false;
+    // (a run from the start: the start must still put the parser in the body)
+    if (head === 0 && !startsInBody(this.html)) return false;
+    const t = doc.createElement("template");
+    t.innerHTML = probedPieces(html, starts, head, head + between, tail > 0);
+    const fresh = unprobed(Array.from(t.content.childNodes), between, tail > 0);
+    if (fresh === null) return false;
+    const from = head < at.length ? at[head]! : this.blocks.length;
+    const to = tail > 0 ? at[at.length - tail]! : this.blocks.length;
+    this.replace(doc, from, to, fresh, fresh.map(keyOf));
+    this.pieceAt = this.findPieces(pieces);
+    return true;
+  }
+
+  /** Puts `fresh` (parsed; `keys` theirs) in the place of the top-level
+   * nodes `from` to `to`: those at either end whose HTML is the same are
+   * kept, the rest replaced. */
+  private replace(doc: Document, from: number, to: number, fresh: ChildNode[], keys: string[]): void {
     const old = this.blocks;
-    let start = 0;
-    while (start < old.length && start < fresh.length && old[start]!.key === keys[start]) start++;
-    let endOld = old.length;
+    // old[start..endOld] gives way to fresh[first..endNew]
+    let start = from;
+    let first = 0;
+    while (start < to && first < fresh.length && old[start]!.key === keys[first]) {
+      start++;
+      first++;
+    }
+    let endOld = to;
     let endNew = fresh.length;
-    while (endOld > start && endNew > start && old[endOld - 1]!.key === keys[endNew - 1]) {
+    while (endOld > start && endNew > first && old[endOld - 1]!.key === keys[endNew - 1]) {
       endOld--;
       endNew--;
     }
-    // Typing in a coloured code block: its code changed in place (only
-    // what the change reached is laid out again; codepreview.ts)
-    if (endOld - start === 1 && endNew - start === 1 && this.colourer.patch(old[start]!.node, fresh[start]!)) {
-      this.blocks = [...old.slice(0, start), blockOf(keys[start]!, old[start]!.node), ...old.slice(endOld)];
-      this.blockMap = null;
-      this.changed();
-      return;
+    if (endOld - start === 1 && endNew - first === 1) {
+      // Typing in a coloured code block: its code changed in place (only
+      // what the change reached is laid out again; codepreview.ts)
+      if (this.colourer.patch(old[start]!.node, fresh[first]!)) {
+        this.blocks = [...old.slice(0, start), blockOf(keys[first]!, old[start]!.node), ...old.slice(endOld)];
+        this.blockMap = null;
+        this.changed();
+        return;
+      }
+      // Typing in an item of a long list (one block): that item made again
+      const morphed = this.morph(old[start]!, fresh[first]!, keys[first]!, doc);
+      if (morphed !== null) {
+        this.blocks = [...old.slice(0, start), morphed, ...old.slice(endOld)];
+        this.blockMap = null;
+        void this.typesetter.run(this.blocks, doc);
+        this.changed();
+        return;
+      }
     }
     const added: Block[] = [];
-    for (let i = start; i < endNew; i++) {
-      added.push(blockOf(keys[i]!, this.prepare(fresh[i]!, doc)));
+    for (let i = first; i < endNew; i++) {
+      const parts = partsOf(fresh[i]!);
+      const node = this.prepare(fresh[i]!, doc);
+      if (parts !== null && node === fresh[i]) this.parts.set(node, parts);
+      added.push(blockOf(keys[i]!, node));
     }
     const after = old[endOld]?.node ?? null;
     for (const b of old.slice(start, endOld)) b.node.remove();
@@ -295,6 +383,70 @@ export class Preview {
     this.colourer.run(added.map((b) => b.node));
     void this.typesetter.run(this.blocks, doc);
     this.changed();
+  }
+
+  /** A container block (a list, a div, a quote: one block however long)
+   * whose new HTML differs from its old in some children only: those
+   * children replaced, the rest kept (and of one child of the same tag
+   * and attributes, its children), so that a key in an item of a list of
+   * thousands lays out and prepares that item, not the list (DESIGN, "A
+   * key's time in a large document"). The result is the DOM that
+   * replacing the whole block makes: the shell is the same, a kept child
+   * has the same HTML as its new one, and each new child is prepared as
+   * it would be in the block (`prepare` treats each element alike
+   * wherever it is, but a `<base>`, which is not here). Its formulas are
+   * the kept children's, as typeset, and the new children's; the block
+   * is typeset again, as a new block would be. Null when it cannot. */
+  private morph(o: Block, f: ChildNode, key: string, doc: Document): Block | null {
+    const was = this.parts.get(o.node);
+    const now = partsOf(f);
+    if (was === undefined || now === null || was.shell !== now.shell) return null;
+    const live = Array.from(o.node.childNodes);
+    if (live.length !== was.keys.length) return null;
+    const fresh = Array.from(f.childNodes);
+    let s = 0;
+    while (s < live.length && s < fresh.length && was.keys[s] === now.keys[s]) s++;
+    let eo = live.length;
+    let en = fresh.length;
+    while (eo > s && en > s && was.keys[eo - 1] === now.keys[en - 1]) {
+      eo--;
+      en--;
+    }
+    // One child for one, of the same shell (an item of the list): its
+    // children replaced, the child kept, so that the list's own children
+    // do not change (WebKit then restyles its every item)
+    const one = eo - s === 1 && en - s === 1 && sameShell(live[s]!, fresh[s]!);
+    const box: Node = one ? live[s]! : o.node;
+    const added = one ? Array.from(fresh[s]!.childNodes) : fresh.slice(s, en);
+    const gone = one ? Array.from(live[s]!.childNodes) : live.slice(s, eo);
+    if (added.some((c) => c.nodeType === Node.ELEMENT_NODE && (c as Element).localName === "base")) return null;
+    // the formulas of the children kept: those before the change, those
+    // after (by the place among the block's children of the child each is
+    // in; those in the children changed go)
+    const before: Formula[] = [];
+    const after: Formula[] = [];
+    if (o.formulas.length > 0) {
+      const place = new Map<Node, number>(live.map((c, i) => [c, i]));
+      const parent: Node = o.node;
+      for (const x of o.formulas) {
+        let n: Node = x.span;
+        while (n.parentNode !== parent && n.parentNode !== null) n = n.parentNode;
+        const i = place.get(n) ?? -1;
+        if (i >= 0 && i < s) before.push(x);
+        else if (i >= eo) after.push(x);
+      }
+    }
+    const ref = one ? null : (live[eo] ?? null);
+    for (const c of gone) c.remove();
+    const nodes = added.map((c) => this.prepare(c, doc));
+    const formulas: Formula[] = [];
+    for (const n of nodes) {
+      box.insertBefore(n, ref);
+      formulas.push(...blockOf("", n).formulas);
+    }
+    this.parts.set(o.node, now);
+    this.colourer.run(nodes);
+    return blockWith(key, o.node, [...before, ...formulas, ...after]);
   }
 
   private addStyles(doc: Document): void {
@@ -312,7 +464,7 @@ export class Preview {
     if (node.nodeType !== Node.ELEMENT_NODE) return node;
     let top: ChildNode = node;
     const root = node as Element;
-    const wanted = "img[src], [*|href], base, input, table, div[data-panda-html], div[data-panda-figure], div[data-panda-live]";
+    const wanted = PREPARED;
     const all = [root, ...root.querySelectorAll(wanted)].filter((e, i) => i > 0 || e.matches(wanted));
     // relative images are the library's files, beside the document
     const base = serverAddress(`library/${this.dir ? this.dir + "/" : ""}`);
@@ -505,8 +657,43 @@ function contain(host: Element, doc: Document, base: URL): void {
   root.append(style, t.content);
 }
 
-/** A top-level node's key: its HTML as the core sent it. */
+/** A container block's shell and its children's keys (`Preview.morph`),
+ * of a node as parsed (made once for each); null for any other node, and
+ * for one `prepare` changes itself. */
+const partsMade = new WeakMap<Node, { shell: string; keys: string[] } | null>();
+function partsOf(node: ChildNode): { shell: string; keys: string[] } | null {
+  let parts = partsMade.get(node);
+  if (parts !== undefined) return parts;
+  parts = null;
+  const e = node as Element;
+  if (
+    node.nodeType === Node.ELEMENT_NODE &&
+    e.namespaceURI === "http://www.w3.org/1999/xhtml" &&
+    CONTAINERS.has(e.localName) &&
+    !e.matches(PREPARED)
+  ) {
+    parts = { shell: (e.cloneNode(false) as Element).outerHTML, keys: Array.from(e.childNodes, keyOf) };
+  }
+  partsMade.set(node, parts);
+  return parts;
+}
+
+/** Whether two elements (one in the frame, one as parsed) have the same
+ * tag and attributes, and are elements that `prepare` does not change
+ * themselves. */
+function sameShell(live: ChildNode, fresh: ChildNode): boolean {
+  if (live.nodeType !== Node.ELEMENT_NODE || fresh.nodeType !== Node.ELEMENT_NODE) return false;
+  const [a, b] = [live as Element, fresh as Element];
+  if (b.namespaceURI !== "http://www.w3.org/1999/xhtml" || b.matches(PREPARED)) return false;
+  return (a.cloneNode(false) as Element).outerHTML === (b.cloneNode(false) as Element).outerHTML;
+}
+
+/** A node's key: its HTML as the core sent it; a container's, its shell
+ * and its children's keys (the same when the HTML is, without writing
+ * the HTML of its children twice). */
 function keyOf(node: ChildNode): string {
+  const parts = partsOf(node);
+  if (parts !== null) return parts.shell + parts.keys.map((k) => `${k.length}:${k}`).join("");
   if (node.nodeType === Node.ELEMENT_NODE) return (node as Element).outerHTML;
   return `${node.nodeType}:${node.textContent ?? ""}`;
 }

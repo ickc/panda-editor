@@ -67,6 +67,12 @@ export function blockOf(key: string, node: ChildNode): Block {
       formulas.push({ span: span as HTMLElement, source, tex: texOf(source, display), display });
     }
   }
+  return blockWith(key, node, formulas);
+}
+
+/** A block of the frame whose formulas are known (a list of which only
+ * some items were made again, preview.ts): typeset again as a whole. */
+export function blockWith(key: string, node: ChildNode, formulas: Formula[]): Block {
   const definitions = formulas
     .filter((f) => definesSomething(f.tex))
     .map((f) => f.tex)
