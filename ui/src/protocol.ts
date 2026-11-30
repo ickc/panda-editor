@@ -76,6 +76,9 @@ export interface ShownOutput {
   evalue?: string;
   index: number;
   items: ShownItem[];
+  /** It brings its own scripts: its cell can be opened live, in a
+   * trusted library only (live.ts). */
+  scripts?: boolean;
 }
 
 /** One representation: `text` (cut for the editor: `more` when the whole

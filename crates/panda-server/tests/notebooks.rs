@@ -1197,3 +1197,199 @@ async fn a_20_mb_notebook_saved_100_times() {
         elapsed.as_secs_f64(),
     );
 }
+
+/// A notebook of outputs that bring their own scripts (DESIGN, "Live
+/// outputs"): a loader in the shape of bokeh's (JavaScript), the plotly
+/// `notebook` renderer's library (HTML of scripts only), a plot (an
+/// element and JavaScript), a table with a handler, a plain table, a
+/// stream, an image.
+fn scripts_notebook() -> String {
+    let cell = |id: &str, outputs: Value| json!({"cell_type": "code", "execution_count": 1, "id": id, "metadata": {}, "outputs": outputs, "source": ["x"]});
+    let output = |data: Value| json!({"data": data, "metadata": {}, "output_type": "display_data"});
+    serde_json::to_string_pretty(&json!({
+        "cells": [
+            {"cell_type": "markdown", "id": "aa11", "metadata": {}, "source": ["# Scripts"]},
+            cell("bb22", json!([
+                output(json!({"text/html": ["<div>Loading ...</div>"]})),
+                output(json!({"application/javascript": ["load('lib');"], "application/vnd.bokehjs_load.v0+json": ""})),
+            ])),
+            cell("cc33", json!([output(json!({"text/html": ["<script>\n", "window.Lib = 1;</script>\n", "<style>x{}</style>"]}))])),
+            cell("dd44", json!([
+                output(json!({"text/html": ["<div id=\"p\"></div>"]})),
+                output(json!({"application/javascript": ["Lib.draw('p')"]})),
+                {"name": "stdout", "output_type": "stream", "text": ["drawn\n"]},
+                output(json!({"image/png": PNG, "text/plain": ["<Figure>"]})),
+            ])),
+            cell("ee55", json!([output(json!({"text/html": ["<table onclick=\"x()\"><tr><td>1</td></tr></table>"]}))])),
+            cell("ff66", json!([output(json!({"text/html": ["<table><tr><td>on=1 onx</td></tr></table>"]}))])),
+        ],
+        "metadata": {},
+        "nbformat": 4,
+        "nbformat_minor": 5
+    }))
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cells_own_scripts_are_served_live_only_in_a_trusted_library() {
+    let s = start().await;
+    let text = scripts_notebook();
+    std::fs::write(s.file("s.ipynb"), &text).unwrap();
+    let nb = Notebook::read(text.clone().into_bytes()).unwrap();
+    let hash = |cell: usize, o: usize| nb.outputs(cell).unwrap().outputs[o].hash.clone();
+    let mut c = Client::connect(&s).await;
+    c.request(json!({"t": "open", "path": "s.ipynb"})).await;
+    let outputs = c.wait(|m| m["t"] == "outputs").await;
+    let scripts = |h: &str| {
+        outputs["outputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["hash"] == h)
+            .map(|x| x["scripts"] == true)
+            .unwrap()
+    };
+    // which outputs bring their own scripts
+    assert!(!scripts(&hash(1, 0)));
+    assert!(scripts(&hash(1, 1)));
+    assert!(scripts(&hash(2, 0)));
+    assert!(scripts(&hash(3, 1)));
+    assert!(scripts(&hash(4, 0)));
+    assert!(!scripts(&hash(5, 0)));
+    // the preview: a cell's place to open it live, nothing of the script
+    // run or said as "not shown"
+    let r = c
+        .wait(|m| m["t"] == "rendered" && m["path"] == "s.ipynb")
+        .await;
+    let html = r["html"].as_str().unwrap();
+    for (cell, o) in [(1, 1), (2, 0), (3, 1), (4, 0)] {
+        let place = format!(
+            "data-panda-live=\"{cell}\" data-panda-hash=\"{}\"",
+            hash(cell, o)
+        );
+        assert!(html.contains(&place), "{place}: {html}");
+    }
+    assert_eq!(html.matches("data-panda-live").count(), 4, "{html}");
+    assert!(
+        !html.contains("application/javascript: not shown"),
+        "{html}"
+    );
+    let address = |cell: usize, h: &str| format!("/live/s.ipynb?cell={cell}&hash={h}");
+    // restricted (a new library): refused, in words, before anything
+    let (status, answer) = http_get(s.addr, &address(3, &hash(3, 1)), &[]).await;
+    assert_eq!(status, 403, "{answer}");
+    assert!(answer.contains("\"code\":\"restricted\""), "{answer}");
+    assert!(!answer.contains("Lib.draw"), "{answer}");
+    // trusted: the loaders of the cells before, then the cell's outputs
+    c.trust().await;
+    let (status, answer) = http_get(s.addr, &address(3, &hash(3, 1)), &[]).await;
+    assert_eq!(status, 200, "{answer}");
+    let lower = answer.to_ascii_lowercase();
+    for header in [
+        "content-type: application/json",
+        "cache-control: no-store",
+        "content-security-policy: sandbox",
+        "x-content-type-options: nosniff",
+    ] {
+        assert!(lower.contains(header), "{header}: {answer}");
+    }
+    let body: Value = serde_json::from_str(answer.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(
+        body["before"],
+        json!([
+            {"mime": "application/javascript", "text": "load('lib');"},
+            {"mime": "text/html", "text": "<script>\nwindow.Lib = 1;</script>\n<style>x{}</style>"},
+        ]),
+        "{body}"
+    );
+    assert_eq!(
+        body["outputs"],
+        json!([
+            {"mime": "text/html", "text": "<div id=\"p\"></div>"},
+            {"mime": "application/javascript", "text": "Lib.draw('p')"},
+            {"mime": "text/plain", "text": "drawn\n"},
+            {"mime": "image/png", "text": PNG},
+        ]),
+        "{body}"
+    );
+    // the first cell: nothing before it
+    let (status, answer) = http_get(s.addr, &address(1, &hash(1, 1)), &[]).await;
+    assert_eq!(status, 200, "{answer}");
+    assert!(answer.contains("\"before\":[]"), "{answer}");
+    // refused: an output without scripts, another cell's hash, a cell that
+    // is not code, a notebook not open, a request of another document,
+    // paths out of the vault
+    for (path, headers, want) in [
+        (address(5, &hash(5, 0)), vec![], 404),
+        (address(4, &hash(3, 1)), vec![], 404),
+        (address(0, &hash(3, 1)), vec![], 404),
+        (address(99, &hash(3, 1)), vec![], 404),
+        (
+            format!("/live/missing.ipynb?cell=3&hash={}", hash(3, 1)),
+            vec![],
+            404,
+        ),
+        (
+            address(3, &hash(3, 1)),
+            vec![("Sec-Fetch-Site", "cross-site")],
+            403,
+        ),
+        (
+            address(3, &hash(3, 1)),
+            vec![("Sec-Fetch-Site", "same-site")],
+            403,
+        ),
+        (
+            format!("/live/../x.ipynb?cell=3&hash={}", hash(3, 1)),
+            vec![],
+            404,
+        ),
+        ("/live/s.ipynb?cell=x&hash=y".to_string(), vec![], 404),
+    ] {
+        let (got, answer) = http_get(s.addr, &path, &headers).await;
+        assert!(
+            got == want || (want == 404 && got == 403),
+            "{path} {headers:?}: {got} {answer}"
+        );
+        assert!(!answer.contains("Lib.draw"), "{path}");
+    }
+    // a page's own fetch says so: answered
+    let (status, _) = http_get(
+        s.addr,
+        &address(3, &hash(3, 1)),
+        &[("Sec-Fetch-Site", "same-origin")],
+    )
+    .await;
+    assert_eq!(status, 200);
+    // restricted again: refused again
+    let a = c.request(json!({"t": "trust", "trusted": false})).await;
+    assert_eq!(a["t"], "ok", "{a}");
+    let (status, _) = http_get(s.addr, &address(3, &hash(3, 1)), &[]).await;
+    assert_eq!(status, 403);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cell_too_large_to_open_live_says_its_size() {
+    let s = start().await;
+    let big = "x".repeat(panda_core::notebook::LIVE_MAX + 10);
+    let cell = |id: &str, outputs: Value| json!({"cell_type": "code", "execution_count": 1, "id": id, "metadata": {}, "outputs": outputs, "source": ["x"]});
+    let output = |data: Value| json!({"data": data, "metadata": {}, "output_type": "display_data"});
+    let text = serde_json::to_string(&json!({
+        "cells": [
+            cell("aa11", json!([output(json!({"application/javascript": [format!("var s = '{big}';")]}))])),
+            cell("bb22", json!([output(json!({"application/javascript": ["draw()"]}))])),
+        ],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+    }))
+    .unwrap();
+    std::fs::write(s.file("big.ipynb"), &text).unwrap();
+    let nb = Notebook::read(text.clone().into_bytes()).unwrap();
+    let h = nb.outputs(1).unwrap().outputs[0].hash.clone();
+    let mut c = Client::connect(&s).await;
+    c.trust().await;
+    c.request(json!({"t": "open", "path": "big.ipynb"})).await;
+    let (status, answer) = http_get(s.addr, &format!("/live/big.ipynb?cell=1&hash={h}"), &[]).await;
+    assert_eq!(status, 413, "{}", &answer[..300.min(answer.len())]);
+    assert!(answer.contains("\"code\":\"large\""));
+    assert!(answer.contains(&format!("\"max\":{}", panda_core::notebook::LIVE_MAX)));
+}

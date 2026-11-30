@@ -183,6 +183,15 @@ impl Shown {
                 extensions,
             ));
         }
+        // (a cell whose outputs bring their own scripts: its place to open
+        // them live, which the page fills as the library's trust says;
+        // DESIGN, "Live outputs")
+        if let Some((o, _)) = c.outputs.iter().find(|(o, _)| o.scripts) {
+            html.push_str(&format!(
+                "<div class=\"nb-live\" data-panda-live=\"{n}\" data-panda-hash=\"{}\"></div>\n",
+                escape(&o.hash)
+            ));
+        }
         html.push_str("</div>\n");
         Some(html)
     }
@@ -312,6 +321,7 @@ fn for_page(o: &Output, index: usize) -> ShownOutput {
         evalue,
         index,
         items,
+        scripts: o.scripts,
     }
 }
 
@@ -451,6 +461,9 @@ fn output_html(o: &Output, address: &dyn Fn(&str) -> String, extensions: Extensi
                     escape(mime),
                     size(*bytes)
                 ),
+                // (JavaScript alone: its cell's place to open it live
+                // speaks for it)
+                _ if o.scripts => String::new(),
                 _ => match o.reprs.first() {
                     Some(r) => format!(
                         "<p class=\"nb-unshown\">An output of the type {}: not shown.</p>\n",

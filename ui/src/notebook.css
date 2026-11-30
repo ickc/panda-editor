@@ -66,6 +66,29 @@
 #editor .pd-out-figure img {
   width: auto;
   height: 100%;
+  /* a click opens it live (live.ts) */
+  cursor: pointer;
+}
+
+/* a cell whose outputs bring their own scripts: what the library's trust
+   allows (live.ts); trusted, it opens them live */
+#editor .pd-out-live {
+  display: block;
+  margin: 0.1rem 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.85em;
+  text-align: start;
+  cursor: pointer;
+}
+#editor .pd-out-live[data-trusted="true"] {
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
 }
 
 /* power mode: a code cell's run control, at its opening fence, while a

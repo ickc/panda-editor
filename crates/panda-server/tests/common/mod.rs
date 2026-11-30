@@ -122,6 +122,12 @@ async fn start_inner(
         "<!doctype html><title>f</title>",
     )
     .unwrap();
+    // the live frame (DESIGN, "Live outputs")
+    std::fs::write(
+        ui.path().join("assets/live-frame-0123456789ab.html"),
+        "<!doctype html><title>l</title>",
+    )
+    .unwrap();
     std::fs::write(
         ui.path().join("assets/other-0123456789ab.html"),
         "<!doctype html><title>o</title>",

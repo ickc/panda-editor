@@ -268,7 +268,7 @@ podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -e PANDA_URL="$url" -e PANDA_VAULT="$work/vault" -e CI=1 -e PANDA_SETTINGS="$work/config/settings.json" \
     -e PANDA_RESTART_URL="$rurl" -e PANDA_RESTART_VAULT="$work/restart/vault" -e PANDA_CONTROL="$work/restart/control" \
     -e PANDA_SOAK="$work/soak" -e SOAK_ENGINES="$soak_engines" -e SOAK_SEED="${SOAK_SEED:-}" -e SOAK_SECONDS="${SOAK_SECONDS:-}" -e SOAK_WITHOUT="${SOAK_WITHOUT:-}" -e FIGURES_MEASURE="${FIGURES_MEASURE:-}" -e CSV_MEASURE="${CSV_MEASURE:-}" \
-    -e NOTEBOOK_MEASURE="${NOTEBOOK_MEASURE:-}" -e CONTENTS_MEASURE="${CONTENTS_MEASURE:-}" \
+    -e NOTEBOOK_MEASURE="${NOTEBOOK_MEASURE:-}" -e CONTENTS_MEASURE="${CONTENTS_MEASURE:-}" -e LIVE_MEASURE="${LIVE_MEASURE:-}" \
     "$image" npx playwright test "$@" || status=$?
 
 if [ -f e2e/test-results/results.json ]; then

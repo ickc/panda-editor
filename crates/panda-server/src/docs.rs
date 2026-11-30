@@ -1432,6 +1432,25 @@ impl Docs {
         doc.output_image(cell, output, mime, hash)
     }
 
+    /// What a live opening of a cell of the open notebook `file` hands
+    /// its frame (`GET /live/`; DESIGN, "Live outputs"): refused, before
+    /// anything is read, in a library that is not trusted; `Ok(None)` when
+    /// the notebook is not open, or its cell `cell` has no output with the
+    /// hash `hash` that brings its own scripts.
+    pub fn live(
+        &self,
+        file: &Path,
+        cell: usize,
+        hash: &str,
+    ) -> Result<Option<panda_core::notebook::Live>, Refusal> {
+        self.shared().check_trust()?;
+        let Some(doc) = lock(&self.open).get(file).cloned() else {
+            return Ok(None);
+        };
+        let carrier = lock(&doc.state).carrier.clone();
+        Ok(carrier.and_then(|c| c.live(cell, hash)))
+    }
+
     /// The gate every search passes (for the tests: holding its places
     /// makes searches wait).
     pub fn searches(&self) -> &Gate {

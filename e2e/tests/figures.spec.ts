@@ -192,6 +192,12 @@ test("a hostile figure is drawn with nothing run and nothing fetched from elsewh
     await expect(imgs).toHaveCount(1, { timeout: 20_000 });
     await expect.poll(async () => (await pictures(imgs)).every((p) => p.loaded)).toBe(true);
     await imgs.click();
+    // (a click opens it live, over the preview: live.spec.ts has the
+    // hostile figure live; closed here for the next click)
+    await expect(page.locator("#live")).toHaveCount(1);
+    await page.locator("#live").focus();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#live")).toHaveCount(0);
   }
   // messages in the frame's name: answers for figures never asked for,
   // a picture too large, the wrong shapes; and the same from the page's
@@ -391,6 +397,10 @@ test("a notebook of 200 figures opens and scrolls, the figures on the screen fir
   // and all of them in the end, the page idle
   await expect(f.locator(".nb-figure img")).toHaveCount(200, { timeout: 120_000 });
   const all = Date.now() - start;
+  // pictures only: nothing live until a click (DESIGN, "Live outputs";
+  // live.spec.ts has 200 outputs with their own scripts beside them)
+  await expect(page.locator("#live, iframe.pd-live-frame")).toHaveCount(0);
+  await expect(page.locator("iframe")).toHaveCount(2);
   const memory = await page.evaluate(() => (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? null);
   console.log(`${info.project.name}: 200 figures: first screen's pictures ${firstScreen} ms; the last, gone to, ${lastDrawn} ms (${drawnThen} drawn by then); all ${all} ms; JS heap ${memory === null ? "n/a" : `${Math.round(memory / 1048576)} MB`}`);
 });

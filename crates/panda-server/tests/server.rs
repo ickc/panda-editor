@@ -398,6 +398,111 @@ async fn http_routes_and_headers() {
     assert!(frame.contains("img-src data: blob:; base-uri 'none'; form-action 'none'"));
     let (_, other) = http_get(s.addr, "/assets/other-0123456789ab.html", &[]).await;
     assert!(!other.contains("allow-scripts"), "{other}");
+    // the live frame (DESIGN, "Live outputs"): no origin, inline scripts,
+    // the library hosts only, nothing of this server, no connection; and
+    // no feature of the browser's
+    let (status, live) = http_get(s.addr, "/assets/live-frame-0123456789ab.html", &[]).await;
+    assert_eq!(status, 200);
+    let policy = live
+        .lines()
+        .find_map(|l| l.strip_prefix("content-security-policy: "))
+        .unwrap();
+    assert!(
+        policy.starts_with("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://cdn.plot.ly "),
+        "{policy}"
+    );
+    let fetching = policy.split("; frame-ancestors").next().unwrap();
+    assert!(!fetching.contains("'self'"), "{policy}");
+    for absent in [
+        "connect-src",
+        "allow-same-origin",
+        "allow-popups",
+        "allow-forms",
+        "allow-top-navigation",
+        "allow-downloads",
+        "allow-modals",
+        "http:",
+        "*;",
+        " * ",
+    ] {
+        assert!(!policy.contains(absent), "{absent} in {policy}");
+    }
+    assert!(
+        policy.contains("img-src data: blob: https://cdn.plot.ly"),
+        "{policy}"
+    );
+    assert!(
+        policy.contains("https://tile.openstreetmap.org"),
+        "{policy}"
+    );
+    assert!(
+        policy.ends_with("base-uri 'none'; form-action 'none'; frame-ancestors 'self'"),
+        "{policy}"
+    );
+    assert!(
+        live.contains("permissions-policy: camera=(), microphone=()"),
+        "{live}"
+    );
+    assert!(
+        live.contains("referrer-policy: strict-origin\r\n"),
+        "{live}"
+    );
+    assert!(
+        frame.contains("referrer-policy: no-referrer\r\n"),
+        "{frame}"
+    );
+    // a frame of no origin (a live output's) sending itself to a page of
+    // this server: refused, whatever the route; the page's own frames, a
+    // top-level page from another site's link, a browser that says
+    // nothing: answered
+    for (headers, status) in [
+        (
+            vec![
+                ("Sec-Fetch-Dest", "iframe"),
+                ("Sec-Fetch-Site", "cross-site"),
+                ("Sec-Fetch-Mode", "navigate"),
+            ],
+            403,
+        ),
+        (
+            vec![
+                ("Sec-Fetch-Dest", "iframe"),
+                ("Sec-Fetch-Site", "same-site"),
+            ],
+            403,
+        ),
+        (
+            vec![
+                ("Sec-Fetch-Dest", "object"),
+                ("Sec-Fetch-Site", "cross-site"),
+            ],
+            403,
+        ),
+        (
+            vec![
+                ("Sec-Fetch-Dest", "iframe"),
+                ("Sec-Fetch-Site", "same-origin"),
+            ],
+            200,
+        ),
+        (
+            vec![
+                ("Sec-Fetch-Dest", "document"),
+                ("Sec-Fetch-Site", "cross-site"),
+            ],
+            200,
+        ),
+        (vec![], 200),
+    ] {
+        for path in ["/healthz", "/vault/a.md", "/preview.html"] {
+            let (got, _) = http_get(s.addr, path, &headers).await;
+            if status == 403 || path == "/healthz" {
+                assert_eq!(got, status, "{path} {headers:?}");
+            } else {
+                assert_ne!(got, 403, "{path} {headers:?}");
+            }
+        }
+    }
     // the page is checked each time, cheaply; the built files are kept
     assert!(page.contains("cache-control: no-cache"));
     let etag = page
@@ -541,6 +646,29 @@ async fn allow_login_requires_tailscales_header() {
         )
         .await;
         assert_eq!(status, want, "{host}");
+    }
+    // the live frame (DESIGN, "Live outputs"): reached by the tailnet's
+    // name, it names nothing to the hosts it asks (that name is private);
+    // by a loopback name, its origin only
+    for (host, policy) in [
+        ("box.tailnet.ts.net:8443", "no-referrer"),
+        ("127.0.0.1:7263", "strict-origin"),
+        ("localhost:7263", "strict-origin"),
+    ] {
+        let (status, live) = http_get(
+            s.addr,
+            "/assets/live-frame-0123456789ab.html",
+            &[
+                ("Tailscale-User-Login", "someone@example.com"),
+                ("Host", host),
+            ],
+        )
+        .await;
+        assert_eq!(status, 200, "{host}");
+        assert!(
+            live.contains(&format!("referrer-policy: {policy}\r\n")),
+            "{host}: {live}"
+        );
     }
 }
 

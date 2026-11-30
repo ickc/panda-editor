@@ -25,9 +25,10 @@
 // is parsed here on its own, in a template of the frame's document (inert),
 // and put into a shadow root of that `div`, so that its markup cannot
 // reach the rest of the preview and its styles stay inside it. In it,
-// links lose their address (not followed), `<base>`, `<meta>`, `<link>`
-// and `<script>` are taken out, and images are the vault's, as the
-// preview's are; the frame's policy and sandbox hold for it as for the
+// links lose their address (not followed), `<base>`, `<meta>`, `<link>`,
+// `<script>` and frames (`<iframe>`, `<object>`, `<embed>`: a live
+// output's, never the preview's) are taken out, and images are the
+// vault's, as the preview's are; the frame's policy and sandbox hold for it as for the
 // rest (no script, nothing from another host, no form sent).
 //
 // A notebook's plotly figure (DESIGN, "Plotly figures as pictures") comes
@@ -36,6 +37,12 @@
 // one) and puts its picture there, an `<img>` of a `blob:` SVG, or a
 // sentence saying why not.
 //
+// What can be opened live (live.ts; DESIGN, "Live outputs"): a figure's
+// picture and a cell's place for its outputs' own scripts
+// (`div.nb-live`, which says what the library's trust allows) are put in a
+// `<details>`, as links are, whose opening the page sees and answers by
+// opening the live panel; nothing runs here.
+//
 // Where each block came from (blocks.ts): the HTML is filled with a comment
 // before each piece the core named, and `map()` finds them.
 
@@ -43,6 +50,7 @@ import { serverAddress } from "./address";
 import { BlockMap, type Lines, markPieces } from "./blocks";
 import { CodeColourer } from "./codepreview";
 import { showFigure } from "./figureload";
+import { FIGURE_TITLE, type LiveTarget, SCRIPTS_RESTRICTED, SCRIPTS_TRUSTED } from "./live";
 import { blockOf, type Block, type Formula, Typesetter } from "./typesetter";
 
 export interface LinkClick {
@@ -73,6 +81,12 @@ export class Preview {
   private blocks: Block[] = [];
   /** Each link's activator (`<details>`), and where it goes. */
   private readonly links = new WeakMap<Element, LinkClick>();
+  /** Each live activator (`<details>`), and what it opens. */
+  private readonly lives = new WeakMap<Element, LiveTarget>();
+  /** What opens an output live, and whether this library is trusted
+   * (main.ts gives them). */
+  onLive: (t: LiveTarget) => void = () => {};
+  trusted: () => boolean = () => false;
   private mathStyles = "";
   /** A place to show once the document is shown. */
   private pending = "";
@@ -298,7 +312,7 @@ export class Preview {
     if (node.nodeType !== Node.ELEMENT_NODE) return node;
     let top: ChildNode = node;
     const root = node as Element;
-    const wanted = "img[src], [*|href], base, input, table, div[data-panda-html], div[data-panda-figure]";
+    const wanted = "img[src], [*|href], base, input, table, div[data-panda-html], div[data-panda-figure], div[data-panda-live]";
     const all = [root, ...root.querySelectorAll(wanted)].filter((e, i) => i > 0 || e.matches(wanted));
     // relative images are the vault's files, beside the document
     const base = serverAddress(`vault/${this.dir ? this.dir + "/" : ""}`);
@@ -325,10 +339,23 @@ export class Preview {
         // a plotly figure: its picture, drawn by this page (figures.ts),
         // put in place of the words
         const address = new URL(e.getAttribute("data-panda-figure") ?? "", base).href;
-        showFigure(e as HTMLElement, address, e.getAttribute("data-panda-hash") ?? "", "nb-unshown", true, () => {
-          this.blockMap?.stale();
-          this.changed();
-        });
+        const hash = e.getAttribute("data-panda-hash") ?? "";
+        showFigure(
+          e as HTMLElement,
+          address,
+          hash,
+          "nb-unshown",
+          true,
+          () => {
+            this.blockMap?.stale();
+            this.changed();
+          },
+          (img) => this.liveActivator({ kind: "figure", address, hash }, [img], doc, FIGURE_TITLE),
+        );
+      } else if (html && tag === "div" && e.hasAttribute("data-panda-live")) {
+        // a cell's outputs that bring their own scripts: what the
+        // library's trust allows, and the way to it
+        this.fillLive(e as HTMLElement, doc);
       } else if (html && tag === "input" && e.getAttribute("type") === "checkbox") {
         // a task list's box: the preview shows the source, it does not
         // change it
@@ -364,12 +391,56 @@ export class Preview {
     return details;
   }
 
+  /** An activator that opens `t` live, holding `content`. */
+  private liveActivator(t: LiveTarget, content: Node[], doc: Document, title: string): HTMLElement {
+    const details = doc.createElement("details");
+    details.className = "panda-live";
+    const summary = doc.createElement("summary");
+    summary.setAttribute("role", "button");
+    summary.title = title;
+    summary.append(...content);
+    details.append(summary);
+    this.lives.set(details, t);
+    return details;
+  }
+
+  /** A cell's live place (`div[data-panda-live]`), filled as the
+   * library's trust says. */
+  private fillLive(box: HTMLElement, doc: Document): void {
+    const cell = Number(box.getAttribute("data-panda-live"));
+    const hash = box.getAttribute("data-panda-hash") ?? "";
+    if (!Number.isInteger(cell) || cell < 0 || !/^[0-9a-f]{64}$/.test(hash)) {
+      box.replaceChildren();
+      return;
+    }
+    const trusted = this.trusted();
+    box.dataset["trusted"] = String(trusted);
+    const words = trusted ? SCRIPTS_TRUSTED : SCRIPTS_RESTRICTED;
+    box.replaceChildren(
+      this.liveActivator({ kind: "scripts", path: this.path, cell, hash }, [doc.createTextNode(words)], doc, trusted ? "Open it live" : "How to run it: trust this library"),
+    );
+  }
+
+  /** The library's trust changed: each cell's live place says so. */
+  trustChanged(): void {
+    const doc = this.document();
+    if (doc === null) return;
+    for (const box of doc.querySelectorAll<HTMLElement>("div[data-panda-live]")) this.fillLive(box, doc);
+  }
+
   private watchLinks(doc: Document): void {
     new MutationObserver((records) => {
       for (const r of records) {
         const details = r.target as Element;
+        if (!details.hasAttribute("open")) continue;
+        const live = this.lives.get(details);
+        if (live !== undefined) {
+          details.removeAttribute("open");
+          this.onLive(live);
+          continue;
+        }
         const link = this.links.get(details);
-        if (link === undefined || !details.hasAttribute("open")) continue;
+        if (link === undefined) continue;
         details.removeAttribute("open");
         this.linksFollowed++;
         this.onLink(link);
@@ -415,9 +486,11 @@ function contain(host: Element, doc: Document, base: URL): void {
   host.removeAttribute("data-panda-html");
   const t = doc.createElement("template");
   t.innerHTML = source;
-  for (const e of t.content.querySelectorAll("script, base, meta, link, [srcset], img[src], [*|href]")) {
+  for (const e of t.content.querySelectorAll("script, base, meta, link, iframe, object, embed, [srcset], img[src], [*|href]")) {
     const tag = e.localName;
-    if (tag === "script" || tag === "base" || tag === "meta" || tag === "link") {
+    // (a frame of an output, folium's map's `srcdoc` among them, is a
+    // live output's: never one of the preview's)
+    if (tag === "script" || tag === "base" || tag === "meta" || tag === "link" || tag === "iframe" || tag === "object" || tag === "embed") {
       e.remove();
       continue;
     }

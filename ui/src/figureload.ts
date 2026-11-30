@@ -86,8 +86,18 @@ function unwatch(box: Element): void {
  * sentence saying it is being drawn, in a box of the picture's size where
  * the box has one (the preview's: no jump when it arrives). `className`
  * is a sentence's class; `watched`: the box's nearness to the screen is
- * watched (the preview), else it is taken as on the screen (the editor). */
-export function showFigure(box: HTMLElement, address: string, hash: string, className: string, watched: boolean, changed: () => void = () => {}): void {
+ * watched (the preview), else it is taken as on the screen (the editor);
+ * `live` puts the picture in what opens it live. */
+export function showFigure(
+  box: HTMLElement,
+  address: string,
+  hash: string,
+  className: string,
+  watched: boolean,
+  changed: () => void = () => {},
+  /** What the picture is put in: the way to open it live (live.ts). */
+  live: (img: HTMLImageElement) => Node = (img) => img,
+): void {
   const put = (d: Drawn): void => {
     const doc = box.ownerDocument;
     unwatch(box);
@@ -106,7 +116,7 @@ export function showFigure(box: HTMLElement, address: string, hash: string, clas
       img.decoding = "async";
       img.draggable = false;
       img.src = d.url;
-      box.replaceChildren(img);
+      box.replaceChildren(live(img));
     }
     changed();
   };

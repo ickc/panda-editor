@@ -16,6 +16,7 @@ import { serverAddress } from "./address";
 import { showFigure } from "./figureload";
 import { icon } from "./icons";
 import { type CellPlace, contentLine } from "./jupyter";
+import { FIGURE_TITLE, type LiveTarget, SCRIPTS_RESTRICTED, SCRIPTS_TRUSTED } from "./live";
 import "./notebook.css";
 import type { CellShown, ShownItem, ShownOutput } from "./protocol";
 import { hideMarkup, spansOf, syntaxOf } from "./styling";
@@ -30,8 +31,17 @@ export interface OutputStore {
 /** Where the outputs come from (the session gives it). */
 export const outputStore = Facet.define<OutputStore, OutputStore | null>({ combine: (values) => values[0] ?? null });
 
-/** Outputs arrived: what is drawn is drawn again. */
+/** Outputs arrived (or the library's trust changed): what is drawn is
+ * drawn again. */
 export const outputsArrived = StateEffect.define<null>();
+
+/** What opens an output live (live.ts; the session gives it), and
+ * whether this library is trusted. */
+export interface LiveHooks {
+  open(t: LiveTarget): void;
+  trusted(): boolean;
+}
+export const liveHooks = Facet.define<LiveHooks, LiveHooks | null>({ combine: (values) => values[0] ?? null });
 
 /** The image types of an output's address, by MIME type (the server's
  * `output/` route serves these only). */
@@ -79,7 +89,7 @@ function pre(item: ShownItem, className: string): HTMLElement[] {
 }
 
 /** One output's nodes. */
-function outputNodes(o: ShownOutput, cell: number, path: string): HTMLElement[] {
+function outputNodes(o: ShownOutput, cell: number, path: string, live: LiveHooks | null): HTMLElement[] {
   const text = o.items.find((i) => i.how === "text");
   switch (o.kind) {
     case "stream":
@@ -106,12 +116,24 @@ function outputNodes(o: ShownOutput, cell: number, path: string): HTMLElement[] 
       const figure = o.items.find((i) => i.how === "figure");
       if (figure !== undefined) {
         const box = el("div", "pd-out-image pd-out-figure");
-        showFigure(box, outputAddress(path, cell, o, figure.mime), o.hash, "pd-out-note", false);
+        const address = outputAddress(path, cell, o, figure.mime);
+        showFigure(box, address, o.hash, "pd-out-note", false);
+        // (a click on its picture opens it live: live.ts)
+        if (live !== null) {
+          box.title = FIGURE_TITLE;
+          box.addEventListener("click", (e) => {
+            if ((e.target as Element).localName !== "img") return;
+            e.preventDefault();
+            live.open({ kind: "figure", address, hash: o.hash });
+          });
+        }
         return [box];
       }
       const plain = o.items.find((i) => i.how === "text" && i.mime === "text/plain");
       if (plain !== undefined) return pre(plain, "pd-out-text");
       if (o.items.some((i) => i.how === "html")) return [note("An HTML output: shown in the preview.")];
+      // (JavaScript alone: the cell's live place speaks for it)
+      if (o.scripts === true) return [];
       if (text !== undefined) return pre(text, "pd-out-text");
       const large = o.items.find((i) => i.how === "large");
       if (large !== undefined) return [note(`An output of the type ${large.mime} of ${size(large.size ?? 0)}: too large to show.`)];
@@ -129,6 +151,9 @@ class OutputsWidget extends WidgetType {
     private readonly cell: CellShown,
     private readonly shown: readonly (ShownOutput | undefined)[],
     private readonly path: string,
+    private readonly live: LiveHooks | null,
+    /** The library's trust when drawn (a cell's live place says it). */
+    private readonly trusted: boolean,
   ) {
     super();
   }
@@ -136,6 +161,8 @@ class OutputsWidget extends WidgetType {
   override eq(other: OutputsWidget): boolean {
     return (
       other.path === this.path &&
+      other.trusted === this.trusted &&
+      other.live === this.live &&
       other.cell.n === this.cell.n &&
       other.cell.count === this.cell.count &&
       other.cell.run === this.cell.run &&
@@ -160,7 +187,22 @@ class OutputsWidget extends WidgetType {
     } else if (this.cell.count !== undefined) body.append(el("span", "pd-out-count", `[${this.cell.count}]`));
     for (const o of this.shown) {
       if (o === undefined) continue;
-      body.append(...outputNodes(o, this.cell.n, this.path));
+      body.append(...outputNodes(o, this.cell.n, this.path, this.live));
+    }
+    // a cell whose outputs bring their own scripts: what the library's
+    // trust allows, and the way to it (live.ts)
+    const scripted = this.shown.find((o) => o?.scripts === true);
+    const live = this.live;
+    if (scripted !== undefined && live !== null) {
+      const b = el("button", "pd-out-live", this.trusted ? SCRIPTS_TRUSTED : SCRIPTS_RESTRICTED);
+      b.type = "button";
+      b.dataset["trusted"] = String(this.trusted);
+      b.addEventListener("mousedown", (e) => e.preventDefault());
+      b.addEventListener("click", (e) => {
+        e.preventDefault();
+        live.open({ kind: "scripts", path: this.path, cell: this.cell.n, hash: scripted.hash });
+      });
+      body.append(b);
     }
     dom.append(body);
     return dom;
@@ -177,6 +219,7 @@ class OutputsWidget extends WidgetType {
 function outputsOf(state: EditorState): DecorationSet {
   const syntax = syntaxOf(state);
   const store = state.facet(outputStore);
+  const live = state.facet(liveHooks);
   const cells = syntax?.table.cells;
   if (syntax === null || store === null || cells === undefined || cells.length === 0) return Decoration.none;
   const code = syntax.names.indexOf("cell-code");
@@ -189,7 +232,7 @@ function outputsOf(state: EditorState): DecorationSet {
     const end = syntax.endOf(syntax.table.end[i]!);
     if (end > state.doc.length) continue;
     const shown = (cell.outputs ?? []).map((h) => store.get(h));
-    const widget = new OutputsWidget(cell, shown, store.path());
+    const widget = new OutputsWidget(cell, shown, store.path(), live, live?.trusted() ?? false);
     out.push(Decoration.widget({ widget, block: true, side: 1 }).range(state.doc.lineAt(end).to));
   }
   return Decoration.set(out, true);
@@ -321,6 +364,42 @@ const runControls = StateField.define<DecorationSet>({
   },
   provide: (f) => EditorView.decorations.from(f),
 });
+
+/** The code cell the position `at` is in, as the core shows it (its
+ * place in the notebook and its outputs' hashes), and its outputs this
+ * page was sent; null when `at` is in none. */
+export function codeCellAt(state: EditorState, at: number): { n: number; outputs: (ShownOutput | undefined)[] } | null {
+  const syntax = syntaxOf(state);
+  const store = state.facet(outputStore);
+  const cells = syntax?.table.cells;
+  if (syntax === null || store === null || cells === undefined) return null;
+  const code = syntax.names.indexOf("cell-code");
+  let n = 0;
+  for (let i = 0; i < syntax.table.style.length && n < cells.length; i++) {
+    if (syntax.table.style[i] !== code) continue;
+    const cell = cells[n++];
+    const [from, to] = [syntax.startOf(syntax.table.start[i]!), syntax.endOf(syntax.table.end[i]!)];
+    if (at < from || at > to) continue;
+    if (cell == null) return null;
+    return { n: cell.n, outputs: (cell.outputs ?? []).map((h) => store.get(h)) };
+  }
+  return null;
+}
+
+/** What the cell at the cursor can open live: its first figure, else its
+ * outputs' own scripts; a sentence when nothing. */
+export function liveAtCursor(state: EditorState): LiveTarget | string {
+  const store = state.facet(outputStore);
+  const c = codeCellAt(state, state.selection.main.head);
+  if (c === null || store === null) return "Put the cursor in a code cell whose output can be live (a plotly figure, or an output with scripts of its own).";
+  for (const o of c.outputs) {
+    const figure = o?.items.find((i) => i.how === "figure");
+    if (o !== undefined && figure !== undefined) return { kind: "figure", address: outputAddress(store.path(), c.n, o, figure.mime), hash: o.hash };
+  }
+  const scripted = c.outputs.find((o) => o?.scripts === true);
+  if (scripted !== undefined) return { kind: "scripts", path: store.path(), cell: c.n, hash: scripted.hash };
+  return "This cell has no output that can be live: a plotly figure, or an output with scripts of its own.";
+}
 
 /** The language of the notebook's code cells: the first code cell's, as
  * its fence names it, else the header's kernel's (`language:`), else

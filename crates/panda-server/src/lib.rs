@@ -403,6 +403,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/ws", get(websocket))
         .route("/vault/{*path}", get(vault_file))
         .route("/output/{*path}", get(output_image))
+        .route("/live/{*path}", get(live_output))
         .route("/attach", post(attach))
         .fallback(ui_file)
         .layer(middleware::from_fn_with_state(state.clone(), guard))
@@ -518,7 +519,15 @@ const FRAME_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src '
      frame-ancestors 'self'";
 /// The sealed frame's file, as the build names it.
 fn is_figure_frame(rel: &str) -> bool {
-    rel.strip_prefix("assets/figure-frame-")
+    built_page(rel, "assets/figure-frame-")
+}
+/// The live frame's file (`assets/live-frame-….html`), as the build names
+/// it.
+fn is_live_frame(rel: &str) -> bool {
+    built_page(rel, "assets/live-frame-")
+}
+fn built_page(rel: &str, prefix: &str) -> bool {
+    rel.strip_prefix(prefix)
         .and_then(|r| r.strip_suffix(".html"))
         .is_some_and(|h| {
             !h.is_empty()
@@ -526,6 +535,55 @@ fn is_figure_frame(rel: &str) -> bool {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
         })
 }
+
+/// The hosts a live output's scripts may load libraries from (DESIGN,
+/// "Live outputs": each with its reason there). Each serves published
+/// packages' files only; none is this server, a vault, or a page of the
+/// person's.
+macro_rules! library_hosts {
+    () => {
+        "https://cdn.plot.ly https://cdn.jsdelivr.net https://unpkg.com \
+         https://cdnjs.cloudflare.com https://cdn.bokeh.org https://code.jquery.com"
+    };
+}
+/// The hosts a live output may show images of and nothing else: map tiles
+/// (folium's own two kinds of map).
+macro_rules! tile_hosts {
+    () => {
+        "https://tile.openstreetmap.org https://*.basemaps.cartocdn.com"
+    };
+}
+/// A live output's frame (`assets/live-frame-….html`; DESIGN, "Live
+/// outputs"): opened only in a trusted library, at the person's act, one
+/// at a time. Its scripts run there with no origin (`sandbox
+/// allow-scripts`, also when opened on its own: no popup, no form, no top
+/// navigation, no download, no dialog, no storage), inline ones too (an
+/// output is HTML with inline scripts), and they may load scripts, styles
+/// and fonts from the library hosts only and images from those and the
+/// tile hosts; `'unsafe-eval'` (vega, which Altair's HTML loads, makes
+/// functions from text: in a frame that runs inline scripts it allows
+/// nothing more); no connection of any kind (`connect-src` falls back to
+/// `'none'`: no fetch, no WebSocket, no beacon), no frame of another
+/// address, nothing of this server (no `'self'`: the frame's address is
+/// this server's).
+const LIVE_CSP: &str = concat!(
+    "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' ",
+    library_hosts!(),
+    "; style-src 'unsafe-inline' ",
+    library_hosts!(),
+    "; font-src data: ",
+    library_hosts!(),
+    "; img-src data: blob: ",
+    library_hosts!(),
+    " ",
+    tile_hosts!(),
+    "; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+);
+/// What a live frame may not use whatever it asks (a frame of no origin
+/// is given none of these unless its page allows it: this says so again).
+const LIVE_PERMISSIONS: &str = "camera=(), microphone=(), geolocation=(), fullscreen=(), \
+     clipboard-read=(), clipboard-write=(), display-capture=(), payment=(), usb=(), serial=(), \
+     midi=(), screen-wake-lock=()";
 /// A vault's file opened on its own: whatever it is (an SVG with a
 /// script, an HTML file), it runs in a sandbox with no origin.
 const VAULT_CSP: &str = "sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'";
@@ -555,7 +613,7 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
         // would otherwise pass the `Origin` check as same-origin.
         None => host.is_some_and(is_loopback_host),
     };
-    let mut res = if allowed {
+    let mut res = if allowed && !frame_sent_itself(headers) {
         next.run(req).await
     } else {
         (StatusCode::FORBIDDEN, "forbidden\n").into_response()
@@ -571,14 +629,28 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    h.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
+    h.entry(header::REFERRER_POLICY)
+        .or_insert(HeaderValue::from_static("no-referrer"));
     // (the interface's built files say they may be kept: `ui.rs`)
     h.entry(header::CACHE_CONTROL)
         .or_insert(HeaderValue::from_static("no-cache"));
     res
+}
+
+/// Whether a request is a frame's navigation that a document of no
+/// origin, or of another site, made: a sealed frame (a live output's, the
+/// figures') sending itself, or a frame of its own, to a page of this
+/// server (DESIGN, "Live outputs"). The page's own frames are loaded by the
+/// page (`same-origin`); nothing else of Panda's is ever framed. Refused,
+/// so that nothing a live output does reaches this server's routes. A
+/// browser that sends no `Sec-Fetch-*` (none of the three engines today)
+/// is not refused.
+fn frame_sent_itself(headers: &HeaderMap) -> bool {
+    let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    matches!(
+        text("sec-fetch-dest"),
+        Some("iframe" | "frame" | "embed" | "object" | "fencedframe")
+    ) && matches!(text("sec-fetch-site"), Some("cross-site" | "same-site"))
 }
 
 /// The name in a `Host` header, without its port.
@@ -837,6 +909,70 @@ async fn output_image(
     res
 }
 
+/// `GET /live/PATH?cell=N&hash=H`: what a live opening of the cell `N` of
+/// the open notebook `PATH` hands its frame (2026-11-28; DESIGN, "Live
+/// outputs"), as JSON (`{"before": [...], "outputs": [...]}`, each
+/// `{"mime", "text"}`): only in a trusted library (else 403, the core's
+/// gate asked before anything is read), only when that cell has an output
+/// of that hash that brings its own scripts, only to the page itself (a
+/// request another document made is refused), within `LIVE_MAX` (else 413,
+/// its size said), never kept by the browser.
+async fn live_output(
+    State(state): State<Arc<AppState>>,
+    UrlPath(path): UrlPath<String>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    // (the page's own `fetch`; a browser that says nothing is an old one,
+    // or not a browser)
+    if headers
+        .get("sec-fetch-site")
+        .is_some_and(|v| v.as_bytes() != b"same-origin")
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let (Some(cell), Some(hash)) = (
+        query.get("cell").and_then(|v| v.parse::<usize>().ok()),
+        query.get("hash").cloned(),
+    ) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let file = match state.docs.vault().resolve_document(&path) {
+        Ok((file, panda_core::Kind::Notebook)) => file,
+        Ok(_) => return StatusCode::NOT_FOUND.into_response(),
+        Err(e) => return refusal(&e),
+    };
+    let docs = state.docs.clone();
+    let live = tokio::task::spawn_blocking(move || docs.live(&file, cell, &hash)).await;
+    let json = |status: StatusCode, body: serde_json::Value| {
+        let mut res = (status, axum::Json(body)).into_response();
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        res.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(VAULT_CSP),
+        );
+        res
+    };
+    match live {
+        Ok(Ok(Some(live))) => {
+            let bytes = live.bytes();
+            if bytes > panda_core::notebook::LIVE_MAX {
+                return json(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    serde_json::json!({ "code": "large", "bytes": bytes, "max": panda_core::notebook::LIVE_MAX }),
+                );
+            }
+            json(StatusCode::OK, serde_json::json!(live))
+        }
+        Ok(Err((_, message))) => json(
+            StatusCode::FORBIDDEN,
+            serde_json::json!({ "code": "restricted", "message": message }),
+        ),
+        Ok(Ok(None)) | Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 /// `GET /` and the interface's files.
 async fn ui_file(
     State(state): State<Arc<AppState>>,
@@ -855,12 +991,38 @@ async fn ui_file(
         "index.html" => Some(PAGE_CSP),
         "preview.html" => Some(PREVIEW_CSP),
         rel if is_figure_frame(rel) => Some(FRAME_CSP),
+        rel if is_live_frame(rel) => Some(LIVE_CSP),
         _ => None,
     };
     match vault::confine(&state.ui, rel) {
         Ok(file) => {
             let file_type = content_type(&file);
-            ui::respond(&state.ui_files, file, rel, file_type, csp, &headers).await
+            let mut res = ui::respond(&state.ui_files, file, rel, file_type, csp, &headers).await;
+            if is_live_frame(rel) {
+                res.headers_mut().insert(
+                    HeaderName::from_static("permissions-policy"),
+                    HeaderValue::from_static(LIVE_PERMISSIONS),
+                );
+                // reached by a loopback name, the origin only, never the
+                // path (which can hold the secret path): it says nothing,
+                // and OpenStreetMap's tile server refused Firefox's
+                // requests that named no page (folium's maps); reached by any other
+                // name (the tailnet's: a private name), nothing, as every
+                // other answer (`guard`, which keeps what is set here)
+                let loopback = headers
+                    .get(header::HOST)
+                    .and_then(|h| h.to_str().ok())
+                    .is_some_and(is_loopback_host);
+                res.headers_mut().insert(
+                    header::REFERRER_POLICY,
+                    HeaderValue::from_static(if loopback {
+                        "strict-origin"
+                    } else {
+                        "no-referrer"
+                    }),
+                );
+            }
+            res
         }
         Err(e) => refusal(&e),
     }

@@ -1572,6 +1572,53 @@ body[data-right="closed"] #right-sidebar {
   height: 100%;
   border: 0;
 }
+/* ---- the live panel (live.ts): over the preview, which stays as it is
+   under it ---- */
+#preview-pane {
+  position: relative;
+}
+.pd-live {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  background: var(--ground);
+  outline: none;
+}
+.pd-live-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0 0 0 0.75rem;
+  border-bottom: 1px solid var(--line);
+}
+.pd-live-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 0.85em;
+}
+.pd-live-line {
+  margin: 0;
+  padding: 0.4rem 0.75rem;
+  font-size: 0.85em;
+  border-bottom: 1px solid var(--line);
+}
+.pd-live-line[hidden] {
+  display: none;
+}
+.pd-live-frame {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+  /* the outputs assume paper: plotly's, bokeh's and the rest draw on white */
+  background: #fff;
+}
 /* ---- the dialogs, on the writing side's ground ---- */
 dialog {
   color: var(--text);

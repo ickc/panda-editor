@@ -172,6 +172,9 @@ test("every button of the main views has an accessible name", async ({ page }, i
   // a TaskPaper outline with its filter, a file of code
   await page.goto(hrefOf(`${dir}/Week.taskpaper`));
   await expect(page.locator("#status")).toHaveAttribute("data-state", "saved");
+  // (the history panel still shown lists this file's versions when they
+  // come: read before, its buttons change under the reading)
+  await expect(page.locator("#history-pane li button", { hasText: /\b58 bytes/ }).first()).toBeVisible();
   await page.locator(".cm-content").click();
   await page.keyboard.press(`${s}+Alt+f`);
   await page.keyboard.type("not @done");
@@ -179,6 +182,7 @@ test("every button of the main views has an accessible name", async ({ page }, i
   n += await named(page, "a TaskPaper outline filtered");
   await page.goto(hrefOf(`${dir}/tool.py`));
   await expect(page.locator("#status")).toHaveAttribute("data-state", "saved");
+  await expect(page.locator("#history-pane li button", { hasText: /\b9 bytes/ }).first()).toBeVisible();
   n += await named(page, "a file of code");
   // a phone's width
   // (the drawer's 150 ms each way: the buttons shown are read when it is

@@ -27,8 +27,8 @@ use similar::{Algorithm, DiffOp, capture_diff_slices_deadline};
 
 pub use jupytext::{Cell, CellType, JUPYTEXT_VERSION};
 pub use outputs::{
-    FIGURE, FIGURE_MAX, HTML_MAX, IMAGE_MAX, Output, OutputKind, Outputs, Repr, ReprKind, TEXT_MAX,
-    TEXT_MAX_LINES,
+    FIGURE, FIGURE_MAX, HTML_MAX, IMAGE_MAX, JAVASCRIPT, LIVE_MAX, Live, LivePart, Output,
+    OutputKind, Outputs, Repr, ReprKind, TEXT_MAX, TEXT_MAX_LINES, brings_scripts, scripts_only,
 };
 pub use py::{Map, Val as Value};
 pub use text::{TextNotebook, ipynb_to_text, is_text_notebook, read_text_notebook, text_to_ipynb};
@@ -1062,6 +1062,48 @@ impl Notebook {
     pub fn image(&self, cell: usize, output: usize, mime: &str) -> Option<Vec<u8>> {
         let node = self.cell_nodes().get(cell)?;
         outputs::image_of(&self.bytes, node, output, mime)
+    }
+
+    /// What a live opening of the code cell `cell` hands its frame (DESIGN,
+    /// "Live outputs"), when the cell has an output with the hash `hash`
+    /// that brings its own scripts: `None` otherwise. Its size is checked
+    /// by the caller against [`outputs::LIVE_MAX`]. Asked only for a
+    /// trusted library (the server's gate).
+    pub fn live(&self, cell: usize, hash: &str) -> Option<outputs::Live> {
+        let nodes = self.cell_nodes();
+        let node = nodes.get(cell)?;
+        if self.cells.get(cell)?.cell.kind != CellType::Code {
+            return None;
+        }
+        fn items(n: &json::Node) -> &[json::Node] {
+            n.get("outputs").and_then(json::Node::items).unwrap_or(&[])
+        }
+        let shown = outputs::outputs_of(&self.bytes, node);
+        if !shown.outputs.iter().any(|o| o.hash == hash && o.scripts) {
+            return None;
+        }
+        let mut live = outputs::Live::default();
+        for (i, n) in nodes.iter().enumerate().take(cell) {
+            if self
+                .cells
+                .get(i)
+                .is_none_or(|c| c.cell.kind != CellType::Code)
+            {
+                continue;
+            }
+            for o in items(n) {
+                if outputs::is_loader(&self.bytes, o)
+                    && let Some(p) = outputs::live_part(&self.bytes, o)
+                {
+                    live.before.push(p);
+                }
+            }
+        }
+        live.outputs = items(node)
+            .iter()
+            .filter_map(|o| outputs::live_part(&self.bytes, o))
+            .collect();
+        Some(live)
     }
 
     /// The notebook with a code cell's outputs and execution count

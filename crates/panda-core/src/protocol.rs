@@ -823,6 +823,11 @@ pub struct ShownOutput {
     /// Its place among the cell's outputs, for an image's address.
     pub index: usize,
     pub items: Vec<ShownItem>,
+    /// It brings its own scripts (JavaScript, or HTML with a script, a
+    /// handler or a frame): its cell can be opened live, in a trusted
+    /// library only (DESIGN, "Live outputs"; added 2026-11-28).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scripts: bool,
 }
 
 /// One representation of an output, by its MIME type.
@@ -1467,6 +1472,7 @@ mod tests {
                         width: None,
                         height: None,
                     }],
+                    scripts: false,
                 }],
             },
             Message::ok(

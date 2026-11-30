@@ -741,6 +741,7 @@ export const TITLES: Readonly<Record<string, string>> = {
   "outline.copy_markdown": "Outline: save a copy as Markdown",
   "notebook.new_cell": "Notebook: a new code cell below this cell",
   "notebook.copy_markdown": "Notebook: save a copy as Markdown",
+  "notebook.live": "Notebook: open this cell’s output live",
   "notebook.connect": "Notebook: connect to a Jupyter server…",
   "notebook.run_next": "Notebook: run this cell and go to the next",
   "notebook.run": "Notebook: run this cell",

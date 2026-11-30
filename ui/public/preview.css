@@ -398,3 +398,31 @@ pre.nb-error {
   max-width: 100%;
   height: auto;
 }
+/* what opens an output live (live.ts): a figure's picture, a cell's place
+   for its outputs' own scripts */
+details.panda-live > summary {
+  list-style: none;
+  cursor: pointer;
+}
+details.panda-live > summary::-webkit-details-marker {
+  display: none;
+}
+details.panda-live::details-content {
+  display: none;
+}
+details.panda-live > summary:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+.nb-live {
+  margin: 0.2rem 0;
+  color: var(--muted);
+  font-size: 0.85em;
+}
+.nb-live[data-trusted="true"] > details > summary {
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+}

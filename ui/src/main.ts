@@ -16,7 +16,8 @@ import { type Kept, keptIn, keptText, Session, sendKept } from "./editor";
 import { type EditorLink, followLinks, linkAtPos, noteCompletion } from "./editorlinks";
 import { askOutline } from "./outline";
 import { markdownNames } from "./outlinetext";
-import { cellRunner, copyNames, newCodeCell } from "./notebook";
+import { cellRunner, copyNames, type LiveHooks, liveAtCursor, liveHooks, newCodeCell } from "./notebook";
+import { LivePanel } from "./live";
 import { Power } from "./power";
 import { LibraryTrust } from "./trust";
 import { FileActions, nearest } from "./fileops";
@@ -42,7 +43,7 @@ import {
   runCommandNamed,
 } from "./keymap";
 import { shownKeys } from "./keys";
-import { Layout } from "./layout";
+import { Layout, type Pane } from "./layout";
 import { onCodeLoading, retryCode } from "./code";
 import { onMathLoading, retryMath } from "./mathload";
 import { DEFAULT_LOOK, Look } from "./look";
@@ -340,7 +341,11 @@ function showRight(): void {
   layout.rightChanged();
 }
 rightSidebar.onChange = showRight;
-previewSwitch.onChange = showRight;
+previewSwitch.onChange = () => {
+  showRight();
+  // (the live panel is over the preview's pane: it goes with it)
+  if (!previewSwitch.shown && !layout.narrow) live.close();
+};
 layout.rightOpen = () => rightSidebar.current !== null;
 layout.closeRight = () => rightSidebar.close();
 layout.onNarrow = (narrow) => rightSidebar.setNarrow(narrow);
@@ -373,10 +378,64 @@ function inTableEditor(name: string): () => boolean {
 /** Restricted mode (trust.ts): whether this library is trusted on this
  * device, the one place the page asks before code of it would run. */
 const library = new LibraryTrust(
-  { conn, say: (t) => status.say(t), event: (t) => status.event(t), changed: () => {} },
+  {
+    conn,
+    say: (t) => status.say(t),
+    event: (t) => status.event(t),
+    // (what can be opened live says what the trust allows; a cell's own
+    // scripts close when it is restricted again)
+    changed: () => {
+      live.trustChanged();
+      preview.trustChanged();
+      session?.addOutputs([]);
+    },
+  },
   element<HTMLDialogElement>("trust-choice"),
   element<HTMLButtonElement>("trust"),
 );
+/** What the live panel showed to be seen (the preview's pane on a wide
+ * window, the Read pane on a phone), undone when it closes. */
+let liveShowed: { preview: boolean; pane: Pane | null } | null = null;
+/** The live panel (live.ts; DESIGN, "Live outputs"): one output at a time,
+ * live, over the preview's pane, at the person's act. */
+const live = new LivePanel({
+  // over the preview's pane, shown for it if it was hidden (on a phone,
+  // the Read pane), and as it was again when the panel closes; the right
+  // sidebar untouched
+  place: () => {
+    if (previewSwitch.isAbsent) return null;
+    liveShowed ??= { preview: false, pane: null };
+    if (layout.narrow) {
+      if (layout.pane !== "preview") {
+        liveShowed.pane ??= layout.pane;
+        layout.show("preview");
+      }
+    } else if (!previewSwitch.isOn) {
+      liveShowed.preview = true;
+      // (not remembered: a reload finds the pane as the person left it)
+      previewSwitch.set(true, false);
+    }
+    return element("preview-pane");
+  },
+  closed: () => {
+    const showed = liveShowed;
+    liveShowed = null;
+    if (showed === null) return;
+    if (showed.preview && previewSwitch.isOn && !layout.narrow) previewSwitch.set(false, false);
+    if (showed.pane !== null && layout.narrow && layout.pane === "preview") layout.show(showed.pane);
+  },
+  trusted: () => library.trusted,
+  askTrust: () => {
+    if (library.changeable) library.openChoice();
+    else status.say(library.heldBack());
+  },
+  say: (t) => status.say(t),
+});
+preview.onLive = (t) => live.show(t);
+preview.trusted = () => library.trusted;
+/** What the editor's outputs open live with (one object: the outputs'
+ * widgets compare it). */
+const liveForEditor: LiveHooks = { open: (t) => live.show(t), trusted: () => library.trusted };
 /** Power mode (power.ts): a notebook's cells run through a Jupyter
  * server, only ever at the person's act, in a trusted library. */
 const power = new Power(
@@ -402,6 +461,14 @@ conn.onStatus((s) => {
 const app: AppCommands = {
   ...power.commands(),
   ...library.commands(),
+  "notebook.live": () => {
+    const view = session?.view;
+    if (view === undefined || session?.kind !== "notebook") return false;
+    const t = liveAtCursor(view.state);
+    if (typeof t === "string") status.say(t);
+    else live.show(t);
+    return true;
+  },
   "table.open_editor": () => {
     const view = session?.view;
     if (view === undefined) return false;
@@ -895,6 +962,7 @@ function closeRemoved(path: string, trash: string): void {
   tableEditor.dismiss(undefined, "its note was removed");
   session?.close();
   session = null;
+  live.close();
   contents.attach(null, "markdown");
   power.opened("");
   showNoteHistory();
@@ -1042,6 +1110,7 @@ async function openFromHash(again = false): Promise<void> {
   status.clear("code-plain");
   session?.close();
   session = null;
+  live.close();
   contents.attach(null, "markdown");
   power.opened("");
   if (left !== null) {
@@ -1088,7 +1157,7 @@ async function openFromHash(again = false): Promise<void> {
               () => (keysOf(keys).get("table.open_editor") ?? []).map((k) => shownKeys(k, apple)).join(", "),
             ),
             // a code cell's run control (power mode)
-            kind === "notebook" ? cellRunner.of((at) => power.runAt(at)) : [],
+            kind === "notebook" ? [cellRunner.of((at) => power.runAt(at)), liveHooks.of(liveForEditor)] : [],
           ]
         : kind === "csv"
           ? [

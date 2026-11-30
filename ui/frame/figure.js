@@ -7,6 +7,15 @@
 // says is believed by the page beyond that shape (figures.ts checks it),
 // and the SVG is shown only as an `<img>`.
 //
+// The same page is the live panel's for a figure (DESIGN, "Live
+// outputs"): handed `{live: true, figure}` once, it draws that figure with
+// its interactions on (hover, zoom, pan, the legend), filling the frame and
+// following its size, with nothing of plotly's that would leave the frame
+// (no link to plotly's cloud, no logo's link, no download: the policy
+// stops any request anyway); it answers `{shown: true}` or `{failed:
+// reason}`, and `{escape: true}` on Escape (the frame has the keys while
+// it has the focus).
+//
 // Plain JavaScript, put into the frame's page by the build (vite.config.ts)
 // as it is, under its hash.
 "use strict";
@@ -65,10 +74,72 @@
     }
   }
 
+  /** The live panel's figure: its interactions on, plotly's ways out of
+   * the frame off. */
+  const LIVE = {
+    responsive: true,
+    displaylogo: false,
+    showLink: false,
+    showSendToCloud: false,
+    showEditInChartStudio: false,
+    showTips: false,
+    modeBarButtonsToRemove: ["toImage", "sendDataToCloud", "editInChartStudio"],
+  };
+  let live = false;
+
+  /** Draws `text` live, filling the frame: a reason when it cannot. */
+  async function drawLive(text) {
+    let fig;
+    try {
+      fig = JSON.parse(text);
+    } catch {
+      return "invalid";
+    }
+    if (!isObject(fig) || !Array.isArray(fig.data)) return "invalid";
+    const data = fig.data.filter(isObject);
+    const layout = isObject(fig.layout) ? { ...fig.layout } : {};
+    if (data.some((t) => TILES.has(t.type))) return "tiles";
+    for (const [k, v] of Object.entries(layout)) {
+      if (/^geo\d*$/.test(k) && isObject(v) && Number(v.resolution) === 50) return "outlines";
+    }
+    // (the panel's size, not the figure's)
+    delete layout.width;
+    delete layout.height;
+    layout.autosize = true;
+    document.body.style.margin = "0";
+    g.style.cssText = "width:100vw;height:100vh";
+    try {
+      await Plotly.newPlot(g, data, layout, LIVE);
+      const unknown = (g._fullData || []).some((t) => t._input && typeof t._input.type === "string" && t._input.type !== t.type);
+      if (unknown) return "unknown";
+      return null;
+    } catch {
+      return "threw";
+    }
+  }
+
+  addEventListener(
+    "keydown",
+    (e) => {
+      if (live && e.key === "Escape") answer({ escape: true });
+    },
+    true,
+  );
+
   addEventListener("message", (e) => {
     if (e.source !== parent) return;
     const m = e.data;
-    if (!isObject(m) || typeof m.id !== "number" || typeof m.figure !== "string") return;
+    if (isObject(m) && m.live === true && typeof m.figure === "string") {
+      // (one figure for the frame's life: the panel makes a frame for each)
+      if (live) return;
+      live = true;
+      drawLive(m.figure).then(
+        (reason) => answer(reason === null ? { shown: true } : { failed: reason }),
+        () => answer({ failed: "threw" }),
+      );
+      return;
+    }
+    if (live || !isObject(m) || typeof m.id !== "number" || typeof m.figure !== "string") return;
     draw(m.id, m.figure).then(answer, () => answer({ id: m.id, ok: false, reason: "threw" }));
   });
   answer({ ready: true });

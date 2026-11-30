@@ -90,6 +90,51 @@ function figureFrame(): Plugin {
   };
 }
 
+/** The live frame (DESIGN, "Live outputs"): one page,
+ * `assets/live-frame-<hash>.html`, holding frame/live.js inline, which
+ * runs a cell's outputs the page hands it. Its policy is the server's
+ * header only (LIVE_CSP: no origin, inline scripts, the library hosts),
+ * since what it runs is the outputs' own inline scripts: a `<meta>` could
+ * add nothing. The page names it through `virtual:live-frame`; it is
+ * fetched only when an output is opened live. */
+function liveFrame(): Plugin {
+  const id = "virtual:live-frame";
+  let building = false;
+  const make = (): { name: string; html: string } => {
+    const own = readFileSync(join(import.meta.dirname, "frame/live.js"), "utf8");
+    if (/<\/?script/i.test(own)) throw new Error('frame/live.js holds "<script" or "</script": it cannot be put inline');
+    const style =
+      "html{color-scheme:light}body{margin:0;padding:12px;background:#fff;color:#111;font:14px/1.4 system-ui,sans-serif}" +
+      "#before{display:none}pre{white-space:pre-wrap;margin:0 0 8px}img{max-width:100%}.output{margin-bottom:8px}";
+    const html =
+      `<!doctype html><html><head><meta charset="utf-8"><title>Live output</title><style>${style}</style></head>` +
+      `<body><div id="before"></div><div id="out"></div><script>${own}</script></body></html>\n`;
+    const name = `assets/live-frame-${createHash("sha256").update(html).digest("hex").slice(0, 12)}.html`;
+    return { name, html };
+  };
+  return {
+    name: "live-frame",
+    configResolved(config) {
+      building = config.command === "build";
+    },
+    resolveId: (source) => (source === id ? "\0" + id : null),
+    load(source) {
+      if (source !== "\0" + id) return null;
+      const { name, html } = make();
+      if (building) this.emitFile({ type: "asset", fileName: name, source: html });
+      return `export default ${JSON.stringify(name)};`;
+    },
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const { name, html } = make();
+        if (req.url !== `/${name}`) return next();
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.end(html);
+      });
+    },
+  };
+}
+
 /** Writes `dist/shipped.json`: the folders (as `node_modules/...`, the
  * lock file's keys) of the packages whose code is in the built page, for
  * scripts/check-js-licences.mjs. What a package lists as dependencies but
@@ -147,7 +192,7 @@ export default defineConfig({
   // every address relative to the page's own, so that it works under a
   // secret path too (the macOS application's window: src/address.ts)
   base: "./",
-  plugins: [figureFrame(), shippedPackages()],
+  plugins: [figureFrame(), liveFrame(), shippedPackages()],
   resolve: {
     alias: [
       // MathJax's SVG output imports its default font through this name;

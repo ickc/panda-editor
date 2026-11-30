@@ -261,3 +261,113 @@ test("a phone: the shield is Panda's menu's item, the bar unchanged", async ({ p
   await page.screenshot({ path: info.outputPath("phone.png") });
   await run(page, "library.restrict");
 });
+
+// ---- live outputs (DESIGN, "Live outputs"; live.ts) in a restricted
+// library: an output's own scripts are not run, and the click answers with
+// the way to trust; a figure opens live all the same (no code of the
+// notebook runs); trusted, the scripts run live, and the panel closes when
+// the library is restricted again ----
+
+/** A notebook of outputs, as nbformat writes them. */
+function outputsNotebook(cells: [string, unknown[]][]): string {
+  return (
+    JSON.stringify(
+      {
+        cells: [
+          { cell_type: "markdown", id: "m0", metadata: {}, source: ["# Live here"] },
+          ...cells.map(([id, outputs], i) => ({ cell_type: "code", execution_count: i + 1, id, metadata: {}, outputs, source: [`cell ${id}`] })),
+        ],
+        metadata: { kernelspec: { display_name: "Python 3", language: "python", name: "python3" }, language_info: { name: "python" } },
+        nbformat: 4,
+        nbformat_minor: 5,
+      },
+      null,
+      1,
+    ) + "\n"
+  );
+}
+
+test("a cell's own scripts in a restricted library: not run, nothing fetched, the click answers with the way to trust; trusted, they run live; restricted again, the panel closes", async ({ page }, info) => {
+  test.skip(info.project.name === "iphone", "the phone's test is below");
+  test.setTimeout(90_000);
+  const p = info.project.name;
+  // what the output would reach: the test's server, a listed host, the
+  // page (every https request is refused and counted: none is expected)
+  const http = await import("node:http");
+  const hits: string[] = [];
+  const canary = http.createServer((req, res) => {
+    hits.push(req.url ?? "");
+    res.end();
+  });
+  await new Promise<void>((done) => canary.listen(0, "127.0.0.1", done));
+  const c = `http://127.0.0.1:${(canary.address() as { port: number }).port}`;
+  const https: string[] = [];
+  await page.context().route(/^https:\/\//, (route) => {
+    https.push(route.request().url());
+    return route.abort();
+  });
+  const dialogs: string[] = [];
+  page.on("dialog", (d) => {
+    dialogs.push(d.message());
+    void d.dismiss();
+  });
+  const hostile = `<div id="h">hostile</div><img src="x" onerror="top.pwned=1"><script>top.pwned = 1; parent.postMessage({ escape: true }, "*"); fetch("${c}/fetch"); new Image().src = "${c}/img"; alert(1);</script><script src="https://cdn.bokeh.org/bokeh/release/fake-lib.js"></script>`;
+  const display = (data: Record<string, unknown>) => ({ data, metadata: {}, output_type: "display_data" });
+  write(
+    p,
+    "live.ipynb",
+    outputsNotebook([
+      ["h1", [display({ "text/html": [hostile], "text/plain": ["x"] })]],
+      ["g1", [display({ "text/html": ['<div id="good">waiting</div><script>document.getElementById("good").textContent = "ran here";</script>'] })]],
+      ["f1", [display({ "application/vnd.plotly.v1+json": { data: [{ type: "bar", x: ["a", "b"], y: [1, 2] }] } })]],
+    ]),
+  );
+  await open(page, p, "live.ipynb", "# Live here");
+  await restricted(page);
+  const f = page.frameLocator("#preview");
+  const places = f.locator(".nb-live");
+  await expect(places).toHaveCount(2, { timeout: 20_000 });
+  await expect(places.first()).toHaveText("This output’s own scripts are not run: this library is restricted.");
+  await expect(page.locator(".cm-content .pd-out-live").first()).toHaveText("This output’s own scripts are not run: this library is restricted.");
+  // its markup is shown as any HTML output's, its scripts not run
+  await expect(f.locator(".nb-html").first()).toBeVisible();
+  // the click: the way to trust (the choice), no panel, no frame
+  await places.first().locator("summary").click();
+  const choice = page.getByRole("dialog", { name: "Trust this library?" });
+  await expect(choice).toBeVisible();
+  await expect(answer(page)).toContainText("not run in a restricted library");
+  await choice.getByRole("button", { name: "Not now" }).click();
+  await page.locator(".cm-content .pd-out-live").first().click();
+  await expect(choice).toBeVisible();
+  await choice.getByRole("button", { name: "Not now" }).click();
+  await expect(page.locator("#live, iframe.pd-live-frame")).toHaveCount(0);
+  // the core refuses the cell's scripts whatever the page does
+  const status = await page.evaluate(async () => {
+    const box = (document.getElementById("preview") as HTMLIFrameElement).contentDocument!.querySelector("div[data-panda-live]")!;
+    const r = await fetch(`live/live.ipynb?cell=${box.getAttribute("data-panda-live")}&hash=${box.getAttribute("data-panda-hash")}`);
+    return [r.status, (await r.text()).includes("hostile")];
+  });
+  expect(status).toEqual([403, false]);
+  // a figure opens live in a restricted library: no code of it runs
+  await f.locator(".nb-figure img").click();
+  await expect(page.locator("#live")).toHaveAttribute("data-shown", "", { timeout: 20_000 });
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#live")).toHaveCount(0);
+  // trusted: the place says it is interactive, a click opens it live
+  await line(page, "# Live here").click();
+  await run(page, "library.trust");
+  await expect(places.nth(1)).toHaveText("Interactive: this output runs scripts of its own. Open it live.");
+  await expect(page.locator(".cm-content .pd-out-live").nth(1)).toHaveText("Interactive: this output runs scripts of its own. Open it live.");
+  await places.nth(1).locator("summary").click();
+  await expect(page.locator("#live")).toHaveAttribute("data-shown", "", { timeout: 20_000 });
+  await expect(page.frameLocator("iframe.pd-live-frame").locator("#good")).toHaveText("ran here");
+  // restricted again while it is open (from the editor: the command
+  // list is the page's): it closes, and says so in its place
+  await line(page, "# Live here").click();
+  await run(page, "library.restrict");
+  await expect(page.locator("#live, iframe.pd-live-frame")).toHaveCount(0);
+  await expect(places.nth(1)).toHaveText("This output’s own scripts are not run: this library is restricted.");
+  canary.close();
+  const outcome = await page.evaluate(() => (window as unknown as { pwned?: unknown }).pwned ?? null);
+  expect({ hits, https, dialogs, outcome }).toEqual({ hits: [], https: [], dialogs: [], outcome: null });
+});

@@ -4,3 +4,10 @@ declare module "virtual:figure-frame" {
   const name: string;
   export default name;
 }
+
+// The live frame's page (vite.config.ts, `liveFrame`; DESIGN, "Live
+// outputs").
+declare module "virtual:live-frame" {
+  const name: string;
+  export default name;
+}
