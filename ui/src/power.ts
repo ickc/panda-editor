@@ -17,9 +17,13 @@
 // - In a restricted library (trust.ts) "connect" answers with the way to
 //   trust it, and the core refuses `kernel-connect` and `kernel-run`
 //   anyway (`restricted`).
+// - Each notebook's kernel is its tab's (DESIGN, "Tabs inside one page"):
+//   a tab not shown keeps what the core says of its kernel, and the bar's
+//   kernel line shows the tab shown's.
 
 import type { Connection } from "./connection";
 import type { Session } from "./editor";
+import type { Kind } from "./protocol";
 import { splitAddress, transportOf, transportWords } from "./jupyter";
 import { recall, remember } from "./memory";
 import { cellsOf, contentStart, newCodeCell } from "./notebook";
@@ -27,11 +31,30 @@ import { cellAt, nextCell } from "./jupyter";
 import { ConnectionLost, type KernelChoice, type KernelInfo, ProtocolError } from "./protocol";
 import { record } from "./record";
 
+/** What power mode keeps of a notebook, in its tab. */
+export class KernelState {
+  /** Its kernel, as the core said last; null for none. */
+  info: KernelInfo | null = null;
+  /** A disconnection or a shut down this page asked for: its answer is
+   * said when the core's `disconnected` comes. */
+  asked: "disconnect" | "shutdown" | null = null;
+}
+
+/** A tab as power mode sees it (tab.ts). */
+export interface PowerTab {
+  readonly path: string;
+  readonly kind: Kind;
+  readonly session: Session;
+  readonly kernel: KernelState;
+}
+
 /** What power mode asks of the page (main.ts gives it). */
 export interface PowerHost {
   conn: Connection;
-  /** The open document's session, if any. */
-  session(): Session | null;
+  /** The tab commands act on (the focused group's current), if any. */
+  tab(): PowerTab | null;
+  /** Every open tab. */
+  tabs(): Iterable<PowerTab>;
   /** An answer to what the person did (status.ts). */
   say(text: string): void;
   /** Something that happened to the person's data: stays until seen. */
@@ -81,13 +104,8 @@ function stateWords(k: KernelInfo): string {
 export class Power {
   /** Whether this build can run code (`hello`'s `power`). */
   private able = false;
-  /** The open notebook's kernel, as the core said last; null for none. */
-  private kernel: KernelInfo | null = null;
-  /** The notebook the kernel is of. */
-  private path = "";
-  /** A disconnection or a shut down this page asked for: its answer is
-   * said when the core's `disconnected` comes. */
-  private asked: "disconnect" | "shutdown" | null = null;
+  /** The tab whose kernel the bar's line shows (groupview.ts). */
+  private shown: PowerTab | null = null;
   /** The dialog's choice of kernels, when the server asked for one. */
   private choosing = false;
   private busy = false;
@@ -125,30 +143,29 @@ export class Power {
     this.part("button.cancel").addEventListener("click", () => dialog.close());
     // the token goes with the dialog, however it closes (Escape too)
     dialog.addEventListener("close", () => this.forget());
-    this.show();
+    this.showLine();
   }
 
-  /** A `hello`: whether this build can run code. The kernel the page knew
-   * is not known now: the core says it again after `open` (a `kernel`
-   * event) if there is one. */
+  /** A `hello`: whether this build can run code. The kernels the page
+   * knew are not known now: the core says each again after `open` (a
+   * `kernel` event) if there is one. */
   hello(power: boolean): void {
     this.able = power;
-    this.clear();
+    this.lost();
   }
 
-  /** Another document opened (or none): its kernel, if any, comes in a
-   * `kernel` event. */
-  opened(path: string): void {
-    this.path = path;
-    this.asked = null;
-    this.clear();
+  /** `tab` is shown (null: none), its kernel's state in the bar's line;
+   * the dialog, about the tab before, closes. */
+  show(tab: PowerTab | null): void {
+    this.shown = tab;
+    this.showLine();
     if (this.dialog.open) this.dialog.close();
   }
 
-  /** The connection was lost: what the kernel does is not known until the
+  /** The connection was lost: what the kernels do is not known until the
    * core says it again. */
   lost(): void {
-    this.clear();
+    for (const t of this.host.tabs()) this.clear(t);
   }
 
   /** Whether the command `name` is offered now: power mode's only in a
@@ -156,10 +173,10 @@ export class Power {
    * connected, the others while one is. Every other command is. */
   offers(name: string): boolean {
     if (!POWER.has(name)) return true;
-    const s = this.host.session();
-    if (s === null || s.kind !== "notebook") return false;
-    if (name === "notebook.connect") return this.able && this.kernel === null;
-    return this.kernel !== null;
+    const t = this.host.tab();
+    if (t === null || t.kind !== "notebook") return false;
+    if (name === "notebook.connect") return this.able && t.kernel.info === null;
+    return t.kernel.info !== null;
   }
 
   /** Whether `name` is power mode's (for the command list's words when it
@@ -185,18 +202,18 @@ export class Power {
 
   /** A cell's control pressed (notebook.ts): runs the cell at `at`. */
   runAt(at: number): void {
-    if (this.kernel === null) return;
+    if ((this.host.tab()?.kernel.info ?? null) === null) return;
     void this.queue(at);
   }
 
-  /** The core's `kernel` event for the open notebook. */
-  kernelEvent(e: KernelInfo & { path: string; message?: string }): void {
-    if (e.path !== this.path) return;
+  /** The core's `kernel` event for the notebook of `tab`, shown or not. */
+  kernelEvent(tab: PowerTab, e: KernelInfo & { path: string; message?: string }): void {
     record("kernel", { state: e.state });
+    const k = tab.kernel;
     if (e.state === "disconnected") {
-      const asked = this.asked;
-      this.asked = null;
-      this.clear();
+      const asked = k.asked;
+      k.asked = null;
+      this.clear(tab);
       if (e.message !== undefined && e.message !== "") this.host.event(e.message);
       else if (asked === "disconnect") this.host.say(`Disconnected: the kernel keeps running on ${e.address || "the server"}.`);
       else if (asked === "shutdown") this.host.say("The kernel was shut down.");
@@ -204,28 +221,25 @@ export class Power {
       return;
     }
     const { state, name, display, address, running, queued } = e;
-    this.kernel = { state, name, display, address, ...(running === undefined ? {} : { running }), ...(queued === undefined ? {} : { queued }) };
-    this.host.session()?.setKernel(true);
-    this.show();
+    k.info = { state, name, display, address, ...(running === undefined ? {} : { running }), ...(queued === undefined ? {} : { queued }) };
+    tab.session.setKernel(true);
+    if (tab === this.shown) this.showLine();
     // (outputs cut or dropped, the connection lost while a cell ran, the
     // cells left unrun after an error: about the person's work, it stays)
     if (e.message !== undefined && e.message !== "") this.host.event(e.message);
   }
 
-  /** The text moved to another name (a rename): its kernel follows. */
-  renamed(to: string): void {
-    this.path = to;
+  /** `tab`'s kernel is not known (none, or not said yet). */
+  private clear(tab: PowerTab): void {
+    tab.kernel.info = null;
+    tab.session.setKernel(false);
+    if (tab === this.shown) this.showLine();
   }
 
-  private clear(): void {
-    this.kernel = null;
-    this.host.session()?.setKernel(false);
-    this.show();
-  }
-
-  /** The bar's quiet state: nothing when there is no kernel. */
-  private show(): void {
-    const k = this.kernel;
+  /** The bar's quiet state, the tab shown's: nothing when there is no
+   * kernel. */
+  private showLine(): void {
+    const k = this.shown?.kernel.info ?? null;
     const words = k === null ? "" : stateWords(k);
     this.indicator.textContent = words;
     this.indicator.hidden = words === "";
@@ -246,7 +260,7 @@ export class Power {
    * content, or, at the last cell, into a new code cell below it. In a
    * Markdown or a raw cell it only moves on. */
   private runNext(): boolean {
-    const view = this.host.session()?.view;
+    const view = this.host.tab()?.session.view;
     if (view === undefined) return false;
     const state = view.state;
     const head = state.selection.main.head;
@@ -262,7 +276,7 @@ export class Power {
   /** "Run this cell": the code cell at the cursor; elsewhere the key is
    * the text's (false). */
   private runHere(): boolean {
-    const view = this.host.session()?.view;
+    const view = this.host.tab()?.session.view;
     if (view === undefined) return false;
     const head = view.state.selection.main.head;
     const cells = cellsOf(view.state);
@@ -279,7 +293,7 @@ export class Power {
 
   /** Asks the core to queue the cell at `at` (or all). */
   private async queue(at: number | "all"): Promise<void> {
-    const s = this.host.session();
+    const s = this.host.tab()?.session ?? null;
     if (s === null) return;
     try {
       const n = await s.kernelRun(at);
@@ -297,16 +311,18 @@ export class Power {
 
   /** Interrupt, restart, disconnect, shut down. */
   private ask(t: "kernel-interrupt" | "kernel-restart" | "kernel-disconnect" | "kernel-shutdown"): boolean {
-    const path = this.path;
-    if (t === "kernel-disconnect") this.asked = "disconnect";
-    if (t === "kernel-shutdown") this.asked = "shutdown";
+    const tab = this.host.tab();
+    if (tab === null) return false;
+    const path = tab.path;
+    if (t === "kernel-disconnect") tab.kernel.asked = "disconnect";
+    if (t === "kernel-shutdown") tab.kernel.asked = "shutdown";
     this.host.conn.request({ t, path }).then(
       () => {
         if (t === "kernel-interrupt") this.host.say("The kernel was interrupted: the cells queued are not run.");
         if (t === "kernel-restart") this.host.say("The kernel restarts: what it held (variables, imports) is gone.");
       },
       (e: unknown) => {
-        if (t === "kernel-disconnect" || t === "kernel-shutdown") this.asked = null;
+        if (t === "kernel-disconnect" || t === "kernel-shutdown") tab.kernel.asked = null;
         this.host.say(e instanceof ProtocolError ? e.message : "The kernel could not be reached: the server is not reachable.");
       },
     );
@@ -351,7 +367,7 @@ export class Power {
 
   private async connect(): Promise<void> {
     if (this.busy) return;
-    const s = this.host.session();
+    const s = this.host.tab();
     if (s === null || s.kind !== "notebook") {
       this.dialog.close();
       return;
@@ -381,10 +397,10 @@ export class Power {
         this.offerChoice(a.kernels, a.default, a.wanted);
         return;
       }
-      if (a.kernel !== undefined && this.host.session()?.path === s.path) {
-        this.path = s.path;
-        this.kernelEvent({ ...a.kernel, path: s.path });
-      }
+      // (to the tab of that notebook, if it is still the one commands
+      // act on)
+      const now = this.host.tab();
+      if (a.kernel !== undefined && now !== null && now.path === s.path) this.kernelEvent(now, { ...a.kernel, path: now.path });
       this.dialog.close();
     } catch (e) {
       this.error.textContent =

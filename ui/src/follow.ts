@@ -114,7 +114,8 @@ interface Gesture {
 
 export class Follow {
   private view: EditorView | null = null;
-  private detach: () => void = () => {};
+  /** Stops listening to the editor followed. */
+  private unlisten: () => void = () => {};
   private on = true;
   private leader: "editor" | "preview" = "editor";
   /** The cursor has moved since the editor was last scrolled by itself:
@@ -187,9 +188,9 @@ export class Follow {
     document.body.dataset["follow"] = on ? "on" : "off";
   }
 
-  /** Follows this editor (a document was opened). */
+  /** Follows this editor (its tab is shown: groupview.ts). */
   attach(view: EditorView): void {
-    this.detach();
+    this.unlisten();
     this.view = view;
     this.leader = "editor";
     this.cursorMoved = false;
@@ -210,7 +211,7 @@ export class Follow {
     view.dom.addEventListener("wheel", scrolledByHand, { passive: true });
     view.dom.addEventListener("touchstart", scrolledByHand, { passive: true });
     view.scrollDOM.addEventListener("scroll", scrolled);
-    this.detach = () => {
+    this.unlisten = () => {
       view.dom.removeEventListener("keydown", editorLeads);
       view.dom.removeEventListener("focusin", editorLeads);
       view.dom.removeEventListener("pointerdown", down);
@@ -219,6 +220,27 @@ export class Follow {
       view.scrollDOM.removeEventListener("scroll", scrolled);
       this.view = null;
     };
+  }
+
+  /** Follows no editor (its tab is hidden). */
+  detach(): void {
+    this.unlisten();
+    this.unlisten = () => {};
+  }
+
+  /** Where the preview is: the line of the followed editor's text at its
+   * top; null when it is not shown or has no map. */
+  previewLine(): number | null {
+    const doc = this.preview.shown();
+    const map = this.preview.map();
+    if (doc === null || map === null || this.view === null) return null;
+    return map.lineAt(doc.defaultView?.scrollY ?? 0, this.view.state.doc.lines);
+  }
+
+  /** Puts `line` at the preview's top, whichever pane leads (a tab shown
+   * again with following off: where its preview was). */
+  restorePreview(line: number): void {
+    this.placePreview(line);
   }
 
   /** The editor's update: the cursor moved, or the text changed. */

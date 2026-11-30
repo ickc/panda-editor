@@ -10,9 +10,9 @@
 //   entry, cut with an ellipsis, the whole words its tooltip.
 // - A tree, expanded at first: one button folds or unfolds all, an
 //   entry's arrow folds it without going to it, its words go there. What is folded is
-//   kept while the document stays open, by each heading's level, words
-//   and how many alike come before it, so through edits; a new heading
-//   starts unfolded.
+//   kept while the document stays open, by its tab (folds.ts: by each
+//   heading's level, words and how many alike come before it, so through
+//   edits); a new heading starts unfolded.
 // - Navigation only: a click on an entry's words, Enter or Space puts the
 //   editor's cursor at that heading and brings it into view, and the
 //   preview follows as for any move of the cursor (main.ts's `go`); the
@@ -34,6 +34,7 @@
 
 import type { EditorView, ViewUpdate } from "@codemirror/view";
 
+import { Folds, headingKeys } from "./folds";
 import { icon } from "./icons";
 import type { Kind } from "./protocol";
 import { depthsOf, type Heading, headingAt, headingsIn } from "./spans";
@@ -58,8 +59,8 @@ export class Contents {
   /** What each entry shows, as last written. */
   private shown: string[] = [];
   private readonly items: HTMLElement[] = [];
-  /** The keys of the headings folded (this document's). */
-  private folded = new Set<string>();
+  /** The headings folded: the document's, kept by its tab (folds.ts). */
+  private folded = new Folds();
   /** The entry marked: the cursor's section, or the nearest shown. */
   private marked = -1;
   private active = false;
@@ -91,19 +92,20 @@ export class Contents {
     });
     this.list.addEventListener("keydown", (e) => this.key(e));
     all.addEventListener("click", () => {
-      if (this.anyOpen()) for (let i = 0; i < this.keys.length; i++) this.parents[i] && this.folded.add(this.keys[i]!);
+      if (this.anyOpen()) for (let i = 0; i < this.keys.length; i++) this.parents[i] && this.folded.set(this.keys[i]!, true);
       else this.folded.clear();
       this.showFolds();
     });
     this.showAll();
   }
 
-  /** A document was opened in `view` (null: none): nothing folded. */
-  attach(view: EditorView | null, kind: Kind): void {
+  /** A document is shown in `view` (null: none), with what of it is
+   * folded (its tab's, kept as they change; none by default). */
+  attach(view: EditorView | null, kind: Kind, folded: Folds = new Folds()): void {
     this.view = view;
     this.kind = kind;
     this.headings = [];
-    this.folded = new Set();
+    this.folded = folded;
     this.marked = -1;
     if (this.active) this.refresh();
   }
@@ -163,17 +165,10 @@ export class Contents {
     const hs = this.headings;
     this.depths = depthsOf(hs);
     this.parents = hs.map((_, i) => (this.depths[i + 1] ?? -1) > this.depths[i]!);
-    // a heading's key: its level, its words, how many alike before it
-    const seen = new Map<string, number>();
-    this.keys = hs.map((h) => {
-      const k = `${h.level}\u0000${h.text}`;
-      const n = seen.get(k) ?? 0;
-      seen.set(k, n + 1);
-      return `${k}\u0000${n}`;
-    });
+    // a heading's key: its level, its words, how many alike before it;
     // (folds of headings gone are forgotten)
-    const keys = new Set(this.keys);
-    for (const k of this.folded) if (!keys.has(k)) this.folded.delete(k);
+    this.keys = headingKeys(hs);
+    this.folded.keep(this.keys);
     const next = hs.map((h, i) => `${this.depths[i]} ${this.parents[i] ? 1 : 0} ${h.text}`);
     for (let i = 0; i < next.length; i++) {
       if (this.shown[i] === next[i]) continue;
@@ -256,8 +251,7 @@ export class Contents {
   private fold(item: HTMLElement, folded: boolean): void {
     const i = Number(item.dataset["i"]);
     if (!this.parents[i]) return;
-    if (folded) this.folded.add(this.keys[i]!);
-    else this.folded.delete(this.keys[i]!);
+    this.folded.set(this.keys[i]!, folded);
     this.showFolds();
   }
 

@@ -38,7 +38,14 @@ export class Renderings {
     return made;
   }
 
-  /** Forgets the rendering (another document is opened). */
+  /** The rendering as it is now, whole (null: none yet, or forgotten):
+   * what a tab shown again fills the preview with. */
+  get current(): Rendering | null {
+    const last = this.last;
+    return last === null ? null : { html: last.html, blocks: last.blocks };
+  }
+
+  /** Forgets the rendering (its document is too large to preview). */
   clear(): void {
     this.last = null;
   }

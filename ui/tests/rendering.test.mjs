@@ -56,3 +56,17 @@ test("a patch of another rendering is refused, and changes nothing", () => {
   r.clear();
   assert.equal(r.take({ ...patch, version: 5, base: 4 }), null);
 });
+
+test("the rendering is read back whole, as the last one taken made it", () => {
+  const r = new Renderings();
+  assert.equal(r.current, null);
+  r.take(whole);
+  assert.deepEqual(r.current, { html: whole.html, blocks: whole.blocks });
+  const next = r.take({ path: "a.md", version: 4, base: 3, keep: [1, 2], gap: 3, html: "\n<p>𝑥 and 𝑦</p>", blocks: [18, 2, 1] });
+  assert.deepEqual(r.current, next);
+  // a patch refused leaves it as it was
+  assert.equal(r.take({ path: "a.md", version: 9, base: 7, keep: [1, 2], html: "" }), null);
+  assert.deepEqual(r.current, next);
+  r.clear();
+  assert.equal(r.current, null);
+});

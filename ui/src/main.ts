@@ -25,6 +25,7 @@ import { Filter, QuickOpen } from "./finder";
 import { followFocus } from "./focus";
 import { Follow } from "./follow";
 import { TableEditor, tableButton } from "./grid";
+import { GroupView } from "./groupview";
 import { History } from "./history";
 import { icon, iconButton } from "./icons";
 import { type ImageHooks, images, keepPageOnDrop } from "./images";
@@ -80,7 +81,7 @@ const tabs = new Tabs<Tab>();
 function current(): Tab | null {
   return tabs.current();
 }
-/** Where the group shows its current tab's editor. */
+/** Where the group shows its current tab's editor (`groupView`). */
 const editorBox = element("editor");
 const libraryHeading = element("library");
 const fileName = element("file");
@@ -447,7 +448,8 @@ const liveForEditor: LiveHooks = { open: (t) => live.show(t), trusted: () => lib
 const power = new Power(
   {
     conn,
-    session: () => current()?.session ?? null,
+    tab: () => current(),
+    tabs: () => tabs.all(),
     say: (t) => status.say(t),
     event: (t) => status.event(t),
     trusted: () => library.trusted,
@@ -456,6 +458,19 @@ const power = new Power(
   element<HTMLDialogElement>("kernel-connect"),
   element("kernel"),
 );
+/** What shows the focused group's current tab (groupview.ts): the one
+ * place a tab is put on screen, and taken off it again. */
+const groupView = new GroupView(tabs.focused, {
+  editor: editorBox,
+  preview,
+  following,
+  contents,
+  power,
+  line: status,
+  kind: (k) => showKind(k),
+  label: (t) => label(t),
+  updated: (u) => tableEditor.editorUpdated(u),
+});
 // (its commands are there only while they can act: keymap.ts lets
 // Jupyter's keys fall through to the text's otherwise)
 offerCommands((name) => power.offers(name) && library.offers(name));
@@ -970,20 +985,18 @@ function openMade(path: string): void {
 function closeRemoved(tab: Tab, trash: string): void {
   const path = tab.path;
   const unsent = tab.session.unsent();
-  status.clear("removed-on-disk");
-  status.clear("unshown");
-  status.clear("code-plain");
-  tableEditor.dismiss(undefined, "its note was removed");
+  const shown = tab === groupView.shown;
+  if (shown) {
+    tableEditor.dismiss(undefined, "its note was removed");
+    groupView.hide();
+  }
   closeTab(tab);
-  live.close();
-  contents.attach(null, "markdown");
-  power.opened("");
-  showNoteHistory();
-  editorBox.replaceChildren();
-  preview.clear();
-  showName("");
-  document.title = "Panda";
   if (recall("last") === path) remember("last", "");
+  if (shown) {
+    live.close();
+    // (the tab the group shows now, or none)
+    groupView.show(tabs.focused.current);
+  }
   const what =
     trash === ""
       ? `${path} is not there any more (removed or renamed while this page was offline).`
@@ -1070,12 +1083,13 @@ function showName(path: string, removed = false): void {
  * and says so while it is (a state: its file back, or another note open,
  * it goes). */
 function markRemoved(tab: Tab, removed: boolean): void {
-  // (the bar's and the notice's: the current tab's)
-  if (tab !== current()) return;
-  showName(tab.path, removed);
-  if (removed) {
-    status.raise("removed-on-disk", `${tab.path} was removed on disk by another program. It stays open here, and your next edit writes it again.`);
-  } else status.clear("removed-on-disk");
+  groupView.notice(
+    tab,
+    "removed-on-disk",
+    removed ? `${tab.path} was removed on disk by another program. It stays open here, and your next edit writes it again.` : "",
+  );
+  // (the bar's: the tab shown's)
+  if (tab === groupView.shown) showName(tab.path, removed);
 }
 
 /** What the page shows for the open document's kind: a file of text has
@@ -1089,6 +1103,27 @@ function showKind(kind: Kind): void {
   const plain = kind === "text" || kind === "csv";
   previewSwitch.setAbsent(plain);
   rightSidebar.setAbsent(plain ? ["contents"] : []);
+}
+
+/** What the window says of the note shown (`groupView`), or of none: the
+ * bar's name, the title, the tree's row, the note remembered as last, the
+ * address and the history panel. */
+function label(tab: Tab | null): void {
+  if (tab === null) {
+    // (the tree's row goes with its file; the address is the opening's)
+    showName("");
+    document.title = "Panda";
+    showNoteHistory();
+    return;
+  }
+  showName(tab.path, tab.notices.has("removed-on-disk"));
+  showNoteHistory();
+  document.title = `${tab.path} · Panda`;
+  tree.setCurrent(tab.path);
+  if (recall("last") !== tab.path) remember("last", tab.path);
+  // the address names the note shown: when it names another (a rename),
+  // it follows without a step of Back and without opening anything
+  if (placeOfHash(location.hash).path !== tab.path) window.history.replaceState(null, "", hrefOf(tab.path));
 }
 
 /** Opens the file the address names, if it is not open (or, `again`, even
@@ -1127,20 +1162,15 @@ async function openFromHash(again = false): Promise<void> {
   if (tableEditor.isCsv()) tableEditor.dismiss(undefined, "another file opened");
   else tableEditor.dismiss("another note opened (what was done in the table is in its note)");
   if (open !== null) record("note", { closed: alias(open.path), why: "another opened" });
-  status.clear("removed-on-disk");
-  status.clear("unshown");
-  status.clear("code-plain");
-  // (the note opens in this tab, in the place of the one it showed)
+  // (the note opens in this tab, in the place of the one it showed; what
+  // the window says of that one stays until the new one shows)
+  groupView.hide();
   const at = open === null ? undefined : closeTab(open);
   live.close();
-  contents.attach(null, "markdown");
-  power.opened("");
   if (left !== null) {
     kept.push({ ...left, library: libraryId, name: libraryName });
     sendKeptElsewhere();
   }
-  editorBox.replaceChildren();
-  preview.clear();
   // (the answer was about the note left; states and what happened to
   // the notes stay)
   status.say("");
@@ -1155,6 +1185,7 @@ async function openFromHash(again = false): Promise<void> {
     // (another opening of it finished first: that one shows)
     if (tabs.find(path) !== null) return;
     const kind = opened.kind ?? "markdown";
+    // (the kind's layout before its editor is made in it)
     showKind(kind);
     // (the tab, for what its text asks of the page once it is made)
     let made: Tab | null = null;
@@ -1196,8 +1227,6 @@ async function openFromHash(again = false): Promise<void> {
     const tab = new Tab(session);
     made = tab;
     tabs.open(tab, at);
-    // (its kernel, if one is connected, comes in a `kernel` event)
-    power.opened(path);
     // what this tab's page before had typed in it and not sent
     const k = kept.find((x) => x.library === libraryId && x.path === path);
     if (k !== undefined && lastHello !== null) {
@@ -1205,23 +1234,13 @@ async function openFromHash(again = false): Promise<void> {
       // (lost again with the connection: sent as after any drop)
       session.adopt(k, lastHello).catch(() => {});
     }
-    following.attach(session.view);
-    contents.attach(session.view, kind);
-    session.onUpdate = (u) => {
-      following.editorUpdated(u);
-      tableEditor.editorUpdated(u);
-      contents.editorUpdated(u);
-    };
+    // (its kernel, if one is connected, comes in a `kernel` event)
+    groupView.show(tab);
     const first = !openedOnce;
     openedOnce = true;
     if (focusNext === path || (first && !layout.narrow && session.view.state.doc.length === 0)) session.view.focus();
     goToPlace(path);
     focusNext = "";
-    showName(path);
-    showNoteHistory();
-    document.title = `${path} · Panda`;
-    tree.setCurrent(path);
-    if (recall("last") !== path) remember("last", path);
     status.clear("opening");
     record("note", { opened: alias(path) });
     if (fragment) preview.scrollLater(fragment);
@@ -1387,12 +1406,15 @@ conn.onStatus((s) => {
 
 // a code block too long to colour in the preview (codepreview.ts): said
 // while its note is open
-onCodeTooLong((chars) =>
-  status.raise(
+onCodeTooLong((chars) => {
+  const tab = groupView.shown;
+  if (tab === null) return;
+  groupView.notice(
+    tab,
     "code-plain",
     `A code block of ${chars.toLocaleString("en")} characters is not coloured in the preview (it colours blocks of up to ${PREVIEW_CODE_MAX.toLocaleString("en")}); the editor still colours it.`,
-  ),
-);
+  );
+});
 
 conn.onReady((hello) => {
   connected = true;
@@ -1548,10 +1570,10 @@ conn.onEvent((e) => {
     return;
   }
   // the others are a document's: its tab's, if it is open in this page
-  // (the preview, the bar and the notices show the current tab's)
+  // (the preview, the bar and the notices show the tab shown's)
   const tab = tabs.find(e.path);
   if (tab === null) return;
-  const shown = tab === current();
+  const shown = tab === groupView.shown;
   const session = tab.session;
   switch (e.t) {
     case "renamed":
@@ -1572,16 +1594,10 @@ conn.onEvent((e) => {
         void openFromHash(true).then(() => status.say(said));
         break;
       }
-      // the same document, under its new name: nothing is reloaded
+      // the same document, under its new name: nothing is reloaded (the
+      // window says its new name; the address follows)
       session.rename(e.to);
-      power.renamed(e.to);
-      showName(e.to);
-      document.title = `${e.to} · Panda`;
-      tree.setCurrent(e.to);
-      remember("last", e.to);
-      showNoteHistory();
-      // (the address follows without opening anything again)
-      window.history.replaceState(null, "", hrefOf(e.to));
+      label(tab);
       record("note", { renamed: alias(e.path), to: alias(e.to) });
       status.say(`${e.path} was renamed to ${e.to}.`);
       break;
@@ -1610,9 +1626,8 @@ conn.onEvent((e) => {
       session.addOutputs(e.outputs);
       break;
     case "kernel":
-      // (power mode follows the current tab's notebook: it looks at the
-      // path itself)
-      power.kernelEvent(e);
+      // (kept by its tab, shown or not; the bar's line is the tab shown's)
+      power.kernelEvent(tab, e);
       break;
     case "styled": {
       const st = tab.stylings;
@@ -1633,9 +1648,7 @@ conn.onEvent((e) => {
         tab.renderings.clear();
         if (shown) preview.clear();
       }
-      if (!shown) break;
-      if (e.styling || e.preview) status.raise("unshown", e.message);
-      else status.clear("unshown");
+      groupView.notice(tab, "unshown", e.styling || e.preview ? e.message : "");
       break;
     case "saved":
       status.fail("");
