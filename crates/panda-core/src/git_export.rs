@@ -24,7 +24,7 @@
 //!
 //! A removal's commit has `D PATH` instead of the `M` and its bytes; a
 //! rename's has `D OLD` before them, so that the branch's last tree is the
-//! vault's Markdown as the history knows it.
+//! library's Markdown as the history knows it.
 //!
 //! `feature done` makes `git fast-import` refuse a stream that ends without
 //! `done`, so an export that stopped half way is never taken for a whole

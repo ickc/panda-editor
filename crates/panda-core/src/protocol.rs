@@ -138,7 +138,7 @@ pub enum Request {
         id: u64,
         n: i64,
     },
-    /// Moves a note or a folder, with everything in it, to the vault's
+    /// Moves a note or a folder, with everything in it, to the library's
     /// trash (`.panda/trash/`): nothing is unlinked.
     Remove {
         id: u64,
@@ -442,7 +442,7 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         endings: Option<LineEnding>,
     },
-    /// Files of the vault made, changed, removed or renamed (by a page or
+    /// Files of the library made, changed, removed or renamed (by a page or
     /// by something else): `present` are there now (made or changed),
     /// `gone` are no longer, with everything under them if they were
     /// folders; `folders` are folders that are there now (made, or
@@ -468,7 +468,7 @@ pub enum Message {
     },
     /// A page removed an open document's file (or a folder above it): its
     /// text was saved first and the file moved to `trash` (a path of the
-    /// vault); the document is closed for every page. Its versions stay in
+    /// library); the document is closed for every page. Its versions stay in
     /// the history.
     Trashed { path: String, trash: String },
     /// An open document's file was removed by something else. The
@@ -482,7 +482,7 @@ pub enum Message {
     /// `folder` (added 2026-11-28): for a file opened alone, whose folder
     /// Panda does not write in, the copy is kept in another folder, named
     /// here as the person knows it (the application's Drafts): `copy` is
-    /// then the file's name there, not a path of this vault, and is not
+    /// then the file's name there, not a path of this library, and is not
     /// opened here.
     Conflict {
         path: String,
@@ -620,20 +620,24 @@ pub struct Settings {
 pub enum Answer {
     Hello {
         protocol: u32,
-        vault: String,
-        /// The vault's identifier (its settings file's `id`; added
+        library: String,
+        /// The library's identifier (its settings file's `id`; added
         /// 2026-11-25). A page that reconnects and finds another one is
         /// at an address that now serves another folder: what it holds
         /// belongs to the first, and is merged into nothing here.
-        #[serde(rename = "vault-id", default, skip_serializing_if = "String::is_empty")]
-        vault_id: String,
+        #[serde(
+            rename = "library-id",
+            default,
+            skip_serializing_if = "String::is_empty"
+        )]
+        library_id: String,
         /// This run of the server. Versions count updates since the server
         /// loaded a document, so they mean something only within one
         /// instance: a client that reconnects to another one must not
         /// `pull` with its old version.
         instance: String,
-        /// What the person should know about the vault or its history (a
-        /// format pandadown refuses, the vault's settings file that could
+        /// What the person should know about the library or its history (a
+        /// format pandadown refuses, the library's settings file that could
         /// not be read or written, a database that could not be opened).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         notes: Vec<String>,
@@ -653,7 +657,7 @@ pub enum Answer {
         /// not used is in `notes`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         settings: Option<Box<Settings>>,
-        /// What the page remembers on this device and for this vault
+        /// What the page remembers on this device and for this library
         /// (`memory.rs`; added 2026-11-28); not there when the server
         /// keeps none (`panda serve --no-memory`), and the page then keeps
         /// it in the browser.
@@ -676,7 +680,7 @@ pub enum Answer {
     },
     List {
         files: Vec<FileEntry>,
-        /// Every folder of the vault that the list shows (not hidden), so
+        /// Every folder of the library that the list shows (not hidden), so
         /// that one with no note is shown too.
         #[serde(default)]
         folders: Vec<String>,
@@ -715,7 +719,7 @@ pub enum Answer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         folder: Option<String>,
     },
-    /// `remove`: where the file or folder went, a path of the vault.
+    /// `remove`: where the file or folder went, a path of the library.
     Trashed {
         trash: String,
     },
@@ -858,7 +862,7 @@ pub struct ShownItem {
 /// A version of a file in the history.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionInfo {
-    /// Its number in the history (increasing in time across the vault).
+    /// Its number in the history (increasing in time across the library).
     pub n: i64,
     /// The file's path at that version: another than the one asked for
     /// when the file was renamed since.
@@ -963,10 +967,10 @@ pub enum LinksMode {
     Ask,
 }
 
-/// A file of the vault that Panda opens, as `list` gives it.
+/// A file of the library that Panda opens, as `list` gives it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileEntry {
-    /// Relative to the vault's root, with `/`.
+    /// Relative to the library's root, with `/`.
     pub path: String,
     /// In bytes.
     pub size: u64,
@@ -985,9 +989,9 @@ pub enum ErrorCode {
     BadRequest,
     /// No `hello` first, or a protocol this core does not speak.
     Protocol,
-    /// A path that is not relative, has `..`, or leaves the vault through a
+    /// A path that is not relative, has `..`, or leaves the library through a
     /// symbolic link (integrity rule 7).
-    OutsideVault,
+    OutsideLibrary,
     NotFound,
     /// A file of no kind is not opened (its name says no kind Panda
     /// edits); a request only Markdown has (a table, an image pasted, the
@@ -1152,8 +1156,8 @@ mod tests {
             1,
             Answer::Hello {
                 protocol: 0,
-                vault: "v".into(),
-                vault_id: "0a1b".into(),
+                library: "v".into(),
+                library_id: "0a1b".into(),
                 instance: "x".into(),
                 notes: vec![],
                 settings_notes: vec![],
@@ -1167,7 +1171,7 @@ mod tests {
         );
         assert_eq!(
             m.to_json(),
-            r#"{"t":"ok","id":1,"protocol":0,"vault":"v","vault-id":"0a1b","instance":"x"}"#
+            r#"{"t":"ok","id":1,"protocol":0,"library":"v","library-id":"0a1b","instance":"x"}"#
         );
         let m = Message::Settings {
             settings: Box::new(Settings {
@@ -1479,8 +1483,8 @@ mod tests {
                 1,
                 Answer::Hello {
                     protocol: 0,
-                    vault: "v".into(),
-                    vault_id: "0a1b".into(),
+                    library: "v".into(),
+                    library_id: "0a1b".into(),
                     instance: "x".into(),
                     notes: vec![],
                     settings_notes: vec![],

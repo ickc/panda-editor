@@ -20,7 +20,7 @@ import * as path from "node:path";
 
 import { expect, type Page } from "@playwright/test";
 
-import { docName, editorText, hrefOf, openDoc, preview, readDoc, test, toEnd, vault, writeDoc } from "./helpers";
+import { docName, editorText, hrefOf, openDoc, preview, readDoc, test, toEnd, library, writeDoc } from "./helpers";
 import { relay } from "./relay";
 
 const NARROW = { width: 600, height: 800 };
@@ -360,15 +360,15 @@ test("typing left unsent for a note removed meanwhile is kept in a note beside i
   await page.keyboard.type("typed while away");
   await page.evaluate((h) => (location.hash = h), hrefOf(other).slice(1));
   await page.waitForTimeout(300);
-  fs.rmSync(path.join(vault, typed));
+  fs.rmSync(path.join(library, typed));
   await page.waitForTimeout(1500);
   net.state.deaf = "none";
   await net.kill();
   await expect.poll(() => editorText(page), { timeout: 20_000 }).toBe("# Other\n");
   const beside = `${dir}/typed (kept typing).md`;
-  await expect.poll(() => fs.existsSync(path.join(vault, beside)) && readDoc(beside).toString(), { timeout: 20_000 }).toBe("# Typed\n\ntyped while away");
+  await expect.poll(() => fs.existsSync(path.join(library, beside)) && readDoc(beside).toString(), { timeout: 20_000 }).toBe("# Typed\n\ntyped while away");
   await expect(notice(page)).toContainText("kept whole in");
-  expect(fs.existsSync(path.join(vault, typed))).toBe(false);
+  expect(fs.existsSync(path.join(library, typed))).toBe(false);
 });
 
 // The soak, seed 303 in Firefox, after the loss above was fixed: the page
@@ -429,11 +429,11 @@ test("typing kept for its folder, taken back when the page loads itself again on
   await page.keyboard.type("w");
   await expect.poll(() => readDoc(name).toString()).toBe("# Kept\n\nw");
   // loaded again while another folder is served here
-  net.state.otherVault = true;
+  net.state.otherLibrary = true;
   await page.reload();
   await expect(notice(page)).toContainText("This tab holds typing that never reached its server", { timeout: 20_000 });
   // the first folder back: the page loads itself again on it
-  net.state.otherVault = false;
+  net.state.otherLibrary = false;
   const loaded = page.waitForEvent("load");
   await net.kill();
   await loaded;
@@ -514,7 +514,7 @@ test.describe("a page loaded again with typing it had not sent", () => {
     net.state.block = false;
     await expect.poll(() => editorText(page)).toBe("# Other\n");
     await expect.poll(() => readDoc(typed).toString(), { timeout: 20_000 }).toBe("# Typed\n\nfirst words and more");
-    expect(fs.readdirSync(path.join(vault, dir)).sort()).toEqual(["other.md", "typed.md"]);
+    expect(fs.readdirSync(path.join(library, dir)).sort()).toEqual(["other.md", "typed.md"]);
   });
 
   test("loaded again on another folder, it says so, and sends it when the first is back", async ({ page }, info) => {
@@ -531,14 +531,14 @@ test.describe("a page loaded again with typing it had not sent", () => {
     await page.keyboard.type("typed for the first folder");
     // loaded again while another folder is served at the address: from
     // then on a page of that folder
-    net.state.otherVault = true;
+    net.state.otherLibrary = true;
     await page.reload();
     net.state.block = false;
     await expect(notice(page)).toContainText("This tab holds typing that never reached its server", { timeout: 20_000 });
     await expect(notice(page)).toContainText(name);
     expect(readDoc(name).toString()).toBe("# First folder\n\n");
     // the first folder served again: the page goes back to it and sends it
-    net.state.otherVault = false;
+    net.state.otherLibrary = false;
     await net.kill();
     await expect.poll(() => readDoc(name).toString(), { timeout: 30_000 }).toBe("# First folder\n\ntyped for the first folder");
   });
@@ -572,12 +572,12 @@ test.describe("an address that begins to serve another folder", () => {
 
   test("a page that holds nothing unsent starts again", async ({ page }, info) => {
     const net = await relay(page);
-    const name = `t/${info.project.name}-other-vault/plain.md`;
+    const name = `t/${info.project.name}-other-library/plain.md`;
     writeDoc(name, "# Kept\n");
     await page.goto(hrefOf(name));
     await expect.poll(() => editorText(page)).toContain("Kept");
     await page.evaluate(() => ((window as unknown as { first?: boolean }).first = true));
-    net.state.otherVault = true;
+    net.state.otherLibrary = true;
     const loaded = page.waitForEvent("load");
     await net.kill();
     await loaded;
@@ -590,7 +590,7 @@ test.describe("an address that begins to serve another folder", () => {
   test("a page that holds unsent typing keeps it, sends it nowhere and says so; the first folder back, it is saved", async ({ page }, info) => {
     test.setTimeout(90_000);
     const net = await relay(page);
-    const name = `t/${info.project.name}-other-vault/typed.md`;
+    const name = `t/${info.project.name}-other-library/typed.md`;
     const text = "# Typed\n\nplain\n";
     writeDoc(name, text);
     await openDoc(page, name, text);
@@ -599,7 +599,7 @@ test.describe("an address that begins to serve another folder", () => {
     await expect(page.locator("#status")).toHaveAttribute("data-state", /reconnecting|offline/);
     await toEnd(page);
     await page.keyboard.type("unsent words");
-    net.state.otherVault = true;
+    net.state.otherLibrary = true;
     net.state.block = false;
     const alert = page.locator("#alert");
     await expect(alert).toContainText("now serves another folder", { timeout: 20_000 });
@@ -613,7 +613,7 @@ test.describe("an address that begins to serve another folder", () => {
     await expect(page.locator("#status")).toHaveAttribute("data-state", /reconnecting|offline/);
     await expect(alert).toBeVisible();
     // the first folder served here again
-    net.state.otherVault = false;
+    net.state.otherLibrary = false;
     await expect.poll(() => readDoc(name).toString(), { timeout: 20_000 }).toBe(`${text}unsent words`);
     await expect(alert).toBeHidden();
   });

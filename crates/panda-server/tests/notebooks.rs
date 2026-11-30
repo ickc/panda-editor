@@ -225,7 +225,7 @@ async fn a_notebook_opens_styled_with_its_outputs() {
         assert!(lower.contains(header), "{header}: {answer}");
     }
     // nothing else is served: another hash, cell, output or type, a
-    // notebook not open, a note, a path out of the vault
+    // notebook not open, a note, a path out of the library
     for bad in [
         format!(
             "/output/n.ipynb?cell=1&output=1&type=png&hash={}",
@@ -398,7 +398,7 @@ async fn a_plotly_figure_is_served_as_its_json_by_address() {
     assert_eq!(served["data"][0]["type"], "bar");
     // nothing else: another hash, cell or output, an image's type for a
     // figure, a figure's for an image, one over the bound, one given as a
-    // string, a notebook not open, a path out of the vault
+    // string, a notebook not open, a path out of the library
     for bad in [
         format!(
             "/output/f.ipynb?cell=1&output=0&type=plotly&hash={}",
@@ -679,12 +679,12 @@ async fn a_pages_text_merged_with_a_conflict_is_kept_as_a_notebook() {
 
 #[tokio::test]
 async fn the_journal_a_restart_and_a_kill_between_journal_and_save() {
-    let vault = tempfile::tempdir().unwrap();
+    let library = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
-    let file = vault.path().join("n.ipynb");
+    let file = library.path().join("n.ipynb");
     let f0 = notebook("2");
     std::fs::write(&file, &f0).unwrap();
-    let (mut server, addr) = spawn_server(vault.path(), data.path(), 0);
+    let (mut server, addr) = spawn_server(library.path(), data.path(), 0);
     let mut c = Client::connect_to(addr).await;
     let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
     let text = a["text"].as_str().unwrap().to_string();
@@ -706,7 +706,7 @@ async fn the_journal_a_restart_and_a_kill_between_journal_and_save() {
     // acknowledged, not yet saved (a notebook waits for a pause): killed
     server.kill();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), f0);
-    let (mut server, addr) = spawn_server(vault.path(), data.path(), 0);
+    let (mut server, addr) = spawn_server(library.path(), data.path(), 0);
     let mut c = Client::connect_to(addr).await;
     let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
     // the journal had it: the person's text, as typed (not as Jupytext
@@ -719,7 +719,7 @@ async fn the_journal_a_restart_and_a_kill_between_journal_and_save() {
     // recorded, the file still holds what it held before it
     server.kill();
     std::fs::write(&file, &f0).unwrap();
-    let (_server, addr) = spawn_server(vault.path(), data.path(), 0);
+    let (_server, addr) = spawn_server(library.path(), data.path(), 0);
     let mut c = Client::connect_to(addr).await;
     let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
     assert_eq!(a["text"], typed.as_str());
@@ -760,13 +760,13 @@ fn large_notebook(stdout: &str, len: usize) -> String {
 /// read back byte for byte from their pieces.
 #[tokio::test]
 async fn a_large_notebook_kept_in_pieces_through_kills_and_restarts() {
-    let vault = tempfile::tempdir().unwrap();
+    let library = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
-    let file = vault.path().join("n.ipynb");
+    let file = library.path().join("n.ipynb");
     let f0 = large_notebook("2", 1_200_000);
     assert!(f0.len() > panda_core::history::WHOLE_MAX * 4);
     std::fs::write(&file, &f0).unwrap();
-    let (mut server, addr) = spawn_server(vault.path(), data.path(), 0);
+    let (mut server, addr) = spawn_server(library.path(), data.path(), 0);
     let mut c = Client::connect_to(addr).await;
     let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
     let text = a["text"].as_str().unwrap().to_string();
@@ -784,7 +784,7 @@ async fn a_large_notebook_kept_in_pieces_through_kills_and_restarts() {
             .into_bytes(),
     )
     .unwrap();
-    let (mut server, addr) = spawn_server(vault.path(), data.path(), 0);
+    let (mut server, addr) = spawn_server(library.path(), data.path(), 0);
     let mut c = Client::connect_to(addr).await;
     let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
     // the journal's text, replayed on its file (read from its pieces)
@@ -795,7 +795,7 @@ async fn a_large_notebook_kept_in_pieces_through_kills_and_restarts() {
     // was before the save, which the restart finishes
     server.kill();
     std::fs::write(&file, &f0).unwrap();
-    let (_server, addr) = spawn_server(vault.path(), data.path(), 0);
+    let (_server, addr) = spawn_server(library.path(), data.path(), 0);
     let mut c = Client::connect_to(addr).await;
     let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
     assert_eq!(a["text"], typed.as_str());
@@ -813,7 +813,7 @@ async fn a_large_notebook_kept_in_pieces_through_kills_and_restarts() {
         .await;
     assert_eq!(f["text"], text.as_str());
     // the database holds them in pieces, and gives the bytes exactly
-    let db = data_history(data.path(), vault.path());
+    let db = data_history(data.path(), library.path());
     {
         let h = panda_core::history::History::open_read_only(&db).unwrap();
         let sizes = h.sizes().unwrap();
@@ -860,7 +860,7 @@ async fn the_history_holds_the_files_bytes_and_restores_them() {
     assert_eq!(f["text"], text.as_str());
     // the bytes exactly, as the database holds them and the Git export
     // writes them
-    let db = data_history(s.data.path(), s.vault.path());
+    let db = data_history(s.data.path(), s.library.path());
     let h = panda_core::history::History::open_read_only(&db).unwrap();
     let mut held = Vec::new();
     h.each_version(|v| -> Result<(), panda_core::history::Error> {
@@ -893,8 +893,8 @@ async fn the_history_holds_the_files_bytes_and_restores_them() {
     assert_eq!(r["code"], "notebook", "{r}");
 }
 
-fn data_history(data: &Path, vault: &Path) -> std::path::PathBuf {
-    let id = panda_core::settings::peek(&vault.canonicalize().unwrap()).id;
+fn data_history(data: &Path, library: &Path) -> std::path::PathBuf {
+    let id = panda_core::settings::peek(&library.canonicalize().unwrap()).id;
     data.join(id).join("history.sqlite")
 }
 
@@ -1063,7 +1063,7 @@ async fn search_tables_images_and_the_cap() {
     assert_eq!(made, "fig.png");
     // larger than its cap: not opened, in words
     let big = std::fs::File::create(s.file("big.ipynb")).unwrap();
-    big.set_len(panda_core::vault::NOTEBOOK_MAX + 1).unwrap();
+    big.set_len(panda_core::library::NOTEBOOK_MAX + 1).unwrap();
     let a = c.request(json!({"t": "open", "path": "big.ipynb"})).await;
     assert!(
         a["message"].as_str().unwrap().contains("larger than 64 MB"),
@@ -1137,12 +1137,12 @@ fn twenty_mb_notebook() -> String {
 async fn a_20_mb_notebook_saved_100_times() {
     let bin = std::env::var("PANDA_MEASURE_BIN")
         .unwrap_or_else(|_| env!("CARGO_BIN_EXE_panda").to_string());
-    let vault = tempfile::tempdir().unwrap();
+    let library = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
     let f0 = twenty_mb_notebook();
-    std::fs::write(vault.path().join("n.ipynb"), &f0).unwrap();
+    std::fs::write(library.path().join("n.ipynb"), &f0).unwrap();
     let mut child = std::process::Command::new(&bin)
-        .args(["serve", vault.path().to_str().unwrap(), "--data"])
+        .args(["serve", library.path().to_str().unwrap(), "--data"])
         .arg(data.path())
         .args(["--port", "0", "--ui", "/nonexistent"])
         .args(["--settings", "/nonexistent/settings.json"])
@@ -1165,7 +1165,7 @@ async fn a_20_mb_notebook_saved_100_times() {
         .parse()
         .unwrap();
     let mut server = Running(child);
-    let db = data_history(data.path(), vault.path());
+    let db = data_history(data.path(), library.path());
     let size = || {
         let h = panda_core::history::History::open_read_only(&db).unwrap();
         h.sizes().unwrap().file_bytes
@@ -1184,7 +1184,7 @@ async fn a_20_mb_notebook_saved_100_times() {
     let elapsed = t.elapsed();
     let end = size();
     server.kill();
-    let file = std::fs::read(vault.path().join("n.ipynb")).unwrap();
+    let file = std::fs::read(library.path().join("n.ipynb")).unwrap();
     println!(
         "{bin}: a notebook of {:.1} MB ({:.1} MB after), its history {:.1} MB after it was \
          opened, {:.1} MB after 100 saves: {:.1} MB more, {:.1} KB a save; {:.1} s in all",
@@ -1318,7 +1318,7 @@ async fn a_cells_own_scripts_are_served_live_only_in_a_trusted_library() {
     assert!(answer.contains("\"before\":[]"), "{answer}");
     // refused: an output without scripts, another cell's hash, a cell that
     // is not code, a notebook not open, a request of another document,
-    // paths out of the vault
+    // paths out of the library
     for (path, headers, want) in [
         (address(5, &hash(5, 0)), vec![], 404),
         (address(4, &hash(3, 1)), vec![], 404),

@@ -5,8 +5,8 @@
 //! match. The answer is bounded: at most [`HITS_MAX`] lines, each with at
 //! most about [`TEXT_MAX`] characters around its match.
 //!
-//! What is searched is what the list shows (`Vault::list`: no hidden
-//! name, no link that leaves the vault, no folder followed through a
+//! What is searched is what the list shows (`Library::list`: no hidden
+//! name, no link that leaves the library, no folder followed through a
 //! link), each file once however many names lead to it, by its real path
 //! confined again (integrity rule 7). A file that is not UTF-8 or is
 //! larger than [`FILE_MAX`] is not searched, and counted. An open
@@ -27,8 +27,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 use crate::encoding;
+use crate::library::Library;
 use crate::protocol::SearchHit;
-use crate::vault::Vault;
 
 /// The most lines an answer gives.
 pub const HITS_MAX: usize = 100;
@@ -40,8 +40,8 @@ pub const BEFORE_MAX: usize = 40;
 /// The longest query, in characters.
 pub const QUERY_MAX: usize = 200;
 /// The largest file searched, in bytes (Panda's one cap on a file read
-/// whole: [`crate::vault::FILE_MAX`]).
-pub use crate::vault::FILE_MAX;
+/// whole: [`crate::library::FILE_MAX`]).
+pub use crate::library::FILE_MAX;
 
 /// What a search found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -61,12 +61,12 @@ pub fn needle(query: &str) -> Option<String> {
     (!q.is_empty()).then(|| q.to_lowercase())
 }
 
-/// Searches the notes of `vault` for `query`; `open_text` gives the text
+/// Searches the notes of `library` for `query`; `open_text` gives the text
 /// of an open document by its file's real path (`None`: not open, read
 /// the file). Every hit is a line; the scan stops at the [`HITS_MAX`]th
 /// line found.
 pub fn search(
-    vault: &Vault,
+    library: &Library,
     query: &str,
     open_text: impl Fn(&Path) -> Option<String>,
 ) -> io::Result<Found> {
@@ -75,10 +75,10 @@ pub fn search(
         return Ok(found);
     };
     let mut seen = HashSet::new();
-    for entry in vault.list()?.files {
+    for entry in library.list()?.files {
         // confined again: the list was made a moment ago
         // (every kind's: a line of code is found as a note's)
-        let Ok((file, _)) = vault.resolve_listed_document(&entry.path) else {
+        let Ok((file, _)) = library.resolve_listed_document(&entry.path) else {
             continue;
         };
         if !seen.insert(file.clone()) {
@@ -113,7 +113,7 @@ fn read_text(file: &Path) -> Option<Cow<'static, str>> {
     if notebook {
         return NotebookTexts::text(file).map(|t| Cow::Owned(t.to_string()));
     }
-    let bytes = crate::vault::read_capped(file).ok()?;
+    let bytes = crate::library::read_capped(file).ok()?;
     let plain = !bytes.contains(&b'\r') && !bytes.starts_with("\u{feff}".as_bytes());
     if plain {
         String::from_utf8(bytes).ok().map(Cow::Owned)
@@ -152,7 +152,7 @@ impl NotebookTexts {
             return Some(text.clone());
         }
         drop(kept);
-        let bytes = crate::vault::read_capped(file).ok()?;
+        let bytes = crate::library::read_capped(file).ok()?;
         // (read since the size and time were taken: a file changed
         // meanwhile is kept under the older stamp, and read again next time)
         let stamp = stamp.filter(|(len, _)| *len == bytes.len() as u64);

@@ -3,7 +3,7 @@
 // by Command-click or Ctrl-click, and after a touch by a button at the
 // link, by the preview's rule (a note at its fragment, a new tab cut off
 // from the page, nothing and a word why); a plain click only places the
-// cursor. `[[` offers the vault's notes, and the one chosen, by a key or
+// cursor. `[[` offers the library's notes, and the one chosen, by a key or
 // the pointer, is written as a Markdown link that leads back to it; Tab,
 // Enter and the brackets that close themselves are as before when no list
 // is open.
@@ -35,7 +35,7 @@ async function secondary(page: Page): Promise<"Meta" | "Control"> {
 
 /** The notes of a test: a folder of this browser's and this test's, with
  * a note in a subfolder that links to one in another; `p` is in the notes'
- * names, which `[[` finds among all the vault's (a repeat of the test
+ * names, which `[[` finds among all the library's (a repeat of the test
  * has its own: an `x` each, which no other name holds after `p`). */
 function notes(info: TestInfo, stem: string) {
   const p = `${info.project.name}-${stem}${"x".repeat(info.repeatEachIndex)}`;

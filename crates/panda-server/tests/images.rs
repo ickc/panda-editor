@@ -1,7 +1,7 @@
 //! Images pasted or dropped into a note (`POST /attach`; DESIGN, "Images
 //! pasted or dropped"): the server decides where an image goes and its
 //! name, takes only images of the kinds every browser draws (by their
-//! bytes), up to a size, never over anything, never outside the vault or
+//! bytes), up to a size, never over anything, never outside the library or
 //! under `.panda`, and only from its own page. What it saves is in the
 //! history and in the Git export.
 
@@ -61,8 +61,8 @@ async fn attach(s: &Server, note: &str, name: Option<&str>, bytes: &[u8]) -> (u1
     (status, serde_json::from_str(body).unwrap_or(Value::Null))
 }
 
-/// Every file of the vault but `.panda`'s, as paths with `/`.
-fn vault_files(root: &Path) -> Vec<String> {
+/// Every file of the library but `.panda`'s, as paths with `/`.
+fn library_files(root: &Path) -> Vec<String> {
     files_under(root)
         .into_iter()
         .map(|p| p.to_string_lossy().replace('\\', "/"))
@@ -143,15 +143,15 @@ async fn hostile_names_give_a_name_beside_the_note() {
     assert_eq!(a["path"], format!("sub/{}.png", "x".repeat(100)));
     // nothing under .panda, nothing outside
     assert!(
-        !s.vault.path().join(".panda").exists()
-            || files_under(&s.vault.path().join(".panda"))
+        !s.library.path().join(".panda").exists()
+            || files_under(&s.library.path().join(".panda"))
                 .iter()
                 .all(|p| !p.to_string_lossy().ends_with(".png"))
     );
 }
 
 #[tokio::test]
-async fn only_a_note_of_the_vault_takes_an_image() {
+async fn only_a_note_of_the_library_takes_an_image() {
     let s = start().await;
     let outside = tempfile::tempdir().unwrap();
     std::fs::write(outside.path().join("o.md"), "o").unwrap();
@@ -163,7 +163,7 @@ async fn only_a_note_of_the_vault_takes_an_image() {
         ("../a.md", "bad-name"),
         ("sub/../a.md", "bad-name"),
         ("/a.md", "bad-name"),
-        ("sub\\b.md", "outside-vault"),
+        ("sub\\b.md", "outside-library"),
         (".panda/n.md", "bad-name"),
         (".git/x.md", "bad-name"),
         ("missing.md", "not-found"),
@@ -181,7 +181,7 @@ async fn only_a_note_of_the_vault_takes_an_image() {
         let (status, a) = attach(&s, "out/o.md", Some("x.png"), &png("out")).await;
         assert_eq!(
             (status, a["code"].as_str()),
-            (403, Some("outside-vault")),
+            (403, Some("outside-library")),
             "{a}"
         );
         assert_eq!(files_under(outside.path()), vec![Path::new("o.md")]);
@@ -195,7 +195,7 @@ async fn only_a_note_of_the_vault_takes_an_image() {
     )
     .await;
     assert_eq!(status, 400);
-    let mut files = vault_files(s.vault.path());
+    let mut files = library_files(s.library.path());
     files.retain(|f| !f.starts_with("out"));
     assert_eq!(files, BEFORE);
 }
@@ -233,7 +233,7 @@ async fn only_images_are_taken_by_their_bytes() {
         );
         assert!(a["message"].as_str().unwrap().contains(why), "{name}: {a}");
     }
-    assert_eq!(vault_files(s.vault.path()), BEFORE);
+    assert_eq!(library_files(s.library.path()), BEFORE);
 }
 
 #[tokio::test]
@@ -270,7 +270,7 @@ async fn an_image_over_the_limit_is_refused_and_nothing_is_written() {
     big.truncate(IMAGE_MAX);
     let (status, a) = attach(&s, "a.md", Some("max"), &big).await;
     assert_eq!((status, a["path"].as_str()), (200, Some("max.png")));
-    let mut files = vault_files(s.vault.path());
+    let mut files = library_files(s.library.path());
     files.retain(|f| f != "max.png");
     assert_eq!(files, BEFORE);
 }
@@ -297,7 +297,7 @@ async fn another_sites_page_cannot_post_an_image() {
     // only POST: a GET is the interface's (no such file)
     let (status, _) = http_get(s.addr, &route("a.md", None), &[]).await;
     assert_ne!(status, 200);
-    assert_eq!(vault_files(s.vault.path()), BEFORE);
+    assert_eq!(library_files(s.library.path()), BEFORE);
 }
 
 #[tokio::test]
@@ -308,7 +308,7 @@ async fn an_image_is_in_the_history_and_the_git_export() {
     assert_eq!(a["path"], "sub/shot.png");
     let out = Command::new(env!("CARGO_BIN_EXE_panda"))
         .arg("export-git")
-        .arg(s.vault.path())
+        .arg(s.library.path())
         .arg("--data")
         .arg(s.data.path())
         .output()

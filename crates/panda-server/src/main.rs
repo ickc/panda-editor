@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use panda_core::history::History;
-use panda_core::{Vault, git_export, settings, user};
+use panda_core::{Library, git_export, settings, user};
 use panda_server::{AppState, Config, DEBOUNCE, open, stopped};
 
 const USAGE: &str =
@@ -23,7 +23,7 @@ const USAGE: &str =
 
 open: opens a folder of Markdown files, or one note, for editing in a
 browser: prints the address to open and runs until Ctrl-C. PATH is a folder
-(the vault), or a file: a note of the nearest folder above it that Panda
+(the library), or a file: a note of the nearest folder above it that Panda
 has opened before, or else of its own folder. Without --tailnet it listens
 on the loopback address only (127.0.0.1), on a free port (or --port N).
 With --tailnet PORT it asks Tailscale to publish it at
@@ -32,10 +32,10 @@ https://THIS-MACHINE.TAILNET:PORT/ for the machines of your tailnet only
 and takes the port back when it stops.
 
 serve: serves the Markdown files of FOLDER for editing in a browser, on
-the loopback address only (127.0.0.1). --data is where the vault's history
-is kept, in a folder named by the vault's identifier (default: the
+the loopback address only (127.0.0.1). --data is where the library's history
+is kept, in a folder named by the library's identifier (default: the
 platform's data folder, ~/.local/share/panda on Linux); never inside the
-vault. --port 0 takes a free port; the address is printed. --ui is the
+library. --port 0 takes a free port; the address is printed. --ui is the
 built interface (default: the folder ui beside the program, else ui/dist).
 --allow-login requires Tailscale's Tailscale-User-Login header to be NAME
 on every request (for `tailscale serve`), and the Host to be HOST (this
@@ -55,9 +55,9 @@ may run (power mode), whatever this device's list of trusted libraries
 says; without it a folder is restricted until it is trusted from its page,
 once, on this device.
 
-export-git: writes the vault's whole history as a `git fast-import` stream,
+export-git: writes the library's whole history as a `git fast-import` stream,
 one commit for each version, oldest first, on the branch main, to standard
-output or to FILE. It only reads, and may run while a server has the vault
+output or to FILE. It only reads, and may run while a server has the library
 open. --author is the commits' author and committer (default: Panda
 <panda@panda.invalid>). For example:
 
@@ -65,7 +65,7 @@ open. --author is the commits' author and committer (default: Panda
     git -C history checkout main";
 
 struct ServeArgs {
-    vault: PathBuf,
+    library: PathBuf,
     data: Option<PathBuf>,
     port: u16,
     ui: PathBuf,
@@ -90,7 +90,7 @@ struct OpenArgs {
 }
 
 struct ExportArgs {
-    vault: PathBuf,
+    library: PathBuf,
     data: Option<PathBuf>,
     output: Option<PathBuf>,
     author: String,
@@ -124,7 +124,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         command == "serve",
         command == "export-git",
     );
-    let mut vault = None;
+    let mut library = None;
     let mut data = None;
     // (`open` takes a free port unless one is named)
     let mut port = if open { 0 } else { 7263 };
@@ -165,7 +165,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--author" if export => author = git_export::parse_identity(&value()?)?,
             "-h" | "--help" => return Err(String::new()),
             a if a.starts_with('-') => return Err(format!("unknown option {a}")),
-            _ if vault.is_none() => vault = Some(PathBuf::from(arg)),
+            _ if library.is_none() => library = Some(PathBuf::from(arg)),
             _ => return Err("one folder only".into()),
         }
     }
@@ -176,21 +176,21 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
                 .into(),
         );
     }
-    let vault = vault.ok_or(if open {
+    let library = library.ok_or(if open {
         "which folder, or which note?"
     } else {
         "which folder?"
     })?;
     Ok(if export {
         Args::ExportGit(ExportArgs {
-            vault,
+            library,
             data,
             output,
             author,
         })
     } else if open {
         Args::Open(OpenArgs {
-            path: vault,
+            path: library,
             tailnet,
             data,
             port,
@@ -199,7 +199,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         })
     } else {
         Args::Serve(ServeArgs {
-            vault,
+            library,
             data,
             port,
             ui: ui.unwrap_or_else(default_ui),
@@ -253,7 +253,7 @@ async fn serve(args: ServeArgs) -> std::io::Result<()> {
         None => None,
     };
     let state = AppState::new(Config {
-        vault: args.vault,
+        library: args.library,
         data,
         ui: args.ui,
         allow_login: args.allow_login,
@@ -272,7 +272,7 @@ async fn serve(args: ServeArgs) -> std::io::Result<()> {
         tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, args.port))).await?;
     println!(
         "panda: serving {} at http://{}/",
-        state.docs.vault().root().display(),
+        state.docs.library().root().display(),
         listener.local_addr()?
     );
     if let Some(dir) = &state.data_dir {
@@ -290,7 +290,7 @@ async fn serve(args: ServeArgs) -> std::io::Result<()> {
 
 /// `panda open` (DESIGN, "Opening a folder: `panda open`").
 async fn open_path(args: OpenArgs) -> std::io::Result<()> {
-    let (vault, note) = open::vault_and_note(&args.path)?;
+    let (library, note) = open::library_and_note(&args.path)?;
     let data = data_folder(args.data)?;
     // Before anything is opened: is Tailscale there, and the port free?
     let tailnet = match args.tailnet {
@@ -302,7 +302,7 @@ async fn open_path(args: OpenArgs) -> std::io::Result<()> {
         None => None,
     };
     let state = AppState::new(Config {
-        vault,
+        library,
         data,
         ui: args.ui,
         allow_login: tailnet.as_ref().map(|(_, t, _)| t.login.clone()),
@@ -330,7 +330,7 @@ async fn open_path(args: OpenArgs) -> std::io::Result<()> {
         }
         None => format!("http://{local}/"),
     };
-    println!("panda: {}", state.docs.vault().root().display());
+    println!("panda: {}", state.docs.library().root().display());
     println!(
         "  {address}{}",
         note.as_deref().map(open::fragment).unwrap_or_default()
@@ -365,18 +365,18 @@ async fn open_path(args: OpenArgs) -> std::io::Result<()> {
 /// made, no lock is taken (a server may hold it; SQLite's WAL lets this
 /// read go on beside its writes), and the database is opened read only.
 fn export_git(args: ExportArgs) -> std::io::Result<()> {
-    let vault = Vault::open(&args.vault)
-        .map_err(|e| std::io::Error::other(format!("{}: {e}", args.vault.display())))?;
-    let found = settings::peek(vault.root());
+    let library = Library::open(&args.library)
+        .map_err(|e| std::io::Error::other(format!("{}: {e}", args.library.display())))?;
+    let found = settings::peek(library.root());
     let data = data_folder(args.data)?;
-    // (the folder a server would use: a copy of a vault has its own)
+    // (the folder a server would use: a copy of a library has its own)
     let data = data.canonicalize().unwrap_or(data);
-    let (dir, _) = settings::history_folder(&data, vault.root(), &found.id);
+    let (dir, _) = settings::history_folder(&data, library.root(), &found.id);
     let db = dir.join(settings::HISTORY_FILE);
     if !db.is_file() {
         let mut why = format!(
-            "no history of {} in {} (the vault's identifier is {})",
-            vault.root().display(),
+            "no history of {} in {} (the library's identifier is {})",
+            library.root().display(),
             data.display(),
             found.id
         );

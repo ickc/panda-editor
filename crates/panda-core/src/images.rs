@@ -5,15 +5,15 @@
 //! image of a kind every browser draws, judged by their signature (never
 //! by a claimed type or name), of at most [`IMAGE_MAX`] bytes; the file goes
 //! beside the note, under a name the rules for names allow, never over
-//! anything (`Vault::create_file`, which also keeps it inside the vault and
+//! anything (`Library::create_file`, which also keeps it inside the library and
 //! out of every hidden folder, `.panda` among them).
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::files::{self, OpError};
+use crate::library::{Library, is_markdown};
 use crate::names;
 use crate::protocol::ErrorCode;
-use crate::vault::{Vault, is_markdown};
 
 /// The largest image taken, in bytes (20 MB: a phone's photo is 2 to
 /// 8 MB; a larger file is more likely a mistake than a picture for a note).
@@ -142,13 +142,13 @@ pub fn stem_of_time(secs: u64) -> String {
     format!("image-{}-{}", date.replace('-', ""), time.replace('-', ""))
 }
 
-impl Vault {
+impl Library {
     /// Saves `bytes`, an image pasted or dropped into the note `note`,
-    /// beside it; returns its path in the vault. `suggested` is the page's
+    /// beside it; returns its path in the library. `suggested` is the page's
     /// name for it (a dropped file's), from which only a name is taken.
     /// Refused (`bad-request`) when the bytes are empty, larger than
     /// [`IMAGE_MAX`] or not an image taken; (`not-found`, `bad-name`,
-    /// `outside-vault`) when `note` is not a note of the vault.
+    /// `outside-library`) when `note` is not a note of the library.
     pub fn attach_image(
         &self,
         note: &str,

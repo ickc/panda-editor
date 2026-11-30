@@ -1,10 +1,10 @@
-//! Which libraries (a vault, a folder opened in Panda) this device trusts
+//! Which libraries (a library: a folder opened in Panda) this device trusts
 //! (DESIGN.md, "Trusting a library"): a list in the data folder,
 //! `DATA/trusted.json`, never in a library. A library is trusted when the
 //! list holds its place now: its canonical path (links followed) and the
 //! folder's identity on this device (its inode and its birth time, where
 //! the system gives them). Nothing in the folder is read: a folder cannot
-//! say it is trusted, whatever its `.panda/vault.toml` holds.
+//! say it is trusted, whatever its `.panda/library.toml` holds.
 //!
 //! What that gives (each tested below and in the server's `trust.rs`):
 //! a copy, a moved library and a folder put where a trusted one was are
@@ -344,14 +344,14 @@ mod tests {
     fn the_libraries_settings_are_never_asked() {
         let (top, data, lib) = dirs();
         fs::create_dir(lib.join(".panda")).unwrap();
-        fs::write(lib.join(".panda/vault.toml"), "id = \"0123abcd\"\n").unwrap();
+        fs::write(lib.join(".panda/library.toml"), "id = \"0123abcd\"\n").unwrap();
         set(&data, &lib, true).unwrap();
         // another folder with the same identifier, and one that says it is
         // trusted in every way a file could
         let other = top.path().join("other");
         fs::create_dir_all(other.join(".panda")).unwrap();
         fs::write(
-            other.join(".panda/vault.toml"),
+            other.join(".panda/library.toml"),
             "id = \"0123abcd\"\ntrusted = true\n",
         )
         .unwrap();

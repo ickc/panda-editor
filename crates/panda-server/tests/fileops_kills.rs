@@ -3,7 +3,7 @@
 //! only the case, removals of notes and of folders, new notes) and of
 //! typing into a document that is renamed along the way, killed (SIGKILL)
 //! at varied moments, many times. After each restart every file's bytes
-//! are exactly once in the vault or its trash: where the last acknowledged
+//! are exactly once in the library or its trash: where the last acknowledged
 //! operation put them, or, for the one under way, where it was going;
 //! never nowhere, never twice. Every acknowledged edit of the document is
 //! in it, wherever it is.
@@ -54,7 +54,7 @@ enum Op {
 #[derive(Default)]
 struct Model {
     /// A file's bytes (a note's `tok-N\n`, a picture's) → its path in the
-    /// vault, the trash's included.
+    /// library, the trash's included.
     at: BTreeMap<Vec<u8>, String>,
     in_flight: Option<Op>,
     /// The document typed into: its path, and every token acknowledged.
@@ -308,8 +308,8 @@ async fn try_request(c: &mut Client, mut r: Value) -> Option<Value> {
 
 /// After a restart: every file once, where the model says or where the
 /// operation under way was taking it; the document whole.
-async fn check(vault: &Path, addr: std::net::SocketAddr, model: &mut Model, round: u64) {
-    let found = scan(vault);
+async fn check(library: &Path, addr: std::net::SocketAddr, model: &mut Model, round: u64) {
+    let found = scan(library);
     let in_flight = model.in_flight.take();
     for (bytes, want) in model.at.clone() {
         let paths = found.get(&bytes).cloned().unwrap_or_default();
@@ -375,13 +375,13 @@ async fn check(vault: &Path, addr: std::net::SocketAddr, model: &mut Model, roun
 
 #[tokio::test(flavor = "multi_thread")]
 async fn kills_during_operations_leave_every_file_where_it_was_or_was_going() {
-    let vault = tempfile::tempdir().unwrap();
+    let library = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
     let mut model = Model {
         live: "live.md".into(),
         ..Model::default()
     };
-    std::fs::write(vault.path().join("live.md"), "live\n").unwrap();
+    std::fs::write(library.path().join("live.md"), "live\n").unwrap();
     for i in 0..12u8 {
         let path = match i % 4 {
             0 => format!("n{i}.md"),
@@ -389,14 +389,14 @@ async fn kills_during_operations_leave_every_file_where_it_was_or_was_going() {
             2 => format!("a/b/n{i}.md"),
             _ => format!("c/n{i}.md"),
         };
-        let file = vault.path().join(&path);
+        let file = library.path().join(&path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let bytes = format!("tok-{i}\n").into_bytes();
         std::fs::write(&file, &bytes).unwrap();
         model.at.insert(bytes, path);
     }
     // a file that is not a note, which folders carry along
-    std::fs::write(vault.path().join("a/pic.png"), [0u8, 1, 2, 3]).unwrap();
+    std::fs::write(library.path().join("a/pic.png"), [0u8, 1, 2, 3]).unwrap();
     model.at.insert(vec![0, 1, 2, 3], "a/pic.png".into());
     let port = free_port();
     let model = Arc::new(Mutex::new(model));
@@ -414,19 +414,19 @@ async fn kills_during_operations_leave_every_file_where_it_was_or_was_going() {
     while rounds < least || (rounds < least * 4 && !enough(&model.lock().unwrap())) {
         let round = rounds;
         rounds += 1;
-        let (mut child, addr) = spawn_server(vault.path(), data.path(), port);
+        let (mut child, addr) = spawn_server(library.path(), data.path(), port);
         // (no worker runs meanwhile: the model is taken out to check)
         let mut m = std::mem::take(&mut *model.lock().unwrap());
-        check(vault.path(), addr, &mut m, round).await;
+        check(library.path(), addr, &mut m, round).await;
         *model.lock().unwrap() = m;
         let worker = tokio::spawn(work(addr, model.clone(), round * 7 + 1));
         tokio::time::sleep(Duration::from_millis(20 + rng.below(300))).await;
         child.kill();
         let _ = worker.await;
     }
-    let (mut child, addr) = spawn_server(vault.path(), data.path(), port);
+    let (mut child, addr) = spawn_server(library.path(), data.path(), port);
     let mut m = std::mem::take(&mut *model.lock().unwrap());
-    check(vault.path(), addr, &mut m, rounds).await;
+    check(library.path(), addr, &mut m, rounds).await;
     let trashed =
         m.at.values()
             .filter(|p| p.starts_with(".panda/trash/"))

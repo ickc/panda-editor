@@ -1,6 +1,6 @@
 [package]
 name = "panda-core"
-description = "Panda's core: the vault, documents, the integrity rules, rendering, the protocol's types"
+description = "Panda's core: the library, documents, the integrity rules, rendering, the protocol's types"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

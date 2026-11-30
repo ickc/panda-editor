@@ -1,5 +1,5 @@
-//! Search in the notes' text (`search.rs`) over a vault on disk: what the
-//! list hides is not searched, links out of the vault are not followed,
+//! Search in the notes' text (`search.rs`) over a library on disk: what the
+//! list hides is not searched, links out of the library are not followed,
 //! files that are not UTF-8 or too large are counted and left, an open
 //! document is searched by its text in the core, and the answer is
 //! bounded.
@@ -7,10 +7,10 @@
 use std::fs;
 use std::path::Path;
 
-use panda_core::Vault;
+use panda_core::Library;
 use panda_core::search::{FILE_MAX, Found, HITS_MAX, search};
 
-fn found(v: &Vault, q: &str) -> Found {
+fn found(v: &Library, q: &str) -> Found {
     search(v, q, |_| None).unwrap()
 }
 
@@ -18,7 +18,7 @@ fn places(f: &Found) -> Vec<(String, u32)> {
     f.hits.iter().map(|h| (h.path.clone(), h.line)).collect()
 }
 
-fn vault() -> (tempfile::TempDir, Vault) {
+fn library() -> (tempfile::TempDir, Library) {
     let d = tempfile::tempdir().unwrap();
     let root = d.path();
     fs::write(root.join("a.md"), "# A\n\nThe Kalman filter.\n").unwrap();
@@ -33,13 +33,13 @@ fn vault() -> (tempfile::TempDir, Vault) {
     fs::create_dir(root.join(".hidden")).unwrap();
     fs::write(root.join(".hidden/h.md"), "kalman\n").unwrap();
     fs::write(root.join(".dot.md"), "kalman\n").unwrap();
-    let v = Vault::open(root).unwrap();
+    let v = Library::open(root).unwrap();
     (d, v)
 }
 
 #[test]
 fn the_notes_the_list_shows_and_no_other() {
-    let (_d, v) = vault();
+    let (_d, v) = library();
     let f = found(&v, "kalman");
     assert_eq!(
         places(&f),
@@ -60,9 +60,9 @@ fn the_notes_the_list_shows_and_no_other() {
 
 #[cfg(unix)]
 #[test]
-fn links_out_of_the_vault_are_not_followed() {
+fn links_out_of_the_library_are_not_followed() {
     use std::os::unix::fs::symlink;
-    let (d, v) = vault();
+    let (d, v) = library();
     let outside = tempfile::tempdir().unwrap();
     fs::write(outside.path().join("secret.md"), "secret kalman\n").unwrap();
     fs::create_dir(outside.path().join("dir")).unwrap();
@@ -81,7 +81,7 @@ fn links_out_of_the_vault_are_not_followed() {
 
 #[test]
 fn files_that_are_not_text_or_too_large_are_counted_and_left() {
-    let (d, v) = vault();
+    let (d, v) = library();
     fs::write(d.path().join("latin1.md"), b"caf\xe9 kalman\n").unwrap();
     fs::write(d.path().join("binary.md"), [0xff, 0xfe, 0, 0, 1, 2, 3]).unwrap();
     // NUL bytes are UTF-8: searched as they are
@@ -100,7 +100,7 @@ fn files_that_are_not_text_or_too_large_are_counted_and_left() {
 
 #[test]
 fn an_open_document_is_searched_by_its_text() {
-    let (d, v) = vault();
+    let (d, v) = library();
     let a = d.path().join("a.md").canonicalize().unwrap();
     let f = search(&v, "kalman", |p: &Path| {
         (p == a).then(|| "typed, not saved:\nno filter\nKalman again\n".to_string())
@@ -112,13 +112,13 @@ fn an_open_document_is_searched_by_its_text() {
 }
 
 /// One folder that cannot be read (mode 000) is skipped: the rest of the
-/// vault is listed and searched (it once
+/// library is listed and searched (it once
 /// emptied the tree and broke search). The root must be readable.
 #[cfg(unix)]
 #[test]
 fn an_unreadable_folder_is_skipped() {
     use std::os::unix::fs::PermissionsExt;
-    let (d, v) = vault();
+    let (d, v) = library();
     let locked = d.path().join("locked");
     fs::create_dir(&locked).unwrap();
     fs::write(locked.join("l.md"), "kalman\n").unwrap();
@@ -137,7 +137,7 @@ fn an_unreadable_folder_is_skipped() {
     assert_eq!(places(&f.unwrap()).len(), 4);
     // the root itself still errs
     let root = tempfile::tempdir().unwrap();
-    let rv = Vault::open(root.path()).unwrap();
+    let rv = Library::open(root.path()).unwrap();
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o000)).unwrap();
     let r = rv.list();
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o755)).unwrap();
@@ -146,7 +146,7 @@ fn an_unreadable_folder_is_skipped() {
 
 #[test]
 fn the_answer_is_bounded() {
-    let (d, v) = vault();
+    let (d, v) = library();
     for i in 0..30 {
         fs::write(d.path().join(format!("n{i:02}.md")), "kalman\n".repeat(5)).unwrap();
     }
@@ -161,7 +161,7 @@ fn the_answer_is_bounded() {
     assert_eq!(f.hits.iter().filter(|h| h.path == "long.md").count(), 1);
 }
 
-/// The time of one search over a vault of 3,000 notes as the browser
+/// The time of one search over a library of 3,000 notes as the browser
 /// tests make (`e2e/global-setup.ts`), and over 3,000 notes of about
 /// 3 KB each; printed, not checked. Run it in a release build:
 ///
@@ -196,7 +196,7 @@ fn time_of_a_search() {
                      $e^{i\\pi} + 1 = 0$, long enough to wrap in the editor at most widths.\n\n";
     for (what, d) in [
         (
-            "the browser tests' vault (3,000 notes of a few bytes)",
+            "the browser tests' library (3,000 notes of a few bytes)",
             make(&|i, topic| format!("# Note {i}\n\nAbout {topic}.\n")),
         ),
         (
@@ -204,7 +204,7 @@ fn time_of_a_search() {
             make(&|i, topic| format!("# Note {i}\n\nAbout {topic}.\n\n{}", paragraph.repeat(20))),
         ),
     ] {
-        let v = Vault::open(d.path()).unwrap();
+        let v = Library::open(d.path()).unwrap();
         for q in ["zebra crossing", "about physics", "Note"] {
             let _ = found(&v, q); // (the disk's cache)
             let runs = 10;
@@ -239,7 +239,7 @@ fn a_notebook_is_searched_by_its_text_kept_while_its_file_is_the_same() {
     let file = d.path().join("n.ipynb");
     fs::write(&file, notebook(&["# One", "The Kalman filter."])).unwrap();
     fs::write(d.path().join("broken.ipynb"), "{\"cells\": [").unwrap();
-    let v = Vault::open(d.path()).unwrap();
+    let v = Library::open(d.path()).unwrap();
     // the line is the text's (the editor's), not the JSON's
     let text = panda_core::notebook::Notebook::read(fs::read(&file).unwrap())
         .unwrap()

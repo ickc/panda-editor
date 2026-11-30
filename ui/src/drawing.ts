@@ -377,7 +377,7 @@ const quote = Decoration.mark({ class: "pd-quote" });
 // ---- images
 
 /** The address of the folder the document's images are relative to
- * (`/vault/` and the document's folder), given by the editor. */
+ * (`/library/` and the document's folder), given by the editor. */
 export const imageBase = Facet.define<string, string>({ combine: (values) => values[0] ?? "" });
 
 /** The height of an image's box, in rem (style.css has the same): one
@@ -385,19 +385,19 @@ export const imageBase = Facet.define<string, string>({ combine: (values) => val
  * when it does. */
 const IMAGE_REM = 12;
 
-/** What a destination, as typed, is the address of: a file of the vault
+/** What a destination, as typed, is the address of: a file of the library
  * (its address on this server), or why it is not loaded. */
 export function imageAddress(destination: string, base: string): { src: string } | { why: string } {
   let d = destination.trim();
   if (d.startsWith("<") && d.endsWith(">")) d = d.slice(1, -1);
   if (d === "" || base === "") return { why: "An image without an address" };
-  // (the vault's root: `base` up to its first `/vault/`, which may come
+  // (the library's root: `base` up to its first `/library/`, which may come
   // after a secret path)
   const at = new URL(base);
-  const root = new URL(at.pathname.slice(0, at.pathname.indexOf("/vault/") + "/vault/".length), at);
+  const root = new URL(at.pathname.slice(0, at.pathname.indexOf("/library/") + "/library/".length), at);
   let url: URL;
   try {
-    // (a leading `/` is the vault's root, as for links)
+    // (a leading `/` is the library's root, as for links)
     url = d.startsWith("/") ? new URL("." + d, root) : new URL(d, base);
   } catch {
     return { why: `Not an address: ${d}` };
@@ -405,7 +405,7 @@ export function imageAddress(destination: string, base: string): { src: string }
   if (/^[a-z][a-z0-9+.-]*:/i.test(d) || d.startsWith("//") || url.origin !== root.origin) {
     return { why: `An image from elsewhere is not loaded here: ${url.host || d}` };
   }
-  if (!url.pathname.startsWith(root.pathname)) return { why: `Outside the vault: ${d}` };
+  if (!url.pathname.startsWith(root.pathname)) return { why: `Outside the library: ${d}` };
   return { src: url.pathname + url.search };
 }
 

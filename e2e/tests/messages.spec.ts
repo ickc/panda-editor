@@ -12,7 +12,7 @@ import * as path from "node:path";
 
 import { expect, type Page } from "@playwright/test";
 
-import { docName, expectOnDisk, hrefOf, openDoc, test, toEnd, vault, writeDoc } from "./helpers";
+import { docName, expectOnDisk, hrefOf, openDoc, test, toEnd, library, writeDoc } from "./helpers";
 
 async function secondary(page: Page): Promise<string> {
   return (await page.locator("html").getAttribute("data-keyboard")) === "apple" ? "Meta" : "Control";
@@ -104,7 +104,7 @@ test("a state shows until it ends, and cannot be dismissed", async ({ page }, in
   const name = docName(info, "msg-state");
   writeDoc(name, "Kept\n");
   await openDoc(page, name, "Kept\n");
-  fs.rmSync(path.join(vault, name));
+  fs.rmSync(path.join(library, name));
   const state = page.locator('#notice [data-kind="state"]');
   await expect(state).toContainText("was removed on disk");
   await expect(state.getByRole("button")).toHaveCount(0);

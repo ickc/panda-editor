@@ -186,7 +186,7 @@ async fn every_request_and_its_refusals_and_every_page_hears() {
             "not there",
         ),
         (
-            json!({"t": "remove", "path": ".panda/vault.toml"}),
+            json!({"t": "remove", "path": ".panda/library.toml"}),
             "bad-name",
             "hides it",
         ),
@@ -344,7 +344,7 @@ async fn a_rename_that_changes_only_the_case() {
         .await;
     assert_eq!(r["path"], "A.md", "{r}");
     c.event("renamed").await;
-    let names: Vec<String> = std::fs::read_dir(s.vault.path())
+    let names: Vec<String> = std::fs::read_dir(s.library.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .filter(|n| n.to_lowercase() == "a.md")
@@ -425,15 +425,15 @@ async fn a_path_is_the_name_on_disk_exactly() {
         refused(&mut c, r, "bad-name", "only by case").await;
     }
     for (path, status) in [
-        ("/vault/img.svg", 200),
-        ("/vault/IMG.svg", 404),
-        ("/vault/SUB/b.md", 404),
+        ("/library/img.svg", 200),
+        ("/library/IMG.svg", 404),
+        ("/library/SUB/b.md", 404),
     ] {
         assert_eq!(http_get(s.addr, path, &[]).await.0, status, "{path}");
     }
     // nothing moved, nothing made
     assert!(s.file("a.md").is_file() && s.file("sub/b.md").is_file());
-    let names: Vec<String> = files_under(s.vault.path())
+    let names: Vec<String> = files_under(s.library.path())
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
         .filter(|p| !p.starts_with('.'))
@@ -687,10 +687,10 @@ async fn a_file_changed_on_disk_meanwhile_refuses_the_operation() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restart_after_a_rename_replays_the_journal_at_the_new_name() {
-    let vault = tempfile::tempdir().unwrap();
+    let library = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
-    std::fs::write(vault.path().join("a.md"), "ab\n").unwrap();
-    let (mut child, addr) = spawn_server(vault.path(), data.path(), 0);
+    std::fs::write(library.path().join("a.md"), "ab\n").unwrap();
+    let (mut child, addr) = spawn_server(library.path(), data.path(), 0);
     let mut c = Client::connect_to(addr).await;
     c.request(json!({"t": "open", "path": "a.md"})).await;
     c.request(json!({"t": "rename", "from": "a.md", "to": "n/a2.md"}))
@@ -704,7 +704,7 @@ async fn a_restart_after_a_rename_replays_the_journal_at_the_new_name() {
         assert_eq!(r["accepted"], true);
     }
     child.kill();
-    let (mut child, addr) = spawn_server(vault.path(), data.path(), 0);
+    let (mut child, addr) = spawn_server(library.path(), data.path(), 0);
     let mut c = Client::connect_to(addr).await;
     let o = c.request(json!({"t": "open", "path": "n/a2.md"})).await;
     assert_eq!(

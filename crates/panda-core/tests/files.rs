@@ -1,5 +1,5 @@
 //! Making, renaming, moving and removing notes and folders (`files.rs`),
-//! on the file system alone: the rules for names, confinement to the vault
+//! on the file system alone: the rules for names, confinement to the library
 //! with symbolic links, a rename that changes only the case, and a trash
 //! that holds every byte of what was removed, whatever it is.
 
@@ -7,14 +7,14 @@ use std::fs;
 use std::path::Path;
 
 use panda_core::files::{OpError, TRASH, document_files};
-use panda_core::{ErrorCode, Vault};
+use panda_core::{ErrorCode, Library};
 
-fn vault() -> (tempfile::TempDir, Vault) {
+fn library() -> (tempfile::TempDir, Library) {
     let d = tempfile::tempdir().unwrap();
     fs::write(d.path().join("a.md"), "# A\n").unwrap();
     fs::create_dir(d.path().join("notes")).unwrap();
     fs::write(d.path().join("notes/b.md"), "b\r\n").unwrap();
-    let v = Vault::open(d.path()).unwrap();
+    let v = Library::open(d.path()).unwrap();
     (d, v)
 }
 
@@ -54,7 +54,7 @@ fn tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
 
 #[test]
 fn a_note_is_made_with_md_and_its_folders() {
-    let (d, v) = vault();
+    let (d, v) = library();
     assert_eq!(v.create_note("idea", "# Idea\n").unwrap(), "idea.md");
     assert_eq!(fs::read(d.path().join("idea.md")).unwrap(), b"# Idea\n");
     assert_eq!(
@@ -79,7 +79,7 @@ fn a_note_is_made_with_md_and_its_folders() {
 
 #[test]
 fn names_are_checked_where_they_are_new() {
-    let (d, v) = vault();
+    let (d, v) = library();
     for (rel, want) in [
         ("", ErrorCode::BadName),
         ("a/", ErrorCode::BadName),
@@ -116,7 +116,7 @@ fn names_are_checked_where_they_are_new() {
 
 #[test]
 fn names_that_differ_only_by_normalization_are_one_name() {
-    let (_d, v) = vault();
+    let (_d, v) = library();
     // é composed, then decomposed (as macOS's older file system wrote it)
     v.create_note("caf\u{e9}", "").unwrap();
     let e = v.create_note("cafe\u{301}", "").unwrap_err();
@@ -127,19 +127,19 @@ fn names_that_differ_only_by_normalization_are_one_name() {
 #[cfg(unix)]
 #[test]
 fn symbolic_links_do_not_lead_out() {
-    let (d, v) = vault();
+    let (d, v) = library();
     let outside = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink(outside.path(), d.path().join("out")).unwrap();
     std::os::unix::fs::symlink(d.path().join("notes"), d.path().join("inside")).unwrap();
-    assert_eq!(code(v.create_note("out/x", "")), ErrorCode::OutsideVault);
-    assert_eq!(code(v.create_folder("out/x")), ErrorCode::OutsideVault);
+    assert_eq!(code(v.create_note("out/x", "")), ErrorCode::OutsideLibrary);
+    assert_eq!(code(v.create_folder("out/x")), ErrorCode::OutsideLibrary);
     let a = v.item("a.md").unwrap();
     assert_eq!(
         code(v.target("out/a.md", Some(&a))),
-        ErrorCode::OutsideVault
+        ErrorCode::OutsideLibrary
     );
-    assert_eq!(code(v.item("out/x.md")), ErrorCode::OutsideVault);
-    // a link to a folder inside the vault is that folder
+    assert_eq!(code(v.item("out/x.md")), ErrorCode::OutsideLibrary);
+    // a link to a folder inside the library is that folder
     assert_eq!(v.create_note("inside/c", "c").unwrap(), "inside/c.md");
     assert!(d.path().join("notes/c.md").is_file());
     // a link is moved and removed as a link, never what it points to
@@ -152,17 +152,17 @@ fn symbolic_links_do_not_lead_out() {
             .is_symlink()
     );
     assert!(outside.path().is_dir());
-    // a trash that leads out of the vault is refused
+    // a trash that leads out of the library is refused
     fs::rename(d.path().join(".panda"), d.path().join("old-panda")).unwrap();
     std::os::unix::fs::symlink(outside.path(), d.path().join(".panda")).unwrap();
-    assert_eq!(code(v.trash(&a)), ErrorCode::OutsideVault);
+    assert_eq!(code(v.trash(&a)), ErrorCode::OutsideLibrary);
     assert!(d.path().join("a.md").is_file());
     assert!(fs::read_dir(outside.path()).unwrap().next().is_none());
 }
 
 #[test]
 fn renames_and_moves() {
-    let (d, v) = vault();
+    let (d, v) = library();
     let a = v.item("a.md").unwrap();
     let to = v.target("notes/deeper/a2.md", Some(&a)).unwrap();
     v.move_item(&a, &to).unwrap();
@@ -200,7 +200,7 @@ fn renames_and_moves() {
 
 #[test]
 fn a_rename_that_changes_only_the_case() {
-    let (d, v) = vault();
+    let (d, v) = library();
     let a = v.item("a.md").unwrap();
     let to = v.target("A.md", Some(&a)).unwrap();
     v.move_item(&a, &to).unwrap();
@@ -233,7 +233,7 @@ fn a_rename_that_changes_only_the_case() {
 
 #[test]
 fn the_trash_holds_every_byte_of_what_was_removed() {
-    let (d, v) = vault();
+    let (d, v) = library();
     // a folder of notes and files that are not notes, hidden ones too
     let dir = d.path().join("project");
     fs::create_dir_all(dir.join("img")).unwrap();
@@ -284,7 +284,7 @@ fn the_trash_holds_every_byte_of_what_was_removed() {
 
 #[test]
 fn the_list_has_every_folder() {
-    let (d, v) = vault();
+    let (d, v) = library();
     fs::create_dir_all(d.path().join("empty/inner")).unwrap();
     fs::create_dir_all(d.path().join(".git/x")).unwrap();
     let l = v.list().unwrap();

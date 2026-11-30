@@ -209,7 +209,7 @@ test("the file changed by another program: new outputs shown, new sources merged
 });
 
 test("a file that is not a notebook is refused in words, untouched", async ({ page }, info) => {
-  // (under a folder of dependencies, where it is not listed: the vault is
+  // (under a folder of dependencies, where it is not listed: the library is
   // every test's, and search counts a notebook it cannot read; it opens
   // by its address all the same)
   const name = `t/${info.project.name}-nb/node_modules/broken.ipynb`;

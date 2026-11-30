@@ -11,7 +11,7 @@ import * as path from "node:path";
 
 import { expect, type Page } from "@playwright/test";
 
-import { editorText, expectOnDisk, hrefOf, openDoc, readDoc, test, toEnd, vault, writeDoc } from "./helpers";
+import { editorText, expectOnDisk, hrefOf, openDoc, readDoc, test, toEnd, library, writeDoc } from "./helpers";
 
 /** The modifier `secondary` is in this page (keymap.ts says which). */
 async function secondary(page: Page): Promise<string> {
@@ -74,7 +74,7 @@ test("an open note is searched by its text, before it is saved", async ({ page }
   const name = `t/${p}-search-open/doc.md`;
   const word = `kangaroo${p}`;
   writeDoc(name, "Before\n");
-  const dir = path.join(vault, path.dirname(name));
+  const dir = path.join(library, path.dirname(name));
   await openDoc(page, name, "Before\n");
   // the folder cannot be written: the typing stays in the core, not saved
   fs.chmodSync(dir, 0o555);

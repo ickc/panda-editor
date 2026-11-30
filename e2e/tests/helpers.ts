@@ -1,4 +1,4 @@
-// What the tests share: the vault on disk, opening a document, the
+// What the tests share: the library on disk, opening a document, the
 // editor's text.
 
 import * as fs from "node:fs";
@@ -57,23 +57,23 @@ export async function newContext(browser: Browser, options: BrowserContextOption
   return context;
 }
 
-export const vault = process.env.PANDA_VAULT ?? "";
+export const library = process.env.PANDA_LIBRARY ?? "";
 export const server = new URL(process.env.PANDA_URL ?? "http://invalid");
 
 /** A file name of this test and this browser, so that the tests, which run
- * at once in three browsers against one vault, never share a file. */
+ * at once in three browsers against one library, never share a file. */
 export function docName(info: TestInfo, stem: string): string {
   return `t/${info.project.name}-${stem}.md`;
 }
 
 export function writeDoc(name: string, content: string | Uint8Array): void {
-  const file = path.join(vault, name);
+  const file = path.join(library, name);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, content);
 }
 
 export function readDoc(name: string): Buffer {
-  return fs.readFileSync(path.join(vault, name));
+  return fs.readFileSync(path.join(library, name));
 }
 
 /** Waits until the file holds exactly `expected` (it may not exist yet:
@@ -81,7 +81,7 @@ export function readDoc(name: string): Buffer {
 export async function expectOnDisk(name: string, expected: string | Uint8Array): Promise<void> {
   const want = Buffer.from(expected);
   await expect
-    .poll(() => (fs.existsSync(path.join(vault, name)) ? readDoc(name).toString("hex") : "missing"), {
+    .poll(() => (fs.existsSync(path.join(library, name)) ? readDoc(name).toString("hex") : "missing"), {
       message: `${name} on disk`,
     })
     .toBe(want.toString("hex"));

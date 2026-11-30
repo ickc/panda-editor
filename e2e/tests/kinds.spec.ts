@@ -13,7 +13,7 @@ import * as path from "node:path";
 
 import { expect, type Page } from "@playwright/test";
 
-import { editorText, expectOnDisk, fileAction, hrefOf, preview, readDoc, summary, test, toEnd, vault, writeDoc } from "./helpers";
+import { editorText, expectOnDisk, fileAction, hrefOf, preview, readDoc, summary, test, toEnd, library, writeDoc } from "./helpers";
 
 /** The modifier `secondary` is in this page (keymap.ts says which). */
 async function secondary(page: Page): Promise<string> {
@@ -34,7 +34,7 @@ function tokens(where: ReturnType<typeof line>, kind: string): Promise<string[]>
   return where.locator(`.tok-${kind}`).allTextContents();
 }
 
-const exists = (name: string) => fs.existsSync(path.join(vault, name));
+const exists = (name: string) => fs.existsSync(path.join(library, name));
 const item = (page: Page, p: string) => page.locator(`#tree [role="treeitem"][data-path="${p}"]`);
 const field = (page: Page) => page.locator("#tree form.edit input");
 

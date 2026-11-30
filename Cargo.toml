@@ -30,12 +30,12 @@ tokio-tungstenite = "0.29"
 tower = { version = "0.5", features = ["util"] }
 # the history database: SQLite, built in (no system library to match)
 rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache"] }
-# watching the vault for changes made by something else (integrity rule 6)
+# watching the library for changes made by something else (integrity rule 6)
 notify = "8.2"
 # line differences, for the three-way merge and the updates from disk
 similar = "3"
 toml = "1"
-# content addresses of the history's texts, and the vault's identifier
+# content addresses of the history's texts, and the library's identifier
 sha2 = "0.11"
 getrandom = "0.4"
 # the interface's files, compressed once

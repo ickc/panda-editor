@@ -72,7 +72,7 @@ function element<T extends HTMLElement>(id: string): T {
 // was (focus.ts)
 followFocus();
 const editorBox = element("editor");
-const vaultName = element("vault");
+const libraryHeading = element("library");
 const fileName = element("file");
 const status = new StatusLine(element("status"), element("notice"), element("alert"));
 // (an icon alone: "Files" its name, DESIGN, "Icons")
@@ -169,7 +169,7 @@ connectMemory((key, value) =>
     },
   ),
 );
-/** The notes removed and the renames that changed links (the vault's: a
+/** The notes removed and the renames that changed links (the library's: a
  * dialog of the files' menu). */
 const history = new History(
   element<HTMLDialogElement>("history"),
@@ -726,10 +726,10 @@ document.documentElement.dataset["keyboard"] = apple ? "apple" : "other";
 /** The keys: Panda's own, then the person's (`applySettings`). */
 let keys: Keys = resolve(defaults(apple), apple, app);
 let instance = "";
-let vault = "";
-/** The vault's id and the last `hello`: what kept typing is matched
+let libraryName = "";
+/** The library's id and the last `hello`: what kept typing is matched
  * against, and resumed with. */
-let vaultId = "";
+let libraryId = "";
 let lastHello: HelloAnswer | null = null;
 
 // Typing this tab's page had not sent when it was left (a reload, a
@@ -738,19 +738,23 @@ let lastHello: HelloAnswer | null = null;
 // left, taken back when this page opens the note (DESIGN, "A page loaded
 // again"). Storage refused, it is lost with the page, as before.
 const KEPT = "panda:kept";
-let kept: (Kept & { vault: string; name: string })[] = (() => {
+let kept: (Kept & { library: string; name: string })[] = (() => {
   try {
     const s = sessionStorage.getItem(KEPT);
     sessionStorage.removeItem(KEPT);
-    return s === null ? [] : (JSON.parse(s) as (Kept & { vault: string; name: string })[]);
+    if (s === null) return [];
+    // (`vault`: what a page kept before 2026-11-30, when a library was
+    // called a vault; its identifier is the same)
+    const all = JSON.parse(s) as (Kept & { library?: string; vault?: string; name: string })[];
+    return all.map(({ vault, ...k }) => ({ ...k, library: k.library ?? vault ?? "" }));
   } catch {
     return [];
   }
 })();
 function keepUnsentTyping(): void {
   const mine = session?.kept() ?? null;
-  const all = kept.filter((k) => !(mine !== null && k.vault === vaultId && k.path === mine.path));
-  if (mine !== null) all.push({ ...mine, vault: vaultId, name: vault });
+  const all = kept.filter((k) => !(mine !== null && k.library === libraryId && k.path === mine.path));
+  if (mine !== null) all.push({ ...mine, library: libraryId, name: libraryName });
   try {
     if (all.length > 0) sessionStorage.setItem(KEPT, JSON.stringify(all));
     else sessionStorage.removeItem(KEPT);
@@ -758,7 +762,7 @@ function keepUnsentTyping(): void {
     // not kept: lost if the page is
   }
 }
-/** Sends what was kept for notes of this vault other than the one the
+/** Sends what was kept for notes of this library other than the one the
  * address names (that one takes it over as it opens: `adopt`), so that it
  * does not wait for the person to open them. Lost with the connection, it
  * is sent at the next. */
@@ -767,7 +771,7 @@ function sendKeptElsewhere(): void {
   // typing of another folder: kept, and said (it is sent when that folder
   // is served here again: this page, holding nothing of its own unsent,
   // then loads itself again as a page of it)
-  const away = kept.filter((x) => x.vault !== vaultId);
+  const away = kept.filter((x) => x.library !== libraryId);
   if (away.length > 0) {
     const where = [...new Set(away.map((x) => `${x.path} (in the folder ${x.name})`))].join(", ");
     status.raise(
@@ -775,7 +779,7 @@ function sendKeptElsewhere(): void {
       `This tab holds typing that never reached its server, in ${where}: another folder than the one served here now. Keep this tab: it is sent when that folder is served here again.`,
     );
   } else status.clear("elsewhere");
-  for (const k of kept.filter((x) => x.vault === vaultId && x.path !== here && x.path !== session?.path)) {
+  for (const k of kept.filter((x) => x.library === libraryId && x.path !== here && x.path !== session?.path)) {
     kept = kept.filter((x) => x !== k);
     sendKept(conn, k, () => session?.path === k.path)
       .then((a) => {
@@ -796,7 +800,7 @@ function sendKeptElsewhere(): void {
  * say): its whole text is kept in a note of its own beside it, and said.
  * When that cannot be made either, it stays in this tab, sent again at
  * the next connection. */
-async function keepBeside(k: Kept & { vault: string; name: string }, why: string): Promise<void> {
+async function keepBeside(k: Kept & { library: string; name: string }, why: string): Promise<void> {
   const text = keptText(k);
   for (const n of ["", " 2", " 3", " 4", " 5"]) {
     try {
@@ -833,7 +837,7 @@ document.addEventListener("visibilitychange", () => {
 
 /** The styles of the text, as the core numbers them. */
 let styles: Style[] = [];
-/** The vault's files, as last listed (every kind), its notes (Markdown's:
+/** The library's files, as last listed (every kind), its notes (Markdown's:
  * what `[[` offers), and its folders. */
 let files: string[] = [];
 let fileSet = new Set<string>();
@@ -1114,7 +1118,7 @@ async function openFromHash(again = false): Promise<void> {
   contents.attach(null, "markdown");
   power.opened("");
   if (left !== null) {
-    kept.push({ ...left, vault: vaultId, name: vault });
+    kept.push({ ...left, library: libraryId, name: libraryName });
     sendKeptElsewhere();
   }
   editorBox.replaceChildren();
@@ -1172,7 +1176,7 @@ async function openFromHash(again = false): Promise<void> {
     // (its kernel, if one is connected, comes in a `kernel` event)
     power.opened(path);
     // what this tab's page before had typed in it and not sent
-    const k = kept.find((x) => x.vault === vaultId && x.path === path);
+    const k = kept.find((x) => x.library === libraryId && x.path === path);
     if (k !== undefined && lastHello !== null) {
       kept = kept.filter((x) => x !== k);
       const s = session;
@@ -1237,7 +1241,7 @@ function follow(link: LinkClick | EditorLink): void {
       go(target.path, target.fragment);
       break;
     case "asset":
-      openTab(serverAddress("vault/" + hrefOf(target.path).slice(1)).href);
+      openTab(serverAddress("library/" + hrefOf(target.path).slice(1)).href);
       break;
     case "external":
       openTab(target.url);
@@ -1323,16 +1327,16 @@ window.addEventListener("offline", showStatus);
 // offline: nothing of it goes to the other folder, the person is told to
 // copy it, and it is sent by itself if the first folder is served here
 // again.
-let otherVaultSaid = false;
-conn.onOtherVault((hello) => {
+let otherLibrarySaid = false;
+conn.onOtherLibrary((hello) => {
   const s = session;
   if (s === null || s.unsent() === null) {
     location.reload();
     return;
   }
-  otherVaultSaid = true;
+  otherLibrarySaid = true;
   status.fail(
-    `This address now serves another folder (${hello.vault}). What you typed last in ${s.path} may not have been saved: copy it from this page before you reload. It is saved by itself if the first folder is served here again.`,
+    `This address now serves another folder (${hello.library}). What you typed last in ${s.path} may not have been saved: copy it from this page before you reload. It is saved by itself if the first folder is served here again.`,
   );
 });
 
@@ -1370,16 +1374,16 @@ onCodeTooLong((chars) =>
 
 conn.onReady((hello) => {
   connected = true;
-  if (otherVaultSaid) {
-    otherVaultSaid = false;
+  if (otherLibrarySaid) {
+    otherLibrarySaid = false;
     status.fail("");
   }
-  vault = hello.vault;
-  vaultId = hello["vault-id"] ?? "";
+  libraryName = hello.library;
+  libraryId = hello["library-id"] ?? "";
   lastHello = hello;
   // what the page remembers: the core's, the first time (memory.ts)
   memoryHello(hello);
-  vaultName.title = `The vault: ${hello.vault}`;
+  libraryHeading.title = `The library: ${hello.library}`;
   const unknown = applySettings(hello.settings);
   // (a notice of the server's run before is not true of another run)
   if (hello.instance !== instance) status.clear("server");
@@ -1389,7 +1393,7 @@ conn.onReady((hello) => {
   // (the kernel, if any, is said again after `open`: resume, below)
   power.hello(hello.power === true);
   library.hello(hello.trust);
-  status.raise("vault", (hello.notes ?? []).join(" "));
+  status.raise("library", (hello.notes ?? []).join(" "));
   status.raise("settings", [...(hello["settings-notes"] ?? []), ...unknown].join(" "));
   // (a list lost with the connection says nothing: it is asked for again
   // at the next connection, here, and the status line already says the

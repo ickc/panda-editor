@@ -1,11 +1,11 @@
-//! The preview: pandadown reads the text in the vault's format (pfm,
+//! The preview: pandadown reads the text in the library's format (pfm,
 //! pandoc's markdown on CommonMark's rules, by default; the settings file
 //! can name another, with extensions) and writes pandoc's HTML.
 
 pub use pandadown::Extensions;
 use pandadown::Options;
 
-/// The format every vault reads unless its settings say otherwise.
+/// The format every library reads unless its settings say otherwise.
 pub const DEFAULT_FORMAT: &str = "pfm";
 
 /// The extensions of a format as pandadown names it (`pfm`,

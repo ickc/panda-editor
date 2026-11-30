@@ -115,16 +115,16 @@ async fn try_request(c: &mut Client, mut r: serde_json::Value) -> Option<serde_j
 
 #[tokio::test(flavor = "multi_thread")]
 async fn kills_lose_nothing_acknowledged() {
-    let vault = tempfile::tempdir().unwrap();
+    let library = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
-    std::fs::write(vault.path().join("a.md"), "start\n").unwrap();
+    std::fs::write(library.path().join("a.md"), "start\n").unwrap();
     let port = free_port();
     let acked = Arc::new(Mutex::new(Vec::<String>::new()));
     let mut rng = Rng(7);
     let rounds = 40;
     let mut on_disk_after_kill = Vec::new();
     for round in 0..rounds {
-        let (mut child, addr) = spawn_server(vault.path(), data.path(), port);
+        let (mut child, addr) = spawn_server(library.path(), data.path(), port);
         let mut check = Client::connect_to(addr).await;
         // what the previous round left
         let open = check.request(json!({"t": "open", "path": "a.md"})).await;
@@ -159,7 +159,7 @@ async fn kills_lose_nothing_acknowledged() {
             );
         }
         // the restart removed what the kill left of a save
-        let left: Vec<_> = files_under(vault.path())
+        let left: Vec<_> = files_under(library.path())
             .into_iter()
             .filter(|f| f.to_string_lossy().ends_with(".tmp"))
             .collect();
@@ -181,7 +181,7 @@ async fn kills_lose_nothing_acknowledged() {
         for t in typists {
             let _ = t.await;
         }
-        let bytes = std::fs::read(vault.path().join("a.md")).unwrap();
+        let bytes = std::fs::read(library.path().join("a.md")).unwrap();
         assert!(
             std::str::from_utf8(&bytes).is_ok(),
             "round {round}: not whole"
@@ -194,7 +194,7 @@ async fn kills_lose_nothing_acknowledged() {
         "only {total} updates acknowledged"
     );
     // the last round's, checked once more, and the database's size
-    let (mut child, addr) = spawn_server(vault.path(), data.path(), port);
+    let (mut child, addr) = spawn_server(library.path(), data.path(), port);
     let mut c = Client::connect_to(addr).await;
     let open = c.request(json!({"t": "open", "path": "a.md"})).await;
     let text = open["text"].as_str().unwrap();
@@ -223,10 +223,10 @@ async fn kills_lose_nothing_acknowledged() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restart_is_a_dropped_connection() {
-    let vault = tempfile::tempdir().unwrap();
+    let library = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
-    std::fs::write(vault.path().join("a.md"), "ab\n").unwrap();
-    let (mut child, addr) = spawn_server(vault.path(), data.path(), 0);
+    std::fs::write(library.path().join("a.md"), "ab\n").unwrap();
+    let (mut child, addr) = spawn_server(library.path(), data.path(), 0);
     let mut a = Client::connect_to(addr).await;
     let hello = a
         .request(json!({"t": "hello", "protocol": 0, "client": "a"}))
@@ -242,16 +242,16 @@ async fn a_restart_is_a_dropped_connection() {
     // killed before the save (300 ms after the last edit)
     child.kill();
     assert_eq!(
-        std::fs::read_to_string(vault.path().join("a.md")).unwrap(),
+        std::fs::read_to_string(library.path().join("a.md")).unwrap(),
         "ab\n"
     );
-    let (mut child, addr) = spawn_server(vault.path(), data.path(), 0);
+    let (mut child, addr) = spawn_server(library.path(), data.path(), 0);
     let mut b = Client::connect_to(addr).await;
     let again = b
         .request(json!({"t": "hello", "protocol": 0, "client": "b"}))
         .await;
     assert_eq!(again["instance"], hello["instance"]);
-    assert_eq!(again["vault-id"], hello["vault-id"]);
+    assert_eq!(again["library-id"], hello["library-id"]);
     let open = b.request(json!({"t": "open", "path": "a.md"})).await;
     assert_eq!(open["version"], 3);
     assert_eq!(open["text"], "xxxab\n");
@@ -268,7 +268,7 @@ async fn a_restart_is_a_dropped_connection() {
     // the journal's updates reach the file without any edit
     b.wait(|m| m["t"] == "saved" && m["version"] == 4).await;
     assert_eq!(
-        std::fs::read_to_string(vault.path().join("a.md")).unwrap(),
+        std::fs::read_to_string(library.path().join("a.md")).unwrap(),
         "xxxab\ny"
     );
     child.kill();

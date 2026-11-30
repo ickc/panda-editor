@@ -15,6 +15,7 @@ pub mod history;
 pub mod images;
 pub mod keymap;
 pub mod kind;
+pub mod library;
 pub mod links;
 pub mod memory;
 pub mod merge;
@@ -31,13 +32,12 @@ pub mod style;
 pub mod table;
 pub mod trust;
 pub mod user;
-pub mod vault;
 
 pub use changes::{ChangeError, ChangeSet};
 pub use document::{Document, ResumeError};
 pub use kind::{Kind, kind_of};
+pub use library::{Library, PathError};
 pub use protocol::{
     Answer, ErrorCode, FileEntry, LineEnding, Message, PROTOCOL, Removal, Request, Update,
     VersionInfo,
 };
-pub use vault::{PathError, Vault};

@@ -260,10 +260,10 @@ async fn a_note_being_typed_in_while_its_link_changes() {
 }
 
 /// The server finds what to change from the two paths alone: a note
-/// outside the vault, reached by a link, is never read or written.
+/// outside the library, reached by a link, is never read or written.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn nothing_outside_the_vault_is_touched() {
+async fn nothing_outside_the_library_is_touched() {
     let s = start().await;
     let outside = tempfile::tempdir().unwrap();
     let theirs = outside.path().join("theirs.md");

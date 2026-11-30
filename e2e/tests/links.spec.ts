@@ -1,5 +1,5 @@
 // Links in the preview (preview.ts, paths.ts): a click never navigates the
-// frame; a relative link to a Markdown file of the vault opens it (and its
+// frame; a relative link to a Markdown file of the library opens it (and its
 // fragment); a wikilink resolves to the one file of that name, or says
 // what it found; a fragment scrolls the preview; http, https and mailto
 // open in a new tab, from the trusted page, with noopener and noreferrer;
@@ -148,7 +148,7 @@ ${filler}
     ["js", "javascript:"],
     ["data", "data:"],
     ["file", "file:"],
-    ["outside", "outside the vault"],
+    ["outside", "outside the library"],
     ["missing", "no such file"],
     ["nobody", `no file named Nobody ${p}.md`],
     ["twin", `2 files are named Twin ${p}.md: ${dir}/one/Twin ${p}.md, ${dir}/two/Twin ${p}.md`],
@@ -161,9 +161,9 @@ ${filler}
     "mailto:someone@example.test",
   ]);
 
-  // another file of the vault: in a tab of its own, served sandboxed
+  // another file of the library: in a tab of its own, served sandboxed
   const [asset] = await Promise.all([context.waitForEvent("page"), link("asset").click()]);
-  expect(new URL(asset.url()).pathname).toBe(`/vault/${dir}/pic.svg`);
+  expect(new URL(asset.url()).pathname).toBe(`/library/${dir}/pic.svg`);
   await asset.close();
 
   // the frame was never navigated, nothing ran

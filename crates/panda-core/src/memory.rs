@@ -2,16 +2,16 @@
 //! values of the page's state (whether the files show, whether the
 //! preview does, the right sidebar's panel, the view's switches, the last
 //! note), kept by the core in the
-//! data folder of this device, never in the vault. Two files: the
-//! device's (`DATA/memory.json`, for every vault served from that data
-//! folder) and the vault's (`DATA/ID/memory.json`, the values that are
-//! the vault's own: the last note).
+//! data folder of this device, never in the library. Two files: the
+//! device's (`DATA/memory.json`, for every library served from that data
+//! folder) and the library's (`DATA/ID/memory.json`, the values that are
+//! the library's own: the last note).
 //!
 //! The page is not trusted with arbitrary writes: only the keys below are
 //! kept, each value checked against its key, so that what the files can
 //! hold is bounded (a few kilobytes). Every write replaces its file
 //! atomically (`save::write_atomic`); the device's file is read again
-//! before each write, since the servers of other vaults (the macOS
+//! before each write, since the servers of other libraries (the macOS
 //! application keeps one per folder) write it too. A file that is bad JSON,
 //! too large, or holds a key or a value not allowed loses only what is
 //! wrong: these are conveniences, and nothing here may stop the server.
@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use crate::save;
 
-/// The file's name, in the data folder and in the vault's folder there.
+/// The file's name, in the data folder and in the library's folder there.
 pub const MEMORY_FILE: &str = "memory.json";
 
 /// A memory file larger than this is not read (its keys and values
@@ -33,11 +33,11 @@ const FILE_MAX: u64 = 64 << 10;
 /// The longest value: a note's path.
 const VALUE_MAX: usize = 4096;
 
-/// Whose a value is: the device's (every vault), or this vault's.
+/// Whose a value is: the device's (every library), or this library's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
     Device,
-    Vault,
+    Library,
 }
 
 /// What a key's value may be.
@@ -78,8 +78,8 @@ const KEYS: &[(&str, Scope, Kind)] = &[
     ("follow", Scope::Device, Kind::OneOf(&["on", "off"])),
     // the event record (record.ts)
     ("record", Scope::Device, Kind::OneOf(&["on", "off"])),
-    // the note open last in this vault
-    ("last", Scope::Vault, Kind::Path),
+    // the note open last in this library
+    ("last", Scope::Library, Kind::Path),
     // the Jupyter server last connected to (power mode; never its token)
     ("jupyter", Scope::Device, Kind::Address),
 ];
@@ -156,47 +156,47 @@ fn write(path: &Path, values: &BTreeMap<String, String>) -> io::Result<()> {
     save::write_atomic(path, &bytes)
 }
 
-/// The page's remembered values: the device's file and the vault's, or,
+/// The page's remembered values: the device's file and the library's, or,
 /// where there is no data folder, this run's memory only.
 #[derive(Debug, Default)]
 pub struct Memory {
     device_file: Option<PathBuf>,
-    vault_file: Option<PathBuf>,
+    library_file: Option<PathBuf>,
     device: BTreeMap<String, String>,
-    vault: BTreeMap<String, String>,
+    library: BTreeMap<String, String>,
 }
 
 impl Memory {
     /// Reads the files: `data` is the data folder (the device's file is
-    /// in it), `vault_dir` this vault's folder there. Either may be
+    /// in it), `library_dir` this library's folder there. Either may be
     /// `None` (no data folder could be used): its values are then kept
     /// for this run only.
-    pub fn open(data: Option<&Path>, vault_dir: Option<&Path>) -> Memory {
+    pub fn open(data: Option<&Path>, library_dir: Option<&Path>) -> Memory {
         let device_file = data.map(|d| d.join(MEMORY_FILE));
-        let vault_file = vault_dir.map(|d| d.join(MEMORY_FILE));
+        let library_file = library_dir.map(|d| d.join(MEMORY_FILE));
         Memory {
             device: device_file
                 .as_deref()
                 .map(|f| read(f, Scope::Device))
                 .unwrap_or_default(),
-            vault: vault_file
+            library: library_file
                 .as_deref()
-                .map(|f| read(f, Scope::Vault))
+                .map(|f| read(f, Scope::Library))
                 .unwrap_or_default(),
             device_file,
-            vault_file,
+            library_file,
         }
     }
 
-    /// Every value remembered, the device's and the vault's, for `hello`.
-    /// The device's file is read again first: another vault's server may
+    /// Every value remembered, the device's and the library's, for `hello`.
+    /// The device's file is read again first: another library's server may
     /// have written it since.
     pub fn values(&mut self) -> BTreeMap<String, String> {
         if let Some(f) = &self.device_file {
             self.device = read(f, Scope::Device);
         }
         let mut all = self.device.clone();
-        all.extend(self.vault.iter().map(|(k, v)| (k.clone(), v.clone())));
+        all.extend(self.library.iter().map(|(k, v)| (k.clone(), v.clone())));
         if let Some(right) = all.remove("right") {
             let (preview, panel) = from_right(&right);
             all.entry("preview".into())
@@ -214,13 +214,13 @@ impl Memory {
             check(key, value).map_err(|m| io::Error::new(io::ErrorKind::InvalidInput, m))?;
         let (values, file) = match scope {
             Scope::Device => {
-                // (another vault's server may have written it since)
+                // (another library's server may have written it since)
                 if let Some(f) = &self.device_file {
                     self.device = read(f, Scope::Device);
                 }
                 (&mut self.device, &self.device_file)
             }
-            Scope::Vault => (&mut self.vault, &self.vault_file),
+            Scope::Library => (&mut self.library, &self.library_file),
         };
         if values.get(key).map(String::as_str) == Some(value) {
             return Ok(());
@@ -266,8 +266,8 @@ mod tests {
         assert_eq!(check("preview", "hidden"), Ok(Scope::Device));
         assert_eq!(check("panel", "contents"), Ok(Scope::Device));
         assert_eq!(check("panel", "closed"), Ok(Scope::Device));
-        assert_eq!(check("last", "a/b.md"), Ok(Scope::Vault));
-        assert_eq!(check("last", ""), Ok(Scope::Vault));
+        assert_eq!(check("last", "a/b.md"), Ok(Scope::Library));
+        assert_eq!(check("last", ""), Ok(Scope::Library));
         for (k, v) in [
             ("left", "maybe"),
             ("right", ""),
@@ -289,24 +289,24 @@ mod tests {
     #[test]
     fn kept_across_runs_in_two_files() {
         let data = tempfile::tempdir().unwrap();
-        let vault_dir = data.path().join("abc");
-        fs::create_dir(&vault_dir).unwrap();
-        let mut m = Memory::open(Some(data.path()), Some(&vault_dir));
+        let library_dir = data.path().join("abc");
+        fs::create_dir(&library_dir).unwrap();
+        let mut m = Memory::open(Some(data.path()), Some(&library_dir));
         assert!(m.values().is_empty());
         m.remember("left", "hidden").unwrap();
         m.remember("panel", "closed").unwrap();
         m.remember("last", "notes/a.md").unwrap();
-        let mut again = Memory::open(Some(data.path()), Some(&vault_dir));
+        let mut again = Memory::open(Some(data.path()), Some(&library_dir));
         let v = again.values();
         assert_eq!(v["left"], "hidden");
         assert_eq!(v["panel"], "closed");
         assert_eq!(v["last"], "notes/a.md");
-        // the vault's value in the vault's file, the rest in the device's
+        // the library's value in the library's file, the rest in the device's
         let device = fs::read_to_string(data.path().join(MEMORY_FILE)).unwrap();
         assert!(device.contains("left") && !device.contains("notes/a.md"));
-        let own = fs::read_to_string(vault_dir.join(MEMORY_FILE)).unwrap();
+        let own = fs::read_to_string(library_dir.join(MEMORY_FILE)).unwrap();
         assert!(own.contains("notes/a.md") && !own.contains("left"));
-        // another vault of the same data folder shares the device's
+        // another library of the same data folder shares the device's
         let other = data.path().join("def");
         fs::create_dir(&other).unwrap();
         let v = Memory::open(Some(data.path()), Some(&other)).values();
@@ -378,7 +378,7 @@ mod tests {
             r#"{"left":"hidden","theme":"ink","markup":7,"right":"BAD","last":"x.md"}"#,
         )
         .unwrap();
-        // (`last` is the vault's: not read from the device's file)
+        // (`last` is the library's: not read from the device's file)
         let v = Memory::open(Some(data.path()), None).values();
         assert_eq!(v.len(), 1, "{v:?}");
         assert_eq!(v["left"], "hidden");

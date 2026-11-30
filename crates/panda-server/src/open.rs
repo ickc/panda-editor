@@ -11,14 +11,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use panda_core::settings::SETTINGS_FILE;
+use panda_core::settings;
 use serde_json::Value;
 
 /// The folder to open for `path`, and the note in it to begin with, as a
-/// path of the vault. A folder is the vault itself. A file is a note of
-/// the nearest folder above it that is a vault already (it has Panda's
+/// path of the library. A folder is the library itself. A file is a note of
+/// the nearest folder above it that is a library already (it has Panda's
 /// settings file); when none is, of its own folder.
-pub fn vault_and_note(path: &Path) -> io::Result<(PathBuf, Option<String>)> {
+pub fn library_and_note(path: &Path) -> io::Result<(PathBuf, Option<String>)> {
     let named = |e: io::Error| io::Error::other(format!("{}: {e}", path.display()));
     let path = path.canonicalize().map_err(named)?;
     if path.is_dir() {
@@ -27,11 +27,11 @@ pub fn vault_and_note(path: &Path) -> io::Result<(PathBuf, Option<String>)> {
     let folder = path
         .parent()
         .ok_or_else(|| io::Error::other(format!("{} is in no folder", path.display())))?;
-    let vault = folder
+    let library = folder
         .ancestors()
-        .find(|a| a.join(SETTINGS_FILE).is_file())
+        .find(|a| settings::has_file(a))
         .unwrap_or(folder);
-    let rel = path.strip_prefix(vault).map_err(io::Error::other)?;
+    let rel = path.strip_prefix(library).map_err(io::Error::other)?;
     let mut note = Vec::new();
     for part in rel.components() {
         let part = part.as_os_str().to_str().ok_or_else(|| {
@@ -39,7 +39,7 @@ pub fn vault_and_note(path: &Path) -> io::Result<(PathBuf, Option<String>)> {
         })?;
         note.push(part);
     }
-    Ok((vault.to_path_buf(), Some(note.join("/"))))
+    Ok((library.to_path_buf(), Some(note.join("/"))))
 }
 
 /// The address's `#fragment` that names the note `rel`: each segment
@@ -201,7 +201,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_folder_is_the_vault_and_a_file_a_note_of_the_vault_above_it() {
+    fn a_folder_is_the_library_and_a_file_a_note_of_the_library_above_it() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         std::fs::create_dir_all(root.join("notes/sub dir")).unwrap();
@@ -209,32 +209,46 @@ mod tests {
         std::fs::write(root.join("notes/top.md"), "x").unwrap();
         // a folder: itself, no note
         assert_eq!(
-            vault_and_note(&root.join("notes")).unwrap(),
+            library_and_note(&root.join("notes")).unwrap(),
             (root.join("notes"), None)
         );
-        // a file with no vault above it: its own folder
+        // a file with no library above it: its own folder
         assert_eq!(
-            vault_and_note(&root.join("notes/sub dir/a b.md")).unwrap(),
+            library_and_note(&root.join("notes/sub dir/a b.md")).unwrap(),
             (root.join("notes/sub dir"), Some("a b.md".into()))
         );
-        // with a vault above it: that vault, and the path in it
+        // with a library above it: that library, and the path in it
         std::fs::create_dir(root.join("notes/.panda")).unwrap();
-        std::fs::write(root.join("notes/.panda/vault.toml"), "id = \"x\"\n").unwrap();
+        std::fs::write(
+            root.join("notes").join(settings::SETTINGS_FILE),
+            "id = \"x\"\n",
+        )
+        .unwrap();
         assert_eq!(
-            vault_and_note(&root.join("notes/sub dir/a b.md")).unwrap(),
+            library_and_note(&root.join("notes/sub dir/a b.md")).unwrap(),
+            (root.join("notes"), Some("sub dir/a b.md".into()))
+        );
+        // (by the settings file's old name too)
+        std::fs::rename(
+            root.join("notes").join(settings::SETTINGS_FILE),
+            root.join("notes").join(settings::OLD_SETTINGS_FILE),
+        )
+        .unwrap();
+        assert_eq!(
+            library_and_note(&root.join("notes/sub dir/a b.md")).unwrap(),
             (root.join("notes"), Some("sub dir/a b.md".into()))
         );
         assert_eq!(
-            vault_and_note(&root.join("notes/top.md")).unwrap(),
+            library_and_note(&root.join("notes/top.md")).unwrap(),
             (root.join("notes"), Some("top.md".into()))
         );
-        // a folder in a vault is still what was asked for
+        // a folder in a library is still what was asked for
         assert_eq!(
-            vault_and_note(&root.join("notes/sub dir")).unwrap(),
+            library_and_note(&root.join("notes/sub dir")).unwrap(),
             (root.join("notes/sub dir"), None)
         );
         // what is not there says which
-        let e = vault_and_note(&root.join("nowhere.md")).unwrap_err();
+        let e = library_and_note(&root.join("nowhere.md")).unwrap_err();
         assert!(e.to_string().contains("nowhere.md"), "{e}");
     }
 

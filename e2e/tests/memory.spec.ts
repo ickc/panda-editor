@@ -15,13 +15,13 @@ import * as path from "node:path";
 import { bareContext, fromMenu, test } from "./helpers";
 
 const base = process.env.PANDA_SECRET_URL ?? "";
-const vault = process.env.PANDA_SECRET_VAULT ?? "";
+const library = process.env.PANDA_SECRET_LIBRARY ?? "";
 
 test("a browser that forgot everything finds the page as it was left", async ({ browser }) => {
   test.skip(base === "", "no server under a secret path (scripts/e2e starts one)");
   const name = "t/memory/left here.md";
-  fs.mkdirSync(path.join(vault, "t/memory"), { recursive: true });
-  fs.writeFileSync(path.join(vault, name), "# Left here\n");
+  fs.mkdirSync(path.join(library, "t/memory"), { recursive: true });
+  fs.writeFileSync(path.join(library, name), "# Left here\n");
   const wide = { viewport: { width: 1280, height: 800 } };
 
   const first = await bareContext(browser, wide);
@@ -74,7 +74,7 @@ test("a browser that forgot everything finds the page as it was left", async ({ 
   await fromMenu(again, "Reading follows writing");
   await expect(again.locator("body")).toHaveAttribute("data-follow", "on");
   await next.close();
-  // nothing of it in the vault
-  const all = fs.readdirSync(vault, { recursive: true }).map(String);
+  // nothing of it in the library
+  const all = fs.readdirSync(library, { recursive: true }).map(String);
   expect(all.filter((f) => f.includes("memory.json"))).toEqual([]);
 });

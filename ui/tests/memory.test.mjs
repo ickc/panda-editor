@@ -41,14 +41,14 @@ test("the copy first; the core's values at the first hello; the copy's extras se
   assert.equal(memory.recall("panel"), "history");
   assert.deepEqual(memory.fromRight("closed"), ["hidden", "closed"]);
   assert.deepEqual(memory.fromRight("preview"), ["shown", "closed"]);
-  // a vault's value is known once hello names the vault
+  // a library's value is known once hello names the library
   assert.equal(memory.recall("last"), null);
   const seen = [];
   memory.watch("left", (v) => seen.push(v));
   // changed before the core answered: this one wins
   memory.remember("follow", "off");
   assert.deepEqual(told, []);
-  memory.hello({ vault: "Notes", memory: { left: "shown", follow: "on", panel: "closed" } });
+  memory.hello({ library: "Notes", memory: { left: "shown", follow: "on", panel: "closed" } });
   await settle();
   assert.equal(memory.recall("left"), "shown");
   assert.deepEqual(seen, ["shown"]);
@@ -63,7 +63,7 @@ test("the copy first; the core's values at the first hello; the copy's extras se
 
 test("later hellos do not change what the person sees", async () => {
   told.length = 0;
-  memory.hello({ vault: "Notes", memory: { left: "hidden", panel: "history" } });
+  memory.hello({ library: "Notes", memory: { left: "hidden", panel: "history" } });
   await settle();
   assert.equal(memory.recall("left"), "shown");
   assert.equal(memory.recall("panel"), "closed");
@@ -81,19 +81,19 @@ test("a value lost with the connection is sent after the next hello; a refused o
   await settle();
   assert.deepEqual(told, ["panel=history"]);
   answer = (key) => Promise.resolve(key !== "record");
-  memory.hello({ vault: "Notes", memory: {} });
+  memory.hello({ library: "Notes", memory: {} });
   await settle();
   await settle();
   assert.deepEqual(told.sort(), ["record=on", "panel=history", "panel=history"].sort());
   told.length = 0;
-  memory.hello({ vault: "Notes", memory: {} });
+  memory.hello({ library: "Notes", memory: {} });
   await settle();
   assert.deepEqual(told, []);
 });
 
 test("a server that keeps nothing is told nothing; the copy keeps the values", async () => {
   told.length = 0;
-  memory.hello({ vault: "Notes" });
+  memory.hello({ library: "Notes" });
   memory.remember("markup", "hidden");
   await settle();
   assert.deepEqual(told, []);

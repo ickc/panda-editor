@@ -1,10 +1,10 @@
-//! Making, renaming, moving and removing the vault's notes and folders
+//! Making, renaming, moving and removing the library's notes and folders
 //! (DESIGN.md, "Notes and folders: making, renaming, moving, removing"): the file
 //! system's part, with the rules for names (`names.rs`) and integrity rule
 //! 7. What it does to open documents and to the history is the carrier's
 //! (`panda-server`'s `docs.rs`), which calls these.
 //!
-//! Nothing is ever unlinked: a removal is a rename into the vault's trash,
+//! Nothing is ever unlinked: a removal is a rename into the library's trash,
 //! `.panda/trash/TIME/` and the item's path, whatever it is, with
 //! everything under it. Every move is one `rename` of the file system, so
 //! after a crash at any moment the item is where it was or where it was
@@ -18,12 +18,12 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::kind::{Kind, kind_of};
+use crate::library::{Library, confine, lists, under_dependencies};
 use crate::names;
 use crate::protocol::ErrorCode;
 use crate::save;
-use crate::vault::{Vault, confine, lists, under_dependencies};
 
-/// The trash, relative to the vault's root. (Hidden: the list skips it.)
+/// The trash, relative to the library's root. (Hidden: the list skips it.)
 pub const TRASH: &str = ".panda/trash";
 
 /// Why an operation was refused: the protocol's code and a sentence.
@@ -62,7 +62,7 @@ impl std::error::Error for OpError {}
 /// An existing note or folder that an operation acts on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
-    /// Its path in the vault, with `/`.
+    /// Its path in the library, with `/`.
     pub rel: String,
     /// On disk: its folder's real path (symbolic links followed) and its
     /// own name. A symbolic link is the link, never what it points to.
@@ -73,7 +73,7 @@ pub struct Item {
 /// Where a note or a folder is to be made, or moved to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
-    /// Its path in the vault, with `/`.
+    /// Its path in the library, with `/`.
     pub rel: String,
     /// On disk, as [`Item::path`].
     pub path: PathBuf,
@@ -81,7 +81,7 @@ pub struct Target {
     make: Vec<PathBuf>,
 }
 
-/// The folder part and the name of a path of the vault.
+/// The folder part and the name of a path of the library.
 pub fn split(rel: &str) -> (&str, &str) {
     rel.rsplit_once('/').unwrap_or(("", rel))
 }
@@ -137,7 +137,7 @@ pub fn kind_change_refused(from: &str, to: &str) -> Option<OpError> {
     Some(OpError::new(ErrorCode::BadName, why.to_string()))
 }
 
-/// `dir/name`, or `name` when `dir` is empty (the vault's root), or `dir`
+/// `dir/name`, or `name` when `dir` is empty (the library's root), or `dir`
 /// when `name` is (the item itself, in [`document_files`]).
 pub fn join(dir: &str, name: &str) -> String {
     if name.is_empty() {
@@ -167,10 +167,10 @@ fn forbidden_part(part: &str) -> Option<OpError> {
     })
 }
 
-impl Vault {
+impl Library {
     /// The existing note or folder at `rel` (rule 7: its folder must be
-    /// inside the vault, symbolic links followed), every part of it the
-    /// name on disk exactly (`vault::lists`).
+    /// inside the library, symbolic links followed), every part of it the
+    /// name on disk exactly (`library::lists`).
     ///
     /// Refused for a file opened alone: nothing of its folder is changed.
     pub fn item(&self, rel: &str) -> Result<Item, OpError> {
@@ -179,8 +179,8 @@ impl Vault {
         }
         if rel.contains(['\\', '\0']) {
             return Err(OpError::new(
-                ErrorCode::OutsideVault,
-                "the path is not inside the vault",
+                ErrorCode::OutsideLibrary,
+                "the path is not inside the library",
             ));
         }
         if let Some(e) = rel.split('/').find_map(forbidden_part) {
@@ -208,7 +208,7 @@ impl Vault {
 
     /// Where `rel` would be made: every new part of it a name the rules
     /// allow, no sibling with the same name in another case or Unicode
-    /// normalization, nothing there, and its folder inside the vault
+    /// normalization, nothing there, and its folder inside the library
     /// (symbolic links followed). `moving` is the item a rename moves:
     /// it is not counted as a sibling, so that a rename that changes only
     /// the case of a name is allowed.
@@ -228,15 +228,15 @@ impl Vault {
             let next = at.join(part);
             let last = i + 1 == parts.len();
             if !last && make.is_empty() && lists(&at, part) {
-                // an existing folder (a link to one inside the vault is
+                // an existing folder (a link to one inside the library is
                 // one), by its exact name: `SUB` beside `sub` is a new name,
                 // which `clash` refuses, even where the file system would
                 // answer for `sub`
                 let real = next.canonicalize().map_err(|e| OpError::io(rel, &e))?;
                 if !real.starts_with(self.root()) {
                     return Err(OpError::new(
-                        ErrorCode::OutsideVault,
-                        format!("{} leads outside the vault", parts[..=i].join("/")),
+                        ErrorCode::OutsideLibrary,
+                        format!("{} leads outside the library", parts[..=i].join("/")),
                     ));
                 }
                 if !real.is_dir() {
@@ -301,7 +301,7 @@ impl Vault {
         Ok(t.rel)
     }
 
-    /// Moves `item` to `to` (from [`Vault::target`] with `moving` this
+    /// Moves `item` to `to` (from [`Library::target`] with `moving` this
     /// item): one rename of the file system, its folders made first. A
     /// new name that differs only by case or normalization goes through a
     /// hidden name (`save::rename_via_temporary`).
@@ -339,18 +339,18 @@ impl Vault {
     }
 
     /// Moves `item` to the trash, with everything under it: to
-    /// `.panda/trash/TIME/` and its path in the vault, `TIME` the moment
+    /// `.panda/trash/TIME/` and its path in the library, `TIME` the moment
     /// (UTC, to the millisecond, made unique), so that nothing in the
     /// trash is ever replaced. Returns where it went, as a path of the
-    /// vault and on disk.
+    /// library and on disk.
     pub fn trash(&self, item: &Item) -> Result<(String, PathBuf), OpError> {
-        // A `.panda` or a trash that is a link out of the vault is refused,
+        // A `.panda` or a trash that is a link out of the library is refused,
         // before anything is made through it, and checked again after.
         let trash = self.root().join(TRASH);
         let outside = || {
             OpError::new(
-                ErrorCode::OutsideVault,
-                format!("{TRASH} leads outside the vault"),
+                ErrorCode::OutsideLibrary,
+                format!("{TRASH} leads outside the library"),
             )
         };
         let to_be =
@@ -363,7 +363,7 @@ impl Vault {
         if !real.starts_with(self.root()) {
             return Err(outside());
         }
-        // (a vault made before the ignore file was: it gets one now)
+        // (a library made before the ignore file was: it gets one now)
         if let Some(panda) = real.parent() {
             crate::settings::ignore_trash(panda);
         }
@@ -391,7 +391,7 @@ impl Vault {
     }
 
     /// Makes a target's new folders, outermost first, and checks again
-    /// that its folder is inside the vault.
+    /// that its folder is inside the library.
     fn make_folders(&self, t: &Target) -> Result<(), OpError> {
         for dir in &t.make {
             match fs::create_dir(dir) {
@@ -409,8 +409,8 @@ impl Vault {
             Ok(())
         } else {
             Err(OpError::new(
-                ErrorCode::OutsideVault,
-                format!("{} is not inside the vault", t.rel),
+                ErrorCode::OutsideLibrary,
+                format!("{} is not inside the library", t.rel),
             ))
         }
     }
@@ -455,7 +455,7 @@ fn sync_parent(path: &Path) {
 /// The documents at `path` (a file) or under it (a folder), as the list
 /// has them (`kind::kind_of`; no file of text under a folder of
 /// dependencies), each as its path relative to `path` (`""` for `path`
-/// itself) and on disk. `rel` is `path`'s path in the vault (or in the
+/// itself) and on disk. `rel` is `path`'s path in the library (or in the
 /// trash: what follows `.panda/trash/TIME/`). Regular files only: a
 /// symbolic link is moved as a link and not read. Hidden names are
 /// skipped, as the list skips them.

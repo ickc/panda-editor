@@ -1,7 +1,7 @@
 // The page under a secret path in its own address, as the macOS
 // application's window shows it (`http://127.0.0.1:PORT/SECRET/`; DESIGN,
 // "The macOS application"): every address of the page relative to its
-// own, so the socket, the preview's frame, the vault's files and an image
+// own, so the socket, the preview's frame, the library's files and an image
 // pasted all go under the secret, and typing reaches the disk.
 
 import * as fs from "node:fs";
@@ -12,12 +12,12 @@ import { expect } from "@playwright/test";
 import { editorText, preview, test } from "./helpers";
 
 const base = process.env.PANDA_SECRET_URL ?? "";
-const vault = process.env.PANDA_SECRET_VAULT ?? "";
+const library = process.env.PANDA_SECRET_LIBRARY ?? "";
 
 test("the page works under a secret path", async ({ page }, info) => {
   test.skip(base === "", "no server under a secret path (scripts/e2e starts one)");
   const name = `t/${info.project.name}-secret.md`;
-  const file = path.join(vault, name);
+  const file = path.join(library, name);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, "# Under a secret\n\n![dot](dot.png)\n");
   const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -39,7 +39,7 @@ test("the page works under a secret path", async ({ page }, info) => {
     .toBe("# Under a secret\n\n![dot](dot.png)\ntyped");
   // the preview's image is asked for under the secret
   const src = await preview(page).locator("img").first().getAttribute("src");
-  expect(src ?? "").toContain(new URL(base).pathname + "vault/");
+  expect(src ?? "").toContain(new URL(base).pathname + "library/");
   // nothing was asked for outside it
   expect(refused.filter((u) => !u.startsWith(base))).toEqual([]);
 });

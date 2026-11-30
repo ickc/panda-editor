@@ -6,7 +6,7 @@
 //
 // Two places show it. The open note's is a panel of the right sidebar
 // (panels.ts; "History"), which follows the note open. The notes removed
-// (to the trash) and the renames that changed links are the vault's, a
+// (to the trash) and the renames that changed links are the library's, a
 // dialog the files' menu opens ("Removed, renamed…"): choosing a removed
 // note shows its versions there, and restoring one makes the note again;
 // choosing a rename undoes it.
@@ -169,8 +169,8 @@ export class History {
     if (renames.length > 0) parts.push(`${renames.length} rename${renames.length === 1 ? "" : "s"} that changed links: choose one to undo it`);
     summary.textContent =
       parts.length === 0
-        ? "No note was removed, and no rename changed links. (Removed notes and folders are in the vault's .panda/trash.)"
-        : `${parts.join("; ")}. Newest first. (Everything removed is also in the vault's .panda/trash.)`;
+        ? "No note was removed, and no rename changed links. (Removed notes and folders are in the library's .panda/trash.)"
+        : `${parts.join("; ")}. Newest first. (Everything removed is also in the library's .panda/trash.)`;
     const items: { time: number; button: HTMLButtonElement }[] = [];
     for (const r of removals) {
       const b = document.createElement("button");

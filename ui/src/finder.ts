@@ -435,7 +435,7 @@ export class QuickOpen {
     }
     this.stopSearch();
     const q = this.input.value;
-    // with nothing typed, the files in the order the vault lists them
+    // with nothing typed, the files in the order the library lists them
     const ranked = q.trim() === "" ? this.files : rankPaths(this.files, q, this.files.length);
     const name = q.trim();
     if (ranked.length === 0 && name !== "") {

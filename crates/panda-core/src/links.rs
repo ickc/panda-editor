@@ -6,12 +6,12 @@
 //! changed: nothing else of a note is written again.
 //!
 //! What counts: an inline link's or an image's destination, a reference
-//! definition's, and (when the vault's format reads them) a wikilink's
+//! definition's, and (when the library's format reads them) a wikilink's
 //! page. A destination is read as pandoc reads it (its `<…>`, backslash
 //! escapes, character references, percent-encoding) and resolved as the
 //! page resolves it (`ui/src/paths.ts`: `resolveLink`, `resolveWikilink`).
 //! A new destination keeps the old one's `?query` and `#fragment` as they
-//! were written, its `<…>`, its `./`, a leading `/` (the vault's root), a
+//! were written, its `<…>`, its `./`, a leading `/` (the library's root), a
 //! trailing `/`, and its way of writing a space and letters beyond ASCII
 //! (percent-encoded or not).
 //!
@@ -27,10 +27,10 @@ use std::path::Path;
 use pandadown::{Extensions, Options, SpanKind};
 
 use crate::changes::{ChangeSet, Section, utf16_len};
-use crate::vault::{self, Vault};
+use crate::library::{self, Library};
 
 /// A rename or a move: the item at `from` (a note or a folder, a path of
-/// the vault) is now at `to`, with everything under it.
+/// the library) is now at `to`, with everything under it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Move {
     pub from: String,
@@ -69,8 +69,8 @@ pub struct Edit {
     pub text: String,
 }
 
-/// The vault's Markdown notes, for a wikilink's page (found by its name
-/// anywhere in the vault, as `resolveWikilink` finds it).
+/// The library's Markdown notes, for a wikilink's page (found by its name
+/// anywhere in the library, as `resolveWikilink` finds it).
 #[derive(Clone, Debug, Default)]
 pub struct Names {
     /// By the last part of the path, in lower case.
@@ -108,7 +108,7 @@ impl Names {
         if name.is_empty() {
             return None;
         }
-        let want = if vault::is_markdown(name) {
+        let want = if library::is_markdown(name) {
             name.to_string()
         } else {
             format!("{name}.md")
@@ -267,9 +267,9 @@ fn percent_decode(s: &str) -> Option<String> {
     (!out.contains(['/', '\0'])).then_some(out)
 }
 
-/// The path of the vault that a relative link's path (as the address says
+/// The path of the library that a relative link's path (as the address says
 /// it, before its `?` or `#`) leads to from the note at `from`; `None` for
-/// one that climbs out of the vault, is empty, or cannot be read.
+/// one that climbs out of the library, is empty, or cannot be read.
 fn resolve_path(path: &str, from: &str) -> Option<String> {
     let rooted = path.starts_with('/');
     let mut parts: Vec<String> = if rooted || dir_of(from).is_empty() {
@@ -372,7 +372,7 @@ fn write_destination(raw: &str, d: &Destination, cut: usize, target: &str, note:
     }
 }
 
-/// What a scan knows of the vault before the move: its notes (for
+/// What a scan knows of the library before the move: its notes (for
 /// wikilinks) before and after, and what is there (for a link's target).
 pub struct World {
     pub extensions: Extensions,
@@ -390,9 +390,9 @@ pub struct World {
 }
 
 impl World {
-    /// The vault as listed now, before `mv`.
-    pub fn new(vault: &Vault, extensions: Extensions, mv: Move) -> io::Result<World> {
-        let listing = vault.list()?;
+    /// The library as listed now, before `mv`.
+    pub fn new(library: &Library, extensions: Extensions, mv: Move) -> io::Result<World> {
+        let listing = library.list()?;
         // (a wikilink names a note: only Markdown files)
         let before = Names::new(
             listing
@@ -411,14 +411,14 @@ impl World {
             after,
             listed,
             asked: RefCell::new(HashMap::new()),
-            root: vault.root().to_path_buf(),
+            root: library.root().to_path_buf(),
             moved: std::cell::Cell::new(false),
         })
     }
 
     /// A world for the tests: these notes and folders, nothing else.
     pub fn of(extensions: Extensions, mv: Move, paths: &[&str]) -> World {
-        let before = Names::new(paths.iter().filter(|p| vault::is_markdown(p)));
+        let before = Names::new(paths.iter().filter(|p| library::is_markdown(p)));
         let after = before.moved(&mv);
         World {
             extensions,
@@ -461,7 +461,7 @@ impl World {
             .asked
             .borrow_mut()
             .entry(now.clone())
-            .or_insert_with(|| vault::confine(&self.root, &now).is_ok())
+            .or_insert_with(|| library::confine(&self.root, &now).is_ok())
     }
 
     /// Whether a note's text may hold a link to what moved: it holds every
@@ -471,7 +471,7 @@ impl World {
     /// for a name with no such run.
     pub fn may_link(&self, text: &str) -> bool {
         let name = last(&self.mv.from);
-        let stem = if vault::is_markdown(name) {
+        let stem = if library::is_markdown(name) {
             name.rsplit_once('.').map_or(name, |(s, _)| s)
         } else {
             name
@@ -569,7 +569,7 @@ fn relative(text: &str, range: Range<usize>, note: &str, world: &World) -> Optio
 }
 
 /// A wikilink's page at `range`: wikilinks find their note by name
-/// anywhere in the vault, so only a page whose note moved, and that would
+/// anywhere in the library, so only a page whose note moved, and that would
 /// not find it at its new place, is written again: by its new name when
 /// that finds it, by its path otherwise.
 fn wiki(text: &str, range: Range<usize>, world: &World) -> Option<Edit> {
@@ -590,7 +590,7 @@ fn wiki(text: &str, range: Range<usize>, world: &World) -> Option<Edit> {
     if world.after.resolve(&name).as_deref() == Some(&new) {
         return None;
     }
-    let keep_ext = vault::is_markdown(&name);
+    let keep_ext = library::is_markdown(&name);
     let form = |p: &str| -> String {
         if keep_ext {
             p.to_string()
@@ -663,15 +663,15 @@ pub struct Counted {
 pub struct Found {
     /// In the order of their paths.
     pub notes: Vec<Counted>,
-    /// The notes not read: not UTF-8, or larger than [`vault::FILE_MAX`].
+    /// The notes not read: not UTF-8, or larger than [`library::FILE_MAX`].
     pub skipped: u32,
 }
 
-/// Reads every note of the vault (an open document's text from
+/// Reads every note of the library (an open document's text from
 /// `open_text`, by its file's real path) for the links that `world`'s
 /// move would change. Each file once, confined again (as search reads).
 pub fn scan(
-    vault: &Vault,
+    library: &Library,
     world: &World,
     open_text: impl Fn(&Path) -> Option<String>,
 ) -> io::Result<Found> {
@@ -680,8 +680,8 @@ pub fn scan(
         skipped: 0,
     };
     let mut seen = HashSet::new();
-    for entry in vault.list()?.files {
-        let Ok(file) = vault.resolve_listed_markdown(&entry.path) else {
+    for entry in library.list()?.files {
+        let Ok(file) = library.resolve_listed_markdown(&entry.path) else {
             continue;
         };
         if !seen.insert(file.clone()) {
@@ -689,7 +689,7 @@ pub fn scan(
         }
         let text = match open_text(&file) {
             Some(t) => t,
-            None => match crate::vault::read_capped(&file)
+            None => match crate::library::read_capped(&file)
                 .ok()
                 .and_then(|b| crate::encoding::decode(&b).ok())
             {
@@ -719,7 +719,7 @@ mod tests {
     use super::*;
     use crate::render::{default_extensions, extensions};
 
-    const VAULT: &[&str] = &[
+    const LIBRARY: &[&str] = &[
         "a.md",
         "b.md",
         "notes",
@@ -732,7 +732,7 @@ mod tests {
     ];
 
     fn world(from: &str, to: &str) -> World {
-        World::of(default_extensions(), Move::new(from, to), VAULT)
+        World::of(default_extensions(), Move::new(from, to), LIBRARY)
     }
 
     /// `text` in the note `note` after the move `from` to `to`.
@@ -900,18 +900,18 @@ mod tests {
     #[test]
     fn wikilinks_when_the_format_reads_them() {
         let wiki = extensions("pfm+wikilinks_title_after_pipe").unwrap();
-        let w = World::of(wiki, Move::new("notes/c.md", "notes/k.md"), VAULT);
+        let w = World::of(wiki, Move::new("notes/c.md", "notes/k.md"), LIBRARY);
         let t = "[[c]] [[notes/c#s|C]] [[C]] [[x]]\n";
         assert_eq!(
             apply(t, &edits(t, "a.md", &w)),
             "[[k]] [[notes/k#s|C]] [[k]] [[x]]\n"
         );
         // moved to another folder with its name: [[c]] still finds it
-        let w = World::of(wiki, Move::new("notes/c.md", "other/c.md"), VAULT);
+        let w = World::of(wiki, Move::new("notes/c.md", "other/c.md"), LIBRARY);
         let t = "[[c]] [[notes/c.md]]\n";
         assert_eq!(apply(t, &edits(t, "a.md", &w)), "[[c]] [[other/c.md]]\n");
         // a name two notes would have after it: the path
-        let w = World::of(wiki, Move::new("notes/c.md", "notes/x.md"), VAULT);
+        let w = World::of(wiki, Move::new("notes/c.md", "notes/x.md"), LIBRARY);
         let t = "[[c]]\n";
         assert_eq!(apply(t, &edits(t, "a.md", &w)), "[[notes/x]]\n");
         // without the extension, [[c]] is text

@@ -14,7 +14,7 @@ import { expect } from "@playwright/test";
 import { editorText, expectState, hrefOf, test, toEnd } from "./helpers";
 
 const url = process.env.PANDA_RESTART_URL ?? "";
-const vault = process.env.PANDA_RESTART_VAULT ?? "";
+const library = process.env.PANDA_RESTART_LIBRARY ?? "";
 const control = process.env.PANDA_CONTROL ?? "";
 
 /** Asks the loop on the host to kill the server; waits until it has. */
@@ -26,7 +26,7 @@ async function kill(): Promise<void> {
 test("typing while the server is killed and started again loses nothing", async ({ page }, info) => {
   test.skip(url === "", "run by scripts/e2e, with its restarting server");
   const name = `${info.project.name}-restart.md`;
-  fs.writeFileSync(path.join(vault, name), "Before the crash\n");
+  fs.writeFileSync(path.join(library, name), "Before the crash\n");
   await page.goto(new URL(hrefOf(name), url).href);
   await expect.poll(() => editorText(page)).toBe("Before the crash\n");
   await toEnd(page);
@@ -45,7 +45,7 @@ test("typing while the server is killed and started again loses nothing", async 
   // back, saved, and every key on disk
   await expectState(page, "saved");
   await expect
-    .poll(() => fs.readFileSync(path.join(vault, name), "utf8"), { timeout: 20_000 })
+    .poll(() => fs.readFileSync(path.join(library, name), "utf8"), { timeout: 20_000 })
     .toBe(want);
   // a reload shows it: the server's text is the page's
   await page.reload();

@@ -1,11 +1,11 @@
-//! The links a rename would change, over a vault on disk (`links.rs`):
+//! The links a rename would change, over a library on disk (`links.rs`):
 //! what the list hides is not read, an open document is read by its text
 //! in the core, a file that is not UTF-8 is counted, and the time of a
 //! scan over 3,000 notes (run by hand).
 
 use std::fs;
 
-use panda_core::Vault;
+use panda_core::Library;
 use panda_core::links::{Counted, Move, World, scan};
 use panda_core::render::default_extensions;
 
@@ -32,7 +32,7 @@ fn a_scan_counts_the_links_each_note_would_change() {
     fs::write(root.join("none.md"), "[c](notes/k.md)\n").unwrap();
     fs::write(root.join("bad.md"), b"\xff[c](notes/c.md)\n").unwrap();
     fs::write(root.join(".hidden/h.md"), "[c](../notes/c.md)\n").unwrap();
-    let v = Vault::open(root).unwrap();
+    let v = Library::open(root).unwrap();
     let w = World::new(&v, default_extensions(), Move::new("notes/c.md", "c.md")).unwrap();
     let f = scan(&v, &w, |_| None).unwrap();
     assert_eq!(
@@ -84,7 +84,7 @@ fn time_of_a_scan() {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         let mut body = format!("# Note {i}\n\n");
         // ten links a note, written as `[[` writes them, to notes chosen
-        // by a step through the vault (note 7 is linked from many)
+        // by a step through the library (note 7 is linked from many)
         for k in 0..10 {
             let to = if k == 0 { 7 } else { (i * 31 + k * 977) % 3000 };
             let rel = relative(&p, &path(to));
@@ -93,7 +93,7 @@ fn time_of_a_scan() {
         }
         fs::write(file, body).unwrap();
     }
-    let v = Vault::open(d.path()).unwrap();
+    let v = Library::open(d.path()).unwrap();
     let total: u64 = v.list().unwrap().files.iter().map(|f| f.size).sum();
     println!("3,000 notes, {:.1} MB", total as f64 / 1e6);
     for (what, mv) in [

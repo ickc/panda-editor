@@ -220,7 +220,7 @@ export default defineConfig({
   server: {
     proxy: {
       "/ws": { target: panda, ws: true },
-      "/vault": panda,
+      "/library": panda,
     },
   },
 });

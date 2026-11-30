@@ -26,7 +26,7 @@ pub struct Running {
     base: String,
     /// The note asked for, as the address's `#fragment` (or empty).
     fragment: String,
-    vault: PathBuf,
+    library: PathBuf,
     /// A file opened alone ([`start_lone`]).
     lone: bool,
     state: Option<Arc<AppState>>,
@@ -67,17 +67,17 @@ pub fn start(
     ui: PathBuf,
     settings: Option<PathBuf>,
 ) -> Result<Running, StartError> {
-    let (vault, note) = open::vault_and_note(path).map_err(StartError::Folder)?;
+    let (library, note) = open::library_and_note(path).map_err(StartError::Folder)?;
     // a folder that cannot be listed is refused here, not served empty (in
     // macOS's sandbox: a folder the person did not choose)
-    std::fs::read_dir(&vault).map_err(|e| {
+    std::fs::read_dir(&library).map_err(|e| {
         StartError::Folder(io::Error::new(
             e.kind(),
-            format!("{}: {e}", vault.display()),
+            format!("{}: {e}", library.display()),
         ))
     })?;
     let fragment = note.as_deref().map(open::fragment).unwrap_or_default();
-    run(vault, fragment, data, ui, settings, None)
+    run(library, fragment, data, ui, settings, None)
 }
 
 /// Starts a server for the Markdown file `file` opened alone, with no
@@ -85,7 +85,7 @@ pub fn start(
 /// the system gave without its folder), as [`start`] starts one for a
 /// folder. Nothing in its folder is read or written but the file itself;
 /// `lone` names Panda's own folders for what cannot go beside it.
-/// [`Running::vault`] is then the file's canonical path.
+/// [`Running::library`] is then the file's canonical path.
 pub fn start_lone(
     file: &Path,
     data: PathBuf,
@@ -106,7 +106,7 @@ pub fn start_lone(
 
 /// The server of [`start`] and [`start_lone`].
 fn run(
-    vault: PathBuf,
+    library: PathBuf,
     fragment: String,
     data: PathBuf,
     ui: PathBuf,
@@ -132,7 +132,7 @@ fn run(
     let state = runtime
         .block_on(async {
             AppState::new(Config {
-                vault: vault.clone(),
+                library: library.clone(),
                 data,
                 ui,
                 allow_login: None,
@@ -154,7 +154,7 @@ fn run(
     Ok(Running {
         base: format!("http://127.0.0.1:{port}/{secret}/"),
         fragment,
-        vault: state.docs.vault().home(),
+        library: state.docs.library().home(),
         lone: is_lone,
         state: Some(state),
         runtime: Some(runtime),
@@ -185,9 +185,9 @@ fn untitled(n: usize) -> String {
 }
 
 impl Running {
-    /// A new empty note at the vault's root, `Untitled.md` or, when that
+    /// A new empty note at the library's root, `Untitled.md` or, when that
     /// is taken (in any case: the core's rules for names), `Untitled 2.md`
-    /// and so on; its path in the vault. (The macOS application's New
+    /// and so on; its path in the library. (The macOS application's New
     /// Note, in its Drafts folder.)
     pub fn new_note(&self) -> Result<String, String> {
         let state = self.state.as_ref().ok_or("the server is stopped")?;
@@ -205,7 +205,7 @@ impl Running {
 
     /// Removes the note `rel` if it is empty once what was typed in it is
     /// on disk: a draft whose window closed with nothing in it does not
-    /// stay. It goes as any removal goes (the vault's trash, its versions
+    /// stay. It goes as any removal goes (the library's trash, its versions
     /// in the history), so nothing typed can be lost by it, even typing
     /// that arrives in the instant between the check and the removal.
     /// Whether it was removed.
@@ -214,7 +214,7 @@ impl Running {
             return false;
         };
         state.docs.flush_all();
-        let Ok((file, _)) = state.docs.vault().resolve_document(rel) else {
+        let Ok((file, _)) = state.docs.library().resolve_document(rel) else {
             return false;
         };
         let empty = std::fs::metadata(&file).is_ok_and(|m| m.len() == 0);
@@ -231,10 +231,10 @@ impl Running {
         state.docs.flush_all();
         let file = state
             .docs
-            .vault()
+            .library()
             .resolve_document(rel)
             .map_err(|e| io::Error::other(e.to_string()))?;
-        panda_core::vault::read_capped(&file.0)
+        panda_core::library::read_capped(&file.0)
     }
 
     /// Removes the note `rel` as the page's Remove does (the trash, its
@@ -254,10 +254,10 @@ impl Running {
         format!("{}{}", self.base, self.fragment)
     }
 
-    /// The folder served (the vault's root, its links resolved); for a
+    /// The folder served (the library's root, its links resolved); for a
     /// file opened alone, that file (canonical).
-    pub fn vault(&self) -> &Path {
-        &self.vault
+    pub fn library(&self) -> &Path {
+        &self.library
     }
 
     /// Whether it serves a file opened alone ([`start_lone`]).
@@ -267,7 +267,7 @@ impl Running {
 
     /// Stops the server: its connections are closed first, so that
     /// nothing more arrives, then what is not on disk yet is saved (as
-    /// `panda serve` does at Ctrl-C or SIGHUP), and the vault is let go.
+    /// `panda serve` does at Ctrl-C or SIGHUP), and the library is let go.
     /// Dropping a `Running` does the same.
     pub fn stop(mut self) {
         self.stop_now();
@@ -296,10 +296,10 @@ impl Drop for Running {
 pub enum Target {
     /// This server's page, its frame or its files: shown where asked.
     Here,
-    /// A file of the vault opened on its own (`/vault/PATH`, under the
+    /// A file of the library opened on its own (`/library/PATH`, under the
     /// secret path): a plain window of the application, never the
     /// browser, since its address holds the secret.
-    VaultWindow,
+    LibraryWindow,
     /// `http`, `https` or `mailto` elsewhere: the default browser.
     Browser,
     /// Anything else: nowhere.
@@ -315,8 +315,8 @@ pub fn target(base: &str, url: &str, new_window: bool) -> Target {
     if !base.is_empty()
         && let Some(rest) = url.strip_prefix(base)
     {
-        return if rest.starts_with("vault/") {
-            Target::VaultWindow
+        return if rest.starts_with("library/") {
+            Target::LibraryWindow
         } else if new_window {
             // (the page opens no other window of its own)
             Target::Refused
@@ -360,7 +360,7 @@ pub fn note_of(url: &str) -> Option<String> {
     String::from_utf8(out).ok().filter(|p| !p.is_empty())
 }
 
-/// The path in the vault at `root` of `file` (both canonical), when it is
+/// The path in the library at `root` of `file` (both canonical), when it is
 /// inside it: a note of an open folder that was opened on its own (the
 /// Dock, the Finder) opens in that folder's server, not in one of its own.
 pub fn note_in(root: &Path, file: &Path) -> Option<String> {
@@ -433,14 +433,14 @@ pub fn download_allowed(base: &str, url: &str) -> bool {
 /// too (a page of a folder just replaced is harmless, and may still be
 /// shown while the next one loads); `committed` is `None` when the
 /// address could not be read or parsed. The main window keeps only those
-/// servers' addresses and an empty page; a window of a vault's file only
-/// their vaults' files. What is not kept is blanked or closed.
+/// servers' addresses and an empty page; a window of a library's file only
+/// their libraries' files. What is not kept is blanked or closed.
 pub fn keeps(bases: &[String], committed: Option<&str>, file_window: bool) -> bool {
     let Some(url) = committed else {
         return false;
     };
     let want = if file_window {
-        Target::VaultWindow
+        Target::LibraryWindow
     } else {
         Target::Here
     };
@@ -589,13 +589,16 @@ mod tests {
         assert_eq!(at("", false), Target::Here);
         assert_eq!(at("#notes/a.md", false), Target::Here);
         assert_eq!(at("preview.html", false), Target::Here);
-        assert_eq!(at("vault/a/b.pdf", true), Target::VaultWindow);
-        assert_eq!(at("vault/a/b.pdf", false), Target::VaultWindow);
+        assert_eq!(at("library/a/b.pdf", true), Target::LibraryWindow);
+        assert_eq!(at("library/a/b.pdf", false), Target::LibraryWindow);
         // the page opens no other window of its own
         assert_eq!(at("", true), Target::Refused);
         assert_eq!(target(BASE, "about:blank", false), Target::Here);
         // with no server, nothing is its
-        assert_eq!(target("", &format!("{BASE}vault/a"), true), Target::Browser);
+        assert_eq!(
+            target("", &format!("{BASE}library/a"), true),
+            Target::Browser
+        );
         assert_eq!(target("", "about:blank", false), Target::Here);
         assert_eq!(target(BASE, "about:blank", true), Target::Refused);
         for web in [
@@ -624,9 +627,9 @@ mod tests {
         // under another secret, or the secret not first: not this
         // server's, so the browser's (which gets nothing from it)
         for other in [
-            "http://127.0.0.1:4321/0123456789abcdef0123456789abcdee/vault/a",
-            "http://127.0.0.1:4321/x/0123456789abcdef0123456789abcdef/vault/a",
-            "http://127.0.0.1:4322/0123456789abcdef0123456789abcdef/vault/a",
+            "http://127.0.0.1:4321/0123456789abcdef0123456789abcdee/library/a",
+            "http://127.0.0.1:4321/x/0123456789abcdef0123456789abcdef/library/a",
+            "http://127.0.0.1:4322/0123456789abcdef0123456789abcdef/library/a",
         ] {
             assert_eq!(target(BASE, other, true), Target::Browser, "{other}");
         }
@@ -643,11 +646,11 @@ mod tests {
         assert!(main(Some(BASE)));
         assert!(main(Some(&format!("{BASE}#a.md"))));
         assert!(main(Some("about:blank")));
-        assert!(file(Some(&format!("{BASE}vault/a.pdf"))));
+        assert!(file(Some(&format!("{BASE}library/a.pdf"))));
         // a file's window never becomes the page, nor blank (it is closed)
         assert!(!file(Some(BASE)));
         assert!(!file(Some("about:blank")));
-        assert!(!main(Some(&format!("{BASE}vault/a.pdf"))));
+        assert!(!main(Some(&format!("{BASE}library/a.pdf"))));
         // an address that could not be read (the `url` crate refuses hosts
         // that WebKit loads, as `http://xn--a.com/`): never kept
         assert!(!main(None));
@@ -724,7 +727,7 @@ mod tests {
             format!("blob:https://example.com/{id}"),
             "blob:http://127.0.0.1:4321/".to_string(),
             format!("blob:http://127.0.0.1:4321/{id}/x"),
-            format!("{BASE}vault/a.md"),
+            format!("{BASE}library/a.md"),
             "data:text/plain,x".to_string(),
             format!("http://127.0.0.1:4321/{id}"),
         ] {
@@ -744,7 +747,7 @@ mod tests {
         );
         assert_eq!(note_in(Path::new("/v"), Path::new("/w/b.md")), None);
         assert_eq!(note_in(Path::new("/v"), Path::new("/v")), None);
-        // (hidden: not the vault's to open)
+        // (hidden: not the library's to open)
         assert_eq!(
             note_in(Path::new("/v"), Path::new("/v/.panda/trash/x.md")),
             None
@@ -852,9 +855,9 @@ mod tests {
     #[test]
     fn a_server_started_and_stopped_in_this_process() {
         let dir = tempfile::tempdir().unwrap();
-        let vault = dir.path().join("vault");
-        std::fs::create_dir(&vault).unwrap();
-        std::fs::write(vault.join("a.md"), "# A\n").unwrap();
+        let library = dir.path().join("library");
+        std::fs::create_dir(&library).unwrap();
+        std::fs::write(library.join("a.md"), "# A\n").unwrap();
         let data = dir.path().join("data");
         let get = |addr: &str, path: &str| -> String {
             use std::io::{Read, Write};
@@ -869,7 +872,7 @@ mod tests {
             out
         };
         let running = start(
-            &vault.join("a.md"),
+            &library.join("a.md"),
             data.clone(),
             "/nonexistent".into(),
             None,
@@ -881,21 +884,21 @@ mod tests {
         let secret = secret.trim_end_matches('/');
         assert_eq!(secret.len(), 32);
         assert!(running.address().ends_with("/#a.md"));
-        assert_eq!(running.vault(), vault.canonicalize().unwrap());
+        assert_eq!(running.library(), library.canonicalize().unwrap());
         let addr = format!("127.0.0.1:{port}");
         assert!(get(&addr, &format!("/{secret}/healthz")).contains("200 OK"));
-        assert!(get(&addr, &format!("/{secret}/vault/a.md")).ends_with("# A\n"));
+        assert!(get(&addr, &format!("/{secret}/library/a.md")).ends_with("# A\n"));
         assert!(get(&addr, "/healthz").starts_with("HTTP/1.1 404"));
-        // a second server on the same vault and data folder is refused
+        // a second server on the same library and data folder is refused
         // while the first holds it, and allowed once it stopped
         // (the folder's fault: another server holds it)
         assert!(matches!(
-            start(&vault, data.clone(), "/nonexistent".into(), None),
+            start(&library, data.clone(), "/nonexistent".into(), None),
             Err(StartError::Folder(_))
         ));
         running.stop();
         assert!(std::net::TcpStream::connect(&addr).is_err());
-        let again = start(&vault, data.clone(), "/nonexistent".into(), None).unwrap();
+        let again = start(&library, data.clone(), "/nonexistent".into(), None).unwrap();
         assert_ne!(again.base(), base);
         drop(again);
         // a folder that cannot be listed is refused, as it is

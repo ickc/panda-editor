@@ -21,7 +21,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 pub struct Server {
     pub addr: SocketAddr,
-    pub vault: tempfile::TempDir,
+    pub library: tempfile::TempDir,
     pub data: tempfile::TempDir,
     pub state: std::sync::Arc<AppState>,
     _ui: tempfile::TempDir,
@@ -29,7 +29,7 @@ pub struct Server {
 
 impl Server {
     pub fn file(&self, rel: &str) -> PathBuf {
-        self.vault.path().join(rel)
+        self.library.path().join(rel)
     }
 }
 
@@ -37,8 +37,8 @@ pub async fn start_with(debounce: Duration, allow_login: Option<&str>) -> Server
     start_full(debounce, allow_login, None, true).await
 }
 
-/// A server whose vault has `settings` as its `.panda/vault.toml`, and
-/// that watches the vault or not.
+/// A server whose library has `settings` as its `.panda/library.toml`, and
+/// that watches the library or not.
 pub async fn start_full(
     debounce: Duration,
     allow_login: Option<&str>,
@@ -83,18 +83,18 @@ async fn start_inner(
     watch: bool,
     user: Option<PathBuf>,
 ) -> Server {
-    let vault = tempfile::tempdir().unwrap();
+    let library = tempfile::tempdir().unwrap();
     if let Some(text) = settings {
-        std::fs::create_dir(vault.path().join(".panda")).unwrap();
-        std::fs::write(vault.path().join(".panda/vault.toml"), text).unwrap();
+        std::fs::create_dir(library.path().join(".panda")).unwrap();
+        std::fs::write(library.path().join(".panda/library.toml"), text).unwrap();
     }
-    std::fs::write(vault.path().join("a.md"), "# Title\n\nSome text.\n").unwrap();
-    std::fs::write(vault.path().join("crlf.md"), "one\r\ntwo\r\n").unwrap();
-    std::fs::write(vault.path().join("latin1.md"), b"caf\xe9\n").unwrap();
-    std::fs::create_dir(vault.path().join("sub")).unwrap();
-    std::fs::write(vault.path().join("sub/b.md"), "b\n").unwrap();
+    std::fs::write(library.path().join("a.md"), "# Title\n\nSome text.\n").unwrap();
+    std::fs::write(library.path().join("crlf.md"), "one\r\ntwo\r\n").unwrap();
+    std::fs::write(library.path().join("latin1.md"), b"caf\xe9\n").unwrap();
+    std::fs::create_dir(library.path().join("sub")).unwrap();
+    std::fs::write(library.path().join("sub/b.md"), "b\n").unwrap();
     std::fs::write(
-        vault.path().join("img.svg"),
+        library.path().join("img.svg"),
         "<svg xmlns='http://www.w3.org/2000/svg'/>",
     )
     .unwrap();
@@ -135,7 +135,7 @@ async fn start_inner(
     .unwrap();
     let data = tempfile::tempdir().unwrap();
     let state = AppState::new(Config {
-        vault: vault.path().to_path_buf(),
+        library: library.path().to_path_buf(),
         data: data.path().to_path_buf(),
         ui: ui.path().to_path_buf(),
         allow_login: allow_login.map(str::to_string),
@@ -156,7 +156,7 @@ async fn start_inner(
     tokio::spawn(panda_server::serve(listener, state.clone()));
     Server {
         addr,
-        vault,
+        library,
         data,
         state,
         _ui: ui,
@@ -321,13 +321,13 @@ impl Drop for Running {
 
 /// A `panda serve` of its own (the command), on `port` (0: a free one).
 /// Returns it and its address, once it listens.
-pub fn spawn_server(vault: &Path, data: &Path, port: u16) -> (Running, SocketAddr) {
-    spawn_server_with(vault, data, port, &[])
+pub fn spawn_server(library: &Path, data: &Path, port: u16) -> (Running, SocketAddr) {
+    spawn_server_with(library, data, port, &[])
 }
 
 /// As [`spawn_server`], with more of the command's arguments.
 pub fn spawn_server_with(
-    vault: &Path,
+    library: &Path,
     data: &Path,
     port: u16,
     more: &[&str],
@@ -335,7 +335,7 @@ pub fn spawn_server_with(
     let mut child = Command::new(env!("CARGO_BIN_EXE_panda"))
         .args([
             "serve",
-            vault.to_str().unwrap(),
+            library.to_str().unwrap(),
             "--data",
             data.to_str().unwrap(),
         ])

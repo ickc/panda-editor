@@ -1,9 +1,9 @@
-// The vault's folders as a tree (WAI-ARIA's tree pattern): folders open
+// The library's folders as a tree (WAI-ARIA's tree pattern): folders open
 // and close, the open file is shown and selected, and the keyboard alone
 // works it (arrows, Home, End, Enter, type a letter; F2 renames and Delete
 // removes the item with the focus; the menu key or Shift-F10 opens the
 // item's menu, as a right click or a long press does). A folder's items are made the first
-// time it opens, so a vault of thousands of files costs only what is
+// time it opens, so a library of thousands of files costs only what is
 // shown. A name is edited in place (`edit`): a text field in the item's
 // row, or in a new row at the top of a folder.
 
@@ -39,7 +39,7 @@ function folderOf(paths: readonly string[], folders: readonly string[]): Folder 
 }
 
 /** The item an action applies to: the tree's item with the focus (its tab
- * stop), or none in an empty vault. */
+ * stop), or none in an empty library. */
 export interface Target {
   path: string;
   kind: "folder" | "file";
@@ -50,7 +50,7 @@ export interface Target {
 export type Submit = (value: string) => Promise<string | null>;
 
 /** Where an edit goes: in place of an item's name, or as a new item at the
- * top of a folder (`""`: the vault's root). */
+ * top of a folder (`""`: the library's root). */
 export type EditPlace = { replace: string } | { inside: string };
 
 export const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });

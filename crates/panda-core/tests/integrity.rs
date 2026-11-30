@@ -7,9 +7,9 @@ use std::process::Command;
 use std::time::Duration;
 
 use panda_core::encoding::{self, Endings};
+use panda_core::library::confine;
 use panda_core::save::write_atomic;
-use panda_core::vault::confine;
-use panda_core::{ChangeSet, Document, LineEnding, PathError, Update, Vault};
+use panda_core::{ChangeSet, Document, Library, LineEnding, PathError, Update};
 use proptest::prelude::*;
 
 const ENDINGS: [LineEnding; 3] = [LineEnding::Lf, LineEnding::Crlf, LineEnding::Cr];
@@ -241,8 +241,8 @@ fn rule_7_paths_are_confined() {
         symlink("../a.md", root.join("sub/rel.md")).unwrap();
         symlink(root.join("notes.txt"), root.join("txt.md")).unwrap();
     }
-    let vault = Vault::open(root).unwrap();
-    let root = vault.root().to_path_buf();
+    let library = Library::open(root).unwrap();
+    let root = library.root().to_path_buf();
     for bad in [
         "",
         "/etc/passwd",
@@ -262,53 +262,53 @@ fn rule_7_paths_are_confined() {
     }
     let outside_root = outside.path().canonicalize().unwrap();
     let up = format!("{}", outside_root.join("secret.md").display());
-    assert!(matches!(vault.resolve(&up), Err(PathError::Outside)));
+    assert!(matches!(library.resolve(&up), Err(PathError::Outside)));
     assert!(matches!(
-        vault.resolve("missing.md"),
+        library.resolve("missing.md"),
         Err(PathError::NotFound)
     ));
     assert!(matches!(
-        vault.resolve_markdown("notes.txt"),
+        library.resolve_markdown("notes.txt"),
         Err(PathError::NotMarkdown)
     ));
     assert_eq!(
-        vault.resolve_markdown("sub/b.md").unwrap(),
+        library.resolve_markdown("sub/b.md").unwrap(),
         root.join("sub/b.md")
     );
     #[cfg(unix)]
     {
-        assert!(matches!(vault.resolve("out.md"), Err(PathError::Outside)));
+        assert!(matches!(library.resolve("out.md"), Err(PathError::Outside)));
         assert!(matches!(
-            vault.resolve("outdir/secret.md"),
+            library.resolve("outdir/secret.md"),
             Err(PathError::Outside)
         ));
         // links that stay inside lead to their target
         assert_eq!(
-            vault.resolve_markdown("in.md").unwrap(),
+            library.resolve_markdown("in.md").unwrap(),
             root.join("sub/b.md")
         );
         assert_eq!(
-            vault.resolve_markdown("sub/rel.md").unwrap(),
+            library.resolve_markdown("sub/rel.md").unwrap(),
             root.join("a.md")
         );
         // a Markdown name for a file that is not Markdown
         assert!(matches!(
-            vault.resolve_markdown("txt.md"),
+            library.resolve_markdown("txt.md"),
             Err(PathError::NotMarkdown)
         ));
         // a name of one kind for a file of another: not a document (a
         // file has one kind, whichever name it is reached by)
         assert!(matches!(
-            vault.resolve_document("txt.md"),
+            library.resolve_document("txt.md"),
             Err(PathError::NotADocument)
         ));
     }
     // a file of text is a document of its own kind
     assert_eq!(
-        vault.resolve_document("notes.txt").unwrap(),
+        library.resolve_document("notes.txt").unwrap(),
         (root.join("notes.txt"), panda_core::Kind::Text)
     );
-    let listed: Vec<String> = vault
+    let listed: Vec<String> = library
         .list()
         .unwrap()
         .files
@@ -326,19 +326,19 @@ fn rule_7_paths_are_confined() {
     // and not a history's name either
     for hidden in [".hidden/h.md", ".hidden", "sub/.x.md"] {
         assert!(
-            matches!(vault.resolve(hidden), Err(PathError::Hidden)),
+            matches!(library.resolve(hidden), Err(PathError::Hidden)),
             "{hidden}"
         );
     }
     assert!(matches!(
-        vault.key_of(".panda/trash/a.md"),
+        library.key_of(".panda/trash/a.md"),
         Err(PathError::Hidden)
     ));
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(root.join(".hidden/h.md"), root.join("to-hidden.md")).unwrap();
         assert!(matches!(
-            vault.resolve_markdown("to-hidden.md"),
+            library.resolve_markdown("to-hidden.md"),
             Err(PathError::Hidden)
         ));
     }

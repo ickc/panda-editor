@@ -1,4 +1,4 @@
-//! A vault: a folder of Markdown files. Every path a client gives is
+//! A library: a folder of Markdown files. Every path a client gives is
 //! relative to its root and confined to it (integrity rule 7).
 
 use std::fs;
@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 use crate::kind::{DEPENDENCY_FOLDERS, Kind, kind_of};
 use crate::protocol::{ErrorCode, FileEntry};
 
-/// What [`Vault::list`] finds.
+/// What [`Library::list`] finds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Listing {
     /// The files Panda opens (each with its kind).
@@ -20,12 +20,12 @@ pub struct Listing {
 }
 
 #[derive(Clone, Debug)]
-pub struct Vault {
+pub struct Library {
     /// Canonical: no symbolic link, no `..`. For a file opened alone, its
     /// folder.
     root: PathBuf,
-    /// A file opened alone ([`Vault::open_lone`]): its name, the only one
-    /// this vault has.
+    /// A file opened alone ([`Library::open_lone`]): its name, the only one
+    /// this library has.
     lone: Option<String>,
 }
 
@@ -50,10 +50,10 @@ pub enum PathError {
 impl PathError {
     pub fn code(&self) -> ErrorCode {
         match self {
-            PathError::Outside => ErrorCode::OutsideVault,
+            PathError::Outside => ErrorCode::OutsideLibrary,
             PathError::NotFound => ErrorCode::NotFound,
             PathError::NotMarkdown | PathError::NotADocument => ErrorCode::NotMarkdown,
-            PathError::Hidden => ErrorCode::OutsideVault,
+            PathError::Hidden => ErrorCode::OutsideLibrary,
             PathError::Io(_) => ErrorCode::Io,
         }
     }
@@ -62,7 +62,7 @@ impl PathError {
 impl std::fmt::Display for PathError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            PathError::Outside => f.write_str("the path is not inside the vault"),
+            PathError::Outside => f.write_str("the path is not inside the library"),
             PathError::NotFound => f.write_str("no such file"),
             PathError::NotMarkdown => {
                 f.write_str("not a Markdown file (.md, .markdown, .qmd, .Rmd)")
@@ -140,13 +140,13 @@ fn is_plain(rel: &str) -> bool {
 
 /// The largest file Panda reads whole, in bytes: a note to open, a file to
 /// search, a file a removal or a rename copies into the history. A note is
-/// far smaller; a file of the vault larger than this is never read whole
-/// into memory (`/vault/` streams it). A notebook has its own cap,
+/// far smaller; a file of the library larger than this is never read whole
+/// into memory (`/library/` streams it). A notebook has its own cap,
 /// [`NOTEBOOK_MAX`].
 pub const FILE_MAX: u64 = 16 << 20;
 
 /// The largest notebook Panda reads whole (DESIGN, "Notebooks in the
-/// editor": notebooks carry their outputs' images, and the library reads
+/// editor": notebooks carry their outputs' images, and the notebook library reads
 /// 50 MB in 30 ms; the cap and its memory are measured there).
 pub const NOTEBOOK_MAX: u64 = 64 << 20;
 
@@ -194,7 +194,7 @@ fn is_dependencies(name: &str) -> bool {
     DEPENDENCY_FOLDERS.contains(&name)
 }
 
-/// Whether the folder `dir` (a path of the vault, `""` for the root) is,
+/// Whether the folder `dir` (a path of the library, `""` for the root) is,
 /// or is under, a folder of dependencies.
 pub fn under_dependencies(dir: &str) -> bool {
     !dir.is_empty() && dir.split('/').any(is_dependencies)
@@ -205,24 +205,24 @@ pub fn is_markdown(name: &str) -> bool {
     kind_of(name) == Some(Kind::Markdown)
 }
 
-impl Vault {
-    pub fn open(root: impl AsRef<Path>) -> io::Result<Vault> {
+impl Library {
+    pub fn open(root: impl AsRef<Path>) -> io::Result<Library> {
         let root = root.as_ref().canonicalize()?;
         if !root.is_dir() {
             return Err(io::Error::new(io::ErrorKind::NotADirectory, "not a folder"));
         }
-        Ok(Vault { root, lone: None })
+        Ok(Library { root, lone: None })
     }
 
-    /// A vault of one file opened alone, with no folder around it
+    /// A library of one file opened alone, with no folder around it
     /// (DESIGN, "A file opened alone"): in macOS's sandbox, a file given
     /// by the system lets its own path be read and written, and nothing
     /// else in its folder, not even the list. Its root is the file's
     /// folder; its list is that file, by its own metadata; no other name
     /// is resolved; its folder is never listed. A hidden name, or one that
     /// is not UTF-8 or of no kind (`kind::kind_of`), is refused, as a
-    /// vault's list would not show it.
-    pub fn open_lone(file: impl AsRef<Path>) -> io::Result<Vault> {
+    /// library's list would not show it.
+    pub fn open_lone(file: impl AsRef<Path>) -> io::Result<Library> {
         let file = file.as_ref().canonicalize()?;
         if !file.is_file() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file"));
@@ -244,7 +244,7 @@ impl Vault {
             .parent()
             .ok_or_else(|| refused("a file with no folder"))?
             .to_path_buf();
-        Ok(Vault {
+        Ok(Library {
             root,
             lone: Some(name.to_string()),
         })
@@ -259,7 +259,7 @@ impl Vault {
         self.lone.as_deref()
     }
 
-    /// What this vault stands for: its folder, or the file opened alone
+    /// What this library stands for: its folder, or the file opened alone
     /// (canonical both). The history's database records it, and the
     /// application keys its servers by it.
     pub fn home(&self) -> PathBuf {
@@ -290,7 +290,7 @@ impl Vault {
         }
     }
 
-    /// Whether `path` (canonical, inside the vault) has a hidden part
+    /// Whether `path` (canonical, inside the library) has a hidden part
     /// below the root.
     fn is_hidden_path(&self, path: &Path) -> bool {
         path.strip_prefix(&self.root).map_or(true, |rel| {
@@ -310,7 +310,7 @@ impl Vault {
             .unwrap_or_default()
     }
 
-    /// The canonical path of a file of the vault (rule 7), not hidden: no
+    /// The canonical path of a file of the library (rule 7), not hidden: no
     /// part of `rel`, nor of the path it leads to, begins with `.` (what
     /// the list hides is neither opened nor served: `.panda`, `.git`).
     /// Every part is the name on disk exactly ([`confine`]).
@@ -340,7 +340,7 @@ impl Vault {
         }
     }
 
-    /// [`Vault::resolve`] for a file opened alone: its name exactly, byte
+    /// [`Library::resolve`] for a file opened alone: its name exactly, byte
     /// for byte (its folder cannot be listed, so another spelling that a
     /// file system ignoring case would answer for is refused by the name
     /// alone), and the file itself, not a link put in its place.
@@ -365,7 +365,7 @@ impl Vault {
         }
     }
 
-    /// As [`Vault::resolve`], for a Markdown file to edit: the name as
+    /// As [`Library::resolve`], for a Markdown file to edit: the name as
     /// given and the file it leads to must both be Markdown.
     pub fn resolve_markdown(&self, rel: &str) -> Result<PathBuf, PathError> {
         match self.resolve_document(rel) {
@@ -375,8 +375,8 @@ impl Vault {
         }
     }
 
-    /// As [`Vault::resolve_markdown`], for a path just found by
-    /// [`Vault::list`] (its names are the disk's): confined again (rule
+    /// As [`Library::resolve_markdown`], for a path just found by
+    /// [`Library::list`] (its names are the disk's): confined again (rule
     /// 7), its names not looked for again.
     pub fn resolve_listed_markdown(&self, rel: &str) -> Result<PathBuf, PathError> {
         match self.resolve_listed_document(rel) {
@@ -386,15 +386,15 @@ impl Vault {
         }
     }
 
-    /// As [`Vault::resolve`], for a file to edit, of any kind: the name as
+    /// As [`Library::resolve`], for a file to edit, of any kind: the name as
     /// given and the file it leads to (a symbolic link's target) must be
     /// of the same kind, which is returned.
     pub fn resolve_document(&self, rel: &str) -> Result<(PathBuf, Kind), PathError> {
         Self::document(rel, self.resolve(rel)?)
     }
 
-    /// As [`Vault::resolve_document`], for a path just found by
-    /// [`Vault::list`].
+    /// As [`Library::resolve_document`], for a path just found by
+    /// [`Library::list`].
     pub fn resolve_listed_document(&self, rel: &str) -> Result<(PathBuf, Kind), PathError> {
         Self::document(rel, self.resolve_with(rel, confine_listed)?)
     }
@@ -407,7 +407,7 @@ impl Vault {
         }
     }
 
-    /// The path of `file` (canonical, inside the vault) relative to the
+    /// The path of `file` (canonical, inside the library) relative to the
     /// root, with `/`: the history's name for it.
     pub fn key(&self, file: &Path) -> Option<String> {
         let rel = file.strip_prefix(&self.root).ok()?;
@@ -417,7 +417,7 @@ impl Vault {
 
     /// The history's name for `rel`, a file that may not be there any
     /// more (removed, its folders too): its nearest existing folder's real
-    /// path, which must be inside the vault (rule 7), then the rest as
+    /// path, which must be inside the library (rule 7), then the rest as
     /// given, each part one plain name.
     pub fn key_of(&self, rel: &str) -> Result<String, PathError> {
         let parts: Vec<&str> = rel.split('/').collect();
@@ -453,11 +453,11 @@ impl Vault {
     }
 
     /// Checks again, just before it is read or written, that `file` (a
-    /// real path of the vault, kept since it was resolved) is still inside
+    /// real path of the library, kept since it was resolved) is still inside
     /// it (rule 7): no folder between the root and the file has been
     /// replaced by a symbolic link since (a real path has none), and the
-    /// file itself, if it is a link now, leads inside the vault. A folder
-    /// that is not there is allowed ([`Vault::make_folder`] checks what it
+    /// file itself, if it is a link now, leads inside the library. A folder
+    /// that is not there is allowed ([`Library::make_folder`] checks what it
     /// makes). What another program swaps in between this check and the
     /// read or the write (microseconds) is not caught: the system calls
     /// that would (`openat` with `O_NOFOLLOW` on each part) are not
@@ -465,7 +465,7 @@ impl Vault {
     pub fn still_inside(&self, file: &Path) -> io::Result<()> {
         let outside = || {
             io::Error::other(
-                "its folder is no longer inside the vault (a symbolic link put in its place?): \
+                "its folder is no longer inside the library (a symbolic link put in its place?): \
                  nothing is read or written there",
             )
         };
@@ -487,7 +487,7 @@ impl Vault {
         }
     }
 
-    /// Whether `file` (a path of the vault, kept since it was resolved) is
+    /// Whether `file` (a path of the library, kept since it was resolved) is
     /// still there under its own name: every part below the root listed
     /// exactly by its folder ([`lists`]). An open document's file renamed
     /// by another program to another case or normalization (`a.md` to
@@ -515,7 +515,7 @@ impl Vault {
 
     /// Makes the folder `dir` again (a document's, removed with its file by
     /// something else, so that the next edit can write the file), after
-    /// checking that the part of it that exists is inside the vault.
+    /// checking that the part of it that exists is inside the library.
     /// Refused for a file opened alone (its folder is not Panda's).
     pub fn make_folder(&self, dir: &Path) -> io::Result<()> {
         if let Some(why) = self.alone("write anywhere else") {
@@ -523,11 +523,11 @@ impl Vault {
         }
         let to_be = crate::settings::canonical_to_be(dir).map_err(io::Error::other)?;
         if !to_be.starts_with(&self.root) {
-            return Err(io::Error::other("the folder is not inside the vault"));
+            return Err(io::Error::other("the folder is not inside the library"));
         }
         fs::create_dir_all(dir)?;
         if !dir.canonicalize()?.starts_with(&self.root) {
-            return Err(io::Error::other("the folder is not inside the vault"));
+            return Err(io::Error::other("the folder is not inside the library"));
         }
         Ok(())
     }
@@ -535,8 +535,8 @@ impl Vault {
     /// The files Panda opens (`kind::kind_of`) and the folders, sorted by
     /// path. Names that
     /// begin with `.` are skipped (`.git`, `.obsidian`, the temporary files of a save). A
-    /// symbolic link to a file inside the vault is listed; a link that
-    /// leaves the vault is not, and links to folders are not followed (no
+    /// symbolic link to a file inside the library is listed; a link that
+    /// leaves the library is not, and links to folders are not followed (no
     /// cycles).
     ///
     /// A file opened alone: that file, if it is there (its folder is never
@@ -554,8 +554,8 @@ impl Vault {
     }
 
     /// The files and the folders at or under `rel` (a file or a
-    /// folder of the vault, which is a folder of the listing too), as
-    /// [`Vault::list`] gives them; none if it is not there.
+    /// folder of the library, which is a folder of the listing too), as
+    /// [`Library::list`] gives them; none if it is not there.
     pub fn list_under(&self, rel: &str) -> Listing {
         let mut l = Listing::default();
         if let Some(name) = &self.lone {
@@ -579,9 +579,9 @@ impl Vault {
         l
     }
 
-    /// The list's entry for `rel`, if it is a file of the vault that
+    /// The list's entry for `rel`, if it is a file of the library that
     /// Panda opens (its names exact: listed, or checked by
-    /// [`Vault::list_under`]). `deps`: it is under a folder of
+    /// [`Library::list_under`]). `deps`: it is under a folder of
     /// dependencies ([`DEPENDENCY_FOLDERS`]), where only Markdown is
     /// listed.
     fn entry(&self, rel: &str, deps: bool) -> Option<FileEntry> {
@@ -657,7 +657,7 @@ mod tests {
         };
         #[cfg(unix)]
         mode(0o300);
-        let v = Vault::open_lone(dir.join("a b.md")).unwrap();
+        let v = Library::open_lone(dir.join("a b.md")).unwrap();
         assert_eq!(v.lone(), Some("a b.md"));
         assert_eq!(v.root(), root);
         assert_eq!(v.home(), root.join("a b.md"));
@@ -679,7 +679,7 @@ mod tests {
         for out in ["../a b.md", "/etc/passwd", "", "./a b.md"] {
             assert!(matches!(v.resolve(out), Err(PathError::Outside)), "{out}");
         }
-        assert!(v.resolve(".panda/vault.toml").is_err());
+        assert!(v.resolve(".panda/library.toml").is_err());
         assert_eq!(v.key_of("a b.md").unwrap(), "a b.md");
         assert!(v.key_of("other.md").is_err());
         assert!(v.has("a b.md") && !v.has("other.md"));
@@ -703,8 +703,8 @@ mod tests {
             std::os::unix::fs::symlink(root.join("other.md"), root.join("a b.md")).unwrap();
             assert!(matches!(v.resolve("a b.md"), Err(PathError::Outside)));
         }
-        // and a plain vault answers as before
-        assert!(Vault::open(&root).unwrap().lone().is_none());
+        // and a plain library answers as before
+        assert!(Library::open(&root).unwrap().lone().is_none());
     }
 
     #[test]
@@ -718,18 +718,18 @@ mod tests {
             "noext",
         ] {
             fs::write(d.path().join(name), "x").unwrap();
-            assert!(Vault::open_lone(d.path().join(name)).is_err(), "{name}");
+            assert!(Library::open_lone(d.path().join(name)).is_err(), "{name}");
         }
         // a file of text is opened alone as a note is
         // (a notebook too: its name says a kind; its content is read when
         // it is opened)
         for name in ["a.txt", "b.py", "Makefile", "c.qmd", "d.ipynb"] {
             fs::write(d.path().join(name), "x").unwrap();
-            let v = Vault::open_lone(d.path().join(name)).unwrap();
+            let v = Library::open_lone(d.path().join(name)).unwrap();
             assert_eq!(v.list().unwrap().files[0].path, name);
             assert!(v.resolve_document(name).is_ok(), "{name}");
         }
-        assert!(Vault::open_lone(d.path()).is_err());
-        assert!(Vault::open_lone(d.path().join("none.md")).is_err());
+        assert!(Library::open_lone(d.path()).is_err());
+        assert!(Library::open_lone(d.path().join("none.md")).is_err());
     }
 }

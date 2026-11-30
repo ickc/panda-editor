@@ -173,7 +173,7 @@ fn csv_file(rows: usize, cols: usize) -> String {
 /// The core's side of a CSV file's windowed grid (DESIGN, "A windowed
 /// grid"): reading the index, a window read, a cell set and the window
 /// read after, a row inserted at the start, a column inserted; at the
-/// vault's cap (16 MB) and below.
+/// library's cap (16 MB) and below.
 #[test]
 #[ignore = "a measurement: run it by hand, in a release build"]
 fn time_of_csv_files() {

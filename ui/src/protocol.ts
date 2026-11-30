@@ -144,7 +144,7 @@ export type Request =
   /** Undoes one: its item back at its old path, the notes' text there
    * back (the lines changed since keep their newer text). */
   | { t: "undo-rename"; n: number }
-  /** A note or a folder moved to the vault's trash. */
+  /** A note or a folder moved to the library's trash. */
   | { t: "remove"; path: string }
   /** The notes removed, newest first. */
   | { t: "removals" }
@@ -315,14 +315,14 @@ export interface Style {
 
 export interface HelloAnswer {
   protocol: 0;
-  vault: string;
-  /** The vault's identifier: another one at a reconnection means that
+  library: string;
+  /** The library's identifier: another one at a reconnection means that
    * this address now serves another folder (connection.ts). */
-  "vault-id"?: string;
+  "library-id"?: string;
   /** The history database's identifier: versions mean something only
    * within one. */
   instance: string;
-  /** What the person should know about the vault or its history. */
+  /** What the person should know about the library or its history. */
   notes?: string[];
   /** What the person's settings file holds that was not used. */
   "settings-notes"?: string[];
@@ -330,7 +330,7 @@ export interface HelloAnswer {
   styles?: Style[];
   /** The person's settings (their settings file, read by the core). */
   settings?: Settings;
-  /** What the page remembers on this device and for this vault (added
+  /** What the page remembers on this device and for this library (added
    * 2026-11-28; memory.ts); not there when the server keeps none. */
   memory?: Record<string, string>;
   /** The names of each kind of document (added 2026-11-27). */
@@ -407,7 +407,7 @@ export interface MergeAnswer {
   /** The second file that keeps the text whole, when it did not merge. */
   copy: string | null;
   /** For a file opened alone: the folder `copy` is in (the application's
-   * Drafts); `copy` is then a name there, not a path of this vault. */
+   * Drafts); `copy` is then a name there, not a path of this library. */
   folder?: string;
 }
 
@@ -446,7 +446,7 @@ export interface RenameInfo {
   notes: number;
   links: number;
 }
-/** Where a removal put the note or folder (a path of the vault). */
+/** Where a removal put the note or folder (a path of the library). */
 export interface TrashedAnswer {
   trash: string;
 }

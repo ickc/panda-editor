@@ -503,7 +503,7 @@ pub struct Sizes {
 #[derive(Clone, Copy, Debug)]
 pub struct VersionRecord<'a> {
     pub n: i64,
-    /// Relative to the vault's root, with `/`.
+    /// Relative to the library's root, with `/`.
     pub path: &'a str,
     /// The file's previous version; none for its first.
     pub parent: Option<i64>,
@@ -690,16 +690,16 @@ impl History {
             .optional()
     }
 
-    /// The vault's root this history belongs to (its canonical path, as
+    /// The library's root this history belongs to (its canonical path, as
     /// the server that last opened it was given it): `None` in a database
     /// made before it was recorded.
     pub fn root(&self) -> Result<Option<PathBuf>> {
         Ok(self.meta("root")?.map(PathBuf::from))
     }
 
-    /// Records `root` as the vault's root, when it is not already: a
+    /// Records `root` as the library's root, when it is not already: a
     /// database that has none adopts the first root that opens it, and a
-    /// vault that was moved takes its new place
+    /// library that was moved takes its new place
     /// ([`crate::settings::history_folder`] decides which).
     pub fn adopt_root(&self, root: &Path) -> Result<()> {
         let text = root.to_string_lossy();

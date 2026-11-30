@@ -45,7 +45,7 @@ use std::time::Duration;
 
 use panda_core::save;
 use panda_server::Lone;
-use panda_server::open::{fragment, vault_and_note};
+use panda_server::open::{fragment, library_and_note};
 use panda_server::shell::{self, Last, Recent, Running, StartError, Target};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder};
 use tauri::webview::{DownloadEvent, NewWindowResponse};
@@ -93,8 +93,8 @@ struct Shell {
     data: PathBuf,
     ui: PathBuf,
     settings: Option<PathBuf>,
-    /// New notes go here: an ordinary vault in the container, outside the
-    /// data folder (which refuses a vault inside it).
+    /// New notes go here: an ordinary library in the container, outside the
+    /// data folder (which refuses a library inside it).
     drafts: PathBuf,
     /// Where a file opened alone has its save's temporary file made: a
     /// folder of the container, on the same disk as the person's files.
@@ -108,7 +108,7 @@ struct Shell {
     /// one the menus act on when no window is the key window (the
     /// application not in front).
     front: Mutex<Option<String>>,
-    /// The windows of a vault's files on their own (`/vault/PATH`), by
+    /// The windows of a library's files on their own (`/library/PATH`), by
     /// label: their server's folder.
     file_windows: Mutex<HashMap<String, PathBuf>>,
     /// Every base address of this run, for the second gate
@@ -412,7 +412,7 @@ fn server_for(
         }
         (file, Some(name), Kind::Lone)
     } else {
-        let (root, note) = vault_and_note(path).map_err(StartError::Folder)?;
+        let (root, note) = library_and_note(path).map_err(StartError::Folder)?;
         (root, note, kind)
     };
     if lock(&shell.servers).contains_key(&root) {
@@ -447,12 +447,12 @@ fn server_for(
     if std::env::var_os("PANDA_SHOW_ADDRESS").is_some() {
         eprintln!(
             "panda: {} at {}",
-            running.vault().display(),
+            running.library().display(),
             running.address()
         );
     }
     lock(&shell.bases).push(running.base().to_string());
-    let root = running.vault().to_path_buf();
+    let root = running.library().to_path_buf();
     lock(&shell.servers).insert(root.clone(), Server { running, kind });
     Ok((root, note))
 }
@@ -633,8 +633,10 @@ fn open_last_draft(app: &AppHandle) -> bool {
             .filter_map(|e| {
                 let name = e.file_name().into_string().ok()?;
                 let meta = e.metadata().ok()?;
-                (meta.is_file() && !name.starts_with('.') && panda_core::vault::is_markdown(&name))
-                    .then(|| (meta.modified().ok(), name))
+                (meta.is_file()
+                    && !name.starts_with('.')
+                    && panda_core::library::is_markdown(&name))
+                .then(|| (meta.modified().ok(), name))
             })
             .max()
     });
@@ -1102,10 +1104,10 @@ fn route(app: &AppHandle, base: &Arc<Mutex<String>>, url: &Url, new_window: bool
     let here = lock(base).clone();
     match shell::target(&here, url.as_str(), new_window) {
         Target::Here => true,
-        Target::VaultWindow => {
+        Target::LibraryWindow => {
             let (app, url, base) = (app.clone(), url.clone(), base.clone());
             let main = app.clone();
-            let _ = main.run_on_main_thread(move || vault_window(&app, url, base));
+            let _ = main.run_on_main_thread(move || library_window(&app, url, base));
             false
         }
         Target::Browser => {
@@ -1184,10 +1186,10 @@ fn download(
     }
 }
 
-/// A file of the vault opened on its own (`/vault/PATH`, served with its
+/// A file of the library opened on its own (`/library/PATH`, served with its
 /// own sandbox policy): a plain window of the application, which shows
 /// such files only.
-fn vault_window(app: &AppHandle, url: Url, base: Arc<Mutex<String>>) {
+fn library_window(app: &AppHandle, url: Url, base: Arc<Mutex<String>>) {
     let shell = app.state::<Shell>();
     let n = shell.count.fetch_add(1, Ordering::SeqCst);
     let here = lock(&base).clone();
@@ -1217,7 +1219,7 @@ fn vault_window(app: &AppHandle, url: Url, base: Arc<Mutex<String>>) {
         .on_document_title_changed(move |w, _| guard(w, bases2.clone(), Arc::default(), None))
         .on_navigation(
             move |url| match shell::target(&lock(&base).clone(), url.as_str(), false) {
-                Target::VaultWindow => true,
+                Target::LibraryWindow => true,
                 // (opened by the browser, not here)
                 Target::Browser => route(&nav, &base, url, false),
                 Target::Here | Target::Refused => false,

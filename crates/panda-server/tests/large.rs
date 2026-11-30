@@ -1,6 +1,6 @@
 //! Large files: none is read whole into
-//! memory. `/vault/` streams a file; a note over the cap
-//! (`vault::FILE_MAX`) is not opened, and the page is told in words; a
+//! memory. `/library/` streams a file; a note over the cap
+//! (`library::FILE_MAX`) is not opened, and the page is told in words; a
 //! file another program makes that large under an open document is
 //! neither read nor replaced; a removal or a rename moves such a file
 //! without copying it into the history. The files are sparse: they take
@@ -19,16 +19,16 @@ fn sparse(path: &std::path::Path, len: u64) {
     std::fs::File::create(path).unwrap().set_len(len).unwrap();
 }
 
-/// `/vault/` sends a file of 64 GB (sparse) as it reads it: its first
+/// `/library/` sends a file of 64 GB (sparse) as it reads it: its first
 /// bytes come at once. Read whole first, it would take minutes, or the
 /// memory.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_huge_file_of_the_vault_is_streamed() {
+async fn a_huge_file_of_the_library_is_streamed() {
     let s = start().await;
     sparse(&s.file("huge.bin"), 64 << 30);
     let mut stream = tokio::net::TcpStream::connect(s.addr).await.unwrap();
     let req = format!(
-        "GET /vault/huge.bin HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        "GET /library/huge.bin HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
         s.addr
     );
     stream.write_all(req.as_bytes()).await.unwrap();

@@ -463,7 +463,7 @@ body[data-sidebar="hidden"] #sidebar {
   padding: env(safe-area-inset-top) 0.75rem 0 calc(var(--mark-col) + 0.1rem);
   font-size: 16px;
 }
-#vault {
+#library {
   font-weight: 650;
 }
 #filter {
@@ -874,7 +874,7 @@ body[data-kind="text"] #editor {
    (style.rs), `ps-` and its name. The text stays what was typed, in one
    font; every marker and what is not prose is muted; the rest is told
    apart by weight, slant, an underline (solid: a link to the web; dotted:
-   what points into the vault or the document), a raised ground with a
+   what points into the library or the document), a raised ground with a
    hairline (code), or the other ground (highlight). */
 #editor .ps-marker,
 #editor .ps-metadata,

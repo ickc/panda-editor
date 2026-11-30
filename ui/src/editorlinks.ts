@@ -1,7 +1,7 @@
 // Links where one writes (DESIGN, "Links in the editor"): a link the
 // cursor is in is followed by a command (`link.follow`), by Command-click
 // (Ctrl-click elsewhere), or, after a touch, by a small button at the
-// link; and `[[` offers the vault's notes, of which the one chosen is
+// link; and `[[` offers the library's notes, of which the one chosen is
 // written as a Markdown link.
 //
 // Where a link is, and where it points, is the reader's to say: the spans
@@ -194,7 +194,7 @@ const OPENED = /\[\[[^[\]\n]*$/;
 /** How many notes the list offers at once. */
 const OFFERED = 50;
 
-/** `[[` offers the vault's notes (`files`), ranked as the quick open
+/** `[[` offers the library's notes (`files`), ranked as the quick open
  * ranks them (match.ts) by what is typed after it; the note chosen
  * replaces the `[[`, what was typed and the `]]` the editor closed it
  * with by a Markdown link to it from the note open (`here`). Tab and Enter

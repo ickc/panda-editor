@@ -1,7 +1,7 @@
 //! The person's settings: `settings.json` in their configuration folder for
-//! Panda (DESIGN, "The person's settings file"). Not the vault's
-//! `.panda/vault.toml` (`settings.rs`), which travels with a vault: this
-//! one is the person's, the same for every vault they open.
+//! Panda (DESIGN, "The person's settings file"). Not the library's
+//! `.panda/library.toml` (`settings.rs`), which travels with a library: this
+//! one is the person's, the same for every library they open.
 //!
 //! A plain file they edit, read by the core; the page never writes it.
 //! Strict JSON, version 0 of its schema, every key optional:

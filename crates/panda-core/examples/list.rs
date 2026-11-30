@@ -7,16 +7,16 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use panda_core::{Kind, Vault};
+use panda_core::{Kind, Library};
 
 fn main() {
     let dir = std::env::args().nth(1).expect("a folder");
-    let vault = Vault::open(&dir).expect("a folder");
+    let library = Library::open(&dir).expect("a folder");
     let mut times = Vec::new();
     let mut listing = None;
     for _ in 0..5 {
         let t = Instant::now();
-        listing = Some(vault.list().expect("listed"));
+        listing = Some(library.list().expect("listed"));
         times.push(t.elapsed().as_secs_f64() * 1000.0);
     }
     let l = listing.unwrap();
@@ -41,7 +41,7 @@ fn main() {
         json as f64 / 1e6
     );
     // where the text files are: by the name of each folder on their path,
-    // the names among the built-in list only (names of the vault's own
+    // the names among the built-in list only (names of the library's own
     // folders are not printed)
     let mut under: BTreeMap<&str, usize> = BTreeMap::new();
     for f in l.files.iter().filter(|f| f.kind == Kind::Text) {
@@ -78,7 +78,7 @@ fn main() {
     }
     for _ in 0..2 {
         let t = Instant::now();
-        let found = panda_core::search::search(&vault, "zq9xv nowhere", |_| None).unwrap();
+        let found = panda_core::search::search(&library, "zq9xv nowhere", |_| None).unwrap();
         println!(
             "a search that finds nothing: {:.0} ms ({} skipped)",
             t.elapsed().as_secs_f64() * 1000.0,

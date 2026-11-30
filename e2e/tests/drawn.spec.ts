@@ -206,7 +206,7 @@ test("an image alone on its line is drawn, at one height", async ({ page }, info
   await open(page, name, text);
   const images = page.locator(".cm-content > .pd-image");
   await expect(images).toHaveCount(3);
-  // the vault's own file: loaded, whole, with its description
+  // the library's own file: loaded, whole, with its description
   await expect
     .poll(() => images.nth(0).locator("img").evaluate((i: HTMLImageElement) => i.complete && i.naturalWidth))
     .toBe(240);

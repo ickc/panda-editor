@@ -380,10 +380,10 @@ fn text_of(cell: &Value) -> String {
         .collect()
 }
 
-/// The token is nowhere in what the server wrote (the vault, the data
+/// The token is nowhere in what the server wrote (the library, the data
 /// folder: the history, the journal, the memory).
 fn token_nowhere(s: &Server) {
-    for dir in [s.vault.path(), s.data.path()] {
+    for dir in [s.library.path(), s.data.path()] {
         for f in files_under(dir) {
             let bytes = std::fs::read(dir.join(&f)).unwrap_or_default();
             assert!(

@@ -1,6 +1,6 @@
-// Paths of the vault, the address, and what a link in a document points
+// Paths of the library, the address, and what a link in a document points
 // to. Everything here is about strings a document wrote, so it is hostile
-// input: a link resolves to a file of the vault, a fragment, an address
+// input: a link resolves to a file of the library, a fragment, an address
 // for a new tab (http, https, mailto only), or nothing.
 
 /** The address of a file (and a place in it): `#a/b.md` or
@@ -46,10 +46,10 @@ export function baseName(path: string): string {
 export type LinkTarget =
   /** a place in the document shown */
   | { kind: "fragment"; fragment: string }
-  /** a file of the vault Panda edits (a note, a file of code or plain
+  /** a file of the library Panda edits (a note, a file of code or plain
    * text), opened in the editor */
   | { kind: "file"; path: string; fragment: string }
-  /** another file of the vault, shown on its own in a new tab */
+  /** another file of the library, shown on its own in a new tab */
   | { kind: "asset"; path: string }
   /** a page elsewhere, in a new tab */
   | { kind: "external"; url: string }
@@ -59,7 +59,7 @@ export type LinkTarget =
 const EXTERNAL = new Set(["http:", "https:", "mailto:"]);
 
 /** Where a link (its `href` as the document wrote it) in the document at
- * `from` goes. `files` are the files the vault lists (every kind). */
+ * `from` goes. `files` are the files the library lists (every kind). */
 export function resolveLink(href: string, from: string, files: ReadonlySet<string>): LinkTarget {
   const h = href.trim();
   if (h === "") return { kind: "none", why: "the link has no address" };
@@ -75,10 +75,10 @@ export function resolveLink(href: string, from: string, files: ReadonlySet<strin
     if (EXTERNAL.has(url.protocol)) return { kind: "external", url: url.href };
     return { kind: "none", why: `Panda does not open ${url.protocol} links` };
   }
-  // Relative to the document's folder; a leading `/` is the vault's root.
+  // Relative to the document's folder; a leading `/` is the library's root.
   // Resolved as a URL under a root of our own, so that `..` cannot climb
   // above it unnoticed.
-  const root = "http://vault.invalid/";
+  const root = "http://library.invalid/";
   const base = h.startsWith("/") ? root : root + hrefOf(from).slice(1);
   let url: URL;
   try {
@@ -86,12 +86,12 @@ export function resolveLink(href: string, from: string, files: ReadonlySet<strin
   } catch {
     return { kind: "none", why: `not an address: ${h}` };
   }
-  if (url.origin !== new URL(root).origin) return { kind: "none", why: `outside the vault: ${h}` };
+  if (url.origin !== new URL(root).origin) return { kind: "none", why: `outside the library: ${h}` };
   const path = url.pathname.slice(1).split("/").map(decode).join("/");
   const fragment = decode(url.hash.slice(1));
   const rooted = h.startsWith("/");
   if (path === "" || climbsOut(rooted ? "" : dirOf(from), rooted ? h.slice(1) : h)) {
-    return { kind: "none", why: `outside the vault: ${h}` };
+    return { kind: "none", why: `outside the library: ${h}` };
   }
   if (path === from) return fragment ? { kind: "fragment", fragment } : { kind: "file", path, fragment };
   // a file the list has opens in the editor, whatever its kind
@@ -100,7 +100,7 @@ export function resolveLink(href: string, from: string, files: ReadonlySet<strin
   return { kind: "asset", path };
 }
 
-/** Whether a relative link climbs above the vault's root (a URL clamps at
+/** Whether a relative link climbs above the library's root (a URL clamps at
  * its root silently; a link that tries is not followed). */
 function climbsOut(dir: string, href: string): boolean {
   let depth = dir === "" ? 0 : dir.split("/").length;
@@ -114,7 +114,7 @@ function climbsOut(dir: string, href: string): boolean {
 
 /** Where a wikilink goes: `href` is a page's name (`Page`, `folder/Page`,
  * with `#section` perhaps); the file is that name with `.md` added,
- * anywhere in the vault, if exactly one matches. */
+ * anywhere in the library, if exactly one matches. */
 export function resolveWikilink(href: string, files: Iterable<string>): LinkTarget {
   const raw = href.trim();
   const cut = raw.indexOf("#");
@@ -134,7 +134,7 @@ export function resolveWikilink(href: string, files: Iterable<string>): LinkTarg
   let found = matches(true);
   if (found.length === 0) found = matches(false);
   if (found.length === 1) return { kind: "file", path: found[0]!, fragment };
-  if (found.length === 0) return { kind: "none", why: `no file named ${want} in the vault` };
+  if (found.length === 0) return { kind: "none", why: `no file named ${want} in the library` };
   const shown = found.slice(0, 3).join(", ") + (found.length > 3 ? ", …" : "");
   return { kind: "none", why: `${found.length} files are named ${want}: ${shown}` };
 }
@@ -169,7 +169,7 @@ export function hrefOfDestination(raw: string): string {
 }
 
 /** The path of the file `to` relative to the folder of the file `from`
- * (both relative to the vault). */
+ * (both relative to the library). */
 export function relativePath(from: string, to: string): string {
   const dir = dirOf(from);
   const a = dir === "" ? [] : dir.split("/");

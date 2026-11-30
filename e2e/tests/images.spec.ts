@@ -18,7 +18,7 @@ import * as path from "node:path";
 
 import { expect, type Page, type TestInfo } from "@playwright/test";
 
-import { editorText, expectOnDisk, openDoc, preview, test, toEnd, vault, writeDoc } from "./helpers";
+import { editorText, expectOnDisk, openDoc, preview, test, toEnd, library, writeDoc } from "./helpers";
 
 /** A PNG of one pixel. */
 const PNG = Buffer.from(
@@ -111,9 +111,9 @@ function folder(info: TestInfo, stem: string): string {
   return `t/${info.project.name}-${stem}${"x".repeat(info.repeatEachIndex)}-img`;
 }
 
-/** The files of a folder of the vault, but the notes. */
+/** The files of a folder of the library, but the notes. */
 function imagesIn(dir: string): string[] {
-  const at = path.join(vault, dir);
+  const at = path.join(library, dir);
   return fs.existsSync(at) ? fs.readdirSync(at).filter((n) => !n.endsWith(".md") && !n.startsWith(".")).sort() : [];
 }
 
@@ -130,12 +130,12 @@ test("an image pasted is saved beside the note and its link written at the curso
   await expect.poll(() => imagesIn(dir)).toHaveLength(1);
   const [name] = imagesIn(dir);
   expect(name).toMatch(/^image-\d{8}-\d{6}\.png$/);
-  expect(fs.readFileSync(path.join(vault, dir, name!))).toEqual(PNG);
+  expect(fs.readFileSync(path.join(library, dir, name!))).toEqual(PNG);
   const want = `Before.\n\n![](${name})\n\nAfter.\n`;
   await expect.poll(() => editorText(page)).toBe(want);
   // the note is saved with it, as with typing
   await expectOnDisk(note, want);
-  // the preview shows the image, loaded from the vault
+  // the preview shows the image, loaded from the library
   await expect
     .poll(() => preview(page).locator(`img[src$="${name}"]`).evaluate((i: HTMLImageElement) => i.naturalWidth))
     .toBe(1);
@@ -156,7 +156,7 @@ test("files dropped on the text: the images beside the note, by their names, at 
   );
   // never over a file there: the next name; the extension from the bytes
   await expect.poll(() => imagesIn(`${dir}/sub`)).toEqual(["My photo-2.png", "My photo.png", "dot.gif"]);
-  expect(fs.readFileSync(path.join(vault, dir, "sub/My photo.png"), "utf8")).toBe("taken");
+  expect(fs.readFileSync(path.join(library, dir, "sub/My photo.png"), "utf8")).toBe("taken");
   await expect.poll(() => editorText(page)).toBe("First line.![](<My photo-2.png>)\n\n![](dot.gif)\nSecond line.\n");
   await expect(page.locator("#notice")).toContainText("A file that is not an image was left out");
   await expectOnDisk(note, "First line.![](<My photo-2.png>)\n\n![](dot.gif)\nSecond line.\n");

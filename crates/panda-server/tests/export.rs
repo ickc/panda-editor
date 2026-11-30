@@ -32,8 +32,8 @@ struct Version {
     bytes: Vec<u8>,
 }
 
-fn database(data: &Path, vault: &Path) -> PathBuf {
-    let id = panda_core::settings::peek(&vault.canonicalize().unwrap()).id;
+fn database(data: &Path, library: &Path) -> PathBuf {
+    let id = panda_core::settings::peek(&library.canonicalize().unwrap()).id;
     data.join(id).join("history.sqlite")
 }
 
@@ -62,11 +62,11 @@ fn versions(db: &Path) -> Vec<Version> {
     out
 }
 
-/// `panda export-git VAULT --data DATA ARGS...`.
-fn export(vault: &Path, data: &Path, args: &[&str]) -> Output {
+/// `panda export-git LIBRARY --data DATA ARGS...`.
+fn export(library: &Path, data: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_panda"))
         .arg("export-git")
-        .arg(vault)
+        .arg(library)
         .arg("--data")
         .arg(data)
         .args(args)
@@ -74,8 +74,8 @@ fn export(vault: &Path, data: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-fn stream(vault: &Path, data: &Path) -> Vec<u8> {
-    let out = export(vault, data, &[]);
+fn stream(library: &Path, data: &Path) -> Vec<u8> {
+    let out = export(library, data, &[]);
     assert!(
         out.status.success(),
         "{}",
@@ -197,7 +197,7 @@ async fn a_real_history() -> Server {
     // nor through a link; a history made before can hold
     // one, so it is written into the database here, beside the server.)
     {
-        let mut h = History::open(&database(s.data.path(), s.vault.path())).unwrap();
+        let mut h = History::open(&database(s.data.path(), s.library.path())).unwrap();
         let origin = panda_core::history::Origin::Opened;
         h.record(".git/notes.md", b"a link opened it\n", origin)
             .unwrap();
@@ -254,15 +254,15 @@ async fn a_real_history() -> Server {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_real_history_exports_the_same_at_every_run_while_the_server_runs() {
     let s = a_real_history().await;
-    let db = database(s.data.path(), s.vault.path());
+    let db = database(s.data.path(), s.library.path());
     let all = exported(&db);
     assert_eq!(
         versions(&db).len(),
         all.len() + 2,
         "the .git file's two versions"
     );
-    let first = stream(s.vault.path(), s.data.path());
-    let second = stream(s.vault.path(), s.data.path());
+    let first = stream(s.library.path(), s.data.path());
+    let second = stream(s.library.path(), s.data.path());
     assert_eq!(first, second, "two runs differ");
     // one commit a version, in order, ending with `done`
     let text = String::from_utf8_lossy(&first);
@@ -276,7 +276,7 @@ async fn a_real_history_exports_the_same_at_every_run_while_the_server_runs() {
     // to a file, the same bytes; and another identity
     let out = s.data.path().join("stream");
     let o = export(
-        s.vault.path(),
+        s.library.path(),
         s.data.path(),
         &["-o", out.to_str().unwrap()],
     );
@@ -290,12 +290,12 @@ async fn a_real_history_exports_the_same_at_every_run_while_the_server_runs() {
         "{stderr}"
     );
     let o = export(
-        s.vault.path(),
+        s.library.path(),
         s.data.path(),
         &["--author", "Ann Example <ann@example.org>"],
     );
     assert!(String::from_utf8_lossy(&o.stdout).contains("author Ann Example <ann@example.org> "));
-    let o = export(s.vault.path(), s.data.path(), &["--author", "nobody"]);
+    let o = export(s.library.path(), s.data.path(), &["--author", "nobody"]);
     assert_eq!(o.status.code(), Some(2));
 }
 
@@ -347,7 +347,7 @@ async fn imported_by_git_every_commit_is_its_version_exactly() {
         return;
     }
     let s = a_real_history().await;
-    let db = database(s.data.path(), s.vault.path());
+    let db = database(s.data.path(), s.library.path());
     let all = exported(&db);
     assert_eq!(
         versions(&db).len(),
@@ -356,7 +356,7 @@ async fn imported_by_git_every_commit_is_its_version_exactly() {
     );
     let work = tempfile::tempdir().unwrap();
     let file = work.path().join("stream");
-    std::fs::write(&file, stream(s.vault.path(), s.data.path())).unwrap();
+    std::fs::write(&file, stream(s.library.path(), s.data.path())).unwrap();
     let repo = work.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
     git(&repo, &["init", "--quiet"]);
@@ -463,7 +463,7 @@ async fn imported_by_git_every_commit_is_its_version_exactly() {
         assert!(times.starts_with(&format!("{secs} {secs}\n")), "{times}");
         assert!(times.contains(&format!("origin {};", v.origin)), "{times}");
     }
-    // the final tree: the vault's Markdown as the history knows it (a
+    // the final tree: the library's Markdown as the history knows it (a
     // file removed by another program too: the history records only
     // Panda's removals)
     let newest = tree;
@@ -518,11 +518,11 @@ fn contents(dir: &Path) -> Vec<(PathBuf, usize, [u8; 32])> {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn the_export_changes_neither_the_vault_nor_the_data_folder() {
-    let vault = tempfile::tempdir().unwrap();
-    std::fs::write(vault.path().join("a.md"), "a\n").unwrap();
+async fn the_export_changes_neither_the_library_nor_the_data_folder() {
+    let library = tempfile::tempdir().unwrap();
+    std::fs::write(library.path().join("a.md"), "a\n").unwrap();
     let data = tempfile::tempdir().unwrap();
-    let (mut child, addr) = spawn_server(vault.path(), data.path(), 0);
+    let (mut child, addr) = spawn_server(library.path(), data.path(), 0);
     let mut c = Client::connect_to(addr).await;
     let open = c.request(json!({"t": "open", "path": "a.md"})).await;
     c.request(
@@ -534,14 +534,14 @@ async fn the_export_changes_neither_the_vault_nor_the_data_folder() {
     // killed: its last commits are in the WAL file, which the export
     // reads without checkpointing it
     child.kill();
-    let wal = database(data.path(), vault.path()).with_extension("sqlite-wal");
+    let wal = database(data.path(), library.path()).with_extension("sqlite-wal");
     assert!(wal.is_file());
-    let (vault_before, data_before) = (contents(vault.path()), contents(data.path()));
-    let all = versions(&database(data.path(), vault.path()));
+    let (library_before, data_before) = (contents(library.path()), contents(data.path()));
+    let all = versions(&database(data.path(), library.path()));
     assert_eq!(all.len(), 2);
-    let s = stream(vault.path(), data.path());
+    let s = stream(library.path(), data.path());
     assert!(String::from_utf8_lossy(&s).contains("Saved a.md"));
-    assert_eq!(contents(vault.path()), vault_before);
+    assert_eq!(contents(library.path()), library_before);
     // The database and its WAL are as they were. The `-shm` file is
     // SQLite's index of the WAL in shared memory, which every reader
     // writes (its read marks; after a crash the index, rebuilt from the
@@ -560,19 +560,19 @@ async fn the_export_changes_neither_the_vault_nor_the_data_folder() {
 }
 
 #[test]
-fn a_vault_with_no_history_is_refused_and_nothing_is_made() {
+fn a_library_with_no_history_is_refused_and_nothing_is_made() {
     let top = tempfile::tempdir().unwrap();
-    let vault = top.path().join("vault");
-    std::fs::create_dir(&vault).unwrap();
-    std::fs::write(vault.join("a.md"), "a\n").unwrap();
+    let library = top.path().join("library");
+    std::fs::create_dir(&library).unwrap();
+    std::fs::write(library.join("a.md"), "a\n").unwrap();
     let data = top.path().join("data");
-    let o = export(&vault, &data, &[]);
+    let o = export(&library, &data, &[]);
     assert_eq!(o.status.code(), Some(1));
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("no history of"), "{err}");
     assert!(o.stdout.is_empty());
-    // no settings file made in the vault, no data folder made
-    assert_eq!(files_under(&vault), [PathBuf::from("a.md")]);
+    // no settings file made in the library, no data folder made
+    assert_eq!(files_under(&library), [PathBuf::from("a.md")]);
     assert!(!data.exists());
 }
 
@@ -600,15 +600,15 @@ async fn while_the_server_writes_each_export_is_one_consistent_state() {
     });
     let mut streams = Vec::new();
     while !typing.is_finished() {
-        let (vault, data) = (s.vault.path().to_path_buf(), s.data.path().to_path_buf());
+        let (library, data) = (s.library.path().to_path_buf(), s.data.path().to_path_buf());
         streams.push(
-            tokio::task::spawn_blocking(move || stream(&vault, &data))
+            tokio::task::spawn_blocking(move || stream(&library, &data))
                 .await
                 .unwrap(),
         );
     }
     typing.await.unwrap();
-    let last = stream(s.vault.path(), s.data.path());
+    let last = stream(s.library.path(), s.data.path());
     assert!(streams.len() >= 2, "{}", streams.len());
     // each is the start of the last, whole commits only, then `done`:
     // the state of the database at one moment
@@ -639,9 +639,9 @@ fn a_few_thousand_versions_stream_in_bounded_memory() {
     const FILES: usize = 30;
     const VERSIONS: usize = 3000;
     let top = tempfile::tempdir().unwrap();
-    let vault = top.path().join("vault");
-    std::fs::create_dir_all(vault.join(".panda")).unwrap();
-    std::fs::write(vault.join(".panda/vault.toml"), "id = \"big\"\n").unwrap();
+    let library = top.path().join("library");
+    std::fs::create_dir_all(library.join(".panda")).unwrap();
+    std::fs::write(library.join(".panda/library.toml"), "id = \"big\"\n").unwrap();
     let data = top.path().join("data");
     std::fs::create_dir_all(data.join("big")).unwrap();
     // documents growing from 10 KB to about 40 KB, saved in turn
@@ -674,7 +674,7 @@ fn a_few_thousand_versions_stream_in_bounded_memory() {
     let start = Instant::now();
     let mut child = Command::new(env!("CARGO_BIN_EXE_panda"))
         .arg("export-git")
-        .arg(&vault)
+        .arg(&library)
         .arg("--data")
         .arg(&data)
         .arg("-o")

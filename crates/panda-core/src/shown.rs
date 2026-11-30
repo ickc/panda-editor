@@ -198,7 +198,7 @@ impl Shown {
 }
 
 /// The address of an output's image, relative to the preview's base for
-/// the notebook at `path` (`vault/` and its folder): the server's
+/// the notebook at `path` (`library/` and its folder): the server's
 /// `output/` route, which serves it only when the cell, the output and
 /// the hash agree (DESIGN, protocol 0).
 pub fn image_address(path: &str, cell: usize, output: usize, mime: &str, hash: &str) -> String {

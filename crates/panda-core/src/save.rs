@@ -3,7 +3,7 @@
 //! or the disk after a crash, sees the old content or the new, never a mix
 //! or an empty file.
 //!
-//! A file opened alone (no folder around it: `Vault::open_lone`) cannot
+//! A file opened alone (no folder around it: `Library::open_lone`) cannot
 //! have a temporary beside it, nor its folder flushed, in macOS's sandbox:
 //! its temporary is made in a folder of the application's own on the same
 //! disk ([`write_atomic_via`]), and the file itself is flushed instead.
@@ -46,7 +46,7 @@ fn next() -> u64 {
 
 /// Writes `bytes` to `path` atomically. The file keeps its permissions. A
 /// symbolic link is not replaced: give the canonical path (as
-/// [`crate::Vault::resolve`] does).
+/// [`crate::Library::resolve`] does).
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path
         .parent()
@@ -54,7 +54,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
-    // Hidden (a vault's list skips names that begin with `.`) and unique
+    // Hidden (a library's list skips names that begin with `.`) and unique
     // within this process; `create_new` refuses to reuse a name left by a
     // crash.
     let tmp = dir.join(temporary_name(

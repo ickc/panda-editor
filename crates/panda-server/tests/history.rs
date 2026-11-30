@@ -1,5 +1,5 @@
 //! The history database: every saved state kept byte for byte, restore,
-//! the data folder never in the vault, and a database that is corrupt,
+//! the data folder never in the library, and a database that is corrupt,
 //! missing or impossible, which never costs the documents.
 
 mod common;
@@ -95,7 +95,7 @@ async fn every_saved_state_is_kept_and_restored_exactly() {
         .await;
     assert_eq!(e["code"], "not-open");
     let e = c.request(json!({"t": "versions", "path": "../m.md"})).await;
-    assert_eq!(e["code"], "outside-vault");
+    assert_eq!(e["code"], "outside-library");
     let v = c
         .request(json!({"t": "versions", "path": "sub/b.md"}))
         .await;
@@ -126,9 +126,9 @@ fn finish(mut child: std::process::Child, limit: Duration) -> (Option<i32>, Stri
     }
 }
 
-fn serve(vault: &Path, data: &str, cwd: &Path) -> std::process::Child {
+fn serve(library: &Path, data: &str, cwd: &Path) -> std::process::Child {
     Command::new(env!("CARGO_BIN_EXE_panda"))
-        .args(["serve", vault.to_str().unwrap(), "--data", data])
+        .args(["serve", library.to_str().unwrap(), "--data", data])
         .args(["--port", "0", "--ui", "/nonexistent"])
         .args(["--settings", "/nonexistent/settings.json"])
         .current_dir(cwd)
@@ -139,28 +139,28 @@ fn serve(vault: &Path, data: &str, cwd: &Path) -> std::process::Child {
 }
 
 #[test]
-fn the_database_is_never_made_in_the_vault() {
+fn the_database_is_never_made_in_the_library() {
     let top = tempfile::tempdir().unwrap();
     let top = top.path().canonicalize().unwrap();
-    let vault = top.join("vault");
-    std::fs::create_dir(&vault).unwrap();
-    std::fs::write(vault.join("a.md"), "a\n").unwrap();
+    let library = top.join("library");
+    std::fs::create_dir(&library).unwrap();
+    std::fs::write(library.join("a.md"), "a\n").unwrap();
     let mut cases = vec![
         (
-            vault.to_str().unwrap().to_string(),
+            library.to_str().unwrap().to_string(),
             top.clone(),
-            "is the vault itself",
+            "is the library itself",
         ),
-        (".".to_string(), vault.clone(), "is the vault itself"),
+        (".".to_string(), library.clone(), "is the library itself"),
         (
             "history/here".to_string(),
-            vault.clone(),
-            "is inside the vault",
+            library.clone(),
+            "is inside the library",
         ),
         (
-            "../vault/x".to_string(),
-            vault.clone(),
-            "is inside the vault",
+            "../library/x".to_string(),
+            library.clone(),
+            "is inside the library",
         ),
         (
             top.to_str().unwrap().to_string(),
@@ -170,23 +170,27 @@ fn the_database_is_never_made_in_the_vault() {
     ];
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(&vault, top.join("link")).unwrap();
-        cases.push(("link/data".to_string(), top.clone(), "is inside the vault"));
-        cases.push(("link".to_string(), top.clone(), "is the vault itself"));
+        std::os::unix::fs::symlink(&library, top.join("link")).unwrap();
+        cases.push((
+            "link/data".to_string(),
+            top.clone(),
+            "is inside the library",
+        ));
+        cases.push(("link".to_string(), top.clone(), "is the library itself"));
     }
     for (data, cwd, why) in cases {
-        let (code, err) = finish(serve(&vault, &data, &cwd), Duration::from_secs(10));
+        let (code, err) = finish(serve(&library, &data, &cwd), Duration::from_secs(10));
         assert_eq!(code, Some(1), "--data {data}: {err}");
         assert!(err.contains(why), "--data {data}: {err}");
     }
-    // nothing was made in the vault but its settings file, and Git's
+    // nothing was made in the library but its settings file, and Git's
     // ignore file for the trash beside it
-    let made: Vec<_> = files_under(&vault);
+    let made: Vec<_> = files_under(&library);
     assert_eq!(
         made,
         [
             Path::new(".panda/.gitignore"),
-            Path::new(".panda/vault.toml"),
+            Path::new(".panda/library.toml"),
             Path::new("a.md")
         ]
         .map(Path::to_path_buf)
@@ -194,7 +198,7 @@ fn the_database_is_never_made_in_the_vault() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_database_goes_in_the_data_folder_by_the_vaults_identifier() {
+async fn the_database_goes_in_the_data_folder_by_the_librarys_identifier() {
     let s = start().await;
     let mut c = Client::connect(&s).await;
     c.request(json!({"t": "open", "path": "a.md"})).await;
@@ -202,35 +206,35 @@ async fn the_database_goes_in_the_data_folder_by_the_vaults_identifier() {
         "updates": [{"client": "c", "changes": insert(20, 0, "x")}]}))
         .await;
     c.saved_after(0).await;
-    let settings = std::fs::read_to_string(s.file(".panda/vault.toml")).unwrap();
+    let settings = std::fs::read_to_string(s.file(".panda/library.toml")).unwrap();
     let id = settings
         .lines()
         .find_map(|l| l.strip_prefix("id = \""))
         .unwrap()
         .trim_end_matches('"');
     assert!(s.data.path().join(id).join("history.sqlite").is_file());
-    for f in files_under(s.vault.path()) {
+    for f in files_under(s.library.path()) {
         let name = f.to_string_lossy().to_string();
         assert!(!name.contains("sqlite") && !name.contains(".tmp"), "{name}");
     }
 }
 
-/// A vault whose settings name the identifier `id`.
-fn vault_with_id(id: &str) -> tempfile::TempDir {
-    let vault = tempfile::tempdir().unwrap();
-    std::fs::create_dir(vault.path().join(".panda")).unwrap();
+/// A library whose settings name the identifier `id`.
+fn library_with_id(id: &str) -> tempfile::TempDir {
+    let library = tempfile::tempdir().unwrap();
+    std::fs::create_dir(library.path().join(".panda")).unwrap();
     std::fs::write(
-        vault.path().join(".panda/vault.toml"),
+        library.path().join(".panda/library.toml"),
         format!("id = \"{id}\"\n"),
     )
     .unwrap();
-    std::fs::write(vault.path().join("a.md"), "a\n").unwrap();
-    vault
+    std::fs::write(library.path().join("a.md"), "a\n").unwrap();
+    library
 }
 
-async fn serve_in_process(vault: &Path, data: &Path) -> std::net::SocketAddr {
+async fn serve_in_process(library: &Path, data: &Path) -> std::net::SocketAddr {
     let state = AppState::new(Config {
-        vault: vault.to_path_buf(),
+        library: library.to_path_buf(),
         data: data.to_path_buf(),
         ui: "/nonexistent".into(),
         allow_login: None,
@@ -274,13 +278,13 @@ async fn edit(addr: std::net::SocketAddr, word: &str) -> Value {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_corrupt_database_is_moved_aside_and_the_documents_work() {
-    let vault = vault_with_id("corrupt");
+    let library = library_with_id("corrupt");
     let data = tempfile::tempdir().unwrap();
     let dir = data.path().join("corrupt");
     std::fs::create_dir(&dir).unwrap();
     let garbage = b"this is not a database, not at all".repeat(200);
     std::fs::write(dir.join("history.sqlite"), &garbage).unwrap();
-    let addr = serve_in_process(vault.path(), data.path()).await;
+    let addr = serve_in_process(library.path(), data.path()).await;
     let hello = edit(addr, "b").await;
     assert!(
         hello["notes"][0]
@@ -290,7 +294,7 @@ async fn a_corrupt_database_is_moved_aside_and_the_documents_work() {
         "{hello}"
     );
     assert_eq!(
-        std::fs::read_to_string(vault.path().join("a.md")).unwrap(),
+        std::fs::read_to_string(library.path().join("a.md")).unwrap(),
         "a\nb"
     );
     // the old file is kept, renamed; a new database works
@@ -308,12 +312,12 @@ async fn a_corrupt_database_is_moved_aside_and_the_documents_work() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unusable_data_folder_keeps_the_history_in_memory() {
-    let vault = vault_with_id("nowhere");
+    let library = library_with_id("nowhere");
     let data = tempfile::tempdir().unwrap();
     // a file where the data folder should be
     let not_a_folder = data.path().join("file");
     std::fs::write(&not_a_folder, "x").unwrap();
-    let addr = serve_in_process(vault.path(), &not_a_folder).await;
+    let addr = serve_in_process(library.path(), &not_a_folder).await;
     let hello = edit(addr, "b").await;
     assert!(
         hello["notes"][0]
@@ -323,7 +327,7 @@ async fn an_unusable_data_folder_keeps_the_history_in_memory() {
         "{hello}"
     );
     assert_eq!(
-        std::fs::read_to_string(vault.path().join("a.md")).unwrap(),
+        std::fs::read_to_string(library.path().join("a.md")).unwrap(),
         "a\nb"
     );
 }
@@ -331,23 +335,23 @@ async fn an_unusable_data_folder_keeps_the_history_in_memory() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_missing_database_starts_a_new_history_and_the_file_is_the_truth() {
-    let vault = vault_with_id("missing");
+    let library = library_with_id("missing");
     let data = tempfile::tempdir().unwrap();
-    let (child, addr) = spawn_server(vault.path(), data.path(), 0);
+    let (child, addr) = spawn_server(library.path(), data.path(), 0);
     let first = edit(addr, "b").await;
     stop(child);
     for ext in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(data.path().join(format!("missing/history.sqlite{ext}")));
     }
-    let (child, addr) = spawn_server(vault.path(), data.path(), 0);
+    let (child, addr) = spawn_server(library.path(), data.path(), 0);
     let second = edit(addr, "c").await;
     stop(child);
     assert_ne!(first["instance"], second["instance"]);
-    // (the same vault all the same: its id is in its settings file)
-    assert_eq!(first["vault-id"], "missing");
-    assert_eq!(second["vault-id"], "missing");
+    // (the same library all the same: its id is in its settings file)
+    assert_eq!(first["library-id"], "missing");
+    assert_eq!(second["library-id"], "missing");
     assert_eq!(
-        std::fs::read_to_string(vault.path().join("a.md")).unwrap(),
+        std::fs::read_to_string(library.path().join("a.md")).unwrap(),
         "a\nbc"
     );
 }
@@ -364,21 +368,25 @@ fn stop(mut child: Running) {
 
 #[cfg(unix)]
 #[test]
-fn a_second_server_on_the_same_vault_and_data_folder_is_refused() {
-    let vault = vault_with_id("twice");
+fn a_second_server_on_the_same_library_and_data_folder_is_refused() {
+    let library = library_with_id("twice");
     let data = tempfile::tempdir().unwrap();
-    let (mut first, _) = spawn_server(vault.path(), data.path(), 0);
+    let (mut first, _) = spawn_server(library.path(), data.path(), 0);
     let (code, err) = finish(
-        serve(vault.path(), data.path().to_str().unwrap(), vault.path()),
+        serve(
+            library.path(),
+            data.path().to_str().unwrap(),
+            library.path(),
+        ),
         Duration::from_secs(10),
     );
     first.kill();
     assert_eq!(code, Some(1), "{err}");
-    assert!(err.contains("another panda serves this vault"), "{err}");
+    assert!(err.contains("another panda serves this library"), "{err}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_vaults_format_is_read_from_its_settings() {
+async fn the_librarys_format_is_read_from_its_settings() {
     let s = start_full(
         Duration::from_millis(50),
         None,
@@ -436,13 +444,13 @@ fn notes(hello: &Value) -> String {
 }
 
 /// A folder shipped with another
-/// vault's identifier must not see that vault's history. Vault A has a
+/// library's identifier must not see that library's history. Library A has a
 /// removed note; B, with A's identifier and the same data folder, does
 /// not list it and cannot restore it, and is told it is taken for a copy.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_folder_with_another_vaults_identifier_has_a_history_of_its_own() {
-    let a = vault_with_id("shared-id");
+async fn a_folder_with_another_librarys_identifier_has_a_history_of_its_own() {
+    let a = library_with_id("shared-id");
     std::fs::write(a.path().join("private.md"), "a secret\n").unwrap();
     let data = tempfile::tempdir().unwrap();
     let (server, addr) = spawn_server(a.path(), data.path(), 0);
@@ -458,7 +466,7 @@ async fn a_folder_with_another_vaults_identifier_has_a_history_of_its_own() {
     let n = gone[0]["n"].clone();
     stop(server);
     // B: the same identifier, the same data folder
-    let b = vault_with_id("shared-id");
+    let b = library_with_id("shared-id");
     let (server, addr) = spawn_server(b.path(), data.path(), 0);
     let hello = edit(addr, "B").await;
     assert!(
@@ -476,7 +484,7 @@ async fn a_folder_with_another_vaults_identifier_has_a_history_of_its_own() {
     let v = c.request(json!({"t": "versions", "path": "a.md"})).await;
     assert_eq!(v["versions"].as_array().unwrap().len(), 2, "{v}");
     stop(server);
-    // told once: at the next start it is its own vault's history
+    // told once: at the next start it is its own library's history
     let (server, addr) = spawn_server(b.path(), data.path(), 0);
     let hello = edit(addr, "B again").await;
     assert!(!notes(&hello).contains("copy"), "{hello}");
@@ -488,13 +496,13 @@ async fn a_folder_with_another_vaults_identifier_has_a_history_of_its_own() {
     stop(server);
 }
 
-/// A vault moved to another folder keeps its history: the old root is
+/// A library moved to another folder keeps its history: the old root is
 /// not there any more.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_moved_vault_keeps_its_history() {
+async fn a_moved_library_keeps_its_history() {
     let top = tempfile::tempdir().unwrap();
-    let a = vault_with_id("moving");
+    let a = library_with_id("moving");
     let first = top.path().join("first");
     std::fs::rename(a.path(), &first).unwrap();
     let data = tempfile::tempdir().unwrap();
@@ -512,9 +520,9 @@ async fn a_moved_vault_keeps_its_history() {
     assert_eq!(v["versions"].as_array().unwrap().len(), 3, "{v}");
     stop(server);
     // the new root is recorded: the old place, made again as another
-    // vault with the identifier, is now the copy
+    // library with the identifier, is now the copy
     std::fs::create_dir_all(first.join(".panda")).unwrap();
-    std::fs::write(first.join(".panda/vault.toml"), "id = \"moving\"\n").unwrap();
+    std::fs::write(first.join(".panda/library.toml"), "id = \"moving\"\n").unwrap();
     std::fs::write(first.join("a.md"), "a\n").unwrap();
     let (server, addr) = spawn_server(&first, data.path(), 0);
     let hello = edit(addr, "three").await;
@@ -527,7 +535,7 @@ async fn a_moved_vault_keeps_its_history() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_database_with_no_root_is_adopted() {
-    let a = vault_with_id("old-one");
+    let a = library_with_id("old-one");
     let data = tempfile::tempdir().unwrap();
     std::fs::create_dir(data.path().join("old-one")).unwrap();
     {

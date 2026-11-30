@@ -140,7 +140,7 @@ impl Conn {
                 self.greeted = true;
                 self.state.docs.register(self.id, &self.tx);
                 let (settings, about) = self.state.user.current();
-                // (the device's file is read again: another vault's server
+                // (the device's file is read again: another library's server
                 // may have written it)
                 let state = self.state.clone();
                 let (memory, (trust, trust_note)) = blocking(move || {
@@ -159,8 +159,8 @@ impl Conn {
                 notes.extend(trust_note);
                 let answer = Answer::Hello {
                     protocol: PROTOCOL,
-                    vault: self.state.docs.vault().name(),
-                    vault_id: self.state.vault_id.clone(),
+                    library: self.state.docs.library().name(),
+                    library_id: self.state.library_id.clone(),
                     instance: self.state.instance.clone(),
                     notes,
                     settings_notes: about,
@@ -178,7 +178,7 @@ impl Conn {
                 let listed = blocking(move || {
                     state
                         .docs
-                        .vault()
+                        .library()
                         .list()
                         .map_err(|e| (ErrorCode::Io, e.to_string()))
                 })

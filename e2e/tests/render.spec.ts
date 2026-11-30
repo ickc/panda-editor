@@ -1,5 +1,5 @@
 // The preview shows pandoc's rendering (pandadown's HTML), updates in
-// place, and shows the vault's images. The time from a key to the
+// place, and shows the library's images. The time from a key to the
 // preview's update is recorded (an annotation), not yet asserted.
 
 import { expect } from "@playwright/test";
@@ -37,9 +37,9 @@ test("pandoc's HTML, updated in place", async ({ page }, info) => {
   await expect(f.locator("section.footnotes li")).toContainText("The note.");
   // typeset by the page (MathJax's SVG) into the frame
   await expect(f.locator("span.math.inline mjx-container svg")).toHaveCount(1);
-  // a vault's image, relative to the document's folder
+  // a library's image, relative to the document's folder
   const img = f.locator("img[alt='a dot']");
-  await expect(img).toHaveAttribute("src", new URL("/vault/notes/dot.svg", page.url()).href);
+  await expect(img).toHaveAttribute("src", new URL("/library/notes/dot.svg", page.url()).href);
   await expect.poll(() => img.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBeGreaterThan(0);
 
   // In place: the heading's node survives an edit further down.

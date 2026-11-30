@@ -13,7 +13,7 @@ text, Jupytext's Markdown, their outputs shown and never run).
 
 ## Layout
 
-- `crates/panda-core`: the core, plain synchronous Rust: the vault and
+- `crates/panda-core`: the core, plain synchronous Rust: the library and
   its settings file, documents, CodeMirror's change sets, the integrity
   rules, the history database (SQLite), the three-way merge, rendering
   through pandadown and the text's styling from its source spans,
@@ -23,7 +23,7 @@ text, Jupytext's Markdown, their outputs shown and never run).
   (`notebook`, a library) and their outputs as shown (`shown`).
 - `crates/panda-server`: the command `panda` (`panda serve`, `panda
   export-git`): HTTP and a WebSocket over the core, with axum and tokio;
-  the journal before each acknowledgement, the watchers of the vault and
+  the journal before each acknowledgement, the watchers of the library and
   of the person's settings file.
 - `ui/`: the interface: Vite, strict TypeScript, CodeMirror 6, MathJax 4
   (loaded when a document has a formula), no framework. The folder tree
@@ -60,7 +60,7 @@ text, Jupytext's Markdown, their outputs shown and never run).
   mode: a Jupyter server"; the tests start a Jupyter server through
   pixi's `jupyter` environment).
   DESIGN.md's "Architecture" lists its modules.
-- `e2e/`: the end-to-end tests (Playwright) and their small vault of
+- `e2e/`: the end-to-end tests (Playwright) and their small library of
   invented text; `global-setup.ts` adds 3000 generated files to the
   tests' copy of it.
 - `scripts/`: `ci-local` (everything), `e2e`, `check-js-licences.mjs`,
@@ -81,23 +81,23 @@ target/release/panda open path/to/folder-or-note.md
 ```
 
 `panda open` prints the address to open and runs until Ctrl-C: a folder
-is the vault; a note is opened in the vault above it, or in its own
+is the library; a note is opened in the library above it, or in its own
 folder. It listens on 127.0.0.1 only, on a free port. On a machine you
 reach over your tailnet, `panda open --tailnet 443 PATH` asks Tailscale
 to publish it at `https://MACHINE.TAILNET/` for your tailnet only
 (`tailscale serve`, never `funnel`), accepts your own Tailscale login
 only, and takes the port back when it stops (Ctrl-C, or the terminal
-closing). The first time, it makes `.panda/` in the folder: the vault's
-identifier (`vault.toml`, to commit if the folder is a repository) and a
+closing). The first time, it makes `.panda/` in the folder: the library's
+identifier (`library.toml`, to commit if the folder is a repository) and a
 `.gitignore` for the trash. DESIGN.md, "Opening a folder", says what
 guards it and what does not.
 
 `panda serve FOLDER` is the same server on a port that stays (7263): then
 open <http://127.0.0.1:7263/>. Options: `--data DIR` (where the
-vault's history is kept, in a folder named by the vault's identifier;
+library's history is kept, in a folder named by the library's identifier;
 default `~/.local/share/panda` on Linux, `~/Library/Application
 Support/panda` on macOS, `%LOCALAPPDATA%\panda` on Windows; never inside
-the vault, which is refused), `--port N` (0 takes a free one; the address
+the library, which is refused), `--port N` (0 takes a free one; the address
 is printed), `--ui DIR` (default `ui/dist`), `--allow-login NAME` (behind
 `tailscale serve`: every request must carry `Tailscale-User-Login:
 NAME`), `--settings FILE` (the person's settings file, below). The
@@ -156,14 +156,17 @@ editor", has it.
 `secondary-shift-p` (or F1) lists every command by its name, with its
 keys: type a few words, Enter runs it.
 
-The vault gets a small settings file, `.panda/vault.toml`: its identifier
-(keep it when the vault is copied or synced: it finds the history) and
+The library gets a small settings file, `.panda/library.toml`: its identifier
+(keep it when the library is copied or synced: it finds the history) and
 its reading format (`pfm`; for example `pfm+wikilinks_title_after_pipe`
-for `[[wikilinks]]`). DESIGN.md says what each does.
+for `[[wikilinks]]`). DESIGN.md says what each does. (A library was
+called a vault until 2026-11-30: a folder with only `.panda/vault.toml`
+has it renamed to `.panda/library.toml`, unchanged, when it is next
+opened.)
 
 ### The history as a Git repository
 
-`panda export-git FOLDER` writes the vault's whole history (every
+`panda export-git FOLDER` writes the library's whole history (every
 version of every file that Panda recorded) as a `git fast-import`
 stream, to standard output or to a file with `-o FILE`:
 
@@ -180,7 +183,7 @@ the file's bytes exactly, at the time it was recorded; a note removed or
 renamed in Panda is deleted or renamed in its commit. `--data DIR` is
 the data folder, as for `serve`; `--author "Name <address>"` names the
 commits' author (by default `Panda <panda@panda.invalid>`). It only
-reads, and can run while a server has the vault open. The editor needs
+reads, and can run while a server has the library open. The editor needs
 no `git` for it; the repository is made by whichever Git reads the
 stream. DESIGN.md ("Exporting the history to Git") says exactly what is
 written and what is not.
@@ -195,7 +198,7 @@ the renames that changed links, to undo one). Each file in the tree and
 the quick open has an icon of its type (DESIGN.md, "Icons"). A name is typed
 in place, in the tree; the quick-open (Ctrl-P) makes the note typed when
 no file matches. A removal moves the note or folder, with everything in
-it, to the vault's trash, `.panda/trash/` (nothing is deleted; emptying
+it, to the library's trash, `.panda/trash/` (nothing is deleted; emptying
 the trash is not built), and its notes' versions stay in the history.
 A name typed with an extension that says a kind (`tool.py`) makes that
 file; any other name makes a note (`.md` added). A
@@ -228,7 +231,7 @@ panda-*-linux-x86_64/panda open path/to/folder
 DESIGN.md, "Releases", says how.
 
 For work on the interface, `cd ui && npm run dev` serves it with Vite and
-sends `/ws` and `/vault` to a `panda serve` on port 7263.
+sends `/ws` and `/library` to a `panda serve` on port 7263.
 
 ## Test
 
@@ -244,7 +247,7 @@ scripts/e2e --project webkit tests/hostile.spec.ts
 what a synchronous commit costs on a disk (DESIGN.md, rule 3).
 
 `scripts/e2e` builds the server and the interface, starts the server on
-the host on a free port against a temporary copy of `e2e/vault` (with a
+the host on a free port against a temporary copy of `e2e/library` (with a
 temporary data folder), and a second one that a loop restarts whenever a
 test asks for it to be killed (`tests/restart.spec.ts`), and runs
 Playwright in the container, in WebKit, Chromium and Firefox, and the

@@ -2,7 +2,7 @@
 // open and close, the open file shown), the filter, the quick-open
 // (Ctrl-P), all by keyboard too; the address names the open file; the last
 // file is remembered, and storage that fails costs nothing else. The
-// vault holds `many/`, a few thousand generated files (global-setup.ts):
+// library holds `many/`, a few thousand generated files (global-setup.ts):
 // the times the tree, the filter and the quick-open take are recorded.
 
 import { expect, type Page } from "@playwright/test";
@@ -259,7 +259,7 @@ test("landmarks, labels and a visible focus", async ({ page }, info) => {
   await expect(page.getByRole("banner")).toBeVisible();
   await expect(page.getByRole("navigation", { name: "Files" })).toBeVisible();
   await expect(page.getByRole("main")).toBeVisible();
-  await expect(page.getByRole("tree", { name: "Files of the vault" })).toBeVisible();
+  await expect(page.getByRole("tree", { name: "Files of the library" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Editor" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Preview" })).toBeVisible();
   await expect(page.getByRole("textbox", { name: `Text of ${name}` })).toBeVisible();

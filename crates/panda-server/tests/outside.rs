@@ -128,7 +128,7 @@ async fn with_unsaved_edits_the_two_are_merged() {
         "ONE\ntwo\nthree\nFOUR\n"
     );
     // no conflict, nothing beside it
-    let names: Vec<_> = std::fs::read_dir(s.vault.path())
+    let names: Vec<_> = std::fs::read_dir(s.library.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .filter(|n| n.contains("conflict"))
@@ -342,12 +342,12 @@ async fn where_watching_does_not_work_opening_checks_the_file() {
 }
 
 /// Rule 7 at every read and write: a
-/// note's folder swapped for a symbolic link to a folder outside the vault
+/// note's folder swapped for a symbolic link to a folder outside the library
 /// after the note was opened. The next save writes nothing there and reads
 /// nothing from there; the page is told, and keeps its text.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_folder_swapped_for_a_link_out_of_the_vault_is_not_written_through() {
+async fn a_folder_swapped_for_a_link_out_of_the_library_is_not_written_through() {
     let s = start().await;
     let outside = tempfile::tempdir().unwrap();
     std::fs::write(outside.path().join("b.md"), "secret\n").unwrap();
@@ -367,7 +367,7 @@ async fn a_folder_swapped_for_a_link_out_of_the_vault_is_not_written_through() {
         e["message"]
             .as_str()
             .unwrap()
-            .contains("no longer inside the vault"),
+            .contains("no longer inside the library"),
         "{e}"
     );
     // nothing written outside, nothing read from there

@@ -8,7 +8,7 @@ import * as path from "node:path";
 
 import { expect, type Page, type WebSocketRoute } from "@playwright/test";
 
-import { docName, expectOnDisk, expectState, openDoc, test, toEnd, vault, writeDoc } from "./helpers";
+import { docName, expectOnDisk, expectState, openDoc, test, toEnd, library, writeDoc } from "./helpers";
 
 /** Records every state the status line takes, in order. */
 async function recordStates(page: Page): Promise<void> {
@@ -92,7 +92,7 @@ test("a file of mixed line endings: the notice says what was written", async ({ 
 test("a failed save cannot be missed, and clears when the file is saved", async ({ page }, info) => {
   const name = `t/${info.project.name}-failing/doc.md`;
   writeDoc(name, "Safe\n");
-  const dir = path.join(vault, path.dirname(name));
+  const dir = path.join(library, path.dirname(name));
   await openDoc(page, name, "Safe\n");
   // the folder cannot be written: the server's atomic save fails
   fs.chmodSync(dir, 0o555);

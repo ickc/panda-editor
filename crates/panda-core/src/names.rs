@@ -1,5 +1,5 @@
 //! The rules for a name Panda gives a new note or folder (DESIGN.md, "The
-//! rules for names"). A vault may be synced to other systems (iCloud
+//! rules for names"). A library may be synced to other systems (iCloud
 //! Drive, Dropbox, Syncthing, a Windows machine), so a name must work on
 //! all of them: what one system allows and another refuses, or reads as
 //! the same name as another, is refused here, with a sentence that says

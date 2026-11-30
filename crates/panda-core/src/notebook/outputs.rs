@@ -14,7 +14,7 @@ pub const TEXT_MAX_LINES: usize = 2_000;
 /// The largest HTML (or SVG) output shown; a larger one is named, not
 /// shown (cutting HTML would break it).
 pub const HTML_MAX: usize = 1 << 20;
-/// The largest image decoded for showing (the vault's cap on a file).
+/// The largest image decoded for showing (the library's cap on a file).
 pub const IMAGE_MAX: usize = 16 << 20;
 /// A plotly figure as data (plotly's own MIME type: since plotly 6 the
 /// only one a kernel's output holds by default), drawn by the page with

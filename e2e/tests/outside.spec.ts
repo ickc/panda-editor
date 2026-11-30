@@ -9,7 +9,7 @@ import * as path from "node:path";
 
 import { expect } from "@playwright/test";
 
-import { docName, editorText, expectOnDisk, expectState, openDoc, preview, test, toStart, vault, writeDoc } from "./helpers";
+import { docName, editorText, expectOnDisk, expectState, openDoc, preview, test, toStart, library, writeDoc } from "./helpers";
 
 test("a change on disk appears in the editor and the preview", async ({ page }, info) => {
   const name = docName(info, "disk");
@@ -45,7 +45,7 @@ test("a conflict is announced and both texts exist", async ({ page }, info) => {
   // ours in the editor and the file; theirs whole in the copy
   await expect.poll(() => editorText(page)).toBe("Mine: The line\nThe rest\n");
   await expectOnDisk(name, "Mine: The line\nThe rest\n");
-  expect(fs.readFileSync(path.join(vault, copy), "utf8")).toBe("Their line\nThe rest\n");
+  expect(fs.readFileSync(path.join(library, copy), "utf8")).toBe("Their line\nThe rest\n");
   // the copy is in the list
   await page.locator("#filter").fill(path.basename(copy, ".md"));
   await expect(page.locator("#matches [role='option']")).toHaveCount(1);
@@ -55,7 +55,7 @@ test("a file removed by another program stays open and is written again", async 
   const name = docName(info, "removed");
   writeDoc(name, "Kept\n");
   await openDoc(page, name, "Kept\n");
-  fs.rmSync(path.join(vault, name));
+  fs.rmSync(path.join(library, name));
   await expect(page.locator("#file")).toHaveText(`${name} (removed on disk)`);
   await expect(page.locator("#notice")).toContainText("was removed on disk");
   await page.locator(".cm-content").click();
@@ -73,6 +73,6 @@ test("a file made by another program reaches the list", async ({ page }, info) =
   writeDoc(made, "new\n");
   await page.locator("#filter").fill(`${info.project.name}-made by another`);
   await expect(page.locator("#matches [role='option']")).toHaveCount(1);
-  fs.rmSync(path.join(vault, made));
+  fs.rmSync(path.join(library, made));
   await expect(page.locator("#matches [role='option']")).toHaveCount(0);
 });

@@ -28,7 +28,7 @@
 // links lose their address (not followed), `<base>`, `<meta>`, `<link>`,
 // `<script>` and frames (`<iframe>`, `<object>`, `<embed>`: a live
 // output's, never the preview's) are taken out, and images are the
-// vault's, as the preview's are; the frame's policy and sandbox hold for it as for the
+// library's, as the preview's are; the frame's policy and sandbox hold for it as for the
 // rest (no script, nothing from another host, no form sent).
 //
 // A notebook's plotly figure (DESIGN, "Plotly figures as pictures") comes
@@ -183,7 +183,7 @@ export class Preview {
     return new URL(doc.URL).pathname === serverAddress("preview.html").pathname ? doc : null;
   }
 
-  /** Shows pandoc's HTML for the file at `path` (relative to the vault),
+  /** Shows pandoc's HTML for the file at `path` (relative to the library),
    * with where its pieces came from (`rendered`'s `blocks`). */
   show(path: string, html: string, blocks?: readonly number[]): void {
     if (path !== this.path) {
@@ -305,7 +305,7 @@ export class Preview {
     doc.head.append(style);
   }
 
-  /** Makes a fresh node ready for the frame: images from the vault, links
+  /** Makes a fresh node ready for the frame: images from the library, links
    * that this page follows, nothing that could navigate. Returns what to
    * insert in its place. */
   private prepare(node: ChildNode, doc: Document): ChildNode {
@@ -314,8 +314,8 @@ export class Preview {
     const root = node as Element;
     const wanted = "img[src], [*|href], base, input, table, div[data-panda-html], div[data-panda-figure], div[data-panda-live]";
     const all = [root, ...root.querySelectorAll(wanted)].filter((e, i) => i > 0 || e.matches(wanted));
-    // relative images are the vault's files, beside the document
-    const base = serverAddress(`vault/${this.dir ? this.dir + "/" : ""}`);
+    // relative images are the library's files, beside the document
+    const base = serverAddress(`library/${this.dir ? this.dir + "/" : ""}`);
     for (const e of all) {
       const tag = e.localName;
       const html = e.namespaceURI === "http://www.w3.org/1999/xhtml";

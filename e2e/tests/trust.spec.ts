@@ -25,13 +25,13 @@ const TOKEN = process.env.PANDA_JUPYTER_TOKEN ?? "";
 test.describe.configure({ mode: "serial" });
 
 /** The project's own server and its library on disk. */
-function own(project: string): { url: string; vault: string } {
+function own(project: string): { url: string; library: string } {
   const dir = path.join(TRUST, project);
-  return { url: fs.readFileSync(path.join(dir, "url"), "utf8").trim(), vault: path.join(dir, "vault") };
+  return { url: fs.readFileSync(path.join(dir, "url"), "utf8").trim(), library: path.join(dir, "library") };
 }
 
 function write(project: string, name: string, text: string): void {
-  const file = path.join(own(project).vault, name);
+  const file = path.join(own(project).library, name);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, text);
 }

@@ -19,7 +19,7 @@
 // same order, a typed word's spelling and pauses included, but their
 // moments, so what they interrupt, differ from run to run. `SOAK_ENGINES`
 // says which engines run it (WebKit by default): scripts/e2e starts a
-// server for each (PANDA_SOAK/ENGINE: its folder `vault`, the other
+// server for each (PANDA_SOAK/ENGINE: its folder `library`, the other
 // folder `other`, and the control files of its supervisor).
 
 import * as fs from "node:fs";
@@ -51,14 +51,14 @@ const NOTES = ["soak/one.md", "soak/two.md", "soak/three.md"];
 const WORD = /sk(\d{6})z/g;
 const word = (n: number) => `sk${String(n).padStart(6, "0")}z`;
 
-type Folder = "vault" | "other";
+type Folder = "library" | "other";
 type NetState = Deaf | "pass" | "refuse" | "stall";
 
 interface Typed {
   n: number;
   /** When it was typed, in ms from the start. */
   t: number;
-  /** Where the page showed it: the folder (the vault's name) and the note. */
+  /** Where the page showed it: the folder (the library's name) and the note. */
   folder: string;
   note: string;
   /** typed: seen in the editor's line after it was typed; unseen: not
@@ -83,7 +83,7 @@ class Supervisor {
     await expect.poll(() => fs.existsSync(kill), { timeout: 10_000 }).toBe(false);
   }
   async serve(folder: Folder): Promise<void> {
-    fs.writeFileSync(path.join(this.dir, "control", "folder"), folder === "other" ? "other\n" : "vault\n");
+    fs.writeFileSync(path.join(this.dir, "control", "folder"), folder === "other" ? "other\n" : "library\n");
     await this.kill();
   }
 }
@@ -136,11 +136,11 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
     const dir = path.join(root, engine);
     const url = fs.readFileSync(path.join(dir, "url"), "utf8").trim();
     const supervisor = new Supervisor(dir);
-    const folders: Record<Folder, string> = { vault: path.join(dir, "vault"), other: path.join(dir, "other") };
+    const folders: Record<Folder, string> = { library: path.join(dir, "library"), other: path.join(dir, "other") };
     for (const [i, note] of NOTES.entries()) {
-      for (const f of ["vault", "other"] as const) {
+      for (const f of ["library", "other"] as const) {
         fs.mkdirSync(path.dirname(path.join(folders[f], note)), { recursive: true });
-        fs.writeFileSync(path.join(folders[f], note), f === "vault" ? `# Note ${i + 1}\n\nStart.\n` : `# The other folder's note ${i + 1}\n`);
+        fs.writeFileSync(path.join(folders[f], note), f === "library" ? `# Note ${i + 1}\n\nStart.\n` : `# The other folder's note ${i + 1}\n`);
       }
     }
 
@@ -185,9 +185,9 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
             was = now;
           }).observe(line, { attributes: true, attributeFilter: ["data-state"] });
         }
-        const vault = document.getElementById("vault");
-        if (vault !== null) {
-          new MutationObserver(() => void w.soakSaw("folder", vault.title)).observe(vault, { attributes: true, attributeFilter: ["title"] });
+        const library = document.getElementById("library");
+        if (library !== null) {
+          new MutationObserver(() => void w.soakSaw("folder", library.title)).observe(library, { attributes: true, attributeFilter: ["title"] });
         }
       });
     });
@@ -241,10 +241,10 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
           return {
             line: el?.closest(".cm-line")?.textContent ?? "",
             title: document.title,
-            vault: document.getElementById("vault")?.title ?? "",
+            library: document.getElementById("library")?.title ?? "",
           };
         });
-        folder = at.vault.replace(/^The vault: /, "");
+        folder = at.library.replace(/^The library: /, "");
         note = at.title.replace(/ · Panda$/, "");
         seen = at.line.includes(word(n)) && navigations === before;
         if (!seen) why = navigations !== before ? "the page was loaded again while it was typed" : "not in the cursor's line";
@@ -284,7 +284,7 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
     // ---- the world: failures drawn from the seed ----
     const draw = generator(SEED);
     let netState: NetState = "pass";
-    let served: Folder = "vault";
+    let served: Folder = "library";
     let markers = 0;
     let noteShown = 0;
     const setVisible = (visible: boolean) =>
@@ -380,7 +380,7 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
         await supervisor.kill();
         log("kill", `the server killed (serving ${served}), started again`);
       } else if (kind === "swap") {
-        served = served === "vault" ? "other" : "vault";
+        served = served === "library" ? "other" : "library";
         await supervisor.serve(served);
         log("swap", `the address serves ${served === "other" ? "the other folder" : "the first folder again"}`);
       } else if (kind === "reload") {
@@ -404,7 +404,7 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
         const note = NOTES[Math.floor(draw() * NOTES.length)]!;
         const how = Math.floor(draw() * 3);
         const marker = `ext${String(++markers).padStart(4, "0")}x`;
-        const did = changeOnDisk(path.join(folders.vault, note), how, marker);
+        const did = changeOnDisk(path.join(folders.library, note), how, marker);
         log("disk", `${note} in the first folder: ${did} (${marker})`);
       } else if (kind === "switch") {
         noteShown = (noteShown + 1 + Math.floor(draw() * (NOTES.length - 1))) % NOTES.length;
@@ -431,9 +431,9 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
       hidden = false;
     }
     if (netState !== "pass") await setNet("pass");
-    if (served !== "vault") {
-      served = "vault";
-      await supervisor.serve("vault");
+    if (served !== "library") {
+      served = "library";
+      await supervisor.serve("library");
     }
     log("end", "everything lifted");
     const settled = async (seconds: number) => {
@@ -492,7 +492,7 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
         }))
         .catch((e) => String(e));
       const onDisk = Object.fromEntries(
-        (["vault", "other"] as const).map((f) => {
+        (["library", "other"] as const).map((f) => {
           const n = [...fs.readFileSync(path.join(folders[f], NOTES[0]!), "utf8").matchAll(WORD)].map((m) => Number(m[1]));
           return [f, { words: n.length, first: n.slice(0, 40) }];
         }),
@@ -537,8 +537,8 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
         [...shown].reverse().find((e) => e.t > after && /This tab holds typing that never reached/.test(e.detail ?? ""))?.detail ?? "";
       after = now();
       let theirs: Folder | null = null;
-      if (!calm && alert.includes("now serves another folder")) theirs = alert.includes("(other)") ? "vault" : "other";
-      else if (/This tab holds typing that never reached/.test(notice)) theirs = notice.includes("in the folder other") ? "other" : "vault";
+      if (!calm && alert.includes("now serves another folder")) theirs = alert.includes("(other)") ? "library" : "other";
+      else if (/This tab holds typing that never reached/.test(notice)) theirs = notice.includes("in the folder other") ? "other" : "library";
       if (theirs === null) break;
       if (theirs !== served) {
         log("swap", `the address serves ${theirs === "other" ? "the other folder" : "the first folder"}, whose typing the page holds`);
@@ -548,14 +548,14 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
         await page.waitForTimeout(3000);
         calm = await settled(60);
       }
-      if (served !== "vault") {
+      if (served !== "library") {
         log("swap", "the address serves the first folder again");
-        served = "vault";
-        await supervisor.serve("vault");
+        served = "library";
+        await supervisor.serve("library");
         await page.waitForTimeout(3000);
         calm = await settled(60);
       }
-      if (theirs === "vault" && served === "vault") break;
+      if (theirs === "library" && served === "library") break;
     }
     // (the net under the status line, main.ts: how often "Saving…" was
     // shown with everything saved, and put right by it; not a loss, said
@@ -565,7 +565,7 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
     log(calm ? "settled" : "not settled", calm ? "" : `the status: ${await page.locator("#status").getAttribute("data-state").catch(() => "?")}`);
 
     // ---- the property ----
-    const disk: Record<string, Map<string, string>> = { vault: filesOf(folders.vault), other: filesOf(folders.other) };
+    const disk: Record<string, Map<string, string>> = { library: filesOf(folders.library), other: filesOf(folders.other) };
     /** Where each word is: folder, file, offset. */
     const found = new Map<number, { folder: string; file: string; at: number }[]>();
     for (const [f, files] of Object.entries(disk)) {
@@ -606,7 +606,7 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
     }
     // the order, in each note, of the words typed there
     const merges = events.filter((e) => e.kind === "disk");
-    for (const f of ["vault", "other"]) {
+    for (const f of ["library", "other"]) {
       for (const note of NOTES) {
         const mine = counted.filter((w) => w.folder === f && w.note === note);
         for (let i = 1; i < mine.length; i++) {

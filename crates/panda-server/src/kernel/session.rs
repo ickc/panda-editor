@@ -637,7 +637,7 @@ impl Session {
             Put::TooLarge => format!(
                 "With a cell's outputs the notebook would be larger than {} MB, which Panda \
                  could not open again: what the cell shows from now on is not kept.",
-                panda_core::vault::NOTEBOOK_MAX >> 20
+                panda_core::library::NOTEBOOK_MAX >> 20
             ),
             Put::Failed(e) => {
                 eprintln!("panda: a cell's outputs could not be put into the notebook: {e}");

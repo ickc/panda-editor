@@ -48,7 +48,7 @@ use panda_core::protocol::{
 };
 use panda_core::render::{self, Extensions};
 use panda_core::shown::{self, Shown};
-use panda_core::{Document, Kind, Vault, encoding, merge, save, vault};
+use panda_core::{Document, Kind, Library, encoding, library, merge, save};
 use panda_core::{links, outline, search, style, table};
 use tokio::sync::{Notify, mpsc};
 
@@ -267,10 +267,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// What the documents share: the vault, its format, the history database,
-/// and every connection (for the events about the vault).
+/// What the documents share: the library, its format, the history database,
+/// and every connection (for the events about the library).
 pub struct Shared {
-    pub vault: Vault,
+    pub library: Library,
     pub extensions: Extensions,
     debounce: Duration,
     db: Mutex<History>,
@@ -390,7 +390,7 @@ impl Shared {
 }
 
 /// Where a conflict's second file went (`keep_beside`): its path in the
-/// vault, or, for a file opened alone, its name in `folder`.
+/// library, or, for a file opened alone, its name in `folder`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Kept {
     pub copy: String,
@@ -400,7 +400,7 @@ pub struct Kept {
 pub struct Docs {
     shared: Arc<Shared>,
     /// By canonical path: two names for one file (a symbolic link inside
-    /// the vault) are one document.
+    /// the library) are one document.
     open: Mutex<HashMap<PathBuf, Arc<Doc>>>,
     /// One document loaded, or one operation on files, at a time: loading
     /// replays a journal and may write (a save left half done, a
@@ -490,7 +490,7 @@ pub struct Doc {
 #[derive(Clone)]
 struct Place {
     file: PathBuf,
-    /// The history's name for the file: its path in the vault, symbolic
+    /// The history's name for the file: its path in the library, symbolic
     /// links followed.
     key: String,
     /// Its kind, by its name (a rename may change it).
@@ -591,7 +591,7 @@ impl State {
 
 impl Docs {
     pub fn new(
-        vault: Vault,
+        library: Library,
         extensions: Extensions,
         history: History,
         debounce: Duration,
@@ -600,7 +600,7 @@ impl Docs {
     ) -> Docs {
         Docs {
             shared: Arc::new(Shared {
-                vault,
+                library,
                 extensions,
                 debounce,
                 db: Mutex::new(history),
@@ -616,8 +616,8 @@ impl Docs {
         }
     }
 
-    pub fn vault(&self) -> &Vault {
-        &self.shared.vault
+    pub fn library(&self) -> &Library {
+        &self.shared.library
     }
 
     pub fn shared(&self) -> &Shared {
@@ -627,13 +627,13 @@ impl Docs {
     /// Refuses `to` (what was asked, as a verb) for a file opened alone:
     /// nothing but that file is written.
     fn alone(&self, to: &str) -> Result<(), Refusal> {
-        match self.vault().alone(to) {
+        match self.library().alone(to) {
             Some(why) => Err((ErrorCode::Alone, why)),
             None => Ok(()),
         }
     }
 
-    /// A connection that said hello: it hears the events about the vault.
+    /// A connection that said hello: it hears the events about the library.
     pub fn register(&self, conn: ConnId, tx: &Outbox) {
         lock(&self.shared.conns).insert(conn, tx.clone());
     }
@@ -653,7 +653,7 @@ impl Docs {
         tx: &Outbox,
     ) -> Result<Arc<Doc>, Refusal> {
         let (file, _) = self
-            .vault()
+            .library()
             .resolve_document(path)
             .map_err(|e| (e.code(), e.to_string()))?;
         let existing = lock(&self.open).get(&file).cloned();
@@ -798,10 +798,10 @@ impl Docs {
         })
     }
 
-    /// The history's name for a file of the vault given by a client, which
+    /// The history's name for a file of the library given by a client, which
     /// may have been removed since, its folders too.
     fn key(&self, path: &str) -> Result<String, Refusal> {
-        self.vault()
+        self.library()
             .key_of(path)
             .map_err(|e| (e.code(), e.to_string()))
     }
@@ -810,7 +810,7 @@ impl Docs {
     /// renamed): the open documents under them check their files, and the
     /// pages hear what is there now. Call it off the async threads.
     pub fn changed(&self, paths: &[PathBuf]) {
-        let root = self.vault().root().to_path_buf();
+        let root = self.library().root().to_path_buf();
         let mut present: Vec<FileEntry> = Vec::new();
         let mut gone: Vec<String> = Vec::new();
         let mut folders: Vec<String> = Vec::new();
@@ -829,7 +829,7 @@ impl Docs {
                 for doc in &docs {
                     let _ = doc.sync(false);
                 }
-                let l = self.vault().list().unwrap_or_default();
+                let l = self.library().list().unwrap_or_default();
                 present.extend(l.files);
                 folders.extend(l.folders);
                 continue;
@@ -846,8 +846,8 @@ impl Docs {
             let rel = parts.join("/");
             // there by its exact name: after another program renames `a.md`
             // to `A.md`, `a.md` is gone, though macOS still answers for it
-            if self.vault().has(&rel) {
-                let l = self.vault().list_under(&rel);
+            if self.library().has(&rel) {
+                let l = self.library().list_under(&rel);
                 present.extend(l.files);
                 folders.extend(l.folders);
             } else {
@@ -884,7 +884,7 @@ impl Docs {
     /// Tells every page what is at `rel` now (a note or a folder made or
     /// moved there), with the folders above it, and that `gone` is not.
     fn tell_made(&self, rel: &str, gone: Vec<String>) {
-        let l = self.vault().list_under(rel);
+        let l = self.library().list_under(rel);
         let mut folders = l.folders;
         let mut at = rel;
         while let Some((dir, _)) = at.rsplit_once('/') {
@@ -927,18 +927,18 @@ impl Docs {
         self.alone("make a note")?;
         let _one = lock(&self.loading);
         let rel = files::note_path(path);
-        let t = self.vault().target(&rel, None).map_err(refusal)?;
+        let t = self.library().target(&rel, None).map_err(refusal)?;
         self.not_open_at(&t.path, &rel)?;
         let rel = if panda_core::kind_of(&rel) == Some(Kind::Notebook) {
             // a notebook whose text is `text` (Jupytext's `--to ipynb`):
             // "Save a copy as a notebook", or a new one
             let bytes = panda_core::notebook::text_to_ipynb(text)
                 .map_err(|e| (ErrorCode::Notebook, e.to_string()))?;
-            self.vault().create_file(&rel, &bytes).map_err(refusal)?
+            self.library().create_file(&rel, &bytes).map_err(refusal)?
         } else {
-            self.vault().create_note(&rel, text).map_err(refusal)?
+            self.library().create_note(&rel, text).map_err(refusal)?
         };
-        if let Some(key) = self.vault().key(&t.path) {
+        if let Some(key) = self.library().key(&t.path) {
             // a journal left by an earlier file of that name is not this
             // one's
             self.shared.db(|h| h.forget(&key));
@@ -948,7 +948,7 @@ impl Docs {
     }
 
     /// `POST /attach`: an image pasted or dropped into the note `note`,
-    /// saved beside it (`Vault::attach_image` decides its name and checks
+    /// saved beside it (`Library::attach_image` decides its name and checks
     /// it); its path. Its bytes are a version of its history (`saved`), so
     /// that the Git export carries them.
     pub fn attach(
@@ -960,10 +960,10 @@ impl Docs {
         self.alone("keep an image beside it")?;
         let _one = lock(&self.loading);
         let rel = self
-            .vault()
+            .library()
             .attach_image(note, suggested, bytes)
             .map_err(refusal)?;
-        if let Ok(key) = self.vault().key_of(&rel) {
+        if let Ok(key) = self.library().key_of(&rel) {
             self.shared.db(|h| {
                 // (a journal of an earlier file of that name is not this one's)
                 h.forget(&key)?;
@@ -977,7 +977,7 @@ impl Docs {
     pub fn create_folder(&self, path: &str) -> Result<String, Refusal> {
         self.alone("make a folder")?;
         let _one = lock(&self.loading);
-        let rel = self.vault().create_folder(path).map_err(refusal)?;
+        let rel = self.library().create_folder(path).map_err(refusal)?;
         self.tell_made(&rel, vec![]);
         Ok(rel)
     }
@@ -1000,8 +1000,8 @@ impl Docs {
         // then (the scan only says which notes to look at, with every
         // open document added).
         let _pass = self.searches.enter();
-        let vault = self.vault();
-        let item = vault.item(from).map_err(refusal)?;
+        let library = self.library();
+        let item = library.item(from).map_err(refusal)?;
         let to = if item.folder {
             to.to_string()
         } else {
@@ -1013,16 +1013,16 @@ impl Docs {
             return Err(refusal(e));
         }
         // (refused here as the move would refuse it, before the scan)
-        let target = vault.target(&to, Some(&item)).map_err(refusal)?;
+        let target = library.target(&to, Some(&item)).map_err(refusal)?;
         self.not_open_at(&target.path, &target.rel)?;
         let io = |e: io::Error| (ErrorCode::Io, e.to_string());
         let world = links::World::new(
-            vault,
+            library,
             self.shared.extensions,
             links::Move::new(item.rel.clone(), target.rel.clone()),
         )
         .map_err(io)?;
-        let found = links::scan(vault, &world, |file| self.open_text(file)).map_err(io)?;
+        let found = links::scan(library, &world, |file| self.open_text(file)).map_err(io)?;
         if found.notes.is_empty() {
             let _one = lock(&self.loading);
             return Ok(Renamed::to(self.rename_locked(from, &to)?));
@@ -1109,12 +1109,12 @@ impl Docs {
         };
         // One note at a time: its
         // links changed (journaled), its texts in the history, saved now
-        // (not after the pause: the vault holds the rename whole), and let
+        // (not after the pause: the library holds the rename whole), and let
         // go of when no page has it open, so that the memory is one note's.
         for old in paths {
             let now = mv.map(&old).unwrap_or_else(|| old.clone());
             let doc = self
-                .vault()
+                .library()
                 .resolve_markdown(&now)
                 .map_err(|e| (e.code(), e.to_string()))
                 .and_then(|file| self.loaded(&file));
@@ -1212,7 +1212,7 @@ impl Docs {
         for note in &entry.notes {
             let now = back.map(&note.path).unwrap_or_else(|| note.path.clone());
             let doc = self
-                .vault()
+                .library()
                 .resolve_markdown(&now)
                 .map_err(|e| (e.code(), e.to_string()))
                 .and_then(|file| self.loaded(&file));
@@ -1263,8 +1263,8 @@ impl Docs {
     /// its versions and its followers; its history and its journal follow
     /// too.
     fn rename_locked(&self, from: &str, to: &str) -> Result<String, Refusal> {
-        let vault = self.vault();
-        let item = vault.item(from).map_err(refusal)?;
+        let library = self.library();
+        let item = library.item(from).map_err(refusal)?;
         // a document stays a document (a name that says another kind
         // changes its kind: `files::document_path`)
         let to = if item.folder {
@@ -1278,7 +1278,7 @@ impl Docs {
         {
             return Err(refusal(e));
         }
-        let target = vault.target(&to, Some(&item)).map_err(refusal)?;
+        let target = library.target(&to, Some(&item)).map_err(refusal)?;
         self.not_open_at(&target.path, &target.rel)?;
         let docs = self.docs_under(&item.path);
         let _io: Vec<_> = docs.iter().map(|d| lock(&d.io)).collect();
@@ -1286,10 +1286,13 @@ impl Docs {
             .iter()
             .map(|d| d.settle())
             .collect::<Result<Vec<_>, _>>()?;
-        vault.move_item(&item, &target).map_err(refusal)?;
-        let (Some(from_key), Some(to_key)) = (vault.key(&item.path), vault.key(&target.path))
+        library.move_item(&item, &target).map_err(refusal)?;
+        let (Some(from_key), Some(to_key)) = (library.key(&item.path), library.key(&target.path))
         else {
-            return Err((ErrorCode::OutsideVault, "not a path of the vault".into()));
+            return Err((
+                ErrorCode::OutsideLibrary,
+                "not a path of the library".into(),
+            ));
         };
         for (doc, s) in docs.iter().zip(states.iter_mut()) {
             let old = doc.file();
@@ -1299,7 +1302,7 @@ impl Docs {
             } else {
                 target.path.join(rest)
             };
-            let key = vault.key(&file).unwrap_or_default();
+            let key = library.key(&file).unwrap_or_default();
             let kind = panda_core::kind_of(&key).unwrap_or(doc.kind());
             if kind != doc.kind() {
                 // another kind: styled and rendered from nothing, or not
@@ -1353,16 +1356,16 @@ impl Docs {
     pub fn remove(&self, path: &str) -> Result<String, Refusal> {
         self.alone("remove it")?;
         let _one = lock(&self.loading);
-        let vault = self.vault();
-        let item = vault.item(path).map_err(refusal)?;
+        let library = self.library();
+        let item = library.item(path).map_err(refusal)?;
         let docs = self.docs_under(&item.path);
         let _io: Vec<_> = docs.iter().map(|d| lock(&d.io)).collect();
         let mut states = docs
             .iter()
             .map(|d| d.settle())
             .collect::<Result<Vec<_>, _>>()?;
-        let (trash, at) = vault.trash(&item).map_err(refusal)?;
-        let key = vault.key(&item.path).unwrap_or_else(|| item.rel.clone());
+        let (trash, at) = library.trash(&item).map_err(refusal)?;
+        let key = library.key(&item.path).unwrap_or_else(|| item.rel.clone());
         // (a file over the cap goes to the trash, not into the history)
         let mut large = 0;
         let removed = files::document_files(&at, &key)
@@ -1414,7 +1417,7 @@ impl Docs {
             let s = lock(&doc.state);
             (!s.trashed).then(|| s.doc.text())
         };
-        search::search(self.vault(), query, open_text).map_err(|e| (ErrorCode::Io, e.to_string()))
+        search::search(self.library(), query, open_text).map_err(|e| (ErrorCode::Io, e.to_string()))
     }
 
     /// An image of the outputs of the open notebook whose file is `file`
@@ -1462,7 +1465,7 @@ impl Docs {
         let all = self.shared.db(|h| h.removals()).ok_or_else(db_failed)?;
         Ok(all
             .into_iter()
-            .filter(|r| !self.vault().has(&r.path))
+            .filter(|r| !self.library().has(&r.path))
             .collect())
     }
 
@@ -1472,13 +1475,16 @@ impl Docs {
     pub fn revive(&self, path: &str, n: i64) -> Result<(), Refusal> {
         self.alone("restore a removed note")?;
         let _one = lock(&self.loading);
-        let t = self.vault().target(path, None).map_err(|e| match e.code {
-            ErrorCode::Exists => (
-                ErrorCode::NotOpen,
-                format!("{path} is there: open it to restore a version"),
-            ),
-            _ => refusal(e),
-        })?;
+        let t = self
+            .library()
+            .target(path, None)
+            .map_err(|e| match e.code {
+                ErrorCode::Exists => (
+                    ErrorCode::NotOpen,
+                    format!("{path} is there: open it to restore a version"),
+                ),
+                _ => refusal(e),
+            })?;
         self.not_open_at(&t.path, path)?;
         let key = self.key(path)?;
         let bytes = self
@@ -1486,7 +1492,7 @@ impl Docs {
             .db(|h| h.fetch(&key, n))
             .ok_or_else(db_failed)?
             .ok_or((ErrorCode::NotFound, format!("{path} has no version {n}")))?;
-        let rel = self.vault().create_file(path, &bytes).map_err(refusal)?;
+        let rel = self.library().create_file(path, &bytes).map_err(refusal)?;
         self.shared.db(|h| {
             h.forget(&key)?;
             h.record(&key, &bytes, Origin::Restored)
@@ -1539,10 +1545,10 @@ fn conflict_path(file: &Path) -> PathBuf {
 }
 
 /// A file's bytes for the history, when a rename or a removal moves it:
-/// `None` when it cannot be read or has more than [`vault::FILE_MAX`]
+/// `None` when it cannot be read or has more than [`library::FILE_MAX`]
 /// bytes (counted in `large`), which are never read whole.
 fn history_copy(path: &Path, large: &mut usize) -> Option<Vec<u8>> {
-    match vault::read_capped(path) {
+    match library::read_capped(path) {
         Ok(bytes) => Some(bytes),
         Err(e) => {
             if e.kind() == io::ErrorKind::FileTooLarge {
@@ -1560,21 +1566,21 @@ fn said_large(large: usize, to: &str, done: &str) {
         eprintln!(
             "panda: {large} files larger than {} MB ({} MB for a notebook) were {done} ({to}) \
              but not copied into the history",
-            vault::FILE_MAX >> 20,
-            vault::NOTEBOOK_MAX >> 20
+            library::FILE_MAX >> 20,
+            library::NOTEBOOK_MAX >> 20
         );
     }
 }
 
 /// Why the document must not be written over its file, from what reading
 /// the file found: another program made it larger than
-/// [`vault::FILE_MAX`], so it is neither read nor replaced.
+/// [`library::FILE_MAX`], so it is neither read nor replaced.
 fn write_refused(file: &Path, read: &io::Result<Vec<u8>>) -> Option<io::Error> {
     match read {
         Err(e) if e.kind() == io::ErrorKind::FileTooLarge => Some(io::Error::other(format!(
             "the file on disk is larger than {} MB now (another program changed it): Panda \
              neither reads nor replaces it",
-            vault::cap_of(file) >> 20
+            library::cap_of(file) >> 20
         ))),
         _ => None,
     }
@@ -1590,7 +1596,7 @@ impl Doc {
             .and_then(|n| panda_core::kind_of(&n.to_string_lossy()))
             .ok_or((
                 ErrorCode::NotMarkdown,
-                vault::PathError::NotADocument.to_string(),
+                library::PathError::NotADocument.to_string(),
             ))?;
         let io_error = |e: io::Error| (ErrorCode::Io, e.to_string());
         let not_utf8 = || {
@@ -1599,17 +1605,17 @@ impl Doc {
                 "the file is not UTF-8: it is not opened for editing".to_string(),
             )
         };
-        let key = shared.vault.key(&file).ok_or((
-            ErrorCode::OutsideVault,
-            "not a file of the vault".to_string(),
+        let key = shared.library.key(&file).ok_or((
+            ErrorCode::OutsideLibrary,
+            "not a file of the library".to_string(),
         ))?;
-        let bytes = vault::read_capped(&file).map_err(|e| {
+        let bytes = library::read_capped(&file).map_err(|e| {
             if e.kind() == io::ErrorKind::FileTooLarge {
                 (
                     ErrorCode::Io,
                     format!(
                         "{key} is larger than {} MB: it is not opened for editing",
-                        vault::cap_of(&file) >> 20
+                        library::cap_of(&file) >> 20
                     ),
                 )
             } else {
@@ -2267,22 +2273,22 @@ impl Doc {
     }
 
     /// What the document's file holds, read as a change from outside is
-    /// (at most [`vault::FILE_MAX`] bytes, its folder confined again: rule
+    /// (at most [`library::FILE_MAX`] bytes, its folder confined again: rule
     /// 7), and why the document must not be written over it, if it must
     /// not.
     fn read_disk(&self, file: &Path) -> (io::Result<Vec<u8>>, Option<io::Error>) {
-        if let Err(e) = self.shared.vault.still_inside(file) {
+        if let Err(e) = self.shared.library.still_inside(file) {
             let read = Err(io::Error::other(e.to_string()));
             return (read, Some(e));
         }
-        if !self.shared.vault.named_exactly(file) {
+        if !self.shared.library.named_exactly(file) {
             // renamed to another case or normalization by another program:
             // gone from this path, as on Linux (a file system that ignores
             // case would read the renamed file through it)
             let gone = io::Error::new(io::ErrorKind::NotFound, "not there by this name");
             return (Err(gone), None);
         }
-        let read = vault::read_capped(file);
+        let read = library::read_capped(file);
         let refused = write_refused(file, &read);
         (read, refused)
     }
@@ -2479,12 +2485,12 @@ impl Doc {
     /// written through Panda's own folder for saving.
     fn write(&self, file: &Path, bytes: &[u8], gone: bool) -> io::Result<()> {
         // (rule 7: confined again, just before)
-        self.shared.vault.still_inside(file)?;
+        self.shared.library.still_inside(file)?;
         if self.shared.lone.is_none()
             && let Some(dir) = file.parent()
             && !dir.is_dir()
         {
-            self.shared.vault.make_folder(dir)?;
+            self.shared.library.make_folder(dir)?;
         }
         if !gone {
             return self.shared.replace(file, bytes, false);
@@ -2680,12 +2686,12 @@ impl Doc {
                 let copy = conflict_path(&file);
                 let written = self
                     .shared
-                    .vault
+                    .library
                     .still_inside(&copy)
                     .and_then(|()| save::write_atomic(&copy, bytes));
                 let kept = self
                     .shared
-                    .vault
+                    .library
                     .key(&copy)
                     .map(|copy| Kept { copy, folder: None });
                 (copy, written, kept)
@@ -3249,7 +3255,7 @@ impl Doc {
                 Ok(n) => n,
                 Err(e) => return Put::Failed(e.to_string()),
             };
-            if new.bytes().len() as u64 > vault::NOTEBOOK_MAX {
+            if new.bytes().len() as u64 > library::NOTEBOOK_MAX {
                 return Put::TooLarge;
             }
             let mut s = lock(&self.state);

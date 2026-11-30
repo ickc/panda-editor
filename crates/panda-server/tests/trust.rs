@@ -21,12 +21,12 @@ use panda_server::{AppState, Config, Lone, shell};
 use serde_json::json;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-/// A server's state for the library at `vault` with the data folder
+/// A server's state for the library at `library` with the data folder
 /// `data` (nothing served: what the gate says is asked directly). Dropped,
 /// it lets go of the library.
-fn library(vault: &Path, data: &Path) -> Arc<AppState> {
+fn library(library: &Path, data: &Path) -> Arc<AppState> {
     AppState::new(Config {
-        vault: vault.to_path_buf(),
+        library: library.to_path_buf(),
         data: data.to_path_buf(),
         ui: "/nonexistent".into(),
         allow_login: None,
@@ -50,18 +50,18 @@ fn trusted(state: &AppState) -> bool {
 /// A library with a note and a settings file of its own (its identifier).
 fn make_library(dir: &Path) {
     std::fs::create_dir_all(dir.join(".panda")).unwrap();
-    std::fs::write(dir.join(".panda/vault.toml"), "id = \"5eed0123abcd\"\n").unwrap();
+    std::fs::write(dir.join(".panda/library.toml"), "id = \"5eed0123abcd\"\n").unwrap();
     std::fs::write(dir.join("n.md"), "# A note\n").unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_library_is_restricted_and_trusted_it_stays_so_across_a_restart() {
     let top = tempfile::tempdir().unwrap();
-    let (vault, data) = (top.path().join("lib"), top.path().join("data"));
-    make_library(&vault);
+    let (library, data) = (top.path().join("lib"), top.path().join("data"));
+    make_library(&library);
     let port = free_port();
     {
-        let (_server, addr) = spawn_server(&vault, &data, port);
+        let (_server, addr) = spawn_server(&library, &data, port);
         let mut c = Client::connect_to(addr).await;
         let hello = c
             .request(json!({"t": "hello", "protocol": 0, "client": "t"}))
@@ -73,18 +73,18 @@ async fn a_new_library_is_restricted_and_trusted_it_stays_so_across_a_restart() 
         assert_eq!(e["trusted"], true, "{e}");
     }
     // nothing in the library says so: its files are what they were
-    let mut files = files_under(&vault);
+    let mut files = files_under(&library);
     files.retain(|f| !f.starts_with(".panda/trash"));
     assert_eq!(
         files,
         vec![
-            Path::new(".panda/vault.toml").to_path_buf(),
+            Path::new(".panda/library.toml").to_path_buf(),
             Path::new("n.md").to_path_buf()
         ]
     );
     assert!(data.join("trusted.json").is_file());
     // started again: trusted
-    let (_server, addr) = spawn_server(&vault, &data, port);
+    let (_server, addr) = spawn_server(&library, &data, port);
     let mut c = Client::connect_to(addr).await;
     let hello = c
         .request(json!({"t": "hello", "protocol": 0, "client": "t"}))
@@ -94,7 +94,7 @@ async fn a_new_library_is_restricted_and_trusted_it_stays_so_across_a_restart() 
     let a = c.request(json!({"t": "trust", "trusted": false})).await;
     assert_eq!(a["t"], "ok", "{a}");
     drop(_server);
-    let (_server, addr) = spawn_server(&vault, &data, port);
+    let (_server, addr) = spawn_server(&library, &data, port);
     let mut c = Client::connect_to(addr).await;
     let hello = c
         .request(json!({"t": "hello", "protocol": 0, "client": "t"}))
@@ -396,11 +396,11 @@ fn drafts_are_a_library_as_any_other_and_a_file_alone_is_never_trusted() {
 #[tokio::test(flavor = "multi_thread")]
 async fn panda_serve_trusted_is_the_persons_word_for_one_run() {
     let top = tempfile::tempdir().unwrap();
-    let (vault, data) = (top.path().join("lib"), top.path().join("data"));
-    make_library(&vault);
+    let (library, data) = (top.path().join("lib"), top.path().join("data"));
+    make_library(&library);
     let port = free_port();
     {
-        let (_server, addr) = spawn_server_with(&vault, &data, port, &["--trusted"]);
+        let (_server, addr) = spawn_server_with(&library, &data, port, &["--trusted"]);
         let mut c = Client::connect_to(addr).await;
         let hello = c
             .request(json!({"t": "hello", "protocol": 0, "client": "t"}))
@@ -409,7 +409,7 @@ async fn panda_serve_trusted_is_the_persons_word_for_one_run() {
     }
     // nothing kept: without it, restricted
     assert!(!data.join("trusted.json").exists());
-    let (_server, addr) = spawn_server(&vault, &data, port);
+    let (_server, addr) = spawn_server(&library, &data, port);
     let mut c = Client::connect_to(addr).await;
     let hello = c
         .request(json!({"t": "hello", "protocol": 0, "client": "t"}))

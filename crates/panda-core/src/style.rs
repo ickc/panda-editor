@@ -414,7 +414,7 @@ fn read_heading_texts(
 const LANGUAGE_MAX: usize = 64;
 
 /// The first class of a fenced code block whose info string is `info`, as
-/// the reader reads it in the vault's format: the reader itself reads a
+/// the reader reads it in the library's format: the reader itself reads a
 /// block of that info string, so that the editor's block and the
 /// preview's (pandoc's `<pre class>`) always agree.
 fn language(info: &str, opts: &Options) -> String {
@@ -434,12 +434,12 @@ fn language(info: &str, opts: &Options) -> String {
     }
 }
 
-/// The tokens of `text`, read in the vault's format.
+/// The tokens of `text`, read in the library's format.
 pub fn tokens(text: &str, extensions: Extensions) -> Vec<u32> {
     styling(text, extensions).tokens
 }
 
-/// The styling of `text`, read in the vault's format.
+/// The styling of `text`, read in the library's format.
 pub fn styling(text: &str, extensions: Extensions) -> Styling {
     let opts = Options::new(extensions);
     let mut b = Builder::new(text);
@@ -1019,7 +1019,7 @@ mod tests {
     }
 
     #[test]
-    fn the_vaults_format() {
+    fn the_librarys_format() {
         let wiki = extensions("pfm+wikilinks_title_after_pipe").unwrap();
         let names = |e| -> Vec<&str> {
             spans(&tokens("[[Some Page]]\n", e))

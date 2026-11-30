@@ -281,7 +281,7 @@ pub fn index(text: &str, d: Delimiter) -> Result<Index, Refused> {
     if n == 0 {
         return Ok(ix);
     }
-    // (the vault's files are at most 16 MB: places fit in 32 bits)
+    // (the library's files are at most 16 MB: places fit in 32 bits)
     if u32::try_from(n).is_err() {
         return Err(too_many_rows());
     }

@@ -1,4 +1,4 @@
-//! Watching the vault for changes made by something else (integrity rule
+//! Watching the library for changes made by something else (integrity rule
 //! 6): the system's notifications (inotify, FSEvents, ReadDirectoryChangesW,
 //! through `notify`), gathered for a moment, then handed to the documents
 //! (`Docs::changed`). Where watching does not work (some network and

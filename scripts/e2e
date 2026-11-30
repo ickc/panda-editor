@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The end-to-end tests, in Chromium, Firefox and WebKit (DESIGN, "Testing
 # and the loop"). The server runs here, on the host, on a free loopback
-# port, against a temporary copy of e2e/vault; the browsers run in the
+# port, against a temporary copy of e2e/library; the browsers run in the
 # Playwright container (no display), on the host's network, with the
-# repository and that vault mounted. Each server's data folder and the
+# repository and that library mounted. Each server's data folder and the
 # person's settings file are in the same temporary folder (never the real
 # ones); the settings' folder is mounted too, so that a test can write the
 # file (e2e/tests/settings.spec.ts). Arguments go to `playwright test`:
@@ -89,12 +89,12 @@ address_in() {
     echo "$url"
 }
 
-cp -R e2e/vault "$work/vault"
+cp -R e2e/library "$work/library"
 mkdir "$work/data" "$work/config"
 # (trusted for its run, by this command's word: power mode's tests need
 # it, and pages that run at once would otherwise trust and restrict it
 # under each other; restricted mode has servers of its own, below)
-"$panda" serve "$work/vault" --data "$work/data" --port 0 --ui ui/dist --no-memory \
+"$panda" serve "$work/library" --data "$work/data" --port 0 --ui ui/dist --no-memory \
     --settings "$work/config/settings.json" --trusted >"$work/server.log" 2>&1 &
 server=$!
 url=$(address_in "$work/server.log")
@@ -103,7 +103,7 @@ if [ -z "$url" ]; then
     cat "$work/server.log" >&2
     exit 1
 fi
-echo "== server at $url, vault $work/vault"
+echo "== server at $url, library $work/library"
 
 # A server under a secret path in the page's own address, as the macOS
 # application's window has it (e2e/tests/secretpath.spec.ts), keeping what
@@ -111,10 +111,10 @@ echo "== server at $url, vault $work/vault"
 # (e2e/tests/memory.spec.ts). The others are given --no-memory: their pages
 # run at once, and one page's switch would be every other page's.
 mkdir -p "$work/secret/data"
-cp -R e2e/vault "$work/secret/vault"
+cp -R e2e/library "$work/secret/library"
 (umask 077 && head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/secret/secret")
 secret=$(cat "$work/secret/secret")
-"$panda" serve "$work/secret/vault" --data "$work/secret/data" --port 0 --ui ui/dist \
+"$panda" serve "$work/secret/library" --data "$work/secret/data" --port 0 --ui ui/dist \
     --secret-file "$work/secret/secret" --settings "$work/config/settings.json" >"$work/secret/server.log" 2>&1 &
 secret_server=$!
 surl=""
@@ -137,8 +137,8 @@ surl="$surl/$secret/"
 trust_servers=()
 for project in webkit chromium firefox iphone; do
     d="$work/trust/$project"
-    mkdir -p "$d/vault" "$d/data"
-    "$panda" serve "$d/vault" --data "$d/data" --port 0 --ui ui/dist --no-memory \
+    mkdir -p "$d/library" "$d/data"
+    "$panda" serve "$d/library" --data "$d/data" --port 0 --ui ui/dist --no-memory \
         --settings "$work/config/trust-$project-settings.json" >"$d/log" 2>&1 &
     trust_servers+=("$!")
     turl=$(address_in "$d/log")
@@ -151,20 +151,20 @@ for project in webkit chromium firefox iphone; do
 done
 
 # Servers that a loop on the host kills and starts again, on the same
-# port: `supervise DIR` serves DIR/vault (or DIR/other while the file
+# port: `supervise DIR` serves DIR/library (or DIR/other while the file
 # DIR/control/folder says `other`: another folder at the same address)
 # with the data folder DIR/data, starts it again whenever it ends, and
 # kills it (SIGKILL) when the file DIR/control/kill appears; it writes
 # its address to DIR/url and its process's number to DIR/control/pid.
 supervise() {
-    local dir=$1 port=0 vault
+    local dir=$1 port=0 library
     : >"$dir/log"
     while [ ! -e "$dir/control/stop" ]; do
-        vault=$dir/vault
+        library=$dir/library
         if [ "$(cat "$dir/control/folder" 2>/dev/null || true)" = other ]; then
-            vault=$dir/other
+            library=$dir/other
         fi
-        "$panda" serve "$vault" --data "$dir/data" --port "$port" --ui ui/dist --no-memory \
+        "$panda" serve "$library" --data "$dir/data" --port "$port" --ui ui/dist --no-memory \
             --settings "$work/config/$(basename "$dir")-settings.json" >>"$dir/log" 2>&1 &
         local pid=$!
         echo "$pid" >|"$dir/control/pid"
@@ -185,7 +185,7 @@ supervise() {
         sleep 0.3
     done
 }
-# Starts `supervise DIR` (DIR/vault already made) and waits for its address.
+# Starts `supervise DIR` (DIR/library already made) and waits for its address.
 start_supervised() {
     mkdir -p "$1/other" "$1/data" "$1/control"
     # (its stderr, where the shell says a server was killed, to its log)
@@ -204,10 +204,10 @@ start_supervised() {
 
 # The test that kills the server while a page types
 # (e2e/tests/restart.spec.ts).
-mkdir -p "$work/restart/vault"
+mkdir -p "$work/restart/library"
 start_supervised "$work/restart"
 rurl=$(cat "$work/restart/url")
-echo "== restarting server at $rurl, vault $work/restart/vault"
+echo "== restarting server at $rurl, library $work/restart/library"
 
 # The soak (e2e/tests/soak.spec.ts): a server of its own for each engine
 # it runs in (SOAK_ENGINES, WebKit by default), with a second folder to
@@ -215,7 +215,7 @@ echo "== restarting server at $rurl, vault $work/restart/vault"
 soak_engines=${SOAK_ENGINES:-webkit}
 mkdir "$work/soak"
 for engine in $(echo "$soak_engines" | tr ',' ' '); do
-    mkdir -p "$work/soak/$engine/vault"
+    mkdir -p "$work/soak/$engine/library"
     start_supervised "$work/soak/$engine"
     echo "== soak server for $engine at $(cat "$work/soak/$engine/url")"
 done
@@ -260,13 +260,13 @@ fi
 
 status=0
 podman run --rm --network=host --security-opt label=disable --shm-size=1g \
-    -v "$repo:/work" -v "$work/vault:$work/vault" -w /work/e2e \
+    -v "$repo:/work" -v "$work/library:$work/library" -w /work/e2e \
     -v "$work/restart:$work/restart" -v "$work/soak:$work/soak" -v "$work/config:$work/config" \
-    -v "$work/secret/vault:$work/secret/vault" -e PANDA_SECRET_URL="$surl" -e PANDA_SECRET_VAULT="$work/secret/vault" \
+    -v "$work/secret/library:$work/secret/library" -e PANDA_SECRET_URL="$surl" -e PANDA_SECRET_LIBRARY="$work/secret/library" \
     -v "$work/trust:$work/trust" -e PANDA_TRUST="$work/trust" \
     -e PANDA_JUPYTER_URL="$jupyter_url" -e PANDA_JUPYTER_TOKEN="$jupyter_token" \
-    -e PANDA_URL="$url" -e PANDA_VAULT="$work/vault" -e CI=1 -e PANDA_SETTINGS="$work/config/settings.json" \
-    -e PANDA_RESTART_URL="$rurl" -e PANDA_RESTART_VAULT="$work/restart/vault" -e PANDA_CONTROL="$work/restart/control" \
+    -e PANDA_URL="$url" -e PANDA_LIBRARY="$work/library" -e CI=1 -e PANDA_SETTINGS="$work/config/settings.json" \
+    -e PANDA_RESTART_URL="$rurl" -e PANDA_RESTART_LIBRARY="$work/restart/library" -e PANDA_CONTROL="$work/restart/control" \
     -e PANDA_SOAK="$work/soak" -e SOAK_ENGINES="$soak_engines" -e SOAK_SEED="${SOAK_SEED:-}" -e SOAK_SECONDS="${SOAK_SECONDS:-}" -e SOAK_WITHOUT="${SOAK_WITHOUT:-}" -e FIGURES_MEASURE="${FIGURES_MEASURE:-}" -e CSV_MEASURE="${CSV_MEASURE:-}" \
     -e NOTEBOOK_MEASURE="${NOTEBOOK_MEASURE:-}" -e CONTENTS_MEASURE="${CONTENTS_MEASURE:-}" -e LIVE_MEASURE="${LIVE_MEASURE:-}" \
     "$image" npx playwright test "$@" || status=$?

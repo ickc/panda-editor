@@ -57,11 +57,11 @@ fn address_of(line: &str) -> (SocketAddr, String) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_folder_is_opened_and_its_address_printed() {
-    let vault = tempfile::tempdir().unwrap();
+    let library = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
-    std::fs::write(vault.path().join("a.md"), "one\n").unwrap();
-    let (_running, lines) = spawn_open(vault.path(), data.path());
-    let root = vault.path().canonicalize().unwrap();
+    std::fs::write(library.path().join("a.md"), "one\n").unwrap();
+    let (_running, lines) = spawn_open(library.path(), data.path());
+    let root = library.path().canonicalize().unwrap();
     assert_eq!(lines[0], format!("panda: {}", root.display()));
     let (addr, fragment) = address_of(&lines[1]);
     assert!(addr.ip().is_loopback());
@@ -75,13 +75,13 @@ async fn a_folder_is_opened_and_its_address_printed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_note_is_opened_in_its_vault_and_a_closed_terminal_saves_and_stops() {
-    let vault = tempfile::tempdir().unwrap();
+async fn a_note_is_opened_in_its_library_and_a_closed_terminal_saves_and_stops() {
+    let library = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
-    let root = vault.path().canonicalize().unwrap();
+    let root = library.path().canonicalize().unwrap();
     std::fs::create_dir_all(root.join("sub dir")).unwrap();
     std::fs::write(root.join("sub dir/a b.md"), "one\n").unwrap();
-    // no vault above the note yet: its own folder is the vault
+    // no library above the note yet: its own folder is the library
     let (mut running, lines) = spawn_open(&root.join("sub dir/a b.md"), data.path());
     assert_eq!(
         lines[0],
@@ -116,7 +116,7 @@ async fn a_note_is_opened_in_its_vault_and_a_closed_terminal_saves_and_stops() {
         std::fs::read_to_string(root.join("sub dir/a b.md")).unwrap(),
         "one two\n"
     );
-    // the vault that the first run made is found from a note under it
+    // the library that the first run made is found from a note under it
     std::fs::create_dir(root.join("sub dir/deeper")).unwrap();
     std::fs::write(root.join("sub dir/deeper/c.md"), "c\n").unwrap();
     let (_again, lines) = spawn_open(&root.join("sub dir/deeper/c.md"), data.path());
@@ -159,7 +159,7 @@ async fn nothing_is_answered_outside_the_secret_path() {
         "/",
         "/healthz",
         "/ws",
-        "/vault/a.md",
+        "/library/a.md",
         "/0123456789abcdef",
         "/x/healthz",
     ] {
@@ -175,12 +175,12 @@ async fn nothing_is_answered_outside_the_secret_path() {
     let (status, body) = http_get(s.addr, &format!("/{secret}/"), &[login, host]).await;
     assert_eq!(status, 200);
     assert!(body.contains("<title>t</title>"), "{body}");
-    let (status, body) = http_get(s.addr, &format!("/{secret}/vault/a.md"), &[login, host]).await;
+    let (status, body) = http_get(s.addr, &format!("/{secret}/library/a.md"), &[login, host]).await;
     assert_eq!(status, 200);
     assert!(body.contains("# Title"), "{body}");
     let (status, _) = http_get(
         s.addr,
-        &format!("/{secret}/vault/../../etc/passwd"),
+        &format!("/{secret}/library/../../etc/passwd"),
         &[login, host],
     )
     .await;
@@ -212,8 +212,8 @@ async fn nothing_is_answered_outside_the_secret_path() {
 #[tokio::test(flavor = "multi_thread")]
 async fn serve_takes_its_secret_path_from_a_file() {
     use std::os::unix::fs::PermissionsExt;
-    let vault = tempfile::tempdir().unwrap();
-    std::fs::write(vault.path().join("a.md"), "# Title\n").unwrap();
+    let library = tempfile::tempdir().unwrap();
+    std::fs::write(library.path().join("a.md"), "# Title\n").unwrap();
     let data = tempfile::tempdir().unwrap();
     let keep = tempfile::tempdir().unwrap();
     let file = keep.path().join("secret");
@@ -223,7 +223,7 @@ async fn serve_takes_its_secret_path_from_a_file() {
     let login = ("Tailscale-User-Login", "someone@example.com");
     let host = ("Host", "box.tailnet.ts.net:8443");
     let (server, addr) = spawn_server_with(
-        vault.path(),
+        library.path(),
         data.path(),
         0,
         &[
@@ -237,7 +237,7 @@ async fn serve_takes_its_secret_path_from_a_file() {
     );
     for path in [
         "/healthz",
-        "/vault/a.md",
+        "/library/a.md",
         "/",
         "/00112233445566778899aabbccddeefe/",
     ] {
@@ -247,7 +247,7 @@ async fn serve_takes_its_secret_path_from_a_file() {
     }
     let (status, _) = http_get(addr, &format!("/{secret}/healthz"), &[login, host]).await;
     assert_eq!(status, 200);
-    let (status, body) = http_get(addr, &format!("/{secret}/vault/a.md"), &[login, host]).await;
+    let (status, body) = http_get(addr, &format!("/{secret}/library/a.md"), &[login, host]).await;
     assert_eq!(status, 200);
     assert!(body.contains("# Title"));
     // under it, the login and the host are still asked for
@@ -262,7 +262,7 @@ async fn serve_takes_its_secret_path_from_a_file() {
     // a file others may read is refused, and so is a short secret
     let out = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_panda"))
-            .args(["serve", vault.path().to_str().unwrap()])
+            .args(["serve", library.path().to_str().unwrap()])
             .args(["--data", data.path().to_str().unwrap(), "--port", "0"])
             .args(["--settings", "/nonexistent/settings.json"])
             .args(args)

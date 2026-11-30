@@ -80,7 +80,7 @@ async fn start_alone(debounce: Duration, before: impl FnOnce(&Path)) -> Alone {
     before(top.path());
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o300)).unwrap();
     let state = AppState::new(Config {
-        vault: folder.join("note.md"),
+        library: folder.join("note.md"),
         data: top.path().join("data"),
         ui: "/nonexistent".into(),
         allow_login: None,
@@ -190,9 +190,9 @@ async fn typing_is_saved_through_pandas_own_folder_and_nothing_is_made_beside() 
     assert!(own.join("lock").is_file());
     assert!(own.join("memory.json").is_file());
     // the other note is not this server's
-    let (status, _) = http_get(s.addr, "/vault/other.md", &[]).await;
+    let (status, _) = http_get(s.addr, "/library/other.md", &[]).await;
     assert_eq!(status, 404);
-    let (status, body) = http_get(s.addr, "/vault/note.md", &[]).await;
+    let (status, body) = http_get(s.addr, "/library/note.md", &[]).await;
     assert_eq!(status, 200);
     assert!(body.ends_with(&typed));
     // a search reads the one file
@@ -383,7 +383,7 @@ fn the_application_starts_a_file_alone_and_stops_it_with_the_typing_saved() {
     )
     .unwrap();
     assert!(running.is_lone());
-    assert_eq!(running.vault(), file.canonicalize().unwrap());
+    assert_eq!(running.library(), file.canonicalize().unwrap());
     assert!(
         running.address().ends_with("/#note.md"),
         "{}",
@@ -408,7 +408,7 @@ fn the_application_starts_a_file_alone_and_stops_it_with_the_typing_saved() {
         let hello: Value = c
             .request(json!({"t": "hello", "protocol": 0, "client": "test"}))
             .await;
-        assert_eq!(hello["vault"], "note.md");
+        assert_eq!(hello["library"], "note.md");
         let opened = c.request(json!({"t": "open", "path": "note.md"})).await;
         let version = opened["version"].as_u64().unwrap();
         let pushed = c

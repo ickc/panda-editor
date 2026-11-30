@@ -10,7 +10,7 @@ import * as path from "node:path";
 
 import { expect, type Page, type WebSocketRoute } from "@playwright/test";
 
-import { editorText, expectOnDisk, fileAction, heightOf, menuItem, hrefOf, newContext, readDoc, test, toEnd, vault, writeDoc } from "./helpers";
+import { editorText, expectOnDisk, fileAction, heightOf, menuItem, hrefOf, newContext, readDoc, test, toEnd, library, writeDoc } from "./helpers";
 
 const item = (page: Page, p: string) => page.locator(`#tree [role="treeitem"][data-path="${p}"]`);
 /** An action chosen by pointer: New note, or the tree's menu's. */
@@ -35,7 +35,7 @@ async function focusItem(page: Page, p: string): Promise<void> {
   await expect(item(page, p)).toHaveAttribute("tabindex", "0");
 }
 
-const exists = (name: string) => fs.existsSync(path.join(vault, name));
+const exists = (name: string) => fs.existsSync(path.join(library, name));
 
 test("an empty note opened by its address is for typing: the editor has the focus", async ({ page }, info) => {
   // (the macOS application's new draft opens so: Cmd-N, then type)
@@ -87,7 +87,7 @@ test("a new note and a new folder, by keyboard alone", async ({ browser }, info)
   await a.keyboard.type("box");
   await a.keyboard.press("Enter");
   await expect(item(a, `${dir}/box`)).toBeFocused();
-  expect(fs.statSync(path.join(vault, dir, "box")).isDirectory()).toBe(true);
+  expect(fs.statSync(path.join(library, dir, "box")).isDirectory()).toBe(true);
   await expect(item(b, `${dir}/box`)).toBeAttached();
   // Escape leaves a new name untyped: nothing made
   await a.keyboard.press("Tab");
@@ -323,8 +323,8 @@ test("a removed note goes to the trash, the other page is told, and it is restor
   }
   expect(exists(`${dir}/gone.md`)).toBe(false);
   const trashed = fs
-    .readdirSync(path.join(vault, ".panda/trash"))
-    .map((t) => path.join(vault, ".panda/trash", t, dir, "gone.md"))
+    .readdirSync(path.join(library, ".panda/trash"))
+    .map((t) => path.join(library, ".panda/trash", t, dir, "gone.md"))
     .filter((f) => fs.existsSync(f));
   expect(trashed.length).toBe(1);
   expect(fs.readFileSync(trashed[0]!, "utf8")).toBe("# Gone\nlast words");

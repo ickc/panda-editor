@@ -33,7 +33,7 @@ function join(dir: string, name: string): string {
 
 /** The note to show after `removed` went: the next in its folder (as the
  * tree orders them), or the last before it, or the nearest in a folder
- * above it; none in a vault with no note. */
+ * above it; none in a library with no note. */
 export function nearest(files: readonly string[], removed: string): string | null {
   let dir = dirOf(removed);
   let name = shownName(removed);
@@ -60,7 +60,7 @@ export class FileActions {
     private readonly conn: Connection,
     /** A note was made: open it, the editor focused. */
     private readonly made: (path: string) => void,
-    /** Something was moved to the trash (`trash`, a path of the vault). */
+    /** Something was moved to the trash (`trash`, a path of the library). */
     private readonly trashed: (path: string, trash: string) => void,
     /** Lists the notes removed (and the renames that changed links). */
     private readonly showRemoved: () => void,
@@ -131,7 +131,7 @@ export class FileActions {
    * act on (their names begin with what they show). */
   setTarget(t: Target | null): void {
     this.target = t;
-    const where = this.here() === "" ? "the vault" : this.here();
+    const where = this.here() === "" ? "the library" : this.here();
     const labels: Record<string, string> = {
       note: `New note in ${where}`,
       folder: `New folder in ${where}`,
@@ -145,7 +145,7 @@ export class FileActions {
       b.setAttribute("aria-label", label);
       b.title = label;
     }
-    const more = t === null ? "More actions in the vault" : `More actions on ${t.path}`;
+    const more = t === null ? "More actions in the library" : `More actions on ${t.path}`;
     this.more.setAttribute("aria-label", more);
     this.more.title = more;
   }
@@ -176,7 +176,7 @@ export class FileActions {
 
   private create(kind: "note" | "folder"): void {
     const dir = this.here();
-    const where = dir === "" ? "the vault" : dir;
+    const where = dir === "" ? "the library" : dir;
     this.tree.edit({ inside: dir }, "", `Name of the new ${kind} in ${where}`, async (name) => {
       try {
         const path = join(dir, name);
@@ -200,7 +200,7 @@ export class FileActions {
     // a note is shown without `.md`, and the core gives it back
     const shown = t.kind === "file" ? t.path.replace(/\.md$/i, "") : t.path;
     const value = whole ? shown : baseName(shown);
-    const label = whole ? `New path of ${t.path} in the vault` : `New name of ${t.path}`;
+    const label = whole ? `New path of ${t.path} in the library` : `New name of ${t.path}`;
     this.tree.edit({ replace: t.path }, value, label, async (typed) => {
       if (typed === value) {
         this.tree.endEdit(t.path);
@@ -277,7 +277,7 @@ export class FileActions {
     const what = t.kind === "folder" ? `the folder ${t.path} and everything in it` : t.path;
     const kept = t.kind === "folder" ? "its notes' versions stay" : "its versions stay";
     const ok = window.confirm(
-      `Remove ${what}? It is moved to the vault's trash (.panda/trash), and ${kept} in the history ("Removed, renamed…" lists removed notes).`,
+      `Remove ${what}? It is moved to the library's trash (.panda/trash), and ${kept} in the history ("Removed, renamed…" lists removed notes).`,
     );
     if (!ok) return;
     try {

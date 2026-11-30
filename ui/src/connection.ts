@@ -14,10 +14,10 @@
 //
 // The server that answers may not be the one this page came from: one
 // `panda open` stopped and another started on another folder at the same
-// port. `hello` names the vault by its id.
+// port. `hello` names the library by its id.
 // When the id is not the first one's, the connection is not used: nothing
 // this page holds is sent to that folder, whoever registered with
-// `onOtherVault` is told, and the page goes on trying, as when offline,
+// `onOtherLibrary` is told, and the page goes on trying, as when offline,
 // in case the first folder is served here again.
 
 import {
@@ -35,8 +35,8 @@ export type Status = "connecting" | "open" | "offline";
  * checked, and how long the check waits before the socket is given up. */
 const QUIET_MS = 10_000;
 const CHECK_MS = 4_000;
-/** How long before a server that serves another vault is asked again. */
-const OTHER_VAULT_MS = 5_000;
+/** How long before a server that serves another library is asked again. */
+const OTHER_LIBRARY_MS = 5_000;
 
 interface Waiting {
   resolve: (answer: never) => void;
@@ -65,9 +65,9 @@ export class Connection {
   private lastHeard = 0;
   /** A check is waiting for its answer. */
   private checking = false;
-  /** The vault this page came from: the id in its first `hello`. */
-  private vaultId: string | null = null;
-  private otherVault: ((hello: HelloAnswer) => void) | null = null;
+  /** The library this page came from: the id in its first `hello`. */
+  private libraryId: string | null = null;
+  private otherLibrary: ((hello: HelloAnswer) => void) | null = null;
 
   constructor(private readonly url: string) {
     this.connect();
@@ -105,9 +105,9 @@ export class Connection {
     this.events.push(f);
   }
   /** `f` is called, instead of the `onReady` functions, each time the
-   * server that answers serves another vault than this page's. */
-  onOtherVault(f: (hello: HelloAnswer) => void): void {
-    this.otherVault = f;
+   * server that answers serves another library than this page's. */
+  onOtherLibrary(f: (hello: HelloAnswer) => void): void {
+    this.otherLibrary = f;
   }
   /** Returns a function that stops the calls. */
   onStatus(f: (s: Status) => void): () => void {
@@ -156,13 +156,13 @@ export class Connection {
       try {
         const hello = await this.request({ t: "hello", protocol: 0, client: this.client });
         clearTimeout(unanswered);
-        const vaultId = hello["vault-id"] ?? "";
-        if (this.vaultId !== null && vaultId !== this.vaultId) {
-          this.lost(ws, OTHER_VAULT_MS);
-          this.otherVault?.(hello);
+        const libraryId = hello["library-id"] ?? "";
+        if (this.libraryId !== null && libraryId !== this.libraryId) {
+          this.lost(ws, OTHER_LIBRARY_MS);
+          this.otherLibrary?.(hello);
           return;
         }
-        this.vaultId = vaultId;
+        this.libraryId = libraryId;
         this.delay = 250;
         this.setStatus("open");
         for (const f of this.ready) f(hello);

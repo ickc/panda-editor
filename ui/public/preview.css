@@ -4,7 +4,7 @@
    the system's serif, and what pandoc writes made to read well (headings,
    tables, footnotes, code, figures, definition lists, task lists, block
    quotes, math). No hue: links are underlined in the text's colour (solid
-   to the web, dotted into the vault or the document); the seal only for a
+   to the web, dotted into the library or the document); the seal only for a
    formula that failed. The person's font and size (their settings file)
    come as --read-font and --read-size. */
 html {
@@ -109,7 +109,7 @@ details.panda-link > summary:focus-visible {
   outline-offset: 1px;
   border-radius: 2px;
 }
-/* what points into the vault or the document: a dotted line */
+/* what points into the library or the document: a dotted line */
 a.wikilink > details.panda-link > summary,
 a.footnote-ref > details.panda-link > summary,
 a.footnote-back > details.panda-link > summary {

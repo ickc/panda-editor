@@ -24,13 +24,13 @@ async fn each_message_of_protocol_0() {
         .await;
     assert_eq!(hello["protocol"], 0);
     assert_eq!(
-        hello["vault"],
-        s.vault.path().file_name().unwrap().to_str().unwrap()
+        hello["library"],
+        s.library.path().file_name().unwrap().to_str().unwrap()
     );
     assert!(hello["instance"].as_str().is_some_and(|i| !i.is_empty()));
-    // (the vault's own, from its settings file: a page knows by it that
+    // (the library's own, from its settings file: a page knows by it that
     // its address serves another folder)
-    assert!(hello["vault-id"].as_str().is_some_and(|i| !i.is_empty()));
+    assert!(hello["library-id"].as_str().is_some_and(|i| !i.is_empty()));
     // list
     let list = c.request(json!({"t": "list"})).await;
     let paths: Vec<&str> = list["files"]
@@ -338,15 +338,15 @@ async fn bad_requests_are_answered_and_the_connection_lives() {
     assert_eq!(c.read().await["code"], "bad-request");
     // paths
     for (path, code) in [
-        ("../a.md", "outside-vault"),
-        ("/etc/passwd", "outside-vault"),
-        ("sub/../a.md", "outside-vault"),
+        ("../a.md", "outside-library"),
+        ("/etc/passwd", "outside-library"),
+        ("sub/../a.md", "outside-library"),
         ("missing.md", "not-found"),
         ("img.svg", "not-markdown"),
         ("latin1.md", "not-utf8"),
         // hidden: what the list hides is not opened either
-        (".hidden.md", "outside-vault"),
-        (".panda/trash/t/a.md", "outside-vault"),
+        (".hidden.md", "outside-library"),
+        (".panda/trash/t/a.md", "outside-library"),
     ] {
         let e = c.request(json!({"t": "open", "path": path})).await;
         assert_eq!(e["code"], code, "{path}");
@@ -494,7 +494,7 @@ async fn http_routes_and_headers() {
         ),
         (vec![], 200),
     ] {
-        for path in ["/healthz", "/vault/a.md", "/preview.html"] {
+        for path in ["/healthz", "/library/a.md", "/preview.html"] {
             let (got, _) = http_get(s.addr, path, &headers).await;
             if status == 403 || path == "/healthz" {
                 assert_eq!(got, status, "{path} {headers:?}");
@@ -534,7 +534,7 @@ async fn http_routes_and_headers() {
     let (_, plain) = http_get(s.addr, "/assets/app-0123abcd.js", &[]).await;
     assert!(!plain.contains("content-encoding"));
     assert!(plain.ends_with("console.log('a line of the page');\n"));
-    let (status, file) = http_get(s.addr, "/vault/sub/b.md", &[]).await;
+    let (status, file) = http_get(s.addr, "/library/sub/b.md", &[]).await;
     assert_eq!(status, 200);
     assert!(file.contains("content-security-policy: sandbox"));
     assert!(file.contains("content-type: text/plain"));
@@ -543,27 +543,27 @@ async fn http_routes_and_headers() {
         assert!(answer.contains("cross-origin-resource-policy: same-origin"));
     }
     assert!(file.ends_with("\r\n\r\nb\n"));
-    let (status, _) = http_get(s.addr, "/vault/img.svg", &[]).await;
+    let (status, _) = http_get(s.addr, "/library/img.svg", &[]).await;
     assert_eq!(status, 200);
     for outside in [
-        "/vault/../a.md",
-        "/vault/%2e%2e/a.md",
-        "/vault/sub%2f..%2fa.md",
-        "/vault/%2fetc%2fpasswd",
+        "/library/../a.md",
+        "/library/%2e%2e/a.md",
+        "/library/sub%2f..%2fa.md",
+        "/library/%2fetc%2fpasswd",
     ] {
         let (status, _) = http_get(s.addr, outside, &[]).await;
         assert!(status == 403 || status == 404, "{outside}: {status}");
     }
-    let (status, _) = http_get(s.addr, "/vault/missing.md", &[]).await;
+    let (status, _) = http_get(s.addr, "/library/missing.md", &[]).await;
     assert_eq!(status, 404);
     // hidden files are not served: the settings, the trash, `.git`
     std::fs::create_dir_all(s.file(".panda/trash/t")).unwrap();
     std::fs::write(s.file(".panda/trash/t/x.md"), "x").unwrap();
-    std::fs::write(s.file(".panda/vault.toml"), "id = \"x\"").unwrap();
+    std::fs::write(s.file(".panda/library.toml"), "id = \"x\"").unwrap();
     for hidden in [
-        "/vault/.panda/vault.toml",
-        "/vault/.panda/trash/t/x.md",
-        "/vault/sub/.b.md",
+        "/library/.panda/library.toml",
+        "/library/.panda/trash/t/x.md",
+        "/library/sub/.b.md",
     ] {
         let (status, _) = http_get(s.addr, hidden, &[]).await;
         assert_eq!(status, 404, "{hidden}");
@@ -686,13 +686,13 @@ fn insert_is_a_change_set() {
 async fn sigterm_saves_first() {
     use std::io::BufRead;
     use std::process::{Command, Stdio};
-    let vault = tempfile::tempdir().unwrap();
+    let library = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
-    std::fs::write(vault.path().join("a.md"), "a\n").unwrap();
+    std::fs::write(library.path().join("a.md"), "a\n").unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_panda"))
         .args([
             "serve",
-            vault.path().to_str().unwrap(),
+            library.path().to_str().unwrap(),
             "--data",
             data.path().to_str().unwrap(),
             "--port",
@@ -740,7 +740,7 @@ async fn sigterm_saves_first() {
     assert!(killed.success());
     assert!(child.wait().unwrap().success());
     assert_eq!(
-        std::fs::read_to_string(vault.path().join("a.md")).unwrap(),
+        std::fs::read_to_string(library.path().join("a.md")).unwrap(),
         "a\nb"
     );
 }
@@ -1013,7 +1013,7 @@ async fn the_persons_settings_reach_every_page() {
         .request(json!({"t": "hello", "protocol": 0, "client": "l"}))
         .await;
     assert_eq!(hello["settings"]["write"]["size"], 20);
-    // (apart from the vault's own notes, since 2026-11-28)
+    // (apart from the library's own notes, since 2026-11-28)
     assert!(hello.get("notes").is_none(), "{hello}");
     assert!(
         hello["settings-notes"][0]

@@ -4,9 +4,9 @@ import type { FocusRule } from "./tests/focusrule";
 
 // Run by scripts/e2e, inside the Playwright container, against a
 // `panda serve` it started on the host: PANDA_URL is that server and
-// PANDA_VAULT its (temporary) vault, mounted at the same path.
-if (!process.env.PANDA_URL || !process.env.PANDA_VAULT) {
-  throw new Error("PANDA_URL and PANDA_VAULT must be set: run scripts/e2e");
+// PANDA_LIBRARY its (temporary) library, mounted at the same path.
+if (!process.env.PANDA_URL || !process.env.PANDA_LIBRARY) {
+  throw new Error("PANDA_URL and PANDA_LIBRARY must be set: run scripts/e2e");
 }
 
 /** The tests of the projects that run last (below). */

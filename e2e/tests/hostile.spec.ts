@@ -399,19 +399,19 @@ test("hostile TeX runs nothing, loads nothing and hangs nothing", async ({ page 
   expect(took).toBeLessThan(15_000);
 });
 
-// A file of the vault opened on its own (`/vault/PATH`, as a link to one
+// A file of the library opened on its own (`/library/PATH`, as a link to one
 // opens it in a new tab): an HTML file must not act as a page that sends
 // the person elsewhere. Its scripts
-// are off (VAULT_CSP's `sandbox`); a `<meta refresh>` is not a script.
+// are off (LIBRARY_CSP's `sandbox`); a `<meta refresh>` is not a script.
 // And an SVG still shows as an image.
-test("a vault's HTML file opened on its own sends nowhere", async ({ page }, info) => {
+test("a library's HTML file opened on its own sends nowhere", async ({ page }, info) => {
   const w = await watch(page);
   const stem = docName(info, "page").replace(/\.md$/, "");
   const html = `<!doctype html><meta http-equiv="refresh" content="0; url=${w.url}/refresh"><title>h</title><p>a page<script>fetch('${w.url}/ran-script')</script>`;
   for (const ext of ["html", "htm", "xhtml"]) writeDoc(`${stem}.${ext}`, html);
   writeDoc(`${stem}.svg`, `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>`);
   for (const ext of ["html", "htm", "xhtml"]) {
-    const url = new URL(`/vault/${stem}.${ext}`, server).href;
+    const url = new URL(`/library/${stem}.${ext}`, server).href;
     // (a download, as some engines treat it, is not a navigation either)
     await page.goto(url).catch(() => undefined);
     await page.waitForTimeout(1500);
@@ -420,13 +420,13 @@ test("a vault's HTML file opened on its own sends nowhere", async ({ page }, inf
   w.close();
   w.note(info);
   expect(w.hits).toEqual([]);
-  // an image of the vault is still one
+  // an image of the library is still one
   await page.goto("/");
   const shown = await page.evaluate(async (src) => {
     const img = new Image();
     img.src = src;
     await img.decode().catch(() => undefined);
     return img.naturalWidth;
-  }, `/vault/${stem}.svg`);
+  }, `/library/${stem}.svg`);
   expect(shown).toBe(10);
 });

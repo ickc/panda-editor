@@ -71,7 +71,7 @@ function pastedFiles(data: DataTransfer): File[] {
   return out.length > 0 ? out : Array.from(data.files ?? []);
 }
 
-/** Sends one image; its path in the vault, or an error whose message is
+/** Sends one image; its path in the library, or an error whose message is
  * for the person. */
 async function upload(note: string, file: File, named: boolean): Promise<string> {
   if (file.size > IMAGE_MAX) throw new Error(`it is larger than ${IMAGE_MAX / 1_000_000} MB, the most Panda takes`);

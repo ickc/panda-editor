@@ -4,13 +4,13 @@
 # systemd user service `panda-dev`, and publishes it with `tailscale serve`
 # (the tailnet only; never a public address).
 #
-#     scripts/deploy-dev [VAULT]
+#     scripts/deploy-dev [LIBRARY]
 #
-# VAULT is copied once to $PANDA_DEV_HOME/vault, without its Git history: a
-# throwaway copy, so the server never touches the original. With no VAULT
-# and no copy yet, the tests' small vault is used. To start again from a
-# fresh copy, move $PANDA_DEV_HOME/vault away first. Its history database
-# goes in $PANDA_DEV_HOME/data (beside the vault, never in it). The
+# LIBRARY is copied once to $PANDA_DEV_HOME/library, without its Git history: a
+# throwaway copy, so the server never touches the original. With no LIBRARY
+# and no copy yet, the tests' small library is used. To start again from a
+# fresh copy, move $PANDA_DEV_HOME/library away first. Its history database
+# goes in $PANDA_DEV_HOME/data (beside the library, never in it). The
 # person's settings file is $PANDA_DEV_HOME/settings.json (not made; edit
 # it to change the look: DESIGN, "The person's settings file"). The secret
 # path between Tailscale and the server is $PANDA_DEV_HOME/secret (made
@@ -38,12 +38,18 @@ mkdir -p "$build/ui"
 cp target/release/panda "$build/panda"
 cp -R ui/dist/. "$build/ui/"
 
-if [ ! -d "$home/vault" ]; then
-    mkdir "$home/vault"
+# (a library was called a vault until 2026-11-30: a copy installed by
+# that name is moved to the new one, once, not copied; its history follows
+# it, as any moved library's does)
+if [ -d "$home/vault" ] && [ ! -e "$home/library" ]; then
+    mv "$home/vault" "$home/library"
+fi
+if [ ! -d "$home/library" ]; then
+    mkdir "$home/library"
     if [ $# -gt 0 ]; then
-        tar -C "$1" --exclude=.git -cf - . | tar -C "$home/vault" -xf -
+        tar -C "$1" --exclude=.git -cf - . | tar -C "$home/library" -xf -
     else
-        cp -R e2e/vault/. "$home/vault/"
+        cp -R e2e/library/. "$home/library/"
     fi
 fi
 
@@ -73,7 +79,7 @@ chmod 600 "$secret_file"
 secret="$(cat "$secret_file")"
 
 # The service sees the system read only, the home folder read only but for
-# $PANDA_DEV_HOME (its vault, data, settings and secret), and a /tmp of
+# $PANDA_DEV_HOME (its library, data, settings and secret), and a /tmp of
 # its own (systemd's sandboxing, which a user's service gets through a
 # user namespace). Paths are quoted: a space in $HOME must not split them.
 unit="$HOME/.config/systemd/user/panda-dev.service"
@@ -83,7 +89,7 @@ cat >| "$unit" <<EOF
 Description=Panda, the working server (panda-editor's scripts/deploy-dev)
 
 [Service]
-ExecStart="$home/current/panda" serve "$home/vault" --data "$home/data" --port $port --ui "$home/current/ui" --allow-login "$login" --tailnet-name "$name" --secret-file "$home/secret" --settings "$home/settings.json"
+ExecStart="$home/current/panda" serve "$home/library" --data "$home/data" --port $port --ui "$home/current/ui" --allow-login "$login" --tailnet-name "$name" --secret-file "$home/secret" --settings "$home/settings.json"
 Restart=on-failure
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -122,7 +128,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 healthy
 
-echo "== running: $(git rev-parse --short HEAD), vault $home/vault"
+echo "== running: $(git rev-parse --short HEAD), library $home/library"
 # `tailscale serve` waits for ever, printing a link, when Serve or HTTPS is
 # not yet enabled for the tailnet (its owner's to do, once): do not hang.
 # It replaces what the port served before (an earlier deployment's

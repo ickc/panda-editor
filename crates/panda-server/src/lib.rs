@@ -1,5 +1,5 @@
 //! `panda serve`: the first carrier (DESIGN.md, "Architecture"). HTTP for
-//! the interface's files and the vault's, a WebSocket for protocol 0; all
+//! the interface's files and the library's, a WebSocket for protocol 0; all
 //! rules about files and text are panda-core's.
 
 #![forbid(unsafe_code)]
@@ -30,12 +30,12 @@ use panda_core::history::History;
 use panda_core::images::{self, IMAGE_MAX};
 use panda_core::memory::Memory;
 use panda_core::protocol::ErrorCode;
-use panda_core::settings::{self, DataDirError, SETTINGS_FILE};
-use panda_core::{PathError, Vault, render, save, vault};
+use panda_core::settings::{self, DataDirError};
+use panda_core::{Library, PathError, library, render, save};
 
 use crate::docs::Docs;
 
-/// The size of the pieces a file of the vault is sent in.
+/// The size of the pieces a file of the library is sent in.
 const CHUNK: usize = 64 << 10;
 
 /// How many images are received at once (`POST /attach`).
@@ -59,7 +59,7 @@ pub struct Lone {
     /// if missing.
     pub temporary: PathBuf,
     /// Where what cannot be kept beside the file goes (a conflict's second
-    /// file): in the application, its Drafts folder, an ordinary vault.
+    /// file): in the application, its Drafts folder, an ordinary library.
     /// Made if missing.
     pub copies: PathBuf,
 }
@@ -80,10 +80,10 @@ impl Lone {
 }
 
 pub struct Config {
-    /// The vault's folder; with `lone`, the file opened alone.
-    pub vault: PathBuf,
-    /// The data folder: the vault's history goes in a folder of it named
-    /// by the vault's identifier. Never inside the vault.
+    /// The library's folder; with `lone`, the file opened alone.
+    pub library: PathBuf,
+    /// The data folder: the library's history goes in a folder of it named
+    /// by the library's identifier. Never inside the library.
     pub data: PathBuf,
     /// The built interface (`ui/dist`).
     pub ui: PathBuf,
@@ -101,7 +101,7 @@ pub struct Config {
     /// that reaches the loopback port without knowing it gets nothing.
     pub secret: Option<String>,
     pub debounce: Duration,
-    /// Whether to watch the vault (rule 6). Without it, a file's size and
+    /// Whether to watch the library (rule 6). Without it, a file's size and
     /// time are still checked when a page opens it: the tests turn it off
     /// to test that fallback.
     pub watch: bool,
@@ -119,7 +119,7 @@ pub struct Config {
     /// in what the page gets, each key usually bound to nothing, so that
     /// the page leaves it to the system. Empty for `panda serve`.
     pub shell_keys: Vec<panda_core::keymap::KeyBlock>,
-    /// A file opened alone (`vault` is the file): nothing is read or
+    /// A file opened alone (`library` is the file): nothing is read or
     /// written in its folder but the file itself.
     pub lone: Option<Lone>,
     /// The library is trusted by the shell's word, not by a file's
@@ -138,14 +138,14 @@ pub struct AppState {
     /// The history database's identifier (protocol 0's `hello`): versions
     /// mean something only within one.
     instance: String,
-    /// The vault's identifier (its settings file's `id`), sent with
+    /// The library's identifier (its settings file's `id`), sent with
     /// `hello`: a page left open at an address that begins to serve
-    /// another vault knows it by this.
-    vault_id: String,
+    /// another library knows it by this.
+    library_id: String,
     /// What the person should know about the settings and the history,
     /// sent with `hello`.
     notes: Vec<String>,
-    /// This vault's folder in the data folder, if it could be used.
+    /// This library's folder in the data folder, if it could be used.
     pub data_dir: Option<PathBuf>,
     /// The images being received at once (`POST /attach`), whichever pages
     /// send them: the others wait, so that what is held in memory is
@@ -157,13 +157,13 @@ pub struct AppState {
     /// The person's settings file.
     user: Arc<user::UserFile>,
     _user_watcher: Option<user::Watcher>,
-    /// Held for the server's life: one server per vault and data folder.
+    /// Held for the server's life: one server per library and data folder.
     _lock: Option<File>,
     _watcher: Option<watch::Watcher>,
 }
 
-/// Locks the vault's folder in the data folder, so that a second server on
-/// the same vault and data folder does not share its journal. (The lock
+/// Locks the library's folder in the data folder, so that a second server on
+/// the same library and data folder does not share its journal. (The lock
 /// goes with the process, however it ends.)
 fn lock_folder(dir: &Path) -> std::io::Result<Option<File>> {
     let file = File::options()
@@ -174,7 +174,7 @@ fn lock_folder(dir: &Path) -> std::io::Result<Option<File>> {
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(std::fs::TryLockError::WouldBlock) => Err(std::io::Error::other(format!(
-            "another panda serves this vault with the data folder {}",
+            "another panda serves this library with the data folder {}",
             dir.display()
         ))),
         // a file system without locks: go on, unprotected
@@ -186,31 +186,32 @@ fn lock_folder(dir: &Path) -> std::io::Result<Option<File>> {
 }
 
 impl AppState {
-    /// Opens the vault, its settings and its history, cleans what stopped
+    /// Opens the library, its settings and its history, cleans what stopped
     /// saves left, and starts watching. Refuses a data folder inside the
-    /// vault, a vault inside the data folder, and a vault another server
+    /// library, a library inside the data folder, and a library another server
     /// holds; anything else that goes wrong with the history is reported
     /// (`notes`) and the server runs on, the files being the truth.
     pub fn new(config: Config) -> std::io::Result<Arc<AppState>> {
         let lone = config.lone.as_ref().map(Lone::ready).transpose()?;
-        let (vault, settings) = if lone.is_some() {
+        let (library, settings) = if lone.is_some() {
             // (its folder's `.panda` is neither read nor made)
-            let vault = Vault::open_lone(&config.vault)?;
-            let settings = settings::lone(&vault.home());
-            (vault, settings)
+            let library = Library::open_lone(&config.library)?;
+            let settings = settings::lone(&library.home());
+            (library, settings)
         } else {
-            let vault = Vault::open(&config.vault)?;
-            let settings = settings::load(vault.root());
-            (vault, settings)
+            let library = Library::open(&config.library)?;
+            let settings = settings::load(library.root());
+            (library, settings)
         };
         // what the history belongs to: the folder, or the file alone
-        let home = vault.home();
+        let home = library.home();
         let mut notes = settings.notes.clone();
         let extensions = match render::extensions(&settings.format) {
             Ok(e) => e,
             Err(why) => {
                 notes.push(format!(
-                    "{SETTINGS_FILE}: the format {:?} is refused ({why}); the vault is read as {}",
+                    "{}: the format {:?} is refused ({why}); the library is read as {}",
+                    settings.file,
                     settings.format,
                     render::DEFAULT_FORMAT
                 ));
@@ -218,7 +219,7 @@ impl AppState {
             }
         };
         let (history, data_dir, lock) =
-            match settings::vault_data_dir(&config.data, &home, &settings.id) {
+            match settings::library_data_dir(&config.data, &home, &settings.id) {
                 Err(DataDirError::Refused(m)) => return Err(std::io::Error::other(m)),
                 Err(DataDirError::Io(m)) => {
                     notes.push(format!(
@@ -237,17 +238,17 @@ impl AppState {
                     let (h, more) = History::open_or_recover(&dir.join(settings::HISTORY_FILE));
                     notes.extend(more);
                     notes.extend(copy);
-                    // (a vault moved, or a database from before roots were
+                    // (a library moved, or a database from before roots were
                     // recorded, takes this root: `settings::history_folder`)
                     if let Err(e) = h.adopt_root(&home) {
-                        eprintln!("panda: the vault's root could not be recorded: {e}");
+                        eprintln!("panda: the library's root could not be recorded: {e}");
                     }
                     (h, Some(dir), lock)
                 }
             };
         // (a file alone's temporaries are in Panda's own folder, never
         // beside it)
-        let temporaries = lone.as_ref().map_or(vault.root(), |l| &l.temporary);
+        let temporaries = lone.as_ref().map_or(library.root(), |l| &l.temporary);
         for (path, to) in save::remove_stale_temporaries(temporaries) {
             match to {
                 None => eprintln!(
@@ -270,12 +271,12 @@ impl AppState {
         let (watcher, events) = match watched {
             Ok((w, rx)) => (Some(w), Some(rx)),
             Err(e) if !config.watch => {
-                eprintln!("panda: the vault is not watched ({e})");
+                eprintln!("panda: the library is not watched ({e})");
                 (None, None)
             }
             Err(e) => {
                 notes.push(format!(
-                    "the vault cannot be watched ({e}): a change made by another program is \
+                    "the library cannot be watched ({e}): a change made by another program is \
                      noticed when a page opens the file, not before"
                 ));
                 (None, None)
@@ -304,7 +305,7 @@ impl AppState {
         };
         let gate = trust::Gate::new(&home, source);
         let docs = Arc::new(Docs::new(
-            vault,
+            library,
             extensions,
             history,
             config.debounce,
@@ -324,8 +325,8 @@ impl AppState {
             None => None,
         };
         let instance = docs.shared().instance();
-        // (the device's file beside the vaults' folders: the data folder
-        // as `vault_data_dir` made it; none without one)
+        // (the device's file beside the libraries' folders: the data folder
+        // as `library_data_dir` made it; none without one)
         let memory = config.memory.then(|| {
             std::sync::Mutex::new(Memory::open(
                 data_dir.as_deref().and_then(Path::parent),
@@ -344,7 +345,7 @@ impl AppState {
             tailnet_name: config.tailnet_name,
             secret: config.secret,
             instance,
-            vault_id: settings.id.clone(),
+            library_id: settings.id.clone(),
             notes,
             data_dir,
             uploads: tokio::sync::Semaphore::new(UPLOADS_AT_ONCE),
@@ -401,7 +402,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     let app = Router::new()
         .route("/healthz", get(|| async { "ok\n" }))
         .route("/ws", get(websocket))
-        .route("/vault/{*path}", get(vault_file))
+        .route("/library/{*path}", get(library_file))
         .route("/output/{*path}", get(output_image))
         .route("/live/{*path}", get(live_output))
         .route("/attach", post(attach))
@@ -538,7 +539,7 @@ fn built_page(rel: &str, prefix: &str) -> bool {
 
 /// The hosts a live output's scripts may load libraries from (DESIGN,
 /// "Live outputs": each with its reason there). Each serves published
-/// packages' files only; none is this server, a vault, or a page of the
+/// packages' files only; none is this server, a library, or a page of the
 /// person's.
 macro_rules! library_hosts {
     () => {
@@ -584,9 +585,9 @@ const LIVE_CSP: &str = concat!(
 const LIVE_PERMISSIONS: &str = "camera=(), microphone=(), geolocation=(), fullscreen=(), \
      clipboard-read=(), clipboard-write=(), display-capture=(), payment=(), usb=(), serial=(), \
      midi=(), screen-wake-lock=()";
-/// A vault's file opened on its own: whatever it is (an SVG with a
+/// A library's file opened on its own: whatever it is (an SVG with a
 /// script, an HTML file), it runs in a sandbox with no origin.
-const VAULT_CSP: &str = "sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'";
+const LIBRARY_CSP: &str = "sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'";
 
 /// Every request: the Tailscale login when one is required, else a
 /// loopback host name; and headers for every answer.
@@ -620,7 +621,7 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
     };
     let h = res.headers_mut();
     // no other site may embed what this server answers (an image, a
-    // script, a vault's file), whatever it is
+    // script, a library's file), whatever it is
     h.insert(
         HeaderName::from_static("cross-origin-resource-policy"),
         HeaderValue::from_static("same-origin"),
@@ -706,7 +707,7 @@ fn attach_answer(result: Result<String, (ErrorCode, String)>) -> Response {
             let status = match code {
                 ErrorCode::NotFound => StatusCode::NOT_FOUND,
                 ErrorCode::Exists => StatusCode::CONFLICT,
-                ErrorCode::OutsideVault | ErrorCode::Alone => StatusCode::FORBIDDEN,
+                ErrorCode::OutsideLibrary | ErrorCode::Alone => StatusCode::FORBIDDEN,
                 ErrorCode::Io => StatusCode::INTERNAL_SERVER_ERROR,
                 _ => StatusCode::BAD_REQUEST,
             };
@@ -796,7 +797,7 @@ fn content_type(path: &Path) -> &'static str {
 }
 
 /// The file at `path`, streamed in chunks of [`CHUNK`] bytes: a large file
-/// of the vault is never read whole into memory.
+/// of the library is never read whole into memory.
 async fn file_response(path: &Path, csp: Option<&'static str>) -> Response {
     let opened = match tokio::fs::File::open(path).await {
         Ok(file) => file.metadata().await.map(|m| (file, m.len())),
@@ -842,13 +843,13 @@ fn refusal(e: &PathError) -> Response {
     }
 }
 
-/// `GET /vault/PATH`: a file of the vault, read only, confined (rule 7).
-async fn vault_file(
+/// `GET /library/PATH`: a file of the library, read only, confined (rule 7).
+async fn library_file(
     State(state): State<Arc<AppState>>,
     UrlPath(path): UrlPath<String>,
 ) -> Response {
-    match state.docs.vault().resolve(&path) {
-        Ok(file) => file_response(&file, Some(VAULT_CSP)).await,
+    match state.docs.library().resolve(&path) {
+        Ok(file) => file_response(&file, Some(LIBRARY_CSP)).await,
         Err(e) => refusal(&e),
     }
 }
@@ -862,7 +863,7 @@ async fn vault_file(
 /// be an image), or `plotly`, a plotly figure's JSON (as its own type,
 /// `application/vnd.plotly.v1+json`, which no browser runs or shows as a
 /// page: the page fetches it for its sealed frame to draw; 2026-11-28,
-/// DESIGN, "Plotly figures as pictures"), with the vault's files' headers
+/// DESIGN, "Plotly figures as pictures"), with the library's files' headers
 /// (a sandbox), and kept by the browser for good: the hash names its
 /// bytes.
 async fn output_image(
@@ -881,7 +882,7 @@ async fn output_image(
     ) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let file = match state.docs.vault().resolve_document(&path) {
+    let file = match state.docs.library().resolve_document(&path) {
         Ok((file, panda_core::Kind::Notebook)) => file,
         Ok(_) => return StatusCode::NOT_FOUND.into_response(),
         Err(e) => return refusal(&e),
@@ -900,7 +901,7 @@ async fn output_image(
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
     h.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(VAULT_CSP),
+        HeaderValue::from_static(LIBRARY_CSP),
     );
     h.insert(
         header::CACHE_CONTROL,
@@ -937,7 +938,7 @@ async fn live_output(
     ) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let file = match state.docs.vault().resolve_document(&path) {
+    let file = match state.docs.library().resolve_document(&path) {
         Ok((file, panda_core::Kind::Notebook)) => file,
         Ok(_) => return StatusCode::NOT_FOUND.into_response(),
         Err(e) => return refusal(&e),
@@ -950,7 +951,7 @@ async fn live_output(
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         res.headers_mut().insert(
             header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static(VAULT_CSP),
+            HeaderValue::from_static(LIBRARY_CSP),
         );
         res
     };
@@ -994,7 +995,7 @@ async fn ui_file(
         rel if is_live_frame(rel) => Some(LIVE_CSP),
         _ => None,
     };
-    match vault::confine(&state.ui, rel) {
+    match library::confine(&state.ui, rel) {
         Ok(file) => {
             let file_type = content_type(&file);
             let mut res = ui::respond(&state.ui_files, file, rel, file_type, csp, &headers).await;

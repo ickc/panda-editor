@@ -14,11 +14,11 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 #[test]
 fn what_was_typed_is_on_disk_when_the_application_stops_the_server() {
-    let vault = tempfile::tempdir().unwrap();
+    let library = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
-    std::fs::write(vault.path().join("a.md"), "one\n").unwrap();
+    std::fs::write(library.path().join("a.md"), "one\n").unwrap();
     let running = shell::start(
-        vault.path(),
+        library.path(),
         data.path().to_path_buf(),
         "/nonexistent".into(),
         None,
@@ -71,18 +71,22 @@ fn what_was_typed_is_on_disk_when_the_application_stops_the_server() {
     running.stop();
     drop(c);
     assert_eq!(
-        std::fs::read_to_string(vault.path().join("a.md")).unwrap(),
+        std::fs::read_to_string(library.path().join("a.md")).unwrap(),
         "one two\n"
     );
 }
 
 #[test]
 fn a_new_note_is_untitled_and_an_empty_one_is_let_go() {
-    let vault = tempfile::tempdir().unwrap();
+    let library = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
-    std::fs::write(vault.path().join("untitled.md"), "taken in another case\n").unwrap();
+    std::fs::write(
+        library.path().join("untitled.md"),
+        "taken in another case\n",
+    )
+    .unwrap();
     let running = shell::start(
-        vault.path(),
+        library.path(),
         data.path().to_path_buf(),
         "/nonexistent".into(),
         None,
@@ -93,7 +97,7 @@ fn a_new_note_is_untitled_and_an_empty_one_is_let_go() {
     assert_eq!(first, "Untitled 2.md");
     let second = running.new_note().unwrap();
     assert_eq!(second, "Untitled 3.md");
-    assert_eq!(std::fs::read(vault.path().join(&first)).unwrap(), b"");
+    assert_eq!(std::fs::read(library.path().join(&first)).unwrap(), b"");
     // typed in, not yet saved when the window closes: kept, on disk
     let base = running.base().to_string();
     let client = tokio::runtime::Builder::new_current_thread()
@@ -124,14 +128,14 @@ fn a_new_note_is_untitled_and_an_empty_one_is_let_go() {
     });
     assert!(!running.discard_if_empty(&first));
     assert_eq!(
-        std::fs::read_to_string(vault.path().join(&first)).unwrap(),
+        std::fs::read_to_string(library.path().join(&first)).unwrap(),
         "a word"
     );
     drop(c);
     // empty: removed, into the trash (its versions in the history)
     assert!(running.discard_if_empty(&second));
-    assert!(!vault.path().join(&second).exists());
-    assert!(vault.path().join(".panda/trash").is_dir());
+    assert!(!library.path().join(&second).exists());
+    assert!(library.path().join(".panda/trash").is_dir());
     // what is not there, or not a note, is left alone
     assert!(!running.discard_if_empty("nowhere.md"));
     assert!(!running.discard_if_empty("../x.md"));
@@ -139,7 +143,7 @@ fn a_new_note_is_untitled_and_an_empty_one_is_let_go() {
     assert_eq!(running.saved_bytes(&first).unwrap(), b"a word");
     assert!(running.saved_bytes("../x.md").is_err());
     running.remove_note(&first).unwrap();
-    assert!(!vault.path().join(&first).exists());
+    assert!(!library.path().join(&first).exists());
     assert!(running.remove_note(&first).is_err());
     running.stop();
 }

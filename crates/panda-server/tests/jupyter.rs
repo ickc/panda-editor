@@ -430,7 +430,7 @@ async fn cells_run_on_a_real_jupyter_server() {
         .await;
     assert_eq!(d["t"], "ok", "{d}");
     assert_eq!(j.kernels().len(), 1);
-    token_nowhere(&[s.vault.path(), s.data.path()]);
+    token_nowhere(&[s.library.path(), s.data.path()]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -443,10 +443,10 @@ async fn a_kill_mid_run_loses_only_outputs_not_yet_saved() {
         }
     };
     let dir = tempfile::tempdir().unwrap();
-    let (vault, data) = (dir.path().join("vault"), dir.path().join("data"));
-    std::fs::create_dir_all(&vault).unwrap();
+    let (library, data) = (dir.path().join("library"), dir.path().join("data"));
+    std::fs::create_dir_all(&library).unwrap();
     std::fs::create_dir_all(&data).unwrap();
-    let file = vault.join("k.ipynb");
+    let file = library.join("k.ipynb");
     let cells = [
         "print('first')",
         "import time\nprint('second', flush=True)\ntime.sleep(60)",
@@ -459,7 +459,7 @@ async fn a_kill_mid_run_loses_only_outputs_not_yet_saved() {
         Command::new(env!("CARGO_BIN_EXE_panda"))
             .args([
                 "serve",
-                vault.to_str().unwrap(),
+                library.to_str().unwrap(),
                 "--data",
                 data.to_str().unwrap(),
             ])
@@ -501,7 +501,7 @@ async fn a_kill_mid_run_loses_only_outputs_not_yet_saved() {
     assert_eq!(shown(&code_cell(&file, 0)), "first\n");
     // started again (trusted still): nothing runs, nothing connects
     let kernels = j.kernels().len();
-    let (_again, addr) = spawn_server(&vault, &data, 0);
+    let (_again, addr) = spawn_server(&library, &data, 0);
     let mut c = Client::connect_to(addr).await;
     let o = c.request(json!({"t": "open", "path": "k.ipynb"})).await;
     assert_eq!(o["text"], text);
@@ -512,5 +512,5 @@ async fn a_kill_mid_run_loses_only_outputs_not_yet_saved() {
         c.pending
     );
     assert_eq!(j.kernels().len(), kernels);
-    token_nowhere(&[&vault, &data, dir.path()]);
+    token_nowhere(&[&library, &data, dir.path()]);
 }

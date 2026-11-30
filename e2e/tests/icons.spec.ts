@@ -5,7 +5,7 @@
 //
 // The 5,000 files are not on disk: the server's list is passed through
 // Playwright with a folder of made-up names added (`wide/`), so the shared
-// vault, and the other tests' lists, stay as they are. The tree only
+// library, and the other tests' lists, stay as they are. The tree only
 // draws names; none of them is opened.
 
 import { expect, type Page } from "@playwright/test";

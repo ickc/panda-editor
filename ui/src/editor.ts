@@ -72,8 +72,8 @@ export function keptText(kept: Kept): string {
 }
 
 /** Where a second file that keeps a text whole went, in words: a path of
- * this vault, or, for a file opened alone, a name in another folder (the
- * application's Drafts), which is not this vault's to open. */
+ * this library, or, for a file opened alone, a name in another folder (the
+ * application's Drafts), which is not this library's to open. */
 export function keptIn(copy: string, folder?: string | undefined): string {
   return folder === undefined ? copy : `${folder}, as ${copy}`;
 }
@@ -314,12 +314,12 @@ export class Session {
   }
 
   /** What depends on the document's name: the editor's label, and where
-   * its images are (relative to its folder, among the vault's files). */
+   * its images are (relative to its folder, among the library's files). */
   private named(path: string): Extension {
     const dir = path.split("/").slice(0, -1).map(encodeURIComponent);
     return [
       EditorView.contentAttributes.of({ "aria-label": `Text of ${path}` }),
-      imageBase.of(serverAddress(["vault", ...dir, ""].join("/")).href),
+      imageBase.of(serverAddress(["library", ...dir, ""].join("/")).href),
     ];
   }
 

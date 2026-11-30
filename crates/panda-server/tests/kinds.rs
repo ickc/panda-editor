@@ -134,7 +134,7 @@ async fn the_core_says_each_files_kind() {
         .await;
     assert_eq!(styled["languages"], json!(["{python}"]));
     // a file under a folder of dependencies is not listed, but a link to it
-    // opens it (it is a file of the vault)
+    // opens it (it is a file of the library)
     let a = c
         .request(json!({"t": "open", "path": "node_modules/pkg/lib/index.js"}))
         .await;
@@ -160,7 +160,7 @@ async fn the_core_says_each_files_kind() {
         );
     }
     let a = c.request(json!({"t": "open", "path": ".env"})).await;
-    assert_eq!(a["code"], "outside-vault");
+    assert_eq!(a["code"], "outside-library");
     // a file made on disk is heard of with its kind
     std::fs::write(s.file("later.sh"), "echo\n").unwrap();
     let f = c
@@ -232,7 +232,7 @@ async fn a_text_file_is_kept_byte_for_byte_as_a_note_is() {
     std::fs::write(s.file("w.py"), &bytes).unwrap();
     std::fs::write(s.file("latin1.txt"), b"caf\xe9\n").unwrap();
     let big = std::fs::File::create(s.file("big.log")).unwrap();
-    big.set_len(panda_core::vault::FILE_MAX + 1).unwrap();
+    big.set_len(panda_core::library::FILE_MAX + 1).unwrap();
     let mut c = Client::connect(&s).await;
     // rule 5 and the size limit, as for a note
     let a = c.request(json!({"t": "open", "path": "latin1.txt"})).await;

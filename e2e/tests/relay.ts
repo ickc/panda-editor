@@ -1,7 +1,7 @@
 // The page's WebSocket passed through Playwright, so that a test can make
 // the network's failures: a connection closed, refused, deaf (nothing passes
 // one way or both, nothing is closed), stalled (held, then delivered), or
-// a server that names another vault (network.spec.ts, soak.spec.ts).
+// a server that names another library (network.spec.ts, soak.spec.ts).
 
 import type { Page, WebSocketRoute } from "@playwright/test";
 
@@ -22,8 +22,8 @@ interface Live {
  * connection: `kill()` closes them as a network would, `block` refuses new
  * ones, `deafen()` makes the current ones pass nothing on from then on (in
  * either way) without closing, `dropOpens` closes a connection that is
- * sent an `open` request instead of passing it on, `otherVault` makes the
- * server name another vault in its `hello` (another folder served at the
+ * sent an `open` request instead of passing it on, `otherLibrary` makes the
+ * server name another library in its `hello` (another folder served at the
  * address). For the soak: `state.deaf` makes the connections made from
  * then on lose messages one way or both (`deafen(way)` the current ones),
  * and `stall()` holds every message, both ways, until `unstall()`. */
@@ -34,7 +34,7 @@ export async function relay(page: Page) {
     /** A request's type (`list`, say): a connection that is sent one is
      * closed instead, as `dropOpens` does for `open`. */
     drop: "",
-    otherVault: false,
+    otherLibrary: false,
     connections: 0,
     deaf: "none" as Deaf,
     stalled: false,
@@ -71,8 +71,8 @@ export async function relay(page: Page) {
     });
     server.onMessage((m) => {
       if (c.deaf || c.deafDown) return;
-      const other = state.otherVault && typeof m === "string" && m.includes('"vault-id":"');
-      pass(() => ws.send(other ? m.replace(/"vault-id":"[^"]*"/, '"vault-id":"another"') : m));
+      const other = state.otherLibrary && typeof m === "string" && m.includes('"library-id":"');
+      pass(() => ws.send(other ? m.replace(/"library-id":"[^"]*"/, '"library-id":"another"') : m));
     });
     live.push(c);
   });
