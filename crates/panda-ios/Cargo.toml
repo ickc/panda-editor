@@ -1,0 +1,56 @@
+[package]
+name = "panda-ios"
+description = "Panda for iPhone and iPad: a web view around panda-server, which runs inside it (DESIGN, \"The iOS application\")"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "AGPL-3.0-or-later"
+publish = false
+repository = "https://github.com/ickc/panda-editor"
+
+# A workspace of its own (the editor's workspace excludes it), as
+# crates/panda-app's: Tauri's iOS target is built on the Mac only (Xcode),
+# and the Linux checks never build it. Its plain-Rust logic is
+# panda_server::shell, tested with the rest.
+[workspace]
+
+[lib]
+name = "panda_ios"
+# a static library for Xcode's link (Tauri's generated iOS project), an
+# rlib for `src/main.rs`, which only lets the crate build on a desktop
+crate-type = ["staticlib", "rlib"]
+
+[features]
+# The bench's build (a script drives it in the simulator): what the
+# application does, its address (which holds the secret) among it, written
+# to `bench.log` in its data folder for the check to read. Never in the
+# shipped application.
+bench = []
+
+[build-dependencies]
+tauri-build = { version = "2.5", default-features = false }
+
+[dependencies]
+panda-server = { path = "../panda-server" }
+panda-core = { path = "../panda-core" }
+# no default features: no `dynamic-acl` (capabilities added at run time);
+# `webview-data-url` for the window that says why the server did not start
+tauri = { version = "2.12", default-features = false, features = ["wry", "webview-data-url"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDictionary", "NSString", "NSURL"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "block2", "UIApplication", "UIResponder"] }
+
+[lints.rust]
+# `forbid` in the other crates; here `deny`, so that one module
+# (`src/ios.rs`: UIKit's calls) may allow it
+unsafe_code = "deny"
+
+# Proc macros and build scripts are not stripped: on the Mac (Xcode 27.2,
+# Rust 1.97.1) the release profile's default strip of debug information left
+# their libraries unloadable ("mis-aligned LINKEDIT string pool"), as for
+# crates/panda-app.
+[profile.release.build-override]
+strip = false

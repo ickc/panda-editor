@@ -1,5 +1,6 @@
 //! What a window around the server needs (the macOS application,
-//! `crates/panda-app`; DESIGN, "The macOS application"), in plain Rust so
+//! `crates/panda-app`, and the iOS one, `crates/panda-ios`; DESIGN, "The
+//! macOS application", "The iOS application"), in plain Rust so
 //! that it is tested here: the server started inside the application's
 //! process on a free loopback port under a new secret path, and stopped
 //! with what is not on disk saved; where an address the page asks for
@@ -242,6 +243,16 @@ impl Running {
     pub fn remove_note(&self, rel: &str) -> Result<String, String> {
         let state = self.state.as_ref().ok_or("the server is stopped")?;
         state.docs.remove(rel).map_err(|(_, why)| why)
+    }
+
+    /// Writes what is not on disk yet, now, and goes on serving: what the
+    /// iOS application does when it leaves the screen, since iOS may
+    /// suspend the process before a save's time has come (DESIGN, "The
+    /// iOS application").
+    pub fn flush(&self) {
+        if let Some(state) = self.state.as_ref() {
+            state.docs.flush_all();
+        }
     }
 
     /// Everything this server answers is under this address.

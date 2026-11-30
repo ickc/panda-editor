@@ -253,7 +253,7 @@ pub(crate) fn ignore_trash(panda: &Path) {
 
 /// The platform's place for an application's data, with `panda` in it:
 /// `$XDG_DATA_HOME/panda` or `~/.local/share/panda` on Linux and other
-/// Unix systems, `~/Library/Application Support/panda` on macOS,
+/// Unix systems, `~/Library/Application Support/panda` on macOS and iOS,
 /// `%LOCALAPPDATA%\panda` on Windows (the local one: a database is not
 /// roamed).
 pub fn default_data_dir() -> Option<PathBuf> {
@@ -264,7 +264,8 @@ pub fn default_data_dir() -> Option<PathBuf> {
     };
     let base = if cfg!(windows) {
         var("LOCALAPPDATA")?
-    } else if cfg!(target_os = "macos") {
+    } else if cfg!(any(target_os = "macos", target_os = "ios")) {
+        // (iOS: HOME is the application's container, as in macOS's sandbox)
         var("HOME")?.join("Library/Application Support")
     } else {
         var("XDG_DATA_HOME").or_else(|| var("HOME").map(|h| h.join(".local/share")))?

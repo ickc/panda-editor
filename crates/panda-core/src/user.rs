@@ -98,9 +98,9 @@ pub struct Loaded {
 
 /// The configuration folder's file: `$XDG_CONFIG_HOME/panda` or
 /// `~/.config/panda` on Linux and other Unix systems, `~/Library/Application
-/// Support/panda` on macOS, `%APPDATA%\panda` on Windows (the roaming one: a
-/// person's settings may follow them). `None` when the platform's variables
-/// do not say.
+/// Support/panda` on macOS and iOS, `%APPDATA%\panda` on Windows (the
+/// roaming one: a person's settings may follow them). `None` when the
+/// platform's variables do not say.
 pub fn default_path() -> Option<PathBuf> {
     let var = |name: &str| {
         std::env::var_os(name)
@@ -109,7 +109,8 @@ pub fn default_path() -> Option<PathBuf> {
     };
     let base = if cfg!(windows) {
         var("APPDATA")?
-    } else if cfg!(target_os = "macos") {
+    } else if cfg!(any(target_os = "macos", target_os = "ios")) {
+        // (iOS: HOME is the application's container, as in macOS's sandbox)
         var("HOME")?.join("Library/Application Support")
     } else {
         var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|h| h.join(".config")))?
