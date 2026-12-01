@@ -101,6 +101,9 @@ export class Preview {
   private mathStyles = "";
   /** A place to show once the document is shown. */
   private pending = "";
+  /** The place the address named, just shown (`showPending`), and until
+   * when it is shown again should the page be put back at its top. */
+  private early: { doc: Document; id: string; until: number } | null = null;
   private readonly typesetter: Typesetter;
   /** Colours the code blocks (codepreview.ts). */
   private readonly colourer = new CodeColourer();
@@ -168,6 +171,9 @@ export class Preview {
     if (doc !== null) {
       this.root(doc.documentElement);
       this.fill();
+      // (a place asked for while the frame's page was on its way, or
+      // loaded again: shown in the page that came)
+      this.showPending(doc);
     }
     if (doc === null || !styled(doc)) {
       this.watch();
@@ -227,7 +233,35 @@ export class Preview {
     // (only the pieces between those kept, when each piece's start was
     // found to be parsed as alone: `pieceAt`)
     if (!(marked !== null && keep !== undefined && doc !== null && this.fillPieces(doc, html, marked.starts, keep))) this.fill();
-    if (this.pending && this.scrollTo(this.pending)) this.pending = "";
+    if (doc !== null) this.showPending(doc);
+  }
+
+  /** Shows the place asked for (`scrollLater`), if `doc` has it. */
+  private showPending(doc: Document): void {
+    const id = this.pending;
+    if (id === "" || !this.scrollTo(id)) return;
+    this.pending = "";
+    this.early = { doc, id, until: performance.now() + 1000 };
+  }
+
+  /** Firefox can say the frame's page is complete (`readyState`) a moment
+   * before its load ends, and as it ends puts the page back at its top:
+   * a place the address named, shown in between (the note's rendering
+   * came first), was lost. So the page put back at its top within a
+   * second of that place being shown is sent there again, once. Found by
+   * the end-to-end test "a reload opens the file and the place the
+   * address names" (links.spec.ts), 2026-12-01: in Firefox with the
+   * machine busy it failed 5 to 11 times in 200, the page at its top 20 to
+   * 30 ms after the place was shown, with no `load` event between; the
+   * page from before 2026-12-01 failed as often. */
+  private keepEarly(doc: Document): void {
+    const w = doc.defaultView;
+    w?.addEventListener("scroll", () => {
+      const e = this.early;
+      if (e === null || e.doc !== doc || w.scrollY !== 0) return;
+      this.early = null;
+      if (performance.now() < e.until) this.scrollTo(e.id);
+    });
   }
 
   /** Empties the preview (another file is being opened). */
@@ -293,6 +327,7 @@ export class Preview {
       doc.body.replaceChildren();
       this.addStyles(doc);
       this.watchLinks(doc);
+      this.keepEarly(doc);
     }
     // parsed by the frame's document, in a template: inert until inserted;
     // probed when it can be (blocks.ts), so that the pieces a key changes

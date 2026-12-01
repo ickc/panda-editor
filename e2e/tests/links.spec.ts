@@ -202,3 +202,21 @@ test("a reload opens the file and the place the address names", async ({ page },
   await expect.poll(() => editorText(page)).toContain("# Top");
   await expectShown(page, "the-place");
 });
+
+// (the note's rendering came before the preview's own page, held here; the
+// place it asked for waited, and the page that came was filled without
+// it: found from the test above, which a busy machine failed so in
+// Firefox, 2026-12-01)
+test("the place the address names is shown when the preview's page comes after the note", async ({ page }, info) => {
+  const name = docName(info, "place-late");
+  const filler = Array.from({ length: 60 }, (_, i) => `Filler ${i}.`).join("\n\n");
+  writeDoc(name, `# Top\n\n${filler}\n\n## The place\n\nHere.\n`);
+  await page.route("**/preview.html", async (route) => {
+    await new Promise((r) => setTimeout(r, 1500));
+    await route.continue();
+  });
+  await page.goto("/#" + name + "#the-place");
+  await expect.poll(() => editorText(page)).toContain("# Top");
+  await expectShown(page, "the-place");
+});
+
