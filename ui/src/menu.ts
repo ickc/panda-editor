@@ -11,6 +11,7 @@
 // letter goes to the next item that begins with it.
 
 import { focusLost, here } from "./focus";
+import { keyHints } from "./hints";
 import { icon } from "./icons";
 
 /** An item of a menu: a command's words, its keys as the keyboard says
@@ -96,9 +97,11 @@ export function showMenu(items: MenuItems, place: MenuPlace, label: string, opti
     words.textContent = item.label;
     const keys = document.createElement("span");
     keys.className = "keys";
-    keys.textContent = item.keys;
+    // (none with no keyboard: hints.ts)
+    const shown = keyHints() ? item.keys : "";
+    keys.textContent = shown;
     // (the keys are read out after the words: "…, Shift-Cmd-Enter")
-    if (item.keys !== "") b.setAttribute("aria-keyshortcuts", item.keys.replace(/-/g, "+").replace(/Cmd/g, "Meta").replace(/Ctrl/g, "Control").replace(/Option/g, "Alt"));
+    if (shown !== "") b.setAttribute("aria-keyshortcuts", item.keys.replace(/-/g, "+").replace(/Cmd/g, "Meta").replace(/Ctrl/g, "Control").replace(/Option/g, "Alt"));
     // a choice's tick, shown while it holds (the style sheet)
     if (item.checked !== undefined) {
       const tick = icon("check");

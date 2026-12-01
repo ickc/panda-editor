@@ -8,6 +8,8 @@
 // iPad (WebKit). A real on-screen keyboard cannot be tested here: a smaller
 // viewport stands in for it.
 
+import { writeFileSync } from "node:fs";
+
 import { expect, type Page } from "@playwright/test";
 
 import { editorCursor, editorDoc, editorText, expectOnDisk, fromMenu, heightOf, hrefOf, menuItem, test, writeDoc } from "./helpers";
@@ -326,4 +328,77 @@ test("on a phone: the tree's menu opens a new tab, quick open lists the open tab
   await expect(page.locator("#file")).toHaveText(a);
   await page.locator("#file").click();
   await expect(page.locator("#quick-list li.open-tab")).toHaveCount(0);
+});
+
+test("no keys beside the commands where the pointer is a finger, until a keyboard is seen; then for good", async ({ page }, info) => {
+  await phone(page, info.project.name);
+  const name = `t/${info.project.name}-keyhints.md`;
+  writeDoc(name, "# Keys\n");
+  await page.goto(hrefOf(name));
+  await expect.poll(() => editorText(page)).toBe("# Keys\n");
+  // a finger: the phone and the tablet; the engines at a phone's width
+  // keep their mouse, and their keys
+  const finger = await page.evaluate(() => matchMedia("(pointer: coarse)").matches);
+  expect(finger).toBe(info.project.name === "iphone" || info.project.name === "ipad");
+  const every = () => menuItem(page, "Every command…");
+  const listed = (page: Page) =>
+    page.getByRole("dialog", { name: "Run a command" }).locator("[role=option]", { hasText: "Open a file by name" }).locator(".keys");
+  const look = async (shown: boolean) => {
+    await page.locator("#mark").click();
+    await expect(every()).toBeVisible();
+    if (shown) {
+      await expect(every().locator(".keys")).toHaveText(/^(Shift-Cmd|Ctrl-Shift)-P$/);
+      await expect(every()).toHaveAttribute("aria-keyshortcuts", /P$/);
+    } else {
+      await expect(every().locator(".keys")).toHaveText("");
+      await expect(every()).not.toHaveAttribute("aria-keyshortcuts", /./);
+    }
+    await every().click();
+    await expect(listed(page)).toHaveCount(1);
+    await expect(listed(page)).toHaveText(shown ? /^(Cmd|Ctrl)-P$/ : "");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: "Run a command" })).toBeHidden();
+  };
+  await look(!finger);
+  // a key with Cmd or Ctrl (an iPad's keyboard): keys from then on; a
+  // screen's keyboard sends none, nor did Escape above
+  await page.keyboard.press("Control");
+  await look(true);
+});
+
+test("a first launch on a phone, no note named: an empty library shows New note, one of a note shows it to pick; no keyboard, nothing typed into", async ({ page }, info) => {
+  test.skip(info.project.name !== "iphone", "the phone: an iPad shows the files beside the editor");
+  // a library of its own (scripts/e2e), empty until this test writes in it
+  const base = process.env.PANDA_FIRST_URL ?? "";
+  const library = process.env.PANDA_FIRST_LIBRARY ?? "";
+  test.skip(base === "" || library === "", "run by scripts/e2e");
+  const drawer = page.locator("#sidebar");
+  const typedInto = () => page.evaluate(() => document.activeElement?.matches("input, textarea, [contenteditable=true]") ?? false);
+  await page.goto(base);
+  // the drawer, open, New note at hand; the focus in the drawer, not in
+  // its field (no keyboard); no editor behind it, only "Open a note…"
+  await expect(drawer).toBeVisible();
+  await expect(page.locator("#files-toggle")).toHaveAttribute("aria-expanded", "true");
+  await expect(drawer.getByRole("button", { name: "New note" })).toBeVisible();
+  await expect(page.locator("#tree .row")).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe("sidebar");
+  expect(await typedInto()).toBe(false);
+  await expect(page.locator(".cm-content")).toHaveCount(0);
+  // put away: nothing open, the bar says so, the focus on the Files button
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+  await expect(page.locator("#file")).toHaveText("");
+  expect(await page.locator("#file").evaluate((e) => getComputedStyle(e, "::before").content)).toBe('"Open a note…"');
+  await expect(page.locator("#files-toggle")).toBeFocused();
+  // one note: the list shows it, to be picked; nothing opens by itself
+  writeFileSync(`${library}/one.md`, "# One\n\nThe only note.\n");
+  const again = await page.context().newPage();
+  await again.goto(base);
+  await expect(again.locator("#sidebar")).toBeVisible();
+  await expect(again.locator("#tree .row")).toHaveCount(1);
+  await expect(again.locator("#tree .row")).toHaveText("one");
+  await expect(again.locator(".cm-content")).toHaveCount(0);
+  await again.locator("#tree .row").click();
+  await expect.poll(() => editorText(again)).toBe("# One\n\nThe only note.\n");
+  await expect(again.locator("#sidebar")).toBeHidden();
 });

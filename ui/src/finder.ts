@@ -24,6 +24,7 @@
 
 import { fileIcon } from "./fileicons";
 import { focusBack, here } from "./focus";
+import { keyHints } from "./hints";
 import { icon } from "./icons";
 import { newTabHeld } from "./keymap";
 import { kindOfName, madeName } from "./kinds";
@@ -174,7 +175,8 @@ class Combobox {
           name.textContent = c.command.title;
           const keys = document.createElement("span");
           keys.className = "dir keys";
-          keys.textContent = c.command.keys;
+          // (none with no keyboard: hints.ts)
+          keys.textContent = keyHints() ? c.command.keys : "";
           li.append(name, keys);
           li.classList.add("command");
         } else if (c.hit === undefined) {

@@ -660,6 +660,40 @@ test("on a phone: a tap selects a cell, a second tap edits it, Line in a cell, E
   await expect(panel(page)).toBeHidden();
 });
 
+test("on a phone: a quick double tap on a cell edits it, whether iOS tells it as two taps or as a tap and a double click", async ({ page }, info) => {
+  test.skip(info.project.name !== "iphone", "the phone's profile");
+  const name = nameOf(info, "te-phone-double");
+  writeDoc(name, PIPE);
+  await page.goto(hrefOf(name));
+  await expect.poll(() => editorText(page)).toBe(PIPE);
+  await page.locator(".cm-content .cm-line").nth(4).tap();
+  await page.getByRole("button", { name: "Open the table editor" }).tap();
+  await expect(panel(page)).toBeVisible();
+  // Safari's double tap to zoom is off on the grid: its two taps are taps
+  // (a pinch and a pan are left to the browser)
+  expect(await panel(page).getByRole("grid").evaluate((e) => getComputedStyle(e).touchAction)).toBe("manipulation");
+  // two taps at once on a cell not selected: edited
+  await cell(page, 2, 1).tap();
+  await cell(page, 2, 1).tap();
+  await expect(panel(page).locator("textarea")).toBeFocused();
+  await page.keyboard.type("1");
+  await expectTable(page, name, (t) => expect(texts(t)[5]).toBe("f1"));
+  // a tap and a double click (iOS's double tap with the second tap taken
+  // by its gesture): edited, the focus given in the event's handler
+  await cell(page, 1, 0).tap();
+  await expect(cell(page, 1, 0)).toHaveAttribute("aria-selected", "true");
+  await expect(panel(page).locator("textarea")).toHaveCount(0);
+  await cell(page, 0, 1).dispatchEvent("dblclick");
+  await expect(panel(page).locator("textarea")).toBeFocused();
+  await expect(cell(page, 0, 1)).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.type("2");
+  await expectTable(page, name, (t) => expect(texts(t)[1]).toBe("b2"));
+  // a double click in the cell being edited is the text area's
+  await panel(page).locator("textarea").dispatchEvent("dblclick");
+  await expect(panel(page).locator("textarea")).toBeFocused();
+  await expect(panel(page).locator("textarea")).toHaveValue("b2");
+});
+
 test("on a phone: a CSV file of 20,000 rows in the windowed grid, scrolled within the panel both ways, a cell far down tapped twice and typed in", async ({ page }, info) => {
   test.skip(info.project.name !== "iphone", "the phone's profile");
   const name = nameOf(info, "te-phone-csv").replace(/\.md$/, ".csv");

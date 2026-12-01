@@ -66,7 +66,7 @@ cleanup() {
         kill "$jupyter" 2>/dev/null || true
         wait "$jupyter" 2>/dev/null || true
     fi
-    for pid in "$server" "${secret_server:-}" "${trust_servers[@]}"; do
+    for pid in "$server" "${secret_server:-}" "${first_server:-}" "${trust_servers[@]}"; do
         [ -n "$pid" ] || continue
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
@@ -149,6 +149,20 @@ for project in webkit chromium firefox iphone; do
     fi
     echo "$turl" >"$d/url"
 done
+
+# A first launch on a phone (e2e/tests/small.spec.ts): a library of its
+# own, empty until that test writes one note in it, not trusted (as the
+# iOS application's own folder is at first).
+mkdir -p "$work/first/library" "$work/first/data"
+"$panda" serve "$work/first/library" --data "$work/first/data" --port 0 --ui ui/dist --no-memory \
+    --settings "$work/config/first-settings.json" >"$work/first/log" 2>&1 &
+first_server=$!
+furl=$(address_in "$work/first/log")
+if [ -z "$furl" ]; then
+    echo "the first launch's server did not start:" >&2
+    cat "$work/first/log" >&2
+    exit 1
+fi
 
 # Servers that a loop on the host kills and starts again, on the same
 # port: `supervise DIR` serves DIR/library (or DIR/other while the file
@@ -264,6 +278,7 @@ podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -v "$work/restart:$work/restart" -v "$work/soak:$work/soak" -v "$work/config:$work/config" \
     -v "$work/secret/library:$work/secret/library" -e PANDA_SECRET_URL="$surl" -e PANDA_SECRET_LIBRARY="$work/secret/library" \
     -v "$work/trust:$work/trust" -e PANDA_TRUST="$work/trust" \
+    -v "$work/first/library:$work/first/library" -e PANDA_FIRST_URL="$furl" -e PANDA_FIRST_LIBRARY="$work/first/library" \
     -e PANDA_JUPYTER_URL="$jupyter_url" -e PANDA_JUPYTER_TOKEN="$jupyter_token" \
     -e PANDA_URL="$url" -e PANDA_LIBRARY="$work/library" -e CI=1 -e PANDA_SETTINGS="$work/config/settings.json" \
     -e PANDA_RESTART_URL="$rurl" -e PANDA_RESTART_LIBRARY="$work/restart/library" -e PANDA_CONTROL="$work/restart/control" \

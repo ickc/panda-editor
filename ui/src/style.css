@@ -1502,6 +1502,11 @@ body[data-right="closed"] #right-sidebar {
   width: max-content;
   min-width: 100%;
 }
+/* a quick double tap on a cell is two taps (the second edits it), not
+   Safari's zoom, which takes the second tap: pans and pinches stay */
+#table-editor table[role="grid"] {
+  touch-action: manipulation;
+}
 #table-editor .te-caption {
   box-sizing: border-box;
   display: block;

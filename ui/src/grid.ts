@@ -12,7 +12,8 @@
 // leaves the cell and then the editor, Tab goes to the next cell (a new
 // row after the last). In a cell being edited the text area's keys are the
 // system's; Enter ends the edit, Option-Enter (Alt-Enter) is a line. On a
-// phone a tap selects a cell, a second tap edits it, and the line's
+// phone a tap selects a cell, a second tap edits it (a quick double tap
+// too, which iOS may tell as one tap and a double click), and the line's
 // "Extend" makes taps grow the selection.
 //
 // What it shows follows three levels (DESIGN, "The table editor"): one
@@ -355,6 +356,7 @@ export class TableEditor {
     new ResizeObserver(() => this.scrolled()).observe(this.scroll);
     this.table.addEventListener("keydown", (e) => this.key(e));
     this.table.addEventListener("click", (e) => this.click(e));
+    this.table.addEventListener("dblclick", (e) => this.doubleClick(e));
     this.table.addEventListener("pointerdown", (e) => {
       const p = this.cellOf(e.target);
       this.dragMoved = false;
@@ -1818,6 +1820,21 @@ export class TableEditor {
     }
     this.endEdit();
     this.moveTo(p, false);
+  }
+
+  /** A double click, or a double tap: the cell is edited. A mouse's
+   * double click has edited it already (its second click, `click`); a
+   * quick double tap on iOS can come as one click and this event, the
+   * second tap taken by the double tap's gesture.
+   * The focus is given here, in the gesture's own handler: iOS raises
+   * the keyboard only then. */
+  private doubleClick(e: MouseEvent): void {
+    const p = this.cellOf(e.target);
+    if (p === null || e.shiftKey || this.extending || (this.editing !== null && same(this.editing.cell, p))) return;
+    this.dragging = false;
+    this.endEdit();
+    this.moveTo(p, false);
+    this.edit(false);
   }
 }
 
