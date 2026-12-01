@@ -1148,6 +1148,8 @@ export function availableIn(name: string, kind: Kind): boolean {
   // a CSV file's: its two views, and the table editor's row and column
   // commands (DESIGN, "CSV files in the table editor")
   if (name.startsWith("csv.")) return kind === "csv";
+  // a note's and an outline's two views (DESIGN, "Kinds and views")
+  if (name === "view.show_text" || name === "view.show_document") return kind === "markdown" || kind === "taskpaper";
   if (kind === "csv" && CSV_TABLE.test(name)) return true;
   if (notebookOnly(name)) return kind === "notebook";
   // (a note made a notebook: "Save a copy as a notebook")
@@ -1313,6 +1315,9 @@ export const TITLES: Readonly<Record<string, string>> = {
   "table.open_editor": "Table: open the table editor",
   "csv.show_text": "Show as text",
   "csv.show_table": "Show as table",
+  "view.show_text": "Show as text",
+  "view.show_document": "Show as document",
+  "view.whitespace": "View: show whitespace (on or off)",
   "table.merge": "Table: merge the selected cells",
   "table.split": "Table: split the merged cell",
   "table.row_head": "Table: make the row a head row",

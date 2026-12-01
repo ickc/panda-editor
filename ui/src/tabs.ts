@@ -177,14 +177,16 @@ export class Tabs<T extends Held> {
 export const NUMBERS = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth"] as const;
 
 /** The tabs a browser tab kept for a reload (main.ts): its library, the
- * paths in their order, the one shown, the temporary one ("" for none). An
- * empty list is the person's: they closed every tab, and a reload leaves
- * the window empty. */
+ * paths in their order, the one shown, the temporary one ("" for none),
+ * and the notes and outlines shown as text (a reload's only: the core's
+ * list has none). An empty list is the person's: they closed every tab,
+ * and a reload leaves the window empty. */
 export interface SavedTabs {
   library: string;
   paths: string[];
   current: string;
   temporary: string;
+  text: string[];
 }
 
 /** The longest path kept, in UTF-8 bytes: the core's for a path it
@@ -196,19 +198,22 @@ const PATH_MAX = 4096;
  * 4,096 bytes with no control character, as the core keeps `last`; a path
  * twice is once), the one shown and the temporary one (each one of them,
  * or ""; the temporary one may be missing: a page kept before it was
- * known); anything else is nothing. The paths are only names: the page opens them through `open`,
+ * known), those shown as text (a list, maybe missing; only paths of the
+ * list kept); anything else is nothing. The paths are only names: the page opens them through `open`,
  * which the core confines as every path. */
 export function savedTabsOf(v: unknown): SavedTabs | null {
   if (typeof v !== "object" || v === null) return null;
   const o = v as Record<string, unknown>;
-  const { library, paths, current, temporary = "" } = o;
-  if (typeof library !== "string" || typeof current !== "string" || typeof temporary !== "string" || !Array.isArray(paths)) return null;
+  const { library, paths, current, temporary = "", text = [] } = o;
+  if (typeof library !== "string" || typeof current !== "string" || typeof temporary !== "string" || !Array.isArray(paths) || !Array.isArray(text)) return null;
   const out: string[] = [];
   for (const p of paths) {
     if (typeof p !== "string" || p === "" || /[\u0000-\u001f\u007f]/.test(p) || new TextEncoder().encode(p).length > PATH_MAX) return null;
     if (!out.includes(p)) out.push(p);
   }
-  return { library, paths: out, current: out.includes(current) ? current : "", temporary: out.includes(temporary) ? temporary : "" };
+  // (shown as text: of those paths, anything else left out)
+  const asText = out.filter((p) => text.includes(p));
+  return { library, paths: out, current: out.includes(current) ? current : "", temporary: out.includes(temporary) ? temporary : "", text: asText };
 }
 
 /** The most tabs the core remembers for a fresh page, and the longest

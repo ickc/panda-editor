@@ -59,6 +59,7 @@ import type { TableAnswer, TableModel, TableOp, TableWindow, TableWindowAsk } fr
 import { record } from "./record";
 import { syntaxOf } from "./styling";
 import { ask, readTable, tableAt } from "./tables";
+import { shownAsText } from "./textmode";
 
 /** The line's commands after Close, and their short words (each named in
  * full by its title): Merge and Split only show when the selection allows
@@ -1877,6 +1878,8 @@ export function tableButton(open: (view: EditorView) => void, keys: () => string
   }
   const place = (state: EditorState): number | null => {
     if (csv) return state.doc.line(1).to;
+    // (a note shown as text: nothing drawn in it; the key still opens it)
+    if (state.facet(shownAsText)) return null;
     const t = state.selection.ranges.length === 1 ? tableAt(state, state.selection.main.head) : null;
     return t === null ? null : state.doc.lineAt(Math.min(t.from, state.doc.length)).to;
   };

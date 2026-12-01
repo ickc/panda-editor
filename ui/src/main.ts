@@ -52,7 +52,7 @@ import { DEFAULT_LOOK, Look } from "./look";
 import { connect as connectMemory, hello as memoryHello, recall, remember, watch } from "./memory";
 import { type Panel, PreviewSwitch, RightSidebar } from "./panels";
 import { hrefOf, type LinkTarget, placeOfHash, resolveLink, resolveWikilink } from "./paths";
-import { closeMenu, type MenuItems, showMenu } from "./menu";
+import { closeMenu, type MenuItems, menuOpen, showMenu } from "./menu";
 import { type LinkClick, Preview } from "./preview";
 import {
   ConnectionLost,
@@ -196,6 +196,14 @@ function switchMarkup(): void {
 }
 // (the core's value, once it answers)
 watch("markup", (v) => setMarkup(v !== "shown"));
+/** Whether whitespace shows in the text view (DESIGN, "Kinds and views"):
+ * off until the person turns it on, remembered on the device. */
+let showsSpaces = recall("whitespace") === "shown";
+function setSpaces(on: boolean): void {
+  showsSpaces = on;
+  for (const t of tabs.all()) t.session.showWhitespace(on);
+}
+watch("whitespace", (v) => setSpaces(v === "shown"));
 /** Whether the system checks the spelling of a note's text: a switch, on
  * until the person turns it off (DESIGN, "Spelling"; remembered on the
  * device: memory.ts). */
@@ -238,6 +246,10 @@ const history = new History(
 );
 /** This note's versions: a panel of the right sidebar. */
 const noteHistory = new History(element("history-pane"), conn, (t) => status.say(t));
+/** The removals this page asked of the core and not yet heard answered
+ * (fileops.ts): the notes open under them that the core says were trashed
+ * meanwhile went at the person's command (`closeRemoved`). */
+const removingHere: string[] = [];
 let actions: FileActions | null = null;
 actions = new FileActions(
   element("file-actions"),
@@ -252,6 +264,10 @@ actions = new FileActions(
   element<HTMLDialogElement>("links"),
   (t) => status.say(t),
   (p) => openNew(p),
+  (p, on) => {
+    if (on) removingHere.push(p);
+    else removingHere.splice(removingHere.indexOf(p), 1);
+  },
 );
 const reportDialog = new ReportDialog(element<HTMLDialogElement>("report"), (t) => status.say(t));
 // (the record on stays on across a reload, so that what goes wrong at a
@@ -563,6 +579,14 @@ const app: AppCommands = {
     void tableEditor.close();
     return true;
   },
+  // a note's and an outline's two views (DESIGN, "Kinds and views")
+  "view.show_text": () => showAsText(true),
+  "view.show_document": () => showAsText(false),
+  "view.whitespace": () => {
+    setSpaces(!showsSpaces);
+    remember("whitespace", showsSpaces ? "shown" : "hidden");
+    return true;
+  },
   "table.merge": inTableEditor("table.merge"),
   "table.split": inTableEditor("table.split"),
   "table.row_head": inTableEditor("table.row_head"),
@@ -691,6 +715,16 @@ const app: AppCommands = {
     ]),
   ),
 };
+/** Shows the current note or outline as text, or as a document again:
+ * kept for its tab and across a reload (`saveTabs`), not once it is
+ * closed. */
+function showAsText(on: boolean): boolean {
+  const tab = current();
+  if (tab === null || !tab.session.showAsText(on)) return false;
+  saveTabs();
+  return true;
+}
+
 /** "Save a copy as Markdown": the outline's text as the core writes it in
  * Markdown (pandadown's `taskpaper::to_markdown`), in a new note beside
  * it (`name.md`, else `name 2.md`…: never over a file, `create` refuses
@@ -743,7 +777,12 @@ function listedCommands(): { name: string; title: string; keys: string }[] {
   // switch, the other view)
   const csvNow = (n: string) =>
     kind !== "csv" || n === "table.open_editor" || (n === "csv.show_text" ? tableEditor.isOpen() : n === "csv.show_table" ? !tableEditor.isOpen() : !n.startsWith("table.") || tableEditor.isOpen());
-  const names = [...new Set([...Object.keys(commandsOf(kind)), ...Object.keys(app)])].filter((n) => availableIn(n, kind) && power.offers(n) && library.offers(n) && csvNow(n));
+  // (a note's view: the other one; whitespace in the text view only)
+  const asText = current()?.session.shownAsText ?? false;
+  const viewNow = (n: string) => (n === "view.show_text" ? !asText : n === "view.show_document" || n === "view.whitespace" ? asText : true);
+  const names = [...new Set([...Object.keys(commandsOf(kind)), ...Object.keys(app)])].filter(
+    (n) => availableIn(n, kind) && power.offers(n) && library.offers(n) && csvNow(n) && viewNow(n),
+  );
   return names.map((name) => ({
     name,
     title: TITLES[name] ?? name,
@@ -903,6 +942,9 @@ const savedTabs = (() => {
     return null;
   }
 })();
+/** The notes and outlines shown as text before a reload, until their tabs
+ * are made again (`makeTab`). */
+const textOnReload = new Set<string>();
 /** Whether the saved tabs were looked at (at the first `hello`). */
 let restored = false;
 /** The note a fresh page shows first from the core's list: when it is gone
@@ -922,8 +964,10 @@ function saveTabs(): void {
   if (paths.length === 0 && !closedAll) return;
   const temporary = temporaryTab()?.path ?? behind.find((b) => b.temporary)?.path ?? "";
   const shown = groupView.shown?.path ?? "";
+  // (shown as text: for a reload only, not the core's list)
+  const text = [...tabs.focused.tabs.filter((t) => t.session.shownAsText && t.kind !== "text" && t.kind !== "csv").map((t) => t.path), ...textOnReload];
   try {
-    sessionStorage.setItem(TABS, JSON.stringify({ library: libraryId, paths, current: shown, temporary }));
+    sessionStorage.setItem(TABS, JSON.stringify({ library: libraryId, paths, current: shown, temporary, text }));
   } catch {
     // not kept: a reload opens the address's note alone
   }
@@ -1120,6 +1164,9 @@ let openedOnce = false;
 /** The open note was removed: the nearest note opens when the list
  * follows. */
 let afterRemoval: string | null = null;
+/** The nearest note is opening after a removal: what was said of the
+ * removal (an answer, when the person made it here) stays. */
+let openingNearest = false;
 /** Whether the connection has been open once (else it is connecting, not
  * reconnecting). */
 let connected = false;
@@ -1457,7 +1504,12 @@ function closeRemoved(tab: Tab, trash: string): void {
       ? `${path} is not there any more (removed or renamed while this page was offline).`
       : `${path} was moved to the trash (${trash}). Its versions stay in the history: “Removed, renamed…” in the files’ menu lists removed notes.`;
   record("note", { closed: alias(path), why: trash === "" ? "gone while offline" : "removed" });
-  status.event(what, `removed:${path}`);
+  // A removal the person made here is the answer to their command: it
+  // fades. It stays when it says what they
+  // did not ask for: removed from elsewhere, or typing in it kept or lost.
+  const ours = trash !== "" && removingHere.some((p) => path === p || path.startsWith(`${p}/`));
+  if (ours && unsent === null) status.say(what);
+  else status.event(what, `removed:${path}`);
   if (unsent === null) {
     afterRemoval = path;
     // (gone while offline: the list is the server's already)
@@ -1510,6 +1562,7 @@ function openNearest(): void {
   afterRemoval = null;
   const next = nearest(files, removed);
   if (next !== null) {
+    openingNearest = true;
     location.replace(hrefOf(next));
   } else {
     window.history.replaceState(null, "", location.pathname + location.search);
@@ -1608,6 +1661,8 @@ let vacancy: number | undefined;
  * the note shown stays until the new one is there. */
 async function openFromHash(again = false): Promise<void> {
   const { path, fragment } = placeOfHash(location.hash);
+  const nearestAfterRemoval = openingNearest;
+  openingNearest = false;
   const open = current();
   // (a new tab, or a tab kept, was asked for another file: not this
   // opening's)
@@ -1660,8 +1715,8 @@ async function openFromHash(again = false): Promise<void> {
     sendKeptElsewhere();
   }
   // (the answer was about the note left; states and what happened to
-  // the notes stay)
-  status.say("");
+  // the notes stay; and the answer that the note left was removed)
+  if (!nearestAfterRemoval) status.say("");
   opening++;
   /** The connection dropped meanwhile: asked for again when it is back. */
   let waits = false;
@@ -1824,6 +1879,9 @@ function makeTab(path: string, opened: OpenAnswer, parent: HTMLElement | null): 
   made = new Tab(session);
   // (the person changed its note: a temporary tab is kept open)
   session.edited = () => keepTab(made);
+  session.showWhitespace(showsSpaces);
+  // (shown as text before a reload)
+  if (textOnReload.delete(path)) session.showAsText(true);
   return made;
 }
 
@@ -2038,6 +2096,7 @@ conn.onReady((hello) => {
     restored = true;
     const fresh = savedTabs === null || savedTabs.library !== libraryId;
     const saved = fresh ? rememberedTabsOf(recall("tabs"), libraryId) : savedTabs;
+    if (!fresh) for (const p of savedTabs.text) textOnReload.add(p);
     let here = placeOfHash(location.hash).path;
     if (saved !== null && here === "" && saved.paths.length > 0) {
       here = saved.current !== "" ? saved.current : saved.paths[0]!;
@@ -2326,6 +2385,16 @@ window.addEventListener("hashchange", () => void openFromHash());
 // The page's keys (keymap.ts): wherever the focus is in this page (in the
 // preview's frame the browser's own keys apply: it runs no script).
 listenForKeys(window, () => keys, app, () => current()?.view ?? null, () => current()?.kind ?? "markdown");
+// Escape with nothing else to close dismisses the newest notice that stays
+// without the mouse: heard last, on the window, so that what Escape closes first
+// has taken it (the text's find panel and its cursors, editor.escape; a
+// dialog, a menu, a drawer, the table editor, the live panel, a field's
+// own), each of which prevents its default.
+window.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  if (document.querySelector("dialog[open]") !== null || menuOpen()) return;
+  if (status.dismissNewest()) e.preventDefault();
+});
 // What the macOS application asks (appevent.ts): File > New Tab and Close
 // Tab as their keys would, and a note asked for from outside the page in
 // a new tab, the cursor in it (New Note's draft is typed in at once).

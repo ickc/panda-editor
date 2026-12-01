@@ -120,6 +120,12 @@ const KEYS: &[(&str, Scope, Kind)] = &[
     ("markup", Scope::Device, Kind::OneOf(&["hidden", "shown"])),
     // reading follows writing
     ("follow", Scope::Device, Kind::OneOf(&["on", "off"])),
+    // whitespace shown in the text view (2026-12-01)
+    (
+        "whitespace",
+        Scope::Device,
+        Kind::OneOf(&["shown", "hidden"]),
+    ),
     // the system's spelling checker in a note's text (2026-12-01)
     ("spelling", Scope::Device, Kind::OneOf(&["on", "off"])),
     // the event record (record.ts)
@@ -392,6 +398,8 @@ mod tests {
         assert_eq!(check("panel", "closed"), Ok(Scope::Device));
         assert_eq!(check("last", "a/b.md"), Ok(Scope::Library));
         assert_eq!(check("last", ""), Ok(Scope::Library));
+        assert_eq!(check("whitespace", "shown"), Ok(Scope::Device));
+        assert_eq!(check("whitespace", "hidden"), Ok(Scope::Device));
         assert_eq!(check("spelling", "off"), Ok(Scope::Device));
         assert_eq!(check("spelling", "on"), Ok(Scope::Device));
         for (k, v) in [
@@ -404,6 +412,7 @@ mod tests {
             ("preview", "closed"),
             ("panel", "Contents"),
             ("markup", "on"),
+            ("whitespace", "on"),
             ("last", "a\nb.md"),
             ("last", &"a".repeat(VALUE_MAX + 1)),
             ("theme", "ink"),

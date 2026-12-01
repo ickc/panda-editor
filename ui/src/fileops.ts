@@ -70,6 +70,10 @@ export class FileActions {
     private readonly tell: (text: string) => void,
     /** Opens a file in a new tab (the menu's "Open in a new tab"). */
     private readonly openNew: (path: string) => void = () => {},
+    /** A removal of `path` is asked of the core (`on`), or answered: the
+     * core's `trashed` events of the notes open under it come between,
+     * and are this page's own doing (main.ts says them as an answer). */
+    private readonly removing: (path: string, on: boolean) => void = () => {},
   ) {
     bar.addEventListener("click", (e) => {
       const b = (e.target as Element).closest<HTMLButtonElement>("button[data-action]");
@@ -286,6 +290,7 @@ export class FileActions {
       `Remove ${what}? It is moved to the library's trash (.panda/trash), and ${kept} in the history ("Removed, renamed…" lists removed notes).`,
     );
     if (!ok) return;
+    this.removing(t.path, true);
     try {
       const a = await this.conn.request({ t: "remove", path: t.path });
       this.trashed(t.path, a.trash);
@@ -294,6 +299,8 @@ export class FileActions {
       if (dir !== "") this.tree.focusPath(dir);
     } catch (e) {
       this.say(`${t.path} was not removed: ${why(e)}`);
+    } finally {
+      this.removing(t.path, false);
     }
   }
 }

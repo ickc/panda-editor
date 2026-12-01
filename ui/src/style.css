@@ -893,6 +893,30 @@ body[data-sidebar="hidden"] #work {
 body[data-kind="text"] #editor {
   --pad-left: 0.75rem;
 }
+/* The text view (textmode.ts; DESIGN, "Kinds and views"): a file of text,
+   or a note or an outline shown as text, in one fixed-width font. */
+#editor .pd-text {
+  --pad-left: 0.75rem;
+}
+#editor .pd-text .cm-scroller {
+  font-family: var(--mono);
+}
+/* Whitespace shown (`view.whitespace`): CodeMirror's dot and arrow in the
+   muted colour, the arrow a mask so that it takes the palette's colour;
+   the spaces at a line's end on a muted tint. */
+#editor .cm-highlightSpace {
+  background: radial-gradient(circle at 50% 55%, var(--muted) 20%, transparent 0) no-repeat;
+  background-size: 0.4em;
+  background-position: calc(min(50%, 0px)) center;
+}
+#editor .cm-highlightTab {
+  background: var(--muted);
+  -webkit-mask: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="200" height="20"><path stroke="black" stroke-width="1" fill="none" d="M1 10H196L190 5M190 15L196 10M197 4L197 16"/></svg>') right 90% / auto 100% no-repeat;
+  mask: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="200" height="20"><path stroke="black" stroke-width="1" fill="none" d="M1 10H196L190 5M190 15L196 10M197 4L197 16"/></svg>') right 90% / auto 100% no-repeat;
+}
+#editor .cm-trailingSpace {
+  background-color: color-mix(in srgb, var(--muted) 30%, transparent);
+}
 #editor .cm-focused {
   outline: none;
 }

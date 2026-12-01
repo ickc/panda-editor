@@ -184,6 +184,17 @@ export class StatusLine {
     record("message", { kind: "event" });
   }
 
+  /** Dismisses the newest event that stays (Escape, with nothing else for
+   * it to close: main.ts), as its × does; whether there was one. A state
+   * is never dismissed: it is still true. */
+  dismissNewest(): boolean {
+    const m = this.events.lastElementChild;
+    if (m === null) return false;
+    m.remove();
+    record("message", { kind: "event", acknowledged: true });
+    return true;
+  }
+
   /** The alert of a failed save; "" when the file is saved again. */
   fail(text: string): void {
     this.alert.textContent = text;

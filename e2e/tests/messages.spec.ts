@@ -12,7 +12,7 @@ import * as path from "node:path";
 
 import { expect, type Page } from "@playwright/test";
 
-import { docName, expectOnDisk, hrefOf, openDoc, test, toEnd, library, writeDoc } from "./helpers";
+import { docName, expectOnDisk, hrefOf, newContext, openDoc, test, toEnd, library, writeDoc } from "./helpers";
 
 async function secondary(page: Page): Promise<string> {
   return (await page.locator("html").getAttribute("data-keyboard")) === "apple" ? "Meta" : "Control";
@@ -69,6 +69,80 @@ test("the event stays across another note opened in the page, until it is acknow
   await events(page).getByRole("button", { name: "Dismiss the notice" }).click();
   await expect(events(page)).toHaveCount(0);
   await expect(page.locator("#notice")).toBeHidden();
+});
+
+test("a note removed from this window: its notice is an answer that fades; removed from another page: it stays", async ({ browser }, info) => {
+  const dir = `t/${info.project.name}-msg-removed`;
+  writeDoc(`${dir}/keep.md`, "# Keep\n");
+  writeDoc(`${dir}/gone.md`, "# Gone\n");
+  const [ca, cb] = await Promise.all([newContext(browser), newContext(browser)]);
+  const [a, b] = await Promise.all([ca.newPage(), cb.newPage()]);
+  await openDoc(a, `${dir}/gone.md`, "# Gone\n");
+  await openDoc(b, `${dir}/gone.md`, "# Gone\n");
+  const item = a.locator(`#tree [role="treeitem"][data-path="${dir}/gone.md"]`);
+  await item.focus();
+  await expect(item).toHaveAttribute("tabindex", "0");
+  a.once("dialog", (d) => void d.accept());
+  await a.keyboard.press("Delete");
+  // here: the answer to the command, which goes by itself
+  await expect(answer(a)).toContainText(`${dir}/gone.md was moved to the trash`);
+  await expect(events(a)).toHaveCount(0);
+  // the other page did not ask: news about its note, which stays
+  await expect(events(b)).toContainText(`${dir}/gone.md was moved to the trash`);
+  await expect(answer(b)).toHaveCount(0);
+  await expect(answer(a)).toHaveCount(0, { timeout: 16_000 });
+  await expect(events(b)).toHaveCount(1);
+  await Promise.all([ca.close(), cb.close()]);
+});
+
+test("Escape dismisses the newest notice that stays, after the find panel and the cursors; never a state", async ({ page }, info) => {
+  const first = docName(info, "msg-esc-1");
+  const second = docName(info, "msg-esc-2");
+  writeDoc(first, "a\r\nb\nc\r\n");
+  writeDoc(second, "x\r\ny\nz\r\n");
+  await openDoc(page, first, "a\nb\nc\n");
+  await toEnd(page);
+  await page.keyboard.type("d");
+  await expect(events(page)).toHaveCount(1);
+  // (within the page: the notices stay)
+  await page.evaluate((h) => (location.hash = h), hrefOf(second).slice(hrefOf(second).indexOf("#")));
+  await expect.poll(() => page.locator(".cm-content .cm-line").allTextContents()).toEqual(["x", "y", "z", ""]);
+  await toEnd(page);
+  await page.keyboard.type("w");
+  await expect(events(page)).toHaveCount(2);
+  await expectOnDisk(second, "x\r\ny\r\nz\r\nw");
+  // a state: the note removed on disk (written again at the next edit)
+  fs.rmSync(path.join(library, second));
+  const state = page.locator('#notice [data-kind="state"]');
+  await expect(state).toContainText("was removed on disk");
+  const mod = await secondary(page);
+  // the find panel first
+  await page.keyboard.press(`${mod}+f`);
+  await expect(page.locator(".cm-search")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".cm-search")).toHaveCount(0);
+  await expect(events(page)).toHaveCount(2);
+  // then one cursor
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.press(mod === "Meta" ? "Meta+Alt+ArrowDown" : "Control+Alt+ArrowDown");
+  await expect(page.locator(".cm-cursorLayer .cm-cursor")).toHaveCount(2);
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".cm-cursorLayer .cm-cursor")).toHaveCount(1);
+  await expect(events(page)).toHaveCount(2);
+  // then the newest notice, and the next
+  await page.keyboard.press("Escape");
+  await expect(events(page)).toHaveCount(1);
+  await expect(events(page)).toContainText(`${first} had mixed line endings`);
+  await expect(page.locator(".cm-content")).toBeFocused();
+  // with the focus elsewhere (the tree), the same
+  const item = page.locator(`#tree [role="treeitem"][data-path="${first}"]`);
+  await item.focus();
+  await expect(item).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(events(page)).toHaveCount(0);
+  // a state is never dismissed: still true
+  await page.keyboard.press("Escape");
+  await expect(state).toContainText("was removed on disk");
 });
 
 test("an answer goes by itself, stays while the pointer rests on it, and goes at the next command", async ({ page }, info) => {

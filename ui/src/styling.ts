@@ -214,8 +214,19 @@ interface Looks {
 /** The extension: shows what `showSpans` gives, in the core's `styles`
  * (`hello`): a style named `emphasis` is the class `ps-emphasis`, on the
  * span's characters or, for a style of lines, on each of its lines; every
- * marker has the class `ps-marker` too. */
-export function styling(styles: readonly Style[]): Extension {
+ * marker has the class `ps-marker` too. `drawn` false (a note shown as
+ * text: DESIGN, "Kinds and views"): the spans are kept for the commands
+ * that ask what is at the cursor (a list going on at Enter), and nothing
+ * of them is drawn. */
+export function styling(styles: readonly Style[], drawn = true): Extension {
+  // (the same fields in both: their values stay through the switch)
+  const kept = [
+    styled,
+    focused,
+    EditorView.focusChangeEffect.of((_, focusing) => setFocused.of(focusing)),
+    styleNames.of(styles.map((s) => s.name)),
+  ];
+  if (!drawn) return kept;
   // (what is not words is not checked for spelling: `spellcheck="false"`
   // on it, inside the text's `spellcheck`, DESIGN, "Spelling")
   const words = (name: string) => (NOT_SPELLED.has(name) ? { attributes: { spellcheck: "false" } } : {});
@@ -528,12 +539,9 @@ export function styling(styles: readonly Style[]): Extension {
     { decorations: (p) => p.decorations },
   );
   return [
-    styled,
-    focused,
-    EditorView.focusChangeEffect.of((_, focusing) => setFocused.of(focusing)),
+    kept,
     atCursor,
     blocks,
-    styleNames.of(names),
     stepper.of(stepInto),
     tip,
     plugin,

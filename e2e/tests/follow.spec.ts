@@ -492,6 +492,24 @@ test("a narrow screen: switching panes lands on the same place", async ({ page }
   await expect.poll(async () => Math.abs((await editorLine(page, "## Section 22")) ?? 100)).toBeLessThan(3);
 });
 
+// (Firefox computes no style for the document of a frame not displayed:
+// the preview took its page for unstyled and loaded it again and again
+// while hidden, and a load as Read was pressed put it back at its top)
+test("a narrow screen: the hidden preview is not loaded again", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 760 });
+  const name = docName(info, "follow-hidden");
+  await open(page, name, 10);
+  await expect(page.locator("#preview-pane")).toBeHidden();
+  await page.evaluate(() => {
+    const w = window as unknown as { loads: number };
+    w.loads = 0;
+    document.getElementById("preview")!.addEventListener("load", () => w.loads++);
+  });
+  // (it is looked at again 0.25, 0.5, 1, 2 and 4 s apart, then every 5 s)
+  await page.waitForTimeout(6000);
+  expect(await page.evaluate(() => (window as unknown as { loads: number }).loads)).toBe(0);
+});
+
 test("the size of rendered for a 110 KB document", async ({ page }, info) => {
   // every `rendered` the page receives: its size, and its `blocks`' size
   await page.addInitScript(() => {

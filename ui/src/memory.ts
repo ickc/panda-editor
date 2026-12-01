@@ -21,9 +21,9 @@
 // copy is lost, nothing else.
 
 /** The values the page remembers; each module reads and watches its own. */
-export type Key = "left" | "preview" | "panel" | "markup" | "follow" | "spelling" | "record" | "last" | "tabs" | "jupyter";
+export type Key = "left" | "preview" | "panel" | "markup" | "follow" | "whitespace" | "spelling" | "record" | "last" | "tabs" | "jupyter";
 
-const KEYS: readonly Key[] = ["left", "preview", "panel", "markup", "follow", "spelling", "record", "last", "tabs", "jupyter"];
+const KEYS: readonly Key[] = ["left", "preview", "panel", "markup", "follow", "whitespace", "spelling", "record", "last", "tabs", "jupyter"];
 /** The keys whose values are the library's (the core keeps them in the
  * library's folder of its data folder; the browser's copy is named after the
  * library). */

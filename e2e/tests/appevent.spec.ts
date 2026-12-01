@@ -141,14 +141,16 @@ test("the menus' commands: each one the page has, taken when the application ask
   const items = menuCommands();
   expect(items.length).toBeGreaterThan(30);
   // the command list's keys, by command (each row's `data-path` is its name)
-  expect(await tell(page, { command: "commands.show" })).toBe(false);
-  const list = page.getByRole("dialog", { name: "Run a command" });
-  await expect(list).toBeVisible();
-  const listed = new Map<string, string>(
-    await list.locator("li[data-path]").evaluateAll((lis) => lis.map((li) => [(li as HTMLElement).dataset["path"]!, li.querySelector(".keys")?.textContent ?? ""] as [string, string])),
-  );
-  await page.keyboard.press("Escape");
-  await expect(list).toBeHidden();
+  const commandList = async (): Promise<Map<string, string>> => {
+    expect(await tell(page, { command: "commands.show" })).toBe(false);
+    const list = page.getByRole("dialog", { name: "Run a command" });
+    await expect(list).toBeVisible();
+    const rows = await list.locator("li[data-path]").evaluateAll((lis) => lis.map((li) => [(li as HTMLElement).dataset["path"]!, li.querySelector(".keys")?.textContent ?? ""] as [string, string]));
+    await page.keyboard.press("Escape");
+    await expect(list).toBeHidden();
+    return new Map<string, string>(rows);
+  };
+  const listed = await commandList();
   // (the application's own block gives Cmd-Shift-T to tab.reopen, which a
   // browser keeps for itself: shell.rs's test checks that one)
   const applicationsKeys = new Set(["tab.reopen"]);
@@ -160,7 +162,15 @@ test("the menus' commands: each one the page has, taken when the application ask
   // each command of the menus is the page's: in its command list (which
   // lists every command the page has for a note)... (not each run here:
   // the files' would change the library every test's page shows)
-  for (const { command } of items) expect(listed.has(command), `${command} is no command of the page's`).toBe(true);
+  // (Show as Document and Show Whitespace are the list's only while the
+  // note is shown as text, where Show as Text is not: "Kinds and views")
+  const inTextView = new Set(["view.show_document", "view.whitespace"]);
+  for (const { command } of items) if (!inTextView.has(command)) expect(listed.has(command), `${command} is no command of the page's`).toBe(true);
+  expect(await tell(page, { command: "view.show_text" })).toBe(false);
+  const ofTheView = async () => [...(await commandList()).keys()].filter((c) => c === "view.show_text" || inTextView.has(c)).sort();
+  await expect.poll(ofTheView).toEqual(["view.show_document", "view.whitespace"]);
+  expect(await tell(page, { command: "view.show_document" })).toBe(false);
+  await expect.poll(ofTheView).toEqual(["view.show_text"]);
   // ...and taken when the application asks for it (the line's value
   // false), run as from the command list
   expect(await tell(page, { command: "find.open" })).toBe(false);

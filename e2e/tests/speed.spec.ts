@@ -8,7 +8,9 @@
 // the middle, each timed to the editor's next frame, to the preview's
 // text showing it, and the longest frame in the second after it; with
 // markup hidden (a new browser's) and shown, the preview hidden, the right
-// sidebar open on Contents, the spelling unchecked (`nospell`).
+// sidebar open on Contents, the spelling unchecked (`nospell`); and in
+// the text view (DESIGN, "Kinds and views": a file of Python, a note or
+// an outline shown as text), with whitespace shown or not.
 // TYPING_MEASURE may narrow it, as
 // `kinds=list,prose;sizes=10,100;looks=hidden,shown` (sizes in KB):
 //
@@ -18,7 +20,7 @@ import { type Browser, expect, type Page, type TestInfo } from "@playwright/test
 
 import { editorDoc, hrefOf, newContext, preview, summary, test, writeDoc } from "./helpers";
 
-type Kind = "list" | "prose" | "taskpaper" | "notebook";
+type Kind = "list" | "prose" | "taskpaper" | "notebook" | "code";
 
 /** A document of about `size` bytes, with the word MIDDLE in its middle
  * (where the keys are typed), and its file's extension. */
@@ -58,6 +60,14 @@ function made(kind: Kind, size: number): { text: string; ext: string } {
         i++;
       }
       return { text: parts.join("\n") + "\n", ext: "taskpaper" };
+    case "code":
+      while (n < size) {
+        if (i % 10 === 0) add(`\ndef f${i}(x, y):`);
+        add(`    z = x * ${i} + y  # a comment with words  ${middle() ? " MIDDLE" : ""}`);
+        if (i % 3 === 0) add(`\tif z > ${i}:\n\t\treturn "a string ${i}"`);
+        i++;
+      }
+      return { text: parts.join("\n") + "\n", ext: "py" };
     case "notebook": {
       const cells: Record<string, unknown>[] = [];
       const src = (t: string) => {
@@ -86,6 +96,10 @@ const LOOKS: Record<string, Record<string, string>> = {
   shown: { markup: "shown", preview: "shown", panel: "closed" },
   nopreview: { markup: "hidden", preview: "hidden", panel: "closed" },
   contents: { markup: "hidden", preview: "shown", panel: "contents" },
+  // the text view (a note or an outline shown so by "Show as text"), with
+  // whitespace hidden or shown
+  text: { markup: "hidden", preview: "shown", panel: "closed", whitespace: "hidden", view: "text" },
+  spaces: { markup: "hidden", preview: "shown", panel: "closed", whitespace: "shown", view: "text" },
   // the system's spelling checker off (it is on in the others: DESIGN,
   // "Spelling")
   nospell: { markup: "hidden", preview: "shown", panel: "closed", spelling: "off" },
@@ -110,7 +124,8 @@ async function openAt(browser: Browser, name: string, look: Record<string, strin
   await page.goto(hrefOf(name));
   await expect.poll(async () => (await editorDoc(page)).includes("MIDDLE"), { timeout: wait }).toBe(true);
   await expect(page.locator("#status")).toHaveAttribute("data-state", /saved/, { timeout: wait });
-  if (look["preview"] === "shown") {
+  // (a file of code has no preview)
+  if (look["preview"] === "shown" && !name.endsWith(".py")) {
     try {
       await expect(preview(page).locator("body")).toContainText("MIDDLE", { timeout: wait });
     } catch {
@@ -127,6 +142,15 @@ async function openAt(browser: Browser, name: string, look: Record<string, strin
     view.dispatch({ selection: { anchor: at }, scrollIntoView: true });
     view.focus();
   });
+  if (look["view"] === "text" && !name.endsWith(".py")) {
+    await page.keyboard.press("F1");
+    const dialog = page.getByRole("dialog", { name: "Run a command" });
+    await dialog.getByRole("combobox").fill("view.show_text");
+    await dialog.locator(`[role=option][data-path="view.show_text"]`).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.locator("#editor .cm-gutters")).toHaveCount(1);
+    await page.evaluate(() => (document.querySelector(".cm-content") as HTMLElement).focus());
+  }
   // what the page does once (the first styling, formulas, the contents)
   await page.waitForTimeout(1500);
   return page;
@@ -194,7 +218,7 @@ test.use({ trace: "off" });
 const median = (xs: number[]) => (xs.length === 0 ? NaN : Math.round([...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]!));
 
 function narrowed(): { kinds: Kind[]; sizes: number[]; looks: string[] } {
-  const all = { kinds: ["list", "prose", "taskpaper", "notebook"] as Kind[], sizes: [10, 100, 500, 2000], looks: Object.keys(LOOKS) };
+  const all = { kinds: ["list", "prose", "taskpaper", "notebook", "code"] as Kind[], sizes: [10, 100, 500, 2000], looks: Object.keys(LOOKS) };
   for (const part of (process.env["TYPING_MEASURE"] ?? "").split(";")) {
     const [k, v] = part.split("=");
     if (v === undefined) continue;
@@ -232,7 +256,7 @@ test("by hand: a key's time in large documents of four kinds", async ({ browser 
         }
         let t: KeyTimes;
         try {
-          t = await timeKeysIn(page, "abcde", LOOKS[look]!["preview"] === "shown", 60_000);
+          t = await timeKeysIn(page, "abcde", LOOKS[look]!["preview"] === "shown" && kind !== "code", 60_000);
         } finally {
           await page.context().close();
         }

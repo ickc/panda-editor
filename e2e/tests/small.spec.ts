@@ -281,6 +281,29 @@ test("on a phone, Enter goes on with a list and ends an empty item", async ({ pa
   await expectOnDisk(name, "- one\n- two\nplain");
 });
 
+// Kinds and views (DESIGN, "Kinds and views"): a note shown as text on a
+// phone keeps its preview, behind the switch Write / Read.
+test("on a phone, a note shown as text: line numbers, and Read still shows its preview", async ({ page }, info) => {
+  test.skip(info.project.name === "ipad", "an iPad is wide");
+  await phone(page, info.project.name);
+  const name = `t/${info.project.name}-phone-text.md`;
+  writeDoc(name, "# Phone\n\n- **one**\n");
+  await page.goto(hrefOf(name));
+  await expect.poll(() => editorText(page)).toBe("# Phone\n\n- **one**\n");
+  await page.keyboard.press("F1");
+  await page.locator("#quick-input").fill("view.show_text");
+  await page.locator(`#quick-list [role=option][data-path="view.show_text"]`).click();
+  await expect(page.locator("#quick-open")).toBeHidden();
+  await expect(page.locator("#editor .cm-lineNumbers .cm-gutterElement", { hasText: /^3$/ })).toBeVisible();
+  await expect(page.locator(".cm-content [class*='ps-']")).toHaveCount(0);
+  expect(await noSideways(page)).toBe(true);
+  const panes = page.getByRole("group", { name: "Write or read" });
+  await panes.getByRole("button", { name: "Read" }).click();
+  await expect(page.frameLocator("#preview").locator("h1")).toHaveText("Phone");
+  await panes.getByRole("button", { name: "Write" }).click();
+  await expect(page.locator("#editor .cm-gutters")).toBeVisible();
+});
+
 // Tabs inside one page (DESIGN, "Tabs inside one page"): a phone has no
 // strip (it is for a wide window); the open tabs come first in quick
 // open (the bar's name), the tree's menu opens a note in a new tab, and

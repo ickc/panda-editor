@@ -42,7 +42,7 @@ import {
 import type { SpanTable } from "./spans";
 import { hideMarkup, showSpans, styling } from "./styling";
 import { type TableHost, tableHelpers, tableHost } from "./tables";
-import { TextMode } from "./textmode";
+import { TextMode, whitespaceShown } from "./textmode";
 
 /** What a page could not send, kept for the page loaded after it (the
  * tab's storage: main.ts): the version it had reached, the text at that
@@ -168,6 +168,15 @@ export class Session {
   readonly kind: Kind;
   /** A file of text's language and gutter. */
   private readonly text: TextMode | null;
+  /** A note's or an outline's text view (DESIGN, "Kinds and views"): its
+   * gutter and colours when it is shown as text; null for the other
+   * kinds. */
+  private readonly textView: TextMode | null;
+  /** Whether a note or an outline is shown as text (`showAsText`). */
+  private asText = false;
+  /** Whitespace shown in the text view (a device's switch: main.ts). */
+  private spaces = false;
+  private readonly whitespace = new Compartment();
   /** A notebook's outputs this page was sent (`outputs`), by hash. */
   private readonly outputs = new Map<string, ShownOutput>();
   /** Power mode: whether the notebook has a kernel connected (kept for a
@@ -210,6 +219,9 @@ export class Session {
     // (a CSV file's text view is a file of text's, uncoloured; its grid
     // asks the core through the tables' host)
     this.text = this.kind === "text" || this.kind === "csv" ? new TextMode(path) : null;
+    // (a note's text is coloured as Markdown whatever its extension; an
+    // outline's has no language)
+    this.textView = this.kind === "markdown" ? new TextMode("note.md", false) : this.kind === "taskpaper" ? new TextMode(path, false) : null;
     const state = this.makeState(opened.text, opened.version);
     this.view = parent === null ? new EditorView({ state }) : new EditorView({ parent, state });
     this.unwatch = conn.onStatus((s) => {
@@ -227,11 +239,7 @@ export class Session {
       this.text !== null
         ? [this.text.extension(), this.kind === "csv" ? tableHost.of(this.tables()) : []]
         : this.kind === "taskpaper"
-          ? [
-              this.look.of([styling(this.styles), codeColours()]),
-              this.hiding.of(hideMarkup.of(this.hidesMarkup)),
-              outlineMode(this.outline(), isApple()),
-            ]
+          ? [this.look.of(this.looks()), this.hiding.of(hideMarkup.of(this.hidesMarkup)), outlineMode(this.outline(), isApple())]
           : [
               wrapSelection,
               noteComments,
@@ -239,7 +247,7 @@ export class Session {
               linkOnPaste,
               tableHelpers,
               tableHost.of(this.tables()),
-              this.look.of([styling(this.styles), codeColours()]),
+              this.look.of(this.looks()),
               this.hiding.of(hideMarkup.of(this.hidesMarkup)),
               // a notebook is a note whose code cells have their outputs
               // under them (notebook.ts)
@@ -259,6 +267,7 @@ export class Session {
         sayFacet.of((text) => this.notice(text, "answer")),
         search({ top: true }),
         kindOwn,
+        this.whitespace.of(this.spacesShown()),
         closePairs,
         killBuffer,
         this.keys.of(this.keymap),
@@ -390,6 +399,50 @@ export class Session {
     }
   }
 
+  /** How a note or an outline is drawn: as a document (styled, markup
+   * hidden, drawn in place, code blocks coloured), or as text (its spans
+   * kept for its commands, nothing of them drawn; line numbers, one
+   * font, coloured as Markdown). */
+  private looks(): Extension {
+    return this.asText && this.textView !== null
+      ? [styling(this.styles, false), this.textView.extension()]
+      : [styling(this.styles), codeColours()];
+  }
+
+  /** Whether the editor shows the text as text: a file of text, a CSV
+   * file's text (its grid is a panel over it), a note or an outline
+   * shown as text. What is off in the text view asks it (the state's
+   * facet `shownAsText`, textmode.ts, says the same). */
+  get shownAsText(): boolean {
+    return this.text !== null || this.asText;
+  }
+
+  /** Shows a note or an outline as text, or as a document again (DESIGN,
+   * "Kinds and views"): the same editor, its state reconfigured, so that
+   * nothing typed, undone or not yet sent changes. False for a kind that
+   * has no other view here. */
+  showAsText(on: boolean): boolean {
+    if (this.textView === null) return false;
+    if (this.asText === on) return true;
+    this.asText = on;
+    // (nothing shown as text is checked for spelling)
+    this.view.dispatch({
+      effects: [this.look.reconfigure(this.looks()), this.whitespace.reconfigure(this.spacesShown()), this.spelling.reconfigure(this.spellAttributes())],
+    });
+    return true;
+  }
+
+  private spacesShown(): Extension {
+    return this.spaces && this.shownAsText ? whitespaceShown : [];
+  }
+
+  /** Shows whitespace in the text view, or not (the device's switch). */
+  showWhitespace(on: boolean): void {
+    if (this.spaces === on) return;
+    this.spaces = on;
+    this.view.dispatch({ effects: this.whitespace.reconfigure(this.spacesShown()) });
+  }
+
   /** Hides markup away from the cursor, or shows all of it (the switch). */
   hideMarkup(on: boolean): void {
     this.hidesMarkup = on;
@@ -399,12 +452,13 @@ export class Session {
 
   /** The text's attributes for the system's spelling checker: on in a
    * note, an outline and a notebook while the switch is; never in a file
-   * of code or plain text, nor a CSV file's text. What is not words in a
+   * of code or plain text, nor a CSV file's text, nor a note or an
+   * outline shown as text (`shownAsText`). What is not words in a
    * note is left out by its styles (styling.ts, `NOT_SPELLED`). Nothing
    * rewrites what is typed: CodeMirror's own `autocorrect`,
    * `autocapitalize` and `writingsuggestions` stay off. */
   private spellAttributes(): Extension {
-    return this.checksSpelling && this.text === null ? EditorView.contentAttributes.of({ spellcheck: "true" }) : [];
+    return this.checksSpelling && !this.shownAsText ? EditorView.contentAttributes.of({ spellcheck: "true" }) : [];
   }
 
   /** Turns the system's spelling checker on or off (the switch). */
@@ -645,7 +699,7 @@ export class Session {
     const styles = hello.styles ?? [];
     if (this.text === null && JSON.stringify(styles) !== JSON.stringify(this.styles)) {
       this.styles = styles;
-      this.view.dispatch({ effects: this.look.reconfigure([styling(styles), codeColours()]) });
+      this.view.dispatch({ effects: this.look.reconfigure(this.looks()) });
     }
     const opened = await this.conn.request({ t: "open", path: this.path });
     this.following = true;

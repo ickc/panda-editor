@@ -172,13 +172,19 @@ export class Preview {
   }
 
   /** After a pause (longer each time, at most 5 s), the frame's page is
-   * loaded again unless it is there by then. */
+   * loaded again unless it is there by then. A hidden frame (a phone's
+   * Write pane shown) is only looked at again: Firefox computes no style
+   * for the document of a frame that is not displayed, so its page looked
+   * unstyled and was loaded again and again while hidden, and a load
+   * that came as the person turned to Read put the preview back at its
+   * top (the end-to-end test "a narrow screen: switching panes", 6 runs
+   * in 100 under load, 2026-12-01). */
   private watch(): void {
     if (this.retryTimer !== null) return;
     this.retry = Math.min(Math.max(this.retry * 2, 250), 5000);
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
-      if (!this.loaded()) this.frame.src = serverAddress("preview.html").href;
+      if (!this.loaded() && this.frame.getClientRects().length > 0) this.frame.src = serverAddress("preview.html").href;
     }, this.retry);
   }
 
