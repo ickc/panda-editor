@@ -239,31 +239,44 @@ pub fn finish_menus(items: &[super::Finish]) {
     }
 }
 
-/// WebKit's text substitutions, which macOS's text services would apply to
-/// what is typed in a web view (the system's Keyboard settings: smart quotes
-/// and dashes, text replacement, spelling corrected), off for the
-/// application's web views: Markdown's own marks (`"`, `'`, `--`, `...`)
-/// stay as typed (DESIGN, "Spelling": nothing rewrites what is typed;
-/// B6). Registered as the application's defaults,
-/// which WebKit reads when a web view's text checker starts: nothing is
-/// written to the person's preferences, and a value set there would still
-/// win (Panda has no Edit > Substitutions to set one). The spelling's
-/// underline (`WebContinuousSpellCheckingEnabled`) is left alone. Before any
-/// web view is made.
-pub fn no_substitutions() {
-    let names: Vec<Retained<NSString>> = [
-        "WebAutomaticQuoteSubstitutionEnabled",
-        "WebAutomaticDashSubstitutionEnabled",
-        "WebAutomaticTextReplacementEnabled",
-        "WebAutomaticSpellingCorrectionEnabled",
-    ]
-    .iter()
-    .map(|k| NSString::from_str(k))
-    .collect();
-    let no = NSNumber::new_bool(false);
+/// What WebKit's text checker does in the application's web views, said
+/// before any web view is made (WebKit reads these once, when its text
+/// checker starts):
+///
+/// - macOS's substitutions off (the system's Keyboard settings: smart
+///   quotes and dashes, text replacement, spelling corrected): Markdown's
+///   own marks (`"`, `'`, `--`, `...`) stay as typed (DESIGN, "Spelling":
+///   nothing rewrites what is typed).
+/// - Spelling checked while typing on. In an application's web view it is
+///   off unless the application's defaults say otherwise (Safari says so
+///   for itself), so the page's `spellcheck` attribute alone drew no
+///   underline under a word that is wrong. Where it is
+///   checked stays the page's to say (its attribute, and "Check Spelling
+///   While Typing", which turns the attribute off).
+///
+/// Registered as the application's defaults: nothing is written to the
+/// person's preferences, and a value set there would still win (Panda has
+/// no Edit > Substitutions or Spelling and Grammar submenu to set one).
+pub fn text_checking() {
+    let settings = [
+        ("WebAutomaticQuoteSubstitutionEnabled", false),
+        ("WebAutomaticDashSubstitutionEnabled", false),
+        ("WebAutomaticTextReplacementEnabled", false),
+        ("WebAutomaticSpellingCorrectionEnabled", false),
+        ("WebContinuousSpellCheckingEnabled", true),
+    ];
+    let names: Vec<Retained<NSString>> = settings
+        .iter()
+        .map(|(k, _)| NSString::from_str(k))
+        .collect();
+    let (no, yes) = (NSNumber::new_bool(false), NSNumber::new_bool(true));
     let keys: Vec<&NSString> = names.iter().map(|k| &**k).collect();
-    let off: &AnyObject = &no;
-    let values: Vec<&AnyObject> = names.iter().map(|_| off).collect();
+    let values: Vec<&AnyObject> = settings
+        .iter()
+        .map(|(_, on)| -> &AnyObject {
+            if *on { &yes } else { &no }
+        })
+        .collect();
     let defaults = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &values);
     // SAFETY: a dictionary of strings to numbers, as the method takes.
     unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&defaults) };

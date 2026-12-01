@@ -30,7 +30,7 @@ mod macos {
         Err("no bookmarks on this system".into())
     }
     pub fn let_go(_: &Path) {}
-    pub fn no_substitutions() {}
+    pub fn text_checking() {}
     pub fn let_go_all() {}
     pub fn open_in_browser(_: &str) -> bool {
         false
@@ -204,7 +204,7 @@ fn main() {
         zoom: Mutex::new(zoom),
     };
     // (before any web view: what is typed stays as typed)
-    macos::no_substitutions();
+    macos::text_checking();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
