@@ -331,10 +331,27 @@ test("spelling: the text checked but its code, formulas and addresses; a file of
   // the words themselves are checked (as the browser sees it)
   const checked = await page.locator(".cm-content .cm-line").first().evaluate((l) => (l as HTMLElement).spellcheck);
   expect(checked).toBe(true);
-  // the switch: off, and still off after a reload
+  // the switch: off, and still off after a reload. Off, the text's nodes
+  // are drawn anew: WebKit keeps a misspelled word's mark on its node
+  // after `spellcheck` is off (seen on the Mac: DESIGN, "Spelling")
   await page.locator(".cm-content").click();
+  // (the words' text node taken out of the document at the switch: a
+  // node taken out loses WebKit's marks, wherever CodeMirror puts it back)
+  const tagged = await page.evaluate(() => {
+    const w = window as unknown as { spellNode: Node | null; spellOut: boolean };
+    const walker = document.createTreeWalker(document.querySelector(".cm-content .cm-line")!, NodeFilter.SHOW_TEXT);
+    w.spellNode = walker.nextNode();
+    w.spellOut = false;
+    new MutationObserver((records) => {
+      for (const r of records) for (const n of r.removedNodes) if (n === w.spellNode || n.contains(w.spellNode)) w.spellOut = true;
+    }).observe(document.querySelector(".cm-content")!, { childList: true, subtree: true });
+    return w.spellNode?.textContent ?? "";
+  });
+  expect(tagged).toContain("Some wrods");
   await run(page, "check spelling");
   await expect(content).toHaveAttribute("spellcheck", "false");
+  await expect.poll(() => page.evaluate(() => (window as unknown as { spellOut: boolean }).spellOut)).toBe(true);
+  await expect(page.locator(".cm-content .pd-fresh")).toHaveCount(0);
   await page.reload();
   await expect(page.locator(".cm-content")).toHaveAttribute("spellcheck", "false");
   await expect(page.locator("body")).toHaveAttribute("data-spelling", "off");

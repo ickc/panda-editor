@@ -18,8 +18,8 @@ import {
 } from "./collab";
 import { history } from "@codemirror/commands";
 import { search } from "@codemirror/search";
-import { type ChangeDesc, ChangeSet, Compartment, EditorState, type Extension, Text, Transaction } from "@codemirror/state";
-import { drawSelection, EditorView, highlightSpecialChars, tooltips, type ViewUpdate } from "@codemirror/view";
+import { type ChangeDesc, ChangeSet, Compartment, EditorState, type Extension, StateEffect, StateField, Text, Transaction } from "@codemirror/state";
+import { Decoration, drawSelection, EditorView, highlightSpecialChars, tooltips, type ViewUpdate } from "@codemirror/view";
 
 import { serverAddress } from "./address";
 import { codeColours } from "./codeblocks";
@@ -111,6 +111,20 @@ export async function sendKept(
     if (!opened()) conn.request({ t: "close", path: kept.path }).catch(() => {});
   }
 }
+
+
+/** For a frame, every character of the text inside one mark: CodeMirror
+ * takes the lines' text nodes out and puts them into it, and back, and
+ * the spelling's marks WebKit kept on them go (`checkSpelling`). */
+const freshText = StateEffect.define<boolean>();
+const freshTextField = StateField.define<boolean>({
+  create: () => false,
+  update: (on, tr) => tr.effects.reduce((v, e) => (e.is(freshText) ? e.value : v), on),
+  provide: (f) =>
+    EditorView.decorations.compute([f, "doc"], (s) =>
+      s.field(f) && s.doc.length > 0 ? Decoration.set(Decoration.mark({ class: "pd-fresh" }).range(0, s.doc.length)) : Decoration.none,
+    ),
+});
 
 export class Session {
   readonly view: EditorView;
@@ -272,6 +286,7 @@ export class Session {
         killBuffer,
         this.keys.of(this.keymap),
         this.spelling.of(this.spellAttributes()),
+        freshTextField,
         this.extra,
         // a tooltip (a formula being typed, the notes `[[` offers, the
         // button at a link) stays in the text's pane: not under the bar
@@ -461,11 +476,15 @@ export class Session {
     return this.checksSpelling && !this.shownAsText ? EditorView.contentAttributes.of({ spellcheck: "true" }) : [];
   }
 
-  /** Turns the system's spelling checker on or off (the switch). */
+  /** Turns the system's spelling checker on or off (the switch). Off,
+   * the text's nodes are made again: WebKit keeps the marks it put on a
+   * misspelled word's text node after `spellcheck` is off, while the node
+   * stays in the document (seen on the Mac: DESIGN, "Spelling"). */
   checkSpelling(on: boolean): void {
     if (this.checksSpelling === on) return;
     this.checksSpelling = on;
-    this.view.dispatch({ effects: this.spelling.reconfigure(this.spellAttributes()) });
+    this.view.dispatch({ effects: [this.spelling.reconfigure(this.spellAttributes()), ...(on ? [] : [freshText.of(true)])] });
+    if (!on) requestAnimationFrame(() => this.view.dispatch({ effects: freshText.of(false) }));
   }
 
   /** Gives the text other keys (the keymap changed). */

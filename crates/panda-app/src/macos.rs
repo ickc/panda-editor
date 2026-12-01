@@ -257,14 +257,18 @@ pub fn finish_menus(items: &[super::Finish]) {
 /// Registered as the application's defaults: nothing is written to the
 /// person's preferences, and a value set there would still win (Panda has
 /// no Edit > Substitutions or Spelling and Grammar submenu to set one).
-pub fn text_checking() {
-    let settings = [
+pub fn text_checking(spelling: bool) {
+    let all = [
         ("WebAutomaticQuoteSubstitutionEnabled", false),
         ("WebAutomaticDashSubstitutionEnabled", false),
         ("WebAutomaticTextReplacementEnabled", false),
         ("WebAutomaticSpellingCorrectionEnabled", false),
         ("WebContinuousSpellCheckingEnabled", true),
     ];
+    let settings: Vec<(&str, bool)> = all
+        .into_iter()
+        .filter(|(k, _)| spelling || *k != "WebContinuousSpellCheckingEnabled")
+        .collect();
     let names: Vec<Retained<NSString>> = settings
         .iter()
         .map(|(k, _)| NSString::from_str(k))
@@ -340,7 +344,179 @@ pub fn watch_tab_keys(take: impl Fn(isize, bool) -> bool + 'static) {
 #[cfg(feature = "bench")]
 pub mod bench {
     use super::*;
-    use objc2_foundation::NSPoint;
+    use objc2::msg_send;
+    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
+    use objc2_foundation::{NSError, NSPoint};
+
+    /// A picture of the web view `webview` (Tauri's `inner()`: its
+    /// `WKWebView`), as WebKit draws it (`takeSnapshotWithConfiguration:
+    /// completionHandler:`, public), written as a PNG at `path` (in the
+    /// container); said on standard error when written. The bench's eyes:
+    /// its account cannot take a picture of the screen.
+    pub fn snapshot(webview: *mut std::ffi::c_void, path: PathBuf) {
+        if webview.is_null() {
+            return;
+        }
+        let block = RcBlock::new(move |image: *mut NSImage, _error: *mut NSError| {
+            // SAFETY: WebKit gives the handler an image or null.
+            let Some(image) = (unsafe { image.as_ref() }) else {
+                eprintln!("bench: snapshot failed");
+                return;
+            };
+            let png = image
+                .TIFFRepresentation()
+                .and_then(|tiff| NSBitmapImageRep::imageRepWithData(&tiff))
+                .and_then(|rep| {
+                    // SAFETY: an empty dictionary of properties.
+                    unsafe {
+                        rep.representationUsingType_properties(
+                            NSBitmapImageFileType::PNG,
+                            &NSDictionary::new(),
+                        )
+                    }
+                });
+            match png.map(|d| std::fs::write(&path, d.to_vec())) {
+                Some(Ok(())) => eprintln!("bench: snapshot {}", path.display()),
+                other => eprintln!("bench: snapshot failed: {other:?}"),
+            }
+        });
+        // SAFETY: Tauri's pointer is the window's live WKWebView; no
+        // configuration (null: the whole view); the handler as WebKit
+        // declares it.
+        unsafe {
+            let view = &*webview.cast::<AnyObject>();
+            let _: () = msg_send![view, takeSnapshotWithConfiguration: std::ptr::null::<AnyObject>(), completionHandler: &*block];
+        }
+    }
+
+    /// A picture of the window (Tauri's `ns_window`) as AppKit draws its
+    /// content view into a bitmap (`cacheDisplayInRect:toBitmapImageRep:`),
+    /// and one as the window server has it (`CGWindowListCreateImage` of
+    /// its own window), each written as a PNG beside `path` (`-view`,
+    /// `-server`): other eyes than WebKit's own snapshot.
+    pub fn window_pictures(ns_window: *mut std::ffi::c_void, path: &Path) {
+        let Some(w) = window(ns_window) else {
+            return;
+        };
+        let png = |rep: &NSBitmapImageRep| {
+            // SAFETY: an empty dictionary of properties.
+            unsafe {
+                rep.representationUsingType_properties(
+                    NSBitmapImageFileType::PNG,
+                    &NSDictionary::new(),
+                )
+            }
+        };
+        if let Some(view) = w.contentView() {
+            let bounds = view.bounds();
+            if let Some(rep) = view.bitmapImageRepForCachingDisplayInRect(bounds) {
+                view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+                if let Some(d) = png(&rep) {
+                    let to = path.with_extension("view.png");
+                    let _ = std::fs::write(&to, d.to_vec());
+                    eprintln!("bench: picture {}", to.display());
+                }
+            }
+        }
+        #[repr(C)]
+        struct Rect {
+            x: f64,
+            y: f64,
+            w: f64,
+            h: f64,
+        }
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGWindowListCreateImage(
+                rect: Rect,
+                option: u32,
+                window: u32,
+                image: u32,
+            ) -> *mut std::ffi::c_void;
+            fn CFRelease(cf: *mut std::ffi::c_void);
+        }
+        // CGRectNull, the window alone (kCGWindowListOptionIncludingWindow
+        // = 8), its bounds ignoring framing (1)
+        // SAFETY: a C call of CoreGraphics with plain values; the image is
+        // released below.
+        let image = unsafe {
+            CGWindowListCreateImage(
+                Rect {
+                    x: f64::INFINITY,
+                    y: f64::INFINITY,
+                    w: 0.0,
+                    h: 0.0,
+                },
+                8,
+                w.windowNumber() as u32,
+                1,
+            )
+        };
+        if image.is_null() {
+            eprintln!("bench: picture server none");
+            return;
+        }
+        // SAFETY: a CGImage just made; NSBitmapImageRep takes it.
+        unsafe {
+            let rep: Option<Retained<NSBitmapImageRep>> =
+                msg_send![<NSBitmapImageRep as objc2::AnyThread>::alloc(), initWithCGImage: image];
+            if let Some(rep) = rep
+                && let Some(d) = png(&rep)
+            {
+                let to = path.with_extension("server.png");
+                let _ = std::fs::write(&to, d.to_vec());
+                eprintln!("bench: picture {}", to.display());
+            }
+            CFRelease(image);
+        }
+    }
+
+    /// Whether the web view answers the selector `name`.
+    pub fn responds(webview: *mut std::ffi::c_void, name: &str) -> bool {
+        let Ok(name) = std::ffi::CString::new(name) else {
+            return false;
+        };
+        let sel = objc2::runtime::Sel::register(&name);
+        // SAFETY: the window's live WKWebView.
+        unsafe {
+            let view = &*webview.cast::<AnyObject>();
+            msg_send![view, respondsToSelector: sel]
+        }
+    }
+
+    /// What the web view says of a menu item whose action is `name`
+    /// (`validateUserInterfaceItem:`, as AppKit asks before it shows a
+    /// menu): whether it is enabled, and its state (1: ticked).
+    pub fn item_state(webview: *mut std::ffi::c_void, name: &str) -> (bool, String) {
+        let (Some(mtm), Ok(cname)) = (MainThreadMarker::new(), std::ffi::CString::new(name)) else {
+            return (false, String::new());
+        };
+        let sel = objc2::runtime::Sel::register(&cname);
+        // SAFETY: a new menu item with a selector; the window's live
+        // WKWebView, asked as AppKit asks.
+        unsafe {
+            let item = NSMenuItem::initWithTitle_action_keyEquivalent(
+                mtm.alloc(),
+                &NSString::from_str(name),
+                Some(sel),
+                &NSString::from_str(""),
+            );
+            let view = &*webview.cast::<AnyObject>();
+            let enabled: bool = msg_send![view, validateUserInterfaceItem: &*item];
+            (enabled, format!("{:?}", item.state()))
+        }
+    }
+
+    /// The action `name` sent as a menu item with no target sends it:
+    /// through the key window's responder chain. Whether one took it.
+    pub fn action(name: &str) -> bool {
+        let (Some(mtm), Ok(name)) = (MainThreadMarker::new(), std::ffi::CString::new(name)) else {
+            return false;
+        };
+        let sel = objc2::runtime::Sel::register(&name);
+        // SAFETY: no target, no sender: as a menu item without one.
+        unsafe { NSApplication::sharedApplication(mtm).sendAction_to_from(sel, None, None) }
+    }
 
     /// What AppKit says of the window: its number, whether it is the key
     /// window, its tab group (the windows' numbers in order), the selected
@@ -494,6 +670,10 @@ pub mod bench {
             "tab" => (48, "\t".into(), "\u{19}".into()),
             "space" => (49, " ".into(), " ".into()),
             "backspace" => (51, "\u{7f}".into(), "\u{7f}".into()),
+            "`" => (50, "`".into(), "~".into()),
+            "left" => (123, "\u{f702}".into(), "\u{f702}".into()),
+            "right" => (124, "\u{f703}".into(), "\u{f703}".into()),
+            // (the arrows across: the spelling's check moves through a note)
             // (a menu's keys: the library switcher's list by the keyboard)
             "return" => (36, "\r".into(), "\r".into()),
             "escape" => (53, "\u{1b}".into(), "\u{1b}".into()),

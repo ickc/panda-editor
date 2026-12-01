@@ -46,7 +46,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # (block2: the monitor of Ctrl-Tab, a block AppKit calls; already in the
 # tree through tao)
 block2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSGraphics", "NSResponder", "NSWindow", "NSWorkspace", "NSWindowTab", "NSWindowTabGroup", "NSApplication", "NSEvent", "NSGraphicsContext", "NSMenu", "NSMenuItem"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSGraphics", "NSResponder", "NSWindow", "NSWorkspace", "NSWindowTab", "NSWindowTabGroup", "NSApplication", "NSEvent", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSView"] }
 
 [lints.rust]
 # `forbid` in the other crates; here `deny`, so that one module

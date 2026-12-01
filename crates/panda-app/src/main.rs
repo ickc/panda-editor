@@ -31,7 +31,7 @@ mod macos {
         Err("no bookmarks on this system".into())
     }
     pub fn let_go(_: &Path) {}
-    pub fn text_checking() {}
+    pub fn text_checking(_: bool) {}
     pub fn let_go_all() {}
     pub fn open_in_browser(_: &str) -> bool {
         false
@@ -214,7 +214,13 @@ fn main() {
         home: shell::person_home(&home),
     };
     // (before any web view: what is typed stays as typed)
-    macos::text_checking();
+    // (the bench build can leave spelling's default out, to see what it
+    // does: PANDA_BENCH_SPELL_DEFAULT=0)
+    #[cfg(feature = "bench")]
+    let spell_default = std::env::var_os("PANDA_BENCH_SPELL_DEFAULT").is_none_or(|v| v != "0");
+    #[cfg(not(feature = "bench"))]
+    let spell_default = true;
+    macos::text_checking(spell_default);
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
@@ -1815,6 +1821,60 @@ mod bench {
                 if let (Some(w), [width, height]) = (app.get_webview_window(label), n.as_slice()) {
                     let _ = w.set_size(tauri::LogicalSize::new(*width, *height));
                 }
+            }
+            "snapshot" => {
+                // a picture of the window LABEL's web view, as NAME.png in
+                // the data folder's `snapshots` (in the container)
+                let (label, name) = arg.split_once(' ').unwrap_or((arg, "snapshot"));
+                let dir = app.state::<Shell>().data.join("snapshots");
+                let _ = std::fs::create_dir_all(&dir);
+                let path = dir.join(format!("{name}.png"));
+                if let Some(w) = app.get_webview_window(label) {
+                    let _ = w.with_webview(move |wv| macos::bench::snapshot(wv.inner(), path));
+                }
+            }
+            "pictures" => {
+                // the window LABEL drawn by AppKit and by the window server
+                let (label, name) = arg.split_once(' ').unwrap_or((arg, "window"));
+                let dir = app.state::<Shell>().data.join("snapshots");
+                let _ = std::fs::create_dir_all(&dir);
+                if let Some(p) = app
+                    .get_webview_window(label)
+                    .and_then(|w| w.ns_window().ok())
+                {
+                    macos::bench::window_pictures(p, &dir.join(name));
+                }
+            }
+            "responds" => {
+                // whether the web view of LABEL answers a selector
+                let (label, name) = arg.split_once(' ').unwrap_or((arg, ""));
+                let name = name.to_string();
+                let l = label.to_string();
+                if let Some(w) = app.get_webview_window(label) {
+                    let _ = w.with_webview(move |wv| {
+                        eprintln!(
+                            "bench: responds {l} {name} {}",
+                            macos::bench::responds(wv.inner(), &name)
+                        );
+                    });
+                }
+            }
+            "item-state" => {
+                // what the web view of LABEL says of a menu item of an action
+                let (label, name) = arg.split_once(' ').unwrap_or((arg, ""));
+                let name = name.to_string();
+                let l = label.to_string();
+                if let Some(w) = app.get_webview_window(label) {
+                    let _ = w.with_webview(move |wv| {
+                        let (enabled, state) = macos::bench::item_state(wv.inner(), &name);
+                        eprintln!("bench: item-state {l} {name} enabled={enabled} state={state}");
+                    });
+                }
+            }
+            "action" => {
+                // an action sent as a menu item without a target sends it
+                // (the key window's responder chain)
+                eprintln!("bench: action {arg} {}", macos::bench::action(arg));
             }
             "menus" => {
                 // every item of the menu bar, as AppKit has it
