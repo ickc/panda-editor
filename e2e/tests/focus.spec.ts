@@ -192,7 +192,22 @@ for (const [what, act] of Object.entries(CONTROLS)) {
       await expect(page.getByRole("button", { name: "Open the table editor" })).toHaveCount(1);
     }
     else await toEnd(page);
+    // Each time the focus comes back to the text, the caret is in it: a
+    // focus without one takes no keys until the editor puts its own back,
+    // a timer's tick later (Chromium's after a dialog closed by a click:
+    // the first keys of a quick typist, or of a test alone, went nowhere).
+    await page.locator(".cm-content").evaluate((text) => {
+      const w = window as unknown as { caretless: number };
+      w.caretless = 0;
+      text.addEventListener("focusin", () => {
+        const at = getSelection()?.anchorNode ?? null;
+        if (at === null || !text.contains(at)) w.caretless++;
+      });
+    });
     await act(page);
+    await expect(page.locator(".cm-content")).toBeFocused();
+    const caretless = await page.evaluate(() => (window as unknown as { caretless: number }).caretless);
+    expect(caretless, "the focus came back to the text with its caret").toBe(0);
     await keysWork(page);
   });
 }
