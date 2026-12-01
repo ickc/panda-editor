@@ -18,7 +18,7 @@ import {
 } from "./collab";
 import { history } from "@codemirror/commands";
 import { search } from "@codemirror/search";
-import { type ChangeDesc, ChangeSet, Compartment, EditorState, type Extension, Text } from "@codemirror/state";
+import { type ChangeDesc, ChangeSet, Compartment, EditorState, type Extension, Text, Transaction } from "@codemirror/state";
 import { drawSelection, EditorView, highlightSpecialChars, tooltips, type ViewUpdate } from "@codemirror/view";
 
 import { serverAddress } from "./address";
@@ -152,6 +152,11 @@ export class Session {
   private readonly keys = new Compartment();
   /** Called after every update of the editor (the preview follows it). */
   onUpdate: (u: ViewUpdate) => void = () => {};
+  /** Called when the person changed the text here (typing, a command, the
+   * table editor, an outline's edit, a paste): any change that did not
+   * come from the core's updates (a change of another page or program).
+   * A temporary tab becomes an ordinary one (main.ts). */
+  edited: () => void = () => {};
   /** Who waits for everything typed to be confirmed (the tables'
    * helpers: `synced`). */
   private syncWaiters: (() => void)[] = [];
@@ -259,6 +264,7 @@ export class Session {
             for (const t of this.tracking) t.since = t.since !== null && t.since.newLength === u.startState.doc.length ? t.since.compose(u.changes) : null;
           }
           if (u.docChanged) this.push();
+          if (u.transactions.some((tr) => tr.docChanged && tr.annotation(Transaction.remote) !== true)) this.edited();
           if (this.syncWaiters.length > 0 && sendableUpdates(u.state).length === 0) {
             const waiting = this.syncWaiters;
             this.syncWaiters = [];

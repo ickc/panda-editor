@@ -343,3 +343,40 @@ test("the strip's tab, its × and a middle click: the text's keys work after eac
   await expect(page.locator("#strip")).toBeHidden();
   await keysWork(page);
 });
+
+// The last tab closed (DESIGN, "Tabs inside one page", the second round):
+// from its text, the focus goes to the bar's "Open a note…" (the text is
+// gone), so the keys go on: Enter opens quick open. From the tree, it
+// stays there.
+test("the last tab closed from its text: the focus on the bar's Open a note…; from the tree it stays there", async ({ page }, info) => {
+  const dir = `t/${info.project.name}-focus-none`;
+  const [a, b] = [`${dir}/a.md`, `${dir}/b.md`];
+  writeDoc(a, "# A\n");
+  writeDoc(b, "# B\n");
+  await page.setViewportSize(WIDE);
+  await page.goto(hrefOf(a));
+  await expect.poll(() => editorText(page)).toBe("# A\n");
+  await toEnd(page);
+  await page.keyboard.press("F1");
+  await page.locator("#quick-input").fill("tab.close");
+  await page.locator('#quick-list [role=option][data-path="tab.close"]').click();
+  await expect(page).toHaveTitle("Panda");
+  await expect(page.locator("#file")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#quick-open")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#file")).toBeFocused();
+  // a click in the tree opens b; closed from there, the focus stays in it
+  await page.locator(`#tree [role="treeitem"][data-path="${b}"] > .row`).click();
+  await expect(page).toHaveTitle(`${b} · Panda`);
+  await expect(page.locator("#status")).toHaveAttribute("data-state", "saved");
+  expect(await page.evaluate(() => document.getElementById("tree")!.contains(document.activeElement))).toBe(true);
+  await page.keyboard.press("F1");
+  await page.locator("#quick-input").fill("tab.close");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveTitle("Panda");
+  // (asked until true: the command list gives the focus back as it closes,
+  // which a busy machine does a moment after the title changed; seen once
+  // in a full run)
+  await expect.poll(() => page.evaluate(() => document.getElementById("tree")!.contains(document.activeElement))).toBe(true);
+});

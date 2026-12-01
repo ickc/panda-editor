@@ -2,8 +2,9 @@
 // page"; ui/src/appevent.ts): the one line it evaluates in the page,
 // as `panda_server::shell::to_page` makes it (its Rust test holds the
 // same text), and the line's value, which is all the application reads:
-// whether the page left what was asked (true: Close Tab on the last tab,
-// so the window closes) or did it (false). A path is a JSON string,
+// whether the page left what was asked (true: Close Tab with no tab open,
+// so the window closes) or did it (false: the last tab closes too, the
+// window staying, empty). A path is a JSON string,
 // whatever its name holds.
 //
 // APP_MEASURE=1 runs the measurement by hand behind the Drafts rule's idle
@@ -42,7 +43,7 @@ function notes(dir: string, names: string[]): string[] {
   });
 }
 
-test("the application's line: a note opened in a new tab with the cursor in it, New Tab, Close Tab, the last tab left, nothing else done", async ({ page }, info) => {
+test("the application's line: a note opened in a new tab with the cursor in it, New Tab, Close Tab, the last tab closed, then left, nothing else done", async ({ page }, info) => {
   const dir = `t/${info.project.name}-app-event`;
   const [a, b] = notes(dir, ["a", "b"]);
   // a name that would end a string if it were spliced as code (a
@@ -67,9 +68,13 @@ test("the application's line: a note opened in a new tab with the cursor in it, 
   await shows(page, b!);
   expect(await tell(page, { command: "tab.close" })).toBe(false);
   await shows(page, odd);
-  // the last tab: left (the application then closes the window)
+  // the last tab: closed too, the window empty
+  expect(await tell(page, { command: "tab.close" })).toBe(false);
+  await expect(page).toHaveTitle("Panda");
+  await expect(page.locator(".cm-content")).toHaveCount(0);
+  // no tab: left (the application then closes the window)
   expect(await tell(page, { command: "tab.close" })).toBe(true);
-  await shows(page, odd);
+  await expect(page).toHaveTitle("Panda");
   // New Tab: quick open, its choice in a new tab
   expect(await tell(page, { command: "tab.new" })).toBe(false);
   const dialog = page.getByRole("dialog", { name: "Open a file in a new tab" });
@@ -80,8 +85,12 @@ test("the application's line: a note opened in a new tab with the cursor in it, 
   for (const d of [{ command: "note.remove" }, { command: "tab.next" }, { command: "tab.close", open: a }, { open: "" }, { open: "a\nb.md" }, { path: a }, {}]) {
     expect(await tell(page, d), JSON.stringify(d)).toBe(true);
   }
-  await shows(page, odd);
+  await expect(page).toHaveTitle("Panda");
   await expect(dialog).toBeHidden();
+  // a note asked for from outside, with no tab: its tab, the cursor in it
+  expect(await tell(page, { open: a })).toBe(false);
+  await shows(page, a!);
+  await expect.poll(async () => (await editorCursor(page)).focused).toBe(true);
   // the value is a boolean whatever a script of the page put in
   // dispatchEvent's place (the web view's answer is read as JSON)
   await page.evaluate(() => {

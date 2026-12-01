@@ -411,6 +411,15 @@ body[data-sidebar="hidden"] #strip {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* the temporary tab (opened by a plain click, replaced by the next one):
+   its name in italics, VS Code's sign */
+#strip .tab[data-temporary] .tab-name,
+.matches .open-tab.temporary .name {
+  font-style: italic;
+}
+.matches .open-tab.temporary .open-mark {
+  font-style: normal;
+}
 #strip .tab-folder {
   flex: 0 1 auto;
   min-width: 0;

@@ -314,7 +314,9 @@ test("on a phone: the tree's menu opens a new tab, quick open lists the open tab
   const options = page.locator("#quick-list [role=option]");
   await expect(options.nth(0)).toHaveAttribute("data-path", a);
   await expect(options.nth(1)).toHaveAttribute("data-path", b);
-  await expect(options.nth(0).locator(".open-mark")).toHaveText("open");
+  // (a, the note shown at the start, is the temporary tab)
+  await expect(options.nth(0).locator(".open-mark")).toHaveText("open, temporary");
+  await expect(options.nth(1).locator(".open-mark")).toHaveText("open");
   await options.nth(0).click();
   await expect(page.locator("#file")).toHaveText(a);
   await expect.poll(() => editorText(page)).toBe("# A\n");
@@ -328,6 +330,55 @@ test("on a phone: the tree's menu opens a new tab, quick open lists the open tab
   await expect(page.locator("#file")).toHaveText(a);
   await page.locator("#file").click();
   await expect(page.locator("#quick-list li.open-tab")).toHaveCount(0);
+});
+
+test("on a phone: a tap on a file reuses the temporary tab, a note typed in stays open; quick open says which is temporary; the last tab closes", async ({ page }, info) => {
+  test.skip(info.project.name === "ipad", "an iPad is wide");
+  await phone(page, info.project.name);
+  const dir = `t/${info.project.name}-small-temporary`;
+  const [a, b, c] = [`${dir}/a.md`, `${dir}/b.md`, `${dir}/c.md`];
+  for (const p of [a, b, c]) writeDoc(p, `# ${p.slice(-4, -3).toUpperCase()}\n`);
+  await page.goto(hrefOf(a));
+  await expect.poll(() => editorText(page)).toBe("# A\n");
+  // typed in: a is kept
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type(" typed");
+  await expectOnDisk(a, "# A\n typed");
+  const tap = async (p: string) => {
+    await page.locator("#files-toggle").click();
+    await expect.poll(async () => (await page.locator("#sidebar").boundingBox())?.x).toBe(0);
+    await page.locator(`#tree [data-path="${p}"] > .row`).click();
+    await expect(page.locator("#file")).toHaveText(p);
+    await expect(page.locator("#sidebar")).toBeHidden();
+  };
+  /** Quick open's open tabs: each one's path and its mark. */
+  const open = async () => {
+    await page.locator("#file").click();
+    await expect(page.locator("#quick-open")).toBeVisible();
+    const rows = await page
+      .locator("#quick-list li.open-tab")
+      .evaluateAll((es) => es.map((e) => `${(e as HTMLElement).dataset["path"]}: ${e.querySelector(".open-mark")?.textContent ?? ""}`));
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#quick-open")).toBeHidden();
+    return rows;
+  };
+  await tap(b);
+  expect(await open()).toEqual([`${a}: open`, `${b}: open, temporary`]);
+  // the next tap reuses the temporary tab; the strip never shows
+  await tap(c);
+  expect(await open()).toEqual([`${a}: open`, `${c}: open, temporary`]);
+  await expect(page.locator("#strip")).toBeHidden();
+  // closed, one after the other: the window empty
+  for (let i = 0; i < 2; i++) {
+    await page.keyboard.press("F1");
+    await page.locator("#quick-input").fill("tab.close");
+    await page.locator('#quick-list [role=option][data-path="tab.close"]').click();
+    await expect(page.locator("#quick-open")).toBeHidden();
+  }
+  await expect(page).toHaveTitle("Panda");
+  await expect(page.locator("#file")).toHaveText("");
+  await expect(page.locator(".cm-content")).toHaveCount(0);
 });
 
 test("no keys beside the commands where the pointer is a finger, until a keyboard is seen; then for good", async ({ page }, info) => {

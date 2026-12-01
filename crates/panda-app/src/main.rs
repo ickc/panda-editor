@@ -671,17 +671,27 @@ fn new_tab(app: &AppHandle) {
 }
 
 /// File > Close Tab (Cmd-W, when the page leaves the key): a library
-/// file's window in front closes; a library's window, its page's
-/// `tab.close`, and when the page leaves it (its last tab) the window
-/// closes, as Close Window.
+/// file's window in front closes; a file opened alone's window closes (one
+/// note, nothing else to open there: its page leaves Cmd-W, `shell::keys`);
+/// a library's window, its page's `tab.close`, which closes a tab, the
+/// last one too (the window stays, empty), and when
+/// the page leaves it (no tab open) the window closes, as Close Window
+/// (VS Code's and Zed's way).
 fn close_tab(app: &AppHandle) {
     if let Some(window) = key_file_window(app) {
         let _ = window.close();
         return;
     }
-    let Some(window) = front(app).and_then(|l| app.get_webview_window(&l)) else {
+    let Some(label) = front(app) else {
         return;
     };
+    let Some(window) = app.get_webview_window(&label) else {
+        return;
+    };
+    if kind_of(app, &label) == Some(Kind::Lone) {
+        let _ = window.close();
+        return;
+    }
     let closing = window.clone();
     tell_page(&window, shell::ToPage::CloseTab, move |left| {
         if left {
@@ -1056,8 +1066,9 @@ fn fill_recent_menu(app: &AppHandle) -> tauri::Result<()> {
 /// macOS's standard menus, and File's. The page gets a key before the
 /// menus (DESIGN, "The macOS application"): Cmd-S is left to the menu by
 /// the page in the application, and Cmd-T and Cmd-W are the page's tab
-/// keys, which a page with one tab leaves to New Tab and Close Tab
-/// (`shell::keys`); Cmd-N, Cmd-O and Shift-Cmd-W the page does not bind.
+/// keys, which a page leaves to New Tab and Close Tab when they do nothing
+/// (Cmd-W with no tab open, and always for a file opened alone:
+/// `shell::keys`); Cmd-N, Cmd-O and Shift-Cmd-W the page does not bind.
 fn build_menu(app: &AppHandle) -> tauri::Result<()> {
     let recent = SubmenuBuilder::new(app, "Open Recent").build()?;
     let app_menu = SubmenuBuilder::new(app, "Panda")

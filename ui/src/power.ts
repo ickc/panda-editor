@@ -55,6 +55,9 @@ export interface PowerHost {
   tab(): PowerTab | null;
   /** Every open tab. */
   tabs(): Iterable<PowerTab>;
+  /** A cell of `tab`'s was asked to run: a change of its note's (a
+   * temporary tab is kept open). */
+  ran(tab: PowerTab): void;
   /** An answer to what the person did (status.ts). */
   say(text: string): void;
   /** Something that happened to the person's data: stays until seen. */
@@ -293,8 +296,10 @@ export class Power {
 
   /** Asks the core to queue the cell at `at` (or all). */
   private async queue(at: number | "all"): Promise<void> {
-    const s = this.host.tab()?.session ?? null;
-    if (s === null) return;
+    const tab = this.host.tab();
+    const s = tab?.session ?? null;
+    if (tab === null || s === null) return;
+    this.host.ran(tab);
     try {
       const n = await s.kernelRun(at);
       if (at === "all") this.host.say(n === 1 ? "1 cell is queued to run." : `${n} cells are queued to run.`);

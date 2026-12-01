@@ -166,9 +166,14 @@ test("a tab added behind the current one leaves it shown; in an empty group, non
 
 test("the tabs a reload brings back: checked as read from storage", () => {
   const ok = { library: "id", paths: ["a.md", "d/b.md", "a.md"], current: "d/b.md" };
-  assert.deepEqual(savedTabsOf(ok), { library: "id", paths: ["a.md", "d/b.md"], current: "d/b.md" });
-  // the one shown not among them: none shown
+  // (kept before the temporary tab was: none is)
+  assert.deepEqual(savedTabsOf(ok), { library: "id", paths: ["a.md", "d/b.md"], current: "d/b.md", temporary: "" });
+  assert.deepEqual(savedTabsOf({ ...ok, temporary: "a.md" })?.temporary, "a.md");
+  // the one shown, or the temporary one, not among them: none
   assert.deepEqual(savedTabsOf({ ...ok, current: "c.md" })?.current, "");
+  assert.deepEqual(savedTabsOf({ ...ok, temporary: "c.md" })?.temporary, "");
+  // every tab closed: an empty list, kept as it is
+  assert.deepEqual(savedTabsOf({ library: "id", paths: [], current: "", temporary: "" }), { library: "id", paths: [], current: "", temporary: "" });
   // anything else is nothing
   for (const bad of [
     null,
@@ -183,6 +188,7 @@ test("the tabs a reload brings back: checked as read from storage", () => {
     { library: "id", paths: ["a\n.md"], current: "" },
     { library: "id", paths: ["é".repeat(2049)], current: "" },
     { library: "id", paths: ["a.md"] },
+    { library: "id", paths: ["a.md"], current: "", temporary: 1 },
   ]) {
     assert.equal(savedTabsOf(bad), null, JSON.stringify(bad));
   }

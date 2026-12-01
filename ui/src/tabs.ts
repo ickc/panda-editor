@@ -2,7 +2,8 @@
 // documents, once each, and the group that shows them, apart from what
 // a tab is (tab.ts) and from where a group is drawn (main.ts). Stage (a)
 // has one group, of as many tabs as the person opens: a
-// note opens in the current tab, or in a new one beside it.
+// plain click opens a note in the temporary tab, other ways in a new
+// ordinary tab beside the current one (main.ts; since 2026-12-01).
 //
 // - A group is an ordered list of tabs and the current one: what its
 //   place shows. It knows nothing of the page.
@@ -171,11 +172,14 @@ export class Tabs<T extends Held> {
 }
 
 /** The tabs a browser tab kept for a reload (main.ts): its library, the
- * paths in their order, the one shown. */
+ * paths in their order, the one shown, the temporary one ("" for none). An
+ * empty list is the person's: they closed every tab, and a reload leaves
+ * the window empty. */
 export interface SavedTabs {
   library: string;
   paths: string[];
   current: string;
+  temporary: string;
 }
 
 /** The longest path kept, in UTF-8 bytes: the core's for a path it
@@ -185,18 +189,19 @@ const PATH_MAX = 4096;
 /** What the tab's storage held, checked as everything read from storage
  * is: an object of a library's id, a list of paths (each a string of 1 to
  * 4,096 bytes with no control character, as the core keeps `last`; a path
- * twice is once) and the one shown (one of them, or ""); anything else is
- * nothing. The paths are only names: the page opens them through `open`,
+ * twice is once), the one shown and the temporary one (each one of them,
+ * or ""; the temporary one may be missing: a page kept before it was
+ * known); anything else is nothing. The paths are only names: the page opens them through `open`,
  * which the core confines as every path. */
 export function savedTabsOf(v: unknown): SavedTabs | null {
   if (typeof v !== "object" || v === null) return null;
   const o = v as Record<string, unknown>;
-  const { library, paths, current } = o;
-  if (typeof library !== "string" || typeof current !== "string" || !Array.isArray(paths)) return null;
+  const { library, paths, current, temporary = "" } = o;
+  if (typeof library !== "string" || typeof current !== "string" || typeof temporary !== "string" || !Array.isArray(paths)) return null;
   const out: string[] = [];
   for (const p of paths) {
     if (typeof p !== "string" || p === "" || /[\u0000-\u001f\u007f]/.test(p) || new TextEncoder().encode(p).length > PATH_MAX) return null;
     if (!out.includes(p)) out.push(p);
   }
-  return { library, paths: out, current: out.includes(current) ? current : "" };
+  return { library, paths: out, current: out.includes(current) ? current : "", temporary: out.includes(temporary) ? temporary : "" };
 }

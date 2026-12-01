@@ -836,7 +836,8 @@ test("the key in code refuses in words; a new table by the command list goes aft
   await page.evaluate((h) => (location.hash = h.slice(1)), hrefOf(other));
   await expect.poll(() => editorText(page)).toBe("Another note.\n");
   await expect(panel(page)).toBeHidden();
-  await expect(page.locator('#notice [data-kind="event"]')).toContainText("The table editor closed: another note opened");
+  // (the note typed in is kept: the other opens in a tab of its own)
+  await expect(page.locator('#notice [data-kind="event"]')).toContainText("The table editor closed: another tab shown");
 });
 
 test("the preview: the caption below the table, the foot under a double rule", async ({ page }, info) => {

@@ -9,7 +9,11 @@
 // shown again; a note changed on disk by another program; another note
 // opened; with tabs (DESIGN, "Tabs inside one page"), a note opened in a
 // new tab, another tab shown, the tab shown closed (its typing perhaps not
-// yet confirmed), and so a reload with several tabs open. At the end, everything lifted and the page settled, the files on
+// yet confirmed), and so a reload with several tabs open; a note clicked
+// in the files (in the temporary tab, which a click reuses: the note
+// typed in last is kept open, the typing and the click perhaps close
+// together), and every tab closed (the window empty until a note is
+// opened again: the typist waits). At the end, everything lifted and the page settled, the files on
 // disk must hold every word typed exactly once, in the note it was typed
 // in (in order, where no merge came between), or a second file (a conflict
 // copy, a note of kept typing) or a notice the person was shown must
@@ -352,6 +356,8 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
       ["tab new", 1.5],
       ["tab show", 1.5],
       ["tab close", 0.75],
+      ["tab click", 1.5],
+      ["tab none", 0.25],
     ];
     // (SOAK_WITHOUT=reload,swap leaves kinds out: to tell findings apart)
     for (const k of (process.env.SOAK_WITHOUT ?? "").split(",")) {
@@ -467,8 +473,29 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
           log(kind, "not done: the page is hidden");
           continue;
         }
+        if (what === "click") {
+          // a plain click in the files, while the typist types on (the
+          // temporary tab reused; a key and a click may come together)
+          const rowOf = page.locator(`#tree [role="treeitem"][data-path="${note}"] > .row`);
+          const done = await rowOf
+            .click({ timeout: 3000 })
+            .then(() => "clicked")
+            .catch((e: unknown) => `not clicked (${String(e).split("\n")[0]})`);
+          toEnd = true;
+          log(kind, `${note} clicked in the files: ${done}`);
+          continue;
+        }
         await withoutTyping(async () => {
           if (what === "new") log(kind, `${note} in a new tab: ${await inNewTab(note)}`);
+          else if (what === "none") {
+            // every tab closed, one after another: the window empty
+            let n = 0;
+            for (; n < 20 && (await page.title().catch(() => "Panda")) !== "Panda"; n++) {
+              if (!(await command("tab.close"))) break;
+              await page.waitForTimeout(100);
+            }
+            log(kind, `every tab closed (${n} closed)${(await page.title().catch(() => "?")) === "Panda" ? "" : ": not all"}`);
+          }
           else {
             const name = what === "show" ? (draw() < 0.5 ? "tab.next" : "tab.previous") : "tab.close";
             const shown = await page.title().catch(() => "?");
@@ -498,7 +525,8 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
       const until = Date.now() + 20_000;
       let since = 0;
       while (Date.now() < until) {
-        const saved = await page.evaluate(() => document.getElementById("status")?.dataset["state"] === "saved").catch(() => false);
+        // (idle: every tab closed)
+        const saved = await page.evaluate(() => /^(saved|idle)$/.test(document.getElementById("status")?.dataset["state"] ?? "")).catch(() => false);
         if (!saved) since = 0;
         else if (since === 0) since = Date.now();
         else if (Date.now() - since > 1000) break;

@@ -200,12 +200,11 @@ test("the tabs' commands in a keymap; one that does nothing leaves its key to th
     await page.keyboard.press("F8");
     await expect(page.getByRole("dialog", { name: "Open a file in a new tab" })).toBeVisible({ timeout: 1000 });
   }).toPass();
-  // one tab: F6 and F7 do nothing, and are left
+  // one tab: F6 does nothing, and is left
   await page.keyboard.press("Escape");
   await taken();
   await page.keyboard.press("F6");
-  await page.keyboard.press("F7");
-  expect(await taken()).toEqual(["F6 left", "F7 left"]);
+  expect(await taken()).toEqual(["F6 left"]);
   await expect(page).toHaveTitle(`${a} · Panda`);
   // a second tab: they act, and are taken
   await page.keyboard.press("F8");
@@ -219,10 +218,15 @@ test("the tabs' commands in a keymap; one that does nothing leaves its key to th
   await page.keyboard.press("F7");
   await expect(page).toHaveTitle(`${b} · Panda`);
   expect(await taken()).toEqual(["F6 taken", "F7 taken"]);
-  // the last tab: left again
+  // the last tab: closed too (the window empty), and taken; with none,
+  // F7 does nothing, and is left (in the application, to the menu's Close
+  // Tab, which closes the window)
   await page.keyboard.press("F7");
-  expect(await taken()).toEqual(["F7 left"]);
-  await expect(page).toHaveTitle(`${b} · Panda`);
+  await expect(page).toHaveTitle("Panda");
+  expect(await taken()).toEqual(["F7 taken"]);
+  await page.keyboard.press("F7");
+  await page.keyboard.press("F6");
+  expect(await taken()).toEqual(["F7 left", "F6 left"]);
   keymap([]);
 });
 

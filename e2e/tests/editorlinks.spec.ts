@@ -10,7 +10,7 @@
 
 import { expect, type Page, type TestInfo } from "@playwright/test";
 
-import { bareContext, editorText, expectOnDisk, openDoc, test, writeDoc } from "./helpers";
+import { bareContext, editorText, expectOnDisk, hrefOf, openDoc, test, writeDoc } from "./helpers";
 
 /** Records the page's `window.open` calls (as links.spec.ts does). */
 async function recordOpens(page: Page): Promise<void> {
@@ -78,7 +78,11 @@ test("a link the cursor is in is followed by its keys, as the preview would", as
   await linkText(page, "ref").click();
   await page.keyboard.press("Alt+Enter");
   await expect(page).toHaveURL(new RegExp(`#${dir}/to/Target%20${p}\\.md$`));
-  await page.goBack();
+  // (the target is open in a tab of its own since the first link: the
+  // note the link was followed from is kept, the target opened beside it;
+  // so this was a switch of tabs, which adds no step of Back: the start
+  // shown again by its address)
+  await page.evaluate((h) => (location.hash = h), hrefOf(start).slice(1));
   await expect.poll(() => editorText(page)).toContain("Go to");
 
   // the web and mail: a new tab cut off from the page; an autolink too

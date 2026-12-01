@@ -194,8 +194,10 @@ test("by pointer: new note, new folder, rename, move, remove", async ({ page }, 
     void d.accept();
   });
   await action(page, "remove").click();
-  // the nearest note opens, and the page says what happened
-  await expect(page.locator("#file")).toHaveText(`${dir}/b.md`);
+  // its tab closes, the one beside it shows (a, moved: the note shown at
+  // the start, while the new note c opened in a tab of its own), and the
+  // page says what happened
+  await expect(page.locator("#file")).toHaveText(`${dir}/box/a.md`);
   expect(said).toContain("trash");
   await expect(page.locator("#notice p")).toContainText(`${dir}/see.md was moved to the trash (.panda/trash/`);
   expect(exists(`${dir}/see.md`)).toBe(false);

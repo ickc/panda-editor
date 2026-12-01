@@ -59,6 +59,8 @@ export interface Choice {
   command?: { title: string; keys: string };
   /** A file open in a tab of this page. */
   open?: boolean;
+  /** Its tab is the temporary one (main.ts): its name in italics. */
+  temporary?: boolean;
 }
 
 const keyOf = (c: Choice) => (c.hit === undefined ? c.path : `${c.path}\n${c.hit.line}\n${c.hit.text}`);
@@ -71,6 +73,9 @@ class Combobox {
   /** The query and the choices drawn, to draw again only what changed. */
   private query = "";
   private drawn = "";
+  /** What `say` said of the list drawn, kept while it is drawn again the
+   * same (files made elsewhere draw it again: the words stay). */
+  private said: string | null = null;
   private static count = 0;
   private readonly prefix = `option-${++Combobox.count}-`;
 
@@ -117,6 +122,7 @@ class Combobox {
     this.offer = offer;
     this.query = query;
     this.drawn = "";
+    this.said = null;
     this.summary.textContent = "No file matches.";
     const li = document.createElement("li");
     li.id = `${this.prefix}offer`;
@@ -133,12 +139,14 @@ class Combobox {
   /** Says something about the list (a note that could not be made). */
   say(text: string): void {
     this.summary.textContent = text;
+    this.said = text;
   }
 
-  /** Shows files, `total` of them in all; those of `open` marked open. */
-  show(paths: string[], total: number, query: string, open: ReadonlySet<string> = new Set()): void {
+  /** Shows files, `total` of them in all; those of `open` marked open,
+   * `temporary` marked the temporary tab. */
+  show(paths: string[], total: number, query: string, open: ReadonlySet<string> = new Set(), temporary = ""): void {
     this.showChoices(
-      paths.slice(0, SHOWN).map((path) => (open.has(path) ? { path, open: true } : { path })),
+      paths.slice(0, SHOWN).map((path) => (open.has(path) ? { path, open: true, ...(path === temporary ? { temporary: true } : {}) } : { path })),
       query === "" ? "" : paths.length === 0 ? "No file matches." : `${paths.length} of ${total} files${paths.length > SHOWN ? ` (the first ${SHOWN} shown)` : ""}.`,
       query,
     );
@@ -156,10 +164,14 @@ class Combobox {
     // Files made or removed by another program change the list while it
     // is shown: what did not change is not drawn again (a click in it
     // would be lost), and the active one stays.
-    const keys = choices.map((c) => keyOf(c) + (c.open === true ? "\nopen" : ""));
+    const keys = choices.map((c) => keyOf(c) + (c.open === true ? "\nopen" : "") + (c.temporary === true ? "\ntemporary" : ""));
     const key = keys.join("\n\n");
-    if (key === this.drawn) return;
+    if (key === this.drawn) {
+      if (this.said !== null && sameQuery) this.summary.textContent = this.said;
+      return;
+    }
     this.drawn = key;
+    this.said = null;
     let firstHit = true;
     this.list.replaceChildren(
       ...choices.map((c, i) => {
@@ -194,10 +206,13 @@ class Combobox {
             // reader alike)
             const mark = document.createElement("span");
             mark.className = "open-mark";
-            mark.textContent = "open";
+            // (the temporary tab: its name in italics, as in the strip, and
+            // said)
+            mark.textContent = c.temporary === true ? "open, temporary" : "open";
             name.append(mark);
             li.classList.add("open-tab");
-            li.title = `${c.path} (open)`;
+            li.classList.toggle("temporary", c.temporary === true);
+            li.title = `${c.path} (${mark.textContent})`;
             if (this.closeTab !== null) {
               // (the pointer's and a finger's; the keys' is Shift-Delete,
               // the option's own name says the rest)
@@ -207,7 +222,7 @@ class Combobox {
               close.title = `Close the tab of ${c.path} (Shift-Delete)`;
               close.append(icon("x"));
               li.append(close);
-              li.title = `${c.path} (open; Shift-Delete closes its tab)`;
+              li.title = `${c.path} (${mark.textContent}; Shift-Delete closes its tab)`;
             }
           }
         } else {
@@ -240,6 +255,7 @@ class Combobox {
     this.choices = [];
     this.offer = null;
     this.drawn = "";
+    this.said = null;
     this.query = "";
     this.list.replaceChildren();
     this.summary.textContent = "";
@@ -360,8 +376,9 @@ export interface QuickOpenActions {
   make: (name: string, newTab: boolean) => Promise<string | null>;
   /** The files open in tabs, in their order. */
   openTabs: () => readonly string[];
-  /** Closes the tab of `path` (nothing is asked; the last tab stays);
-   * whether it closed. */
+  /** The file of the temporary tab ("" for none). */
+  temporaryTab: () => string;
+  /** Closes the tab of `path` (nothing is asked); whether it closed. */
   closeTab: (path: string) => boolean;
   /** The current tab's text: where the focus goes back to when the list
    * closes, if it was in the text of a tab closed meanwhile. */
@@ -543,7 +560,7 @@ export class QuickOpen {
       this.box.showOffer({ text: `Make the ${what} ${made}`, run: (held) => void this.makeNote(name, held) }, name);
       return;
     }
-    this.box.show(ranked, this.files.length, name, open);
+    this.box.show(ranked, this.files.length, name, open, this.actions.temporaryTab());
   }
 
   /** The text's state: the files whose path holds the phrase at once,

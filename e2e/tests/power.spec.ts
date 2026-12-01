@@ -185,6 +185,14 @@ test("a long loop interrupted", async ({ page }, info) => {
   await expect(page.locator("#kernel")).toHaveAttribute("data-state", "idle", { timeout: 20_000 });
   await expect(page.locator("pre.pd-out-text", { hasText: "after" })).toHaveCount(0);
   await shutDown(page);
+  // the notebook was the temporary tab (shown at the start, nothing typed):
+  // its cells run, it is kept, and a file clicked opens beside it
+  const other = `t/${info.project.name}-power/other.md`;
+  writeDoc(other, "# Other\n");
+  await page.locator(`#tree [role="treeitem"][data-path="${other}"] > .row`).click();
+  await expect(page).toHaveTitle(`${other} · Panda`);
+  await expect(page.locator("#strip [role=tab]")).toHaveCount(2);
+  await expect(page.locator(`#strip [role=tab][data-path="${name}"]`)).not.toHaveAttribute("data-temporary", "");
 });
 
 test("a cell that floods its outputs does not drop the page", async ({ page }, info) => {

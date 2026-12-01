@@ -86,8 +86,9 @@ function element<T extends HTMLElement>(id: string): T {
 // was (focus.ts)
 followFocus();
 /** The open notes (tabs.ts; DESIGN, "Tabs inside one page"): as many tabs
- * as the person opens, in one group; a note opens in the current tab, or
- * in a new one beside it. */
+ * as the person opens, in one group; a plain click opens a note in the
+ * temporary tab, other ways in a new ordinary tab beside the current one;
+ * none open at all when the person closed every tab. */
 const tabs = new Tabs<Tab>();
 /** The note every command and helper acts on: the focused group's current
  * tab (the one way to it: there is no page-wide note). */
@@ -101,7 +102,11 @@ const editorBox = element("editor");
 const strip = new Strip(element("strip"), element("work"), tabs.focused, {
   show: (t) => switchTo(t),
   close: (t) => closeByPerson(t),
-  moved: () => saveTabs(),
+  keep: (t) => keepTab(t),
+  moved: (t) => {
+    keepTab(t);
+    saveTabs();
+  },
   text: () => current()?.view.contentDOM ?? null,
 });
 const libraryHeading = element("library");
@@ -127,6 +132,7 @@ const tree = new FileTree(
   (a) => actions?.run(a),
   (at) => actions?.openMenu(at),
   (p) => openNew(p),
+  (p) => keepPath(p),
 );
 const filter = new Filter(
   element<HTMLInputElement>("filter"),
@@ -142,10 +148,14 @@ const quickOpen = new QuickOpen(
   element("quick-summary"),
   element<HTMLButtonElement>("quick-text"),
   {
-    open: (p, newTab) => (newTab ? openNew(p) : go(p)),
-    openAt: (hit, newTab) => openAt(hit, newTab),
-    make: (name, newTab) => makeNote(name, newTab),
+    // (a plain Enter too: an ordinary tab, VS Code's default,
+    // `workbench.editor.enablePreviewFromQuickOpen` false; a search's line
+    // likewise, since the search is quick open's)
+    open: (p) => openNew(p),
+    openAt: (hit) => openAt(hit, true),
+    make: (name) => makeNote(name),
     openTabs: () => tabs.focused.tabs.map((t) => t.path),
+    temporaryTab: () => temporaryTab()?.path ?? "",
     closeTab: (p) => closeByPerson(tabs.find(p)),
     text: () => current()?.view.contentDOM ?? null,
     search: (query) => conn.request({ t: "search", query }),
@@ -477,6 +487,8 @@ const power = new Power(
     conn,
     tab: () => current(),
     tabs: () => tabs.all(),
+    // (a cell run is a change of the note's: its tab is kept)
+    ran: (t) => keepTab(tabs.find(t.path)),
     say: (t) => status.say(t),
     event: (t) => status.event(t),
     trusted: () => library.trusted,
@@ -556,6 +568,7 @@ const app: AppCommands = {
     return true;
   },
   "tab.close": () => closeByPerson(current()),
+  "tab.keep": () => keepTab(current()),
   "tab.next": () => step(1),
   "tab.previous": () => step(-1),
   "tab.move_left": () => moveTab(-1),
@@ -667,7 +680,7 @@ async function copyAsMarkdown(view: EditorView, path: string): Promise<void> {
     try {
       const made = await conn.request({ t: "create", path: name, text: a.markdown });
       status.say(`A copy of ${path} as Markdown: ${made.path}.`);
-      go(made.path);
+      openNew(made.path);
       return;
     } catch (e) {
       if (e instanceof ProtocolError && e.code === "exists") continue;
@@ -687,7 +700,7 @@ async function saveCopy(path: string, text: string, ext: string, what: string): 
     try {
       const made = await conn.request({ t: "create", path: name, text });
       status.say(`A copy of ${path} as ${what}: ${made.path}.`);
-      go(made.path);
+      openNew(made.path);
       return;
     } catch (e) {
       if (e instanceof ProtocolError && e.code === "exists") continue;
@@ -759,18 +772,21 @@ function runCommand(name: string): void {
     }
     const page = app[name];
     if (page === undefined || page()) return true;
-    status.say(NOT_DONE[name]?.() ?? `“${title}” does nothing here.`);
+    status.say(NOT_DONE[name]?.() ?? (current() === null ? `“${title}” acts on an open file: none is open.` : `“${title}” does nothing here.`));
     return false;
   });
 }
 
 /** Why a tab's command did nothing, from the command list. */
+const NO_TAB = "There is no tab: every tab is closed. A file opens with a click in the files or with quick open.";
+const ONE_TAB = "There is one tab. A file opens in a new tab with “Tab: open a file in a new tab…”.";
 const NOT_DONE: Record<string, () => string> = {
-  "tab.close": () => "The last tab stays open: a file opened goes in its place.",
-  "tab.next": () => "There is one tab. A file opens in a new tab with “Tab: open a file in a new tab…”.",
-  "tab.previous": () => "There is one tab. A file opens in a new tab with “Tab: open a file in a new tab…”.",
-  "tab.move_left": () => (tabs.size < 2 ? "There is one tab." : "This tab is the first already."),
-  "tab.move_right": () => (tabs.size < 2 ? "There is one tab." : "This tab is the last already."),
+  "tab.close": () => NO_TAB,
+  "tab.keep": () => (tabs.isEmpty ? NO_TAB : "This tab is kept open already: only the temporary tab, its name in italics, is replaced by the next file clicked."),
+  "tab.next": () => (tabs.isEmpty ? NO_TAB : ONE_TAB),
+  "tab.previous": () => (tabs.isEmpty ? NO_TAB : ONE_TAB),
+  "tab.move_left": () => (tabs.isEmpty ? NO_TAB : tabs.size < 2 ? "There is one tab." : "This tab is the first already."),
+  "tab.move_right": () => (tabs.isEmpty ? NO_TAB : tabs.size < 2 ? "There is one tab." : "This tab is the last already."),
 };
 
 /** Commands that move the cursor or type (an arrow, Backspace, Enter,
@@ -858,16 +874,62 @@ const savedTabs = (() => {
 })();
 /** Whether the saved tabs were looked at (at the first `hello`). */
 let restored = false;
+/** Whether the person closed every tab (and opened none since): the
+ * window stays empty, a reload too (no note remembered as last is
+ * opened). */
+let closedAll = false;
 function saveTabs(): void {
   if (libraryId === "") return;
   const paths = tabs.focused.tabs.map((t) => t.path);
   // (those still to open behind: in their places)
   for (const b of behind) if (!paths.includes(b.path)) paths.splice(Math.min(b.at(), paths.length), 0, b.path);
+  // (no tab and not the person's doing, a page still on its way: what was
+  // kept stays)
+  if (paths.length === 0 && !closedAll) return;
+  const temporary = temporaryTab()?.path ?? behind.find((b) => b.temporary)?.path ?? "";
   try {
-    sessionStorage.setItem(TABS, JSON.stringify({ library: libraryId, paths, current: groupView.shown?.path ?? "" }));
+    sessionStorage.setItem(TABS, JSON.stringify({ library: libraryId, paths, current: groupView.shown?.path ?? "", temporary }));
   } catch {
     // not kept: a reload opens the address's note alone
   }
+}
+
+/** The group's temporary tab, if any (VS Code's preview editor: opened by
+ * a plain click, replaced by the next one, its name in italics). */
+function temporaryTab(): Tab | null {
+  return tabs.focused.tabs.find((t) => t.temporary) ?? null;
+}
+
+/** Makes `tab` the group's temporary tab, or (`on` false) an ordinary
+ * one; at most one tab is temporary. */
+function setTemporary(tab: Tab, on: boolean): void {
+  if (on) for (const t of tabs.focused.tabs) if (t !== tab) t.temporary = false;
+  if (tab.temporary === on) return;
+  tab.temporary = on;
+  strip.update();
+  saveTabs();
+}
+
+/** The temporary tab `tab` made an ordinary one (kept open): the person
+ * changed its note, double-clicked it, moved it, or asked by the command
+ * `tab.keep`. Whether it was temporary. */
+function keepTab(tab: Tab | null): boolean {
+  if (tab === null || !tab.temporary) return false;
+  setTemporary(tab, false);
+  record("note", { kept: alias(tab.path) });
+  return true;
+}
+
+/** A note whose opening is on its way, to be kept open when it is there
+ * (a double click on the tree's file: its first click began opening it in
+ * the temporary tab; a reload's ordinary tab named by the address). */
+let keepNext: string | null = null;
+/** A file double-clicked in the tree: its tab kept open, or, still on its
+ * way, kept when it is there. */
+function keepPath(path: string): void {
+  const tab = tabs.find(path);
+  if (tab !== null) keepTab(tab);
+  else keepNext = path;
 }
 
 /** Files to open behind the tab shown, one after another, each where it
@@ -877,7 +939,7 @@ function saveTabs(): void {
  * time, and never while an opening or a reconnection's resumes wait for
  * their answers (which come first; and a file whose opening drops the
  * connection is then known: `asked`). */
-let behind: { path: string; at: () => number }[] = [];
+let behind: { path: string; at: () => number; temporary?: boolean }[] = [];
 let opensBehind = false;
 async function openBehind(): Promise<void> {
   if (opensBehind) return;
@@ -908,6 +970,8 @@ async function openBehind(): Promise<void> {
       if (tabs.find(next.path) !== null) continue;
       const tab = makeTab(next.path, opened, null);
       tabs.open(tab, next.at(), false);
+      // (the temporary one, unless one is there already: an opening since)
+      if (next.temporary === true && temporaryTab() === null) setTemporary(tab, true);
       adoptKept(tab);
       // (nothing shown: the address's note could not be opened)
       if (groupView.shown === null && opening === 0) switchTo(tab);
@@ -1038,8 +1102,10 @@ function showStatus(): void {
 }
 
 /** Opens `path` (at `fragment`) through the address, so that it is in
- * the history; a file open in another tab: that tab shows, the address
- * following it without a step of Back (a switch). */
+ * the history, in the temporary tab (a plain click: the tree, the files'
+ * filter, a link followed, the history's list); a file open in another
+ * tab: that tab shows, the address following it without a step of Back
+ * (a switch). */
 function go(path: string, fragment = ""): void {
   const open = tabs.find(path);
   if (open !== null && open !== current()) {
@@ -1052,14 +1118,18 @@ function go(path: string, fragment = ""): void {
 }
 
 /** A file asked for in a new tab (`openNew`): the opening of that path,
- * through the address, makes a tab beside the current one instead of
- * taking its place. */
+ * through the address, makes an ordinary tab beside the current one
+ * instead of using the temporary tab. */
 let newTabNext: string | null = null;
 
-/** Opens `path` in a new tab beside the current one (decision 3); a file
- * open already: its tab shows (decision 5: a note is open once in a page). */
+/** Opens `path` in a new ordinary tab beside the current one (Command-
+ * click, a middle click, quick open, "Open in a new tab", a note made); a
+ * file open already: its tab shows (decision 5: a note is open once in a
+ * page), kept open if it was the temporary one (asked for on purpose). */
 function openNew(path: string, fragment = ""): void {
-  if (tabs.find(path) === null) newTabNext = path;
+  const open = tabs.find(path);
+  if (open === null) newTabNext = path;
+  else keepTab(open);
   go(path, fragment);
 }
 
@@ -1135,6 +1205,8 @@ function step(by: number): boolean {
 function moveTab(by: number): boolean {
   const tab = current();
   if (tab === null || !tabs.focused.move(tab, by)) return false;
+  // (moved on purpose: kept open, as a tab dragged)
+  keepTab(tab);
   saveTabs();
   return true;
 }
@@ -1142,12 +1214,13 @@ function moveTab(by: number): boolean {
 /** Closes `tab` at the person's asking (`tab.close`): nothing is asked;
  * its typing not yet confirmed is handed over as when another note opens
  * (sent as kept typing: the soak's seed 303); the current tab closed, the
- * one on its right shows (`TabGroup.remove`). The last tab stays: in the
- * application the key goes on to the menu's Close Window; in a browser
- * nothing closes (a page always shows a note
- * while one is open, and the browser's own tab is closed with its key). */
+ * one on its right shows (`TabGroup.remove`). The last tab closes too
+: the window is left as a library just opened, no
+ * note shown ("Open a note…"), the address naming none, no note
+ * remembered as last. With no tab, nothing: in the application the key
+ * goes on to File > Close Tab, which closes the window. */
 function closeByPerson(tab: Tab | null): boolean {
-  if (tab === null || tabs.size < 2) return false;
+  if (tab === null) return false;
   const shown = tab === groupView.shown;
   const inText = shown && focusInText();
   const left = tab.session.kept();
@@ -1164,6 +1237,7 @@ function closeByPerson(tab: Tab | null): boolean {
     groupView.show(next);
     if (next !== null) shownAgain(next, inText);
   }
+  if (tabs.isEmpty) leaveEmpty(inText);
   if (left !== null) {
     kept.push({ ...left, library: libraryId, name: libraryName });
     sendKeptElsewhere();
@@ -1171,6 +1245,20 @@ function closeByPerson(tab: Tab | null): boolean {
   saveTabs();
   showStatus();
   return true;
+}
+
+/** Every tab closed by the person: the window as a library just opened,
+ * with no note shown (the bar says "Open a note…"): the address names
+ * none, no note is remembered as last (a reload and a relaunch find the
+ * window as it was left), the layout a note's. The focus, if it was in
+ * the text, goes to the bar's "Open a note…". */
+function leaveEmpty(inText: boolean): void {
+  closedAll = true;
+  showKind("markdown");
+  tree.setCurrent("");
+  if (location.hash !== "") window.history.replaceState(null, "", location.pathname + location.search);
+  if (recall("last") !== "") remember("last", "");
+  if (inText) focusBack(fileName);
 }
 
 /** The link at the cursor, followed (in a new tab: `newTab`). */
@@ -1186,7 +1274,8 @@ function followAtCursor(newTab: boolean): boolean {
 let placeNext: SearchHit | null = null;
 
 /** Opens the note of `hit` with its match selected in the editor (the
- * address names the note only: a line is not a place worth keeping). */
+ * address names the note only: a line is not a place worth keeping); in a
+ * new ordinary tab, or (`newTab` false) the temporary one. */
 function openAt(hit: SearchHit, newTab = false): void {
   placeNext = hit;
   if (newTab) openNew(hit.path);
@@ -1246,22 +1335,21 @@ function filesChanged(present: FileEntry[], gone: string[], made: string[]): voi
 
 /** Makes a note of the name typed in the quick-open, and opens it; an
  * error to show, or null. */
-async function makeNote(name: string, newTab = false): Promise<string | null> {
+async function makeNote(name: string): Promise<string | null> {
   try {
     const a = await conn.request({ t: "create", path: name, text: "" });
-    openMade(a.path, newTab);
+    openMade(a.path);
     return null;
   } catch (e) {
     return e instanceof Error ? e.message : String(e);
   }
 }
 
-/** Opens a note just made, with the editor's focus (in a new tab:
- * `newTab`). */
-function openMade(path: string, newTab = false): void {
+/** Opens a note just made, with the editor's focus, in a new ordinary tab
+ * (made to be typed in: VS Code's New File is never a preview). */
+function openMade(path: string): void {
   focusNext = path;
-  if (newTab) openNew(path);
-  else go(path);
+  openNew(path);
 }
 
 /** An open note was removed (by this page or another; `trash` is where
@@ -1311,7 +1399,7 @@ function closeRemoved(tab: Tab, trash: string): void {
     }
     status.event(`${what} You were typing in it: your text is kept in ${copy}.`, `removed:${path}`);
     // (in a tab of its own: the tab shown now is another note's)
-    if (shown || groupView.shown === null) openMade(copy, !tabs.isEmpty);
+    if (shown || groupView.shown === null) openMade(copy);
     else {
       behind.push({ path: copy, at: () => at });
       void openBehind();
@@ -1409,7 +1497,8 @@ function showKind(kind: Kind): void {
  * address and the history panel. */
 function label(tab: Tab | null): void {
   if (tab === null) {
-    // (the tree's row goes with its file; the address is the opening's)
+    // (the tree's row goes with its file; the address is the opening's, or
+    // the person's who closed every tab: `leaveEmpty`)
     showName("");
     document.title = "Panda";
     showNoteHistory();
@@ -1435,16 +1524,22 @@ let vacancy: number | undefined;
 
 /** Opens the file the address names, if it is not open (or, `again`, even
  * if it is: its kind changed with a rename); with no file named, the one
- * this browser had open last. A file open in another tab: that tab shows.
- * Otherwise it opens in the current tab, in the place of the note shown,
- * which is closed at once, as before tabs; or in a new tab beside it when
- * one was asked for (`openNew`), the note shown staying until the new one
- * is there. */
+ * this browser had open last (none when the person closed every tab). A
+ * file open in another tab: that tab shows. Otherwise it opens in the
+ * temporary tab (VS Code's preview editor; DESIGN, "Tabs inside one
+ * page"): in the place of the temporary tab, which is closed at once (the
+ * window says nothing of a note until the new one is there, when it was
+ * the one shown), or, with none, in a new temporary tab beside the
+ * current one; or in a new ordinary tab beside it when one was asked for
+ * (`openNew`). An ordinary tab is never replaced. Opened in a new tab,
+ * the note shown stays until the new one is there. */
 async function openFromHash(again = false): Promise<void> {
   const { path, fragment } = placeOfHash(location.hash);
   const open = current();
-  // (a new tab was asked for another file: not this opening's)
+  // (a new tab, or a tab kept, was asked for another file: not this
+  // opening's)
   if (newTabNext !== path) newTabNext = null;
+  if (keepNext !== path) keepNext = null;
   // a file open in another tab (Back to it, an address typed): its tab,
   // the connection there or not
   const there = path === "" ? null : tabs.find(path);
@@ -1463,7 +1558,7 @@ async function openFromHash(again = false): Promise<void> {
     return;
   }
   if (path === "") {
-    const last = recall("last");
+    const last = closedAll ? "" : recall("last");
     if (last) location.replace(hrefOf(last));
     else if (layout.narrow) layout.openMenu();
     return;
@@ -1475,16 +1570,20 @@ async function openFromHash(again = false): Promise<void> {
     goToPlace(path);
     return;
   }
-  // In the current tab (decision 3): the note shown is closed at once, its
-  // typing not yet confirmed handed over (sent as kept typing: the soak's
-  // seed 303), and none shows until the new one is there, in its place.
-  // Opened again as another kind (a rename): the same (a page follows a
-  // document once).
+  // In the temporary tab: it is closed at once, its typing not yet
+  // confirmed handed over (sent as kept typing: the soak's seed 303; typing
+  // makes a tab ordinary, so there is none but in a race), and the new
+  // note goes in its place; shown, none shows until the new one is there.
+  // Opened again as another kind (a rename): the same, of whatever kind
+  // the tab was (a page follows a document once).
   const inNew = newTabNext === path && !again;
-  const leaving = again ? there : inNew ? null : groupView.shown;
+  const leaving = again ? there : inNew ? null : temporaryTab();
+  /** Whether the new tab is the temporary one. */
+  const temporary = again ? there?.temporary === true : !inNew;
   if (leaving !== null) {
+    const wasShown = leaving === groupView.shown;
     vacancy = retire(leaving, again ? "opened again as another kind" : "another opened");
-    tabs.focused.showNone();
+    if (wasShown) tabs.focused.showNone();
     sendKeptElsewhere();
   }
   // (the answer was about the note left; states and what happened to
@@ -1522,6 +1621,13 @@ async function openFromHash(again = false): Promise<void> {
     showKind(kind);
     const tab = makeTab(path, opened, editorBox);
     tabs.open(tab, place);
+    closedAll = false;
+    // (double-clicked meanwhile, or an ordinary tab a reload brings back:
+    // kept open)
+    const keep = keepNext === path;
+    keepNext = null;
+    if (temporary && !keep) setTemporary(tab, true);
+    // (typing a page before had not sent: taken over, the tab is kept)
     adoptKept(tab);
     // (its kernel, if one is connected, comes in a `kernel` event)
     groupView.show(tab);
@@ -1636,6 +1742,8 @@ function makeTab(path: string, opened: OpenAnswer, parent: HTMLElement | null): 
         : [],
   );
   made = new Tab(session);
+  // (the person changed its note: a temporary tab is kept open)
+  session.edited = () => keepTab(made);
   return made;
 }
 
@@ -1645,15 +1753,19 @@ function adoptKept(tab: Tab): void {
   const k = kept.find((x) => x.library === libraryId && x.path === tab.path);
   if (k === undefined || lastHello === null) return;
   kept = kept.filter((x) => x !== k);
+  keepTab(tab);
   // (lost again with the connection: sent as after any drop)
   tab.session.adopt(k, lastHello).catch(() => {});
 }
 
 /** A click on a link of the preview (the frame is never navigated), or a
  * link of the text followed (editorlinks.ts): one rule for both. A file
- * opens in the current tab, or (`newTab`: a link of the text, followed
- * with Shift or by its command) in a new one; a link of the preview always
- * in the current tab (WebKit tells the page of no key held there). */
+ * opens in the temporary tab, or (`newTab`: a link of the text, followed
+ * with Shift or by its command) in a new ordinary one; a link of the
+ * preview always in the temporary tab (WebKit tells the page of no key
+ * held there). The tab it is followed from is kept open (VS Code's
+ * default: `workbench.editor.enablePreviewFromCodeNavigation` false), so
+ * that following a link never replaces the note it was in. */
 function follow(link: LinkClick | EditorLink, newTab = false): void {
   const from = current()?.path ?? "";
   const target: LinkTarget =
@@ -1667,6 +1779,7 @@ function follow(link: LinkClick | EditorLink, newTab = false): void {
       if (!preview.scrollTo(target.fragment)) status.say(`There is no #${target.fragment} in ${from}.`);
       break;
     case "file":
+      keepTab(current());
       if (newTab) openNew(target.path, target.fragment);
       else go(target.path, target.fragment);
       break;
@@ -1844,7 +1957,11 @@ conn.onReady((hello) => {
     if (savedTabs !== null && savedTabs.library === libraryId) {
       const rank = new Map(savedTabs.paths.map((p, i) => [p, i]));
       const before = (p: string) => () => tabs.focused.tabs.filter((t) => (rank.get(t.path) ?? -1) < rank.get(p)!).length;
-      behind = savedTabs.paths.filter((p) => p !== here).map((p) => ({ path: p, at: before(p) }));
+      behind = savedTabs.paths.filter((p) => p !== here).map((p) => ({ path: p, at: before(p), temporary: p === savedTabs.temporary }));
+      // (each tab of its kind again: the address's, ordinary, kept open)
+      if (here !== "" && savedTabs.paths.includes(here) && savedTabs.temporary !== here) keepNext = here;
+      // (every tab closed: the window stays empty)
+      if (savedTabs.paths.length === 0 && here === "") closedAll = true;
     }
   }
   // what the page remembers: the core's, the first time (memory.ts)
@@ -2030,7 +2147,7 @@ conn.onEvent((e) => {
           // tab shown, in its place, its typing not yet confirmed carried
           // over (taken over by the new tab, as at a reload)
           const at = retire(tab, "opened again as another kind");
-          behind.unshift({ path: e.to, at: () => at });
+          behind.unshift({ path: e.to, at: () => at, temporary: tab.temporary });
           void openBehind();
         }
         saveTabs();
@@ -2125,12 +2242,13 @@ listenForKeys(window, () => keys, app, () => current()?.view ?? null, () => curr
 // a new tab, the cursor in it (New Note's draft is typed in at once).
 listenToApp(window, {
   command: (name) => runCommandNamed(name, () => app[name]?.() ?? false),
-  open: (path) => openMade(path, true),
+  open: (path) => openMade(path),
 });
 fileName.addEventListener("click", () => quickOpen.show("names"));
 // the open note chosen again in the drawer: no address changes, but the
 // drawer closes as for any note chosen; a note open in another tab: that
-// tab shows, without a step of Back (a switch)
+// tab shows, without a step of Back (a switch). (A double click on a file
+// keeps its tab open: tree.ts, `keepPath`.)
 element("tree").addEventListener("click", (e) => {
   const a = (e.target as Element).closest<HTMLAnchorElement>("a.row");
   if (a === null || e.defaultPrevented) return;

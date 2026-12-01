@@ -45,6 +45,12 @@ export class Tab {
   /** What had the focus in its editor when it was hidden (its text, its
    * find panel's field), for the focus to go back there; null: none. */
   focused: HTMLElement | null = null;
+  /** Whether it is the window's temporary tab (VS Code's preview editor;
+   * DESIGN, "Tabs inside one page", the second round): opened by a plain
+   * click, replaced by the next one, its name in italics; ordinary (kept)
+   * once the person changes its note, double-clicks it or moves it. At
+   * most one tab of a group is (main.ts's `setTemporary`). */
+  temporary = false;
   /** A CSV file's: whether its grid showed when it was hidden (its main
    * view: shown again with it, unless the person had turned to its text). */
   grid = true;

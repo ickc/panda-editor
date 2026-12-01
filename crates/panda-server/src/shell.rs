@@ -185,7 +185,7 @@ fn run(
                 watch: true,
                 settings,
                 memory: true,
-                shell_keys: keys(),
+                shell_keys: keys(is_lone),
                 lone,
                 // (the application trusts no folder by its own word, its
                 // Drafts neither: the list in the data folder decides)
@@ -233,17 +233,20 @@ fn run(
 /// the page's here: Cmd-W `tab.close`, Cmd-T `tab.new`, Ctrl-Tab and
 /// Cmd-Shift-] the next tab, Ctrl-Shift-Tab and Cmd-Shift-[ the one
 /// before. A page command that does nothing leaves its key (`keymap.ts`):
-/// Cmd-W on the last tab goes on to File > Close Tab, which closes the
-/// window; the others with one tab to the system (macOS's own tabs, the
-/// libraries). The others the menus take (Cmd-N, Cmd-O, Shift-Cmd-W,
-/// Cmd-Q) the page does not bind.
-pub fn keys() -> Vec<KeyBlock> {
+/// Cmd-W closes the last tab too (the window stays, empty),
+/// and with no tab goes on to File > Close Tab, which closes
+/// the window; the others with one tab to the system (macOS's own tabs,
+/// the libraries). A file opened alone (`lone`) has one note and nothing
+/// else to open: Cmd-W is not the page's there, so File > Close Tab closes
+/// its window at once. The others the menus take (Cmd-N, Cmd-O,
+/// Shift-Cmd-W, Cmd-Q) the page does not bind.
+pub fn keys(lone: bool) -> Vec<KeyBlock> {
     let bind = |key: &str, command: Option<&str>| (key.to_string(), command.map(str::to_string));
     vec![KeyBlock {
         context: None,
         bindings: [
             bind("secondary-s", None),
-            bind("secondary-w", Some("tab.close")),
+            bind("secondary-w", (!lone).then_some("tab.close")),
             bind("secondary-t", Some("tab.new")),
             bind("ctrl-tab", Some("tab.next")),
             bind("ctrl-shift-tab", Some("tab.previous")),
@@ -1087,7 +1090,14 @@ mod tests {
 
     #[test]
     fn the_shells_keys_leave_cmd_s_to_the_menu_and_take_the_tabs() {
-        let k = keys();
+        // a file opened alone: Cmd-W is the menu's (its window closes)
+        let lone = keys(true);
+        assert_eq!(lone[0].bindings.get("secondary-w"), Some(&None));
+        assert_eq!(
+            lone[0].bindings.get("secondary-t"),
+            Some(&Some("tab.new".into()))
+        );
+        let k = keys(false);
         assert_eq!(k.len(), 1);
         assert_eq!(k[0].context, None);
         let bound = |key: &str| k[0].bindings.get(key).cloned();

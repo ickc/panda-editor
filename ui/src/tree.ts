@@ -91,9 +91,17 @@ export class FileTree {
     /** Opens a file in a new tab: Command-click (Ctrl-click elsewhere),
      * a middle click, Command-Enter (Ctrl-Enter) on its item. */
     private readonly openNew: (path: string) => void = () => {},
+    /** A file double-clicked: its tab (the temporary one its first click
+     * opened) kept open, as VS Code's explorer does. */
+    private readonly keep: (path: string) => void = () => {},
   ) {
     tree.setAttribute("role", "tree");
     tree.addEventListener("click", (e) => this.click(e));
+    tree.addEventListener("dblclick", (e) => {
+      const item = (e.target as Element).closest<HTMLElement>('[role="treeitem"][data-path]');
+      if (item === null || item.dataset["kind"] === "folder" || this.editing !== null || newTabHeld(e)) return;
+      this.keep(item.dataset["path"] ?? "");
+    });
     // a middle click: a new tab, as on a browser's link (not the browser's
     // own tab: the row is a link)
     tree.addEventListener("auxclick", (e) => {

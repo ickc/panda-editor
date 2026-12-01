@@ -757,6 +757,7 @@ export const TITLES: Readonly<Record<string, string>> = {
   "commands.show": "Show every command",
   "tab.new": "Tab: open a file in a new tab…",
   "tab.close": "Tab: close this tab",
+  "tab.keep": "Tab: keep this tab open",
   "tab.next": "Tab: the next tab",
   "tab.previous": "Tab: the tab before",
   "tab.move_left": "Tab: move this tab left",

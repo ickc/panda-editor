@@ -108,12 +108,12 @@ function notes(dir: string, names: string[]): string[] {
   });
 }
 
-test("a click opens in the current tab; a modified click, a middle click, the tree's menu and Command-Enter open new tabs; a note open shows its tab", async ({ page }, info) => {
+test("a click opens in the temporary tab; a modified click, a middle click, the tree's menu and Command-Enter open new tabs; a note open shows its tab", async ({ page }, info) => {
   const dir = `t/${info.project.name}-tabs-open`;
   const [a, b, c, d, e, f] = notes(dir, ["a", "b", "c", "d", "e", "f"]);
   await openFirst(page, a!);
   const m = await mod(page);
-  // a click: in the current tab, as before
+  // a click: in the temporary tab (a, the note shown at the start)
   await row(page, b!).click();
   await shows(page, b!);
   expect(await tabsOf(page)).toEqual([]);
@@ -274,7 +274,7 @@ test("a tab keeps its undo, cursor, scroll, find panel and folds; the preview's 
   await expect.poll(async () => Math.abs((await top()) - was)).toBeLessThanOrEqual(1);
 });
 
-test("closing: the one on the right shows (else the left), unconfirmed typing reaches disk, the last tab stays", async ({ page }, info) => {
+test("closing: the one on the right shows (else the left), unconfirmed typing reaches disk, the last tab closes too", async ({ page }, info) => {
   test.setTimeout(60_000);
   const net = await relay(page);
   const dir = `t/${info.project.name}-tabs-close`;
@@ -300,11 +300,14 @@ test("closing: the one on the right shows (else the left), unconfirmed typing re
   await run(page, "tab.close");
   await shows(page, a!);
   expect(await tabsOf(page)).toEqual([]);
-  // the last tab stays, and the command list says so
+  // the last tab closes too: the library as just opened, no note shown
   await run(page, "tab.close");
-  await shows(page, a!);
-  await expect(page.locator('#notice [data-kind="answer"]')).toContainText("The last tab stays open");
-  await expect(page.locator(".cm-content")).toContainText("The note a.");
+  await expect(page).toHaveTitle("Panda");
+  await expect(page.locator(".cm-content")).toHaveCount(0);
+  await expect(page.locator("#file")).toHaveAttribute("aria-label", "Open a file by name");
+  // with none, the command says so
+  await run(page, "tab.close");
+  await expect(page.locator('#notice [data-kind="answer"]')).toContainText("There is no tab");
 });
 
 test("next and previous wrap; a tab moved left and right", async ({ page }, info) => {
@@ -336,7 +339,7 @@ test("next and previous wrap; a tab moved left and right", async ({ page }, info
 
 test("the address: an opening adds a step, a switch none; Back goes to the note before, in its own tab if it is open", async ({ page }, info) => {
   const dir = `t/${info.project.name}-tabs-address`;
-  const [a, b, c] = notes(dir, ["a", "b", "c"]);
+  const [a, b, c, d] = notes(dir, ["a", "b", "c", "d"]);
   await openFirst(page, a!);
   const m = await mod(page);
   const steps = () => page.evaluate(() => history.length);
@@ -358,14 +361,18 @@ test("the address: an opening adds a step, a switch none; Back goes to the note 
   expect(await tabsOf(page)).toEqual([a, b]);
   await page.goForward();
   await shows(page, b!);
-  // an opening in the current tab (b replaced by c), then Back: b is not
-  // open any more, so it opens in the current tab
+  // an opening in the temporary tab (a, the note shown at the start: c
+  // takes its place, then d takes c's), then Back: c is not open any more,
+  // so it opens in the temporary tab; b, an ordinary tab, stays
   await row(page, c!).click();
   await shows(page, c!);
-  expect(await tabsOf(page)).toEqual([a, c]);
+  expect(await tabsOf(page)).toEqual([c, b]);
+  await row(page, d!).click();
+  await shows(page, d!);
+  expect(await tabsOf(page)).toEqual([d, b]);
   await page.goBack();
-  await shows(page, b!);
-  expect(await tabsOf(page)).toEqual([a, b]);
+  await shows(page, c!);
+  expect(await tabsOf(page)).toEqual([c, b]);
 });
 
 test("a reload brings back the tabs, their order, the one shown, and a hidden tab's unsent typing", async ({ page }, info) => {
@@ -665,4 +672,280 @@ test("a tab closed while its typing is not confirmed, then the page loaded again
   net.deafen("none");
   await shows(page, a!);
   await expectOnDisk(b!, "# b\n\nThe note b.\nhanded over");
+});
+
+// ---- The temporary tab (VS Code's preview editor) and closing the
+// last tab ----
+
+/** The strip's tabs, in their order: each one's path, and whether it is
+ * the temporary one (in italics, said in its name). */
+async function strip(page: Page): Promise<string[]> {
+  return page.locator("#strip [role=tab]").evaluateAll((es) => es.map((e) => `${(e as HTMLElement).dataset["path"] ?? ""}${e.hasAttribute("data-temporary") ? " (temporary)" : ""}`));
+}
+
+test("the temporary tab: a plain click reuses it, an ordinary tab is never replaced; typing, a double click, the command and a move keep it", async ({ page }, info) => {
+  const dir = `t/${info.project.name}-tabs-temporary`;
+  const [a, b, c, d, e, f, g, h] = notes(dir, ["a", "b", "c", "d", "e", "f", "g", "h"]);
+  await openFirst(page, a!);
+  // the note shown at the start is temporary: a click takes its place
+  await row(page, b!).click();
+  await shows(page, b!);
+  await expect(page.locator("#strip")).toBeHidden();
+  // typed in: kept; the next click opens a new temporary tab beside it
+  await toEnd(page);
+  await page.keyboard.type(" Typed.");
+  await row(page, c!).click();
+  await shows(page, c!);
+  expect(await strip(page)).toEqual([b, `${c} (temporary)`]);
+  await expectOnDisk(b!, "# b\n\nThe note b.\n Typed.");
+  // its name in italics, said in its accessible name and its tooltip
+  const temp = page.locator(`#strip [role=tab][data-path="${c}"]`);
+  await expect(temp.locator(".tab-name")).toHaveCSS("font-style", "italic");
+  await expect(page.locator(`#strip [role=tab][data-path="${b}"] .tab-name`)).toHaveCSS("font-style", "normal");
+  await expect(temp).toHaveAttribute("aria-label", /, temporary$/);
+  // the next click reuses it, in its place
+  await row(page, d!).click();
+  await shows(page, d!);
+  expect(await strip(page)).toEqual([b, `${d} (temporary)`]);
+  // a note open in an ordinary tab: its tab shows, nothing replaced
+  await row(page, b!).click();
+  await shows(page, b!);
+  expect(await strip(page)).toEqual([b, `${d} (temporary)`]);
+  // from an ordinary tab, a click still reuses the temporary one (hidden)
+  await row(page, e!).click();
+  await shows(page, e!);
+  expect(await strip(page)).toEqual([b, `${e} (temporary)`]);
+  // quick open's list: the temporary tab in italics, said
+  await page.locator("#file").click();
+  const option = page.locator(`#quick-open li.open-tab[data-path="${e}"]`);
+  await expect(option).toHaveClass(/temporary/);
+  await expect(option.locator(".open-mark")).toHaveText("open, temporary");
+  await expect(option.locator(".name")).toHaveCSS("font-style", "italic");
+  await expect(page.locator(`#quick-open li.open-tab[data-path="${b}"] .open-mark`)).toHaveText("open");
+  await page.keyboard.press("Escape");
+  // a double click on its tab keeps it
+  await page.locator(`#strip [role=tab][data-path="${e}"]`).dblclick();
+  expect(await strip(page)).toEqual([b, e]);
+  // a double click on a file in the tree: opened, and kept at once
+  await row(page, f!).dblclick();
+  await shows(page, f!);
+  await expect.poll(() => strip(page)).toEqual([b, e, f]);
+  // the command
+  await row(page, g!).click();
+  await shows(page, g!);
+  expect(await strip(page)).toEqual([b, e, f, `${g} (temporary)`]);
+  await run(page, "tab.keep");
+  expect(await strip(page)).toEqual([b, e, f, g]);
+  await run(page, "tab.keep");
+  await expect(page.locator('#notice [data-kind="answer"]')).toContainText("kept open already");
+  // moved: kept
+  await row(page, h!).click();
+  await shows(page, h!);
+  expect(await strip(page)).toEqual([b, e, f, g, `${h} (temporary)`]);
+  await run(page, "tab.move_left");
+  expect(await strip(page)).toEqual([b, e, f, h, g]);
+  // Command-click on the temporary tab's file keeps it too (asked for on
+  // purpose); a new click then makes a new temporary tab
+  await row(page, c!).click();
+  await shows(page, c!);
+  expect(await strip(page)).toEqual([b, e, f, h, `${c} (temporary)`, g]);
+  await row(page, c!).click({ modifiers: [(await mod(page)) as "Meta" | "Control"] });
+  await expect.poll(() => strip(page)).toEqual([b, e, f, h, c, g]);
+});
+
+test("a change from elsewhere leaves a tab temporary; a command that edits and the table editor keep it", async ({ page, browser }, info) => {
+  const dir = `t/${info.project.name}-tabs-temporary-changes`;
+  const [a, b, c] = notes(dir, ["a", "b", "c"]);
+  const table = `${dir}/table.md`;
+  writeDoc(table, "# Table\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");
+  await openFirst(page, a!);
+  await inNewTab(page, b!);
+  await run(page, "tab.previous");
+  await shows(page, a!);
+  expect(await strip(page)).toEqual([`${a} (temporary)`, b]);
+  // another program, then another page: still temporary
+  writeDoc(a!, "# a\n\nThe note a.\nFrom another program.\n");
+  await expect.poll(() => editorText(page)).toContain("From another program.");
+  const other = await (await newContext(browser)).newPage();
+  await other.goto(hrefOf(a!));
+  await expect.poll(() => editorText(other)).toContain("From another program.");
+  await other.locator(".cm-content").click();
+  await other.keyboard.press("Control+End");
+  await other.keyboard.type(" Another page.");
+  await expect.poll(() => editorText(page)).toContain("Another page.");
+  expect(await strip(page)).toEqual([`${a} (temporary)`, b]);
+  await other.context().close();
+  // a command that edits (from the command list): kept
+  await toEnd(page);
+  await run(page, "line.copy_down");
+  await expect.poll(() => strip(page)).toEqual([a, b]);
+  // the table editor: a row inserted in it keeps the table's tab (a new
+  // temporary tab goes after the current one, a)
+  await row(page, table).click();
+  await shows(page, table);
+  expect(await strip(page)).toEqual([a, `${table} (temporary)`, b]);
+  await page.locator(".cm-content .cm-line", { hasText: "| 1 |" }).click();
+  await run(page, "table.open_editor");
+  await expect(page.locator("#table-editor")).toBeVisible();
+  expect(await strip(page)).toEqual([a, `${table} (temporary)`, b]);
+  await page.locator("#table-editor").getByRole("button", { name: "More of the table's commands", exact: true }).click();
+  await page
+    .getByRole("menu", { name: "The table's commands" })
+    .locator("[role^=menuitem]")
+    .filter({ has: page.locator(".label").getByText("Insert a row above", { exact: true }) })
+    .click();
+  await expect.poll(() => strip(page)).toEqual([a, table, b]);
+  await page.keyboard.press("Escape");
+});
+
+test("quick open's Enter, a search's line and Command-Enter make ordinary tabs; a followed link opens in the temporary tab and keeps the note it was in", async ({ page }, info) => {
+  const dir = `t/${info.project.name}-tabs-temporary-ways`;
+  const [a, b, c] = notes(dir, ["a", "b", "c"]);
+  writeDoc(`${dir}/from.md`, "# From\n\nSee [b](b.md) and [c](c.md).\n");
+  // (a word no other test's note holds: the search is the library's)
+  const word = `zebrafinch${info.project.name}`;
+  writeDoc(`${dir}/target.md`, `# Target\n\nA word to find: ${word}.\n`);
+  await openFirst(page, a!);
+  const m = await mod(page);
+  // quick open, a plain Enter: an ordinary tab (VS Code's default), beside;
+  // the temporary tab stays
+  await page.keyboard.press(`${m}+p`);
+  await page.locator("#quick-input").fill(b!);
+  await expect(page.locator("#quick-list [role=option]").first()).toHaveAttribute("data-path", b!);
+  await page.keyboard.press("Enter");
+  await shows(page, b!);
+  expect(await strip(page)).toEqual([`${a} (temporary)`, b]);
+  // a line found by the search (quick open's): ordinary too
+  await run(page, "note.search");
+  await page.locator("#quick-input").fill(word);
+  const hit = page.locator("#quick-list li.hit").first();
+  await expect(hit).toBeVisible();
+  await hit.click();
+  await shows(page, `${dir}/target.md`);
+  expect(await strip(page)).toEqual([`${a} (temporary)`, b, `${dir}/target.md`]);
+  // a link followed (the preview's) from the temporary tab: that tab is
+  // kept; a note open shows its tab
+  await row(page, `${dir}/from.md`).click();
+  await shows(page, `${dir}/from.md`);
+  expect(await strip(page)).toEqual([`${dir}/from.md (temporary)`, b, `${dir}/target.md`]);
+  await preview(page).getByRole("link", { name: "b", exact: true }).click();
+  await shows(page, b!);
+  expect(await strip(page)).toEqual([`${dir}/from.md`, b, `${dir}/target.md`]);
+  // a note not open: in a new temporary tab, beside the one followed from
+  // (its tab clicked: the focus is in the preview's frame, whose keys are
+  // the browser's)
+  await page.locator(`#strip [role=tab][data-path="${dir}/from.md"]`).click();
+  await shows(page, `${dir}/from.md`);
+  await preview(page).getByRole("link", { name: "c", exact: true }).click();
+  await shows(page, c!);
+  expect(await strip(page)).toEqual([`${dir}/from.md`, `${c} (temporary)`, b, `${dir}/target.md`]);
+});
+
+test("a reload keeps each tab's kind, the temporary one too", async ({ page }, info) => {
+  const dir = `t/${info.project.name}-tabs-temporary-reload`;
+  const [a, b, c] = notes(dir, ["a", "b", "c"]);
+  await openFirst(page, a!);
+  await inNewTab(page, b!);
+  await row(page, c!).click();
+  await shows(page, c!);
+  // (the temporary a was reused by c, in its place)
+  expect(await strip(page)).toEqual([`${c} (temporary)`, b]);
+  await page.reload();
+  await shows(page, c!);
+  await expect.poll(() => strip(page)).toEqual([`${c} (temporary)`, b]);
+  // the address's tab an ordinary one: still ordinary
+  await run(page, "tab.next");
+  await shows(page, b!);
+  await page.reload();
+  await shows(page, b!);
+  await expect.poll(() => strip(page)).toEqual([`${c} (temporary)`, b]);
+  await row(page, a!).click();
+  await shows(page, a!);
+  expect(await strip(page)).toEqual([`${a} (temporary)`, b]);
+});
+
+test("a key and a click close together: the typed note stays open in its tab and its typing reaches disk", async ({ page }, info) => {
+  const dir = `t/${info.project.name}-tabs-temporary-race`;
+  const [a, b] = notes(dir, ["a", "b"]);
+  await openFirst(page, a!);
+  // the key and the click sent at once: the typing not yet confirmed when
+  // the click comes
+  await toEnd(page);
+  await Promise.all([page.keyboard.type("Q"), row(page, b!).click()]);
+  await shows(page, b!);
+  expect(await strip(page)).toEqual([a, `${b} (temporary)`]);
+  await expectOnDisk(a!, "# a\n\nThe note a.\nQ");
+  await run(page, "tab.previous");
+  await shows(page, a!);
+  await expect.poll(() => editorText(page)).toBe("# a\n\nThe note a.\nQ");
+});
+
+test("the last tab closed: the library as just opened; every command acts or says why; a reload stays empty; a click opens a note again", async ({ page }, info) => {
+  test.setTimeout(120_000);
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const dir = `t/${info.project.name}-tabs-none`;
+  const [a, b] = notes(dir, ["a", "b"]);
+  await openFirst(page, a!);
+  // Contents and History open in the right sidebar, the preview shown
+  await run(page, "view.history");
+  await expect(page.locator("#history-pane")).toBeVisible();
+  await run(page, "tab.close");
+  await expect(page).toHaveTitle("Panda");
+  await expect(page.locator(".cm-content")).toHaveCount(0);
+  await expect(page.locator("#file")).toHaveText("");
+  await expect(page.locator("#file")).toHaveAttribute("aria-label", "Open a file by name");
+  await expect.poll(() => page.evaluate(() => location.hash)).toBe("");
+  await expect(page.locator("#history-pane")).toContainText("Open a note to see its versions.");
+  await expect(page.locator('#tree [aria-selected="true"]')).toHaveCount(0);
+  await expect(page.locator("#status")).toHaveAttribute("data-state", "idle");
+  await expect(preview(page).locator("body")).toHaveText("");
+  // every command of the list, run with no tab: it acts or says why, and
+  // nothing throws
+  await page.keyboard.press("F1");
+  const dialog = page.getByRole("dialog", { name: "Run a command" });
+  await expect(dialog).toBeVisible();
+  const names = await dialog.locator("[role=option]").evaluateAll((es) => es.map((e) => (e as HTMLElement).dataset["path"] ?? ""));
+  await page.keyboard.press("Escape");
+  expect(names.length).toBeGreaterThan(40);
+  // (what is the library's or the device's for every test, the trust and
+  // the event record, is left alone; a switch is run twice, back as it was;
+  // whatever a command opened is closed after it)
+  const skip = (n: string) => n.startsWith("library.") || n.startsWith("debug.");
+  const twice = (n: string) => n.startsWith("view.");
+  for (const name of names.filter((n) => !skip(n))) {
+    for (let i = 0; i < (twice(name) ? 2 : 1); i++) {
+      await page.keyboard.press("F1");
+      await expect(dialog).toBeVisible();
+      await dialog.getByRole("combobox").fill(name);
+      await expect(dialog.locator(`[role=option][data-path="${name}"]`)).toBeVisible();
+      await dialog.locator(`[role=option][data-path="${name}"]`).click();
+      for (let j = 0; j < 3; j++) await page.keyboard.press("Escape");
+      await expect(page.locator("dialog[open]")).toHaveCount(0);
+    }
+    expect(errors, `after ${name}`).toEqual([]);
+  }
+  await expect(page).toHaveTitle("Panda");
+  await expect(page.locator(".cm-content")).toHaveCount(0);
+  // what a command with nothing to act on says
+  await run(page, "tab.next");
+  await expect(page.locator('#notice [data-kind="answer"]')).toContainText("There is no tab");
+  await run(page, "format.strong");
+  await expect(page.locator('#notice [data-kind="answer"]')).toContainText("open one first");
+  // a reload: still empty
+  await page.reload();
+  await expect(page.locator("#status")).toHaveAttribute("data-state", "idle");
+  await expect(page.locator('#tree [role="treeitem"]').first()).toBeVisible();
+  await expect(page).toHaveTitle("Panda");
+  await expect(page.locator(".cm-content")).toHaveCount(0);
+  // a click (in the files' filter: no note shown, the tree's folders are
+  // closed): the note opens, in a temporary tab, which the next reuses
+  await page.locator("#filter").fill(b!);
+  await page.locator(`#matches [role=option][data-path="${b}"]`).click();
+  await shows(page, b!);
+  await page.locator("#filter").fill("");
+  await row(page, a!).click();
+  await shows(page, a!);
+  await expect(page.locator("#strip")).toBeHidden();
+  expect(errors).toEqual([]);
 });

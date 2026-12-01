@@ -123,7 +123,10 @@ test("the strip shows from two tabs and goes at one; its names, the folders of t
   expect(await words(page)).toEqual(["a", "tool.py"]);
   await expect(tab(page, tool!).locator(".tab-mark .icon")).toHaveAttribute("data-icon", "brand-python");
   await expect(tab(page, a!).locator(".tab-mark .icon")).toHaveAttribute("data-icon", "file-text");
-  await expect(tab(page, a!)).toHaveAttribute("title", a!);
+  // (a, the note shown at the start, is the temporary tab: its tooltip
+  // says so; the path first)
+  await expect(tab(page, a!)).toHaveAttribute("title", new RegExp(`^${a!} \\(temporary`));
+  await expect(tab(page, tool!)).toHaveAttribute("title", tool!);
   // two of one name: their folders, the shortest end that tells them apart
   await inNewTab(page, one!);
   expect(await words(page)).toEqual(["a", "tool.py", "note"]);

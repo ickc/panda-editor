@@ -10,6 +10,9 @@
 //   `.md`), its folder when another tab has the same name (tabnames.ts), a
 //   dot while its typing is not on disk, a × on the current tab and under
 //   the pointer (always on a touch screen); its path as the tooltip.
+// - The temporary tab (opened by a plain click, replaced by the next one:
+//   main.ts) has its name in italics; a double click on it, or a drag,
+//   keeps it open (an ordinary tab).
 // - A click shows it, a middle click or the × closes it. A press takes no
 //   focus (its default is prevented, in every engine as in Safari), so a
 //   switch finds the person where they were: in the text, the new tab's
@@ -34,11 +37,13 @@ import type { TabGroup } from "./tabs";
 export interface StripActions {
   /** Shows `tab` (a switch: main.ts's `switchTo`). */
   show(tab: Tab): void;
-  /** Closes `tab` as the person asks (nothing is asked; the last tab
-   * stays); whether it closed. */
+  /** Closes `tab` as the person asks (nothing is asked); whether it
+   * closed. */
   close(tab: Tab): boolean;
-  /** The order was changed by a drag (to be kept for a reload). */
-  moved(): void;
+  /** Keeps `tab` open: a temporary tab double-clicked becomes ordinary. */
+  keep(tab: Tab): void;
+  /** `tab` was moved by a drag (kept open, the order kept for a reload). */
+  moved(tab: Tab): void;
   /** The current tab's text, for Enter. */
   text(): HTMLElement | null;
 }
@@ -109,6 +114,12 @@ export class Strip {
       if (this.drag?.moved === true) this.cancel();
     });
     el.addEventListener("click", (e) => this.clicked(e));
+    // a double click keeps the temporary tab open (not on its ×)
+    el.addEventListener("dblclick", (e) => {
+      const tab = this.tabAt(e.target);
+      if (tab === null || (e.target instanceof Element && e.target.closest(".tab-close") !== null)) return;
+      this.actions.keep(tab);
+    });
     el.addEventListener("auxclick", (e) => {
       const tab = this.tabAt(e.target);
       if (e.button !== 1 || tab === null) return;
@@ -205,7 +216,6 @@ export class Strip {
     const path = tab.path;
     if (el.dataset["path"] !== path) {
       el.dataset["path"] = path;
-      el.title = path;
       close!.title = `Close ${path} (a middle click; Delete on the tab)`;
       mark!.replaceChildren(icon(fileIcon(path, tab.kind)));
     }
@@ -213,7 +223,9 @@ export class Strip {
     if (where!.textContent !== folder) where!.textContent = folder;
     const unsaved = !tab.session.isSaved();
     el.toggleAttribute("data-unsaved", unsaved);
-    const label = `${name}${folder === "" ? "" : `, ${folder}`}${unsaved ? ", not on disk yet" : ""}`;
+    el.toggleAttribute("data-temporary", tab.temporary);
+    el.title = tab.temporary ? `${path} (temporary: the next file clicked takes its place; a double click keeps it open)` : path;
+    const label = `${name}${folder === "" ? "" : `, ${folder}`}${tab.temporary ? ", temporary" : ""}${unsaved ? ", not on disk yet" : ""}`;
     if (el.getAttribute("aria-label") !== label) el.setAttribute("aria-label", label);
     el.setAttribute("aria-selected", String(current));
     el.tabIndex = current ? 0 : -1;
@@ -397,7 +409,7 @@ export class Strip {
     // (the click that follows the release is the drag's)
     this.swallow = true;
     setTimeout(() => (this.swallow = false));
-    if (by !== 0 && this.group.move(d.tab, by)) this.actions.moved();
+    if (by !== 0 && this.group.move(d.tab, by)) this.actions.moved(d.tab);
     this.draw();
   }
 

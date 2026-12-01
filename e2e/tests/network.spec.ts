@@ -389,14 +389,26 @@ test("typing left unsent for a note removed meanwhile is kept in a note beside i
   const other = `${dir}/other.md`;
   writeDoc(typed, "# Typed\n\n");
   writeDoc(other, "# Other\n");
-  await openDoc(page, typed, "# Typed\n\n");
-  // nothing passes, the socket stays open: the other note is asked for
-  // at once, and the note left hands its typing on
+  // (the other note open in a tab of its own first: the note typed in is
+  // kept open by its typing, so it is its tab's close that hands the
+  // typing on, since the temporary tab of 2026-12-01)
+  await openDoc(page, other, "# Other\n");
+  const mod = (await page.locator("html").getAttribute("data-keyboard")) === "apple" ? "Meta" : "Control";
+  await page.keyboard.press(`${mod}+p`);
+  await page.locator("#quick-input").fill(typed);
+  await expect(page.locator("#quick-list [role=option]").first()).toHaveAttribute("data-path", typed);
+  await page.keyboard.press("Enter");
+  await expect.poll(() => editorText(page)).toBe("# Typed\n\n");
+  await expect(page.locator("#status")).toHaveAttribute("data-state", "saved");
+  // nothing passes, the socket stays open: the tab closed at once, and the
+  // note left hands its typing on
   net.state.deaf = "both";
   net.deafen("both");
   await toEnd(page);
   await page.keyboard.type("typed while away");
-  await page.evaluate((h) => (location.hash = h), hrefOf(other).slice(1));
+  await page.keyboard.press("F1");
+  await page.locator("#quick-input").fill("tab.close");
+  await page.locator('#quick-list [role=option][data-path="tab.close"]').click();
   await page.waitForTimeout(300);
   fs.rmSync(path.join(library, typed));
   await page.waitForTimeout(1500);
