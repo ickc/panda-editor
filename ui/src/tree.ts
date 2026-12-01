@@ -158,8 +158,10 @@ export class FileTree {
     if (this.listed && key === this.shown) return;
     this.shown = key;
     this.root = folderOf(paths, folders);
+    // (the item with the focus, or its row: a click on a file's row
+    // gives the focus to the row's link, which has no path of its own)
     const focused = this.tree.contains(document.activeElement)
-      ? (document.activeElement as HTMLElement).dataset["path"]
+      ? document.activeElement?.closest<HTMLElement>('[role="treeitem"]')?.dataset["path"]
       : undefined;
     // Later lists (files made or removed elsewhere) keep the item actions
     // apply to, and the tree where it was on the screen: an item shown

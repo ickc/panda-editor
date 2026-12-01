@@ -242,6 +242,13 @@ test("a tab shown: the focus in its text when the person was in the text, else w
   await expect(page).toHaveTitle(`${b} · Panda`);
   await expect(page.locator(".cm-content")).not.toBeFocused();
   expect(await page.evaluate(() => document.getElementById("tree")!.contains(document.activeElement))).toBe(true);
+  // and stays there when the tree is drawn again, every item a new
+  // element (a file made by another program; in a full run, by the tests
+  // beside this one, which is how this step failed under load)
+  const c = `${dir}/c-${info.repeatEachIndex}-${info.retry}.md`;
+  writeDoc(c, "# C\n");
+  await expect(page.locator(`#tree [role="treeitem"][data-path="${c}"]`)).toHaveCount(1);
+  expect(await page.evaluate(() => document.getElementById("tree")!.contains(document.activeElement))).toBe(true);
 });
 
 // A text given the focus back is not moved: a caret put at its start for
