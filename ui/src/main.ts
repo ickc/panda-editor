@@ -22,7 +22,7 @@ import { Power } from "./power";
 import { LibraryTrust } from "./trust";
 import { FileActions, nearest } from "./fileops";
 import { Filter, QuickOpen } from "./finder";
-import { followFocus } from "./focus";
+import { focusBack, followFocus, here } from "./focus";
 import { Follow } from "./follow";
 import { TableEditor, tableButton } from "./grid";
 import { GroupView } from "./groupview";
@@ -53,7 +53,17 @@ import { type Panel, PreviewSwitch, RightSidebar } from "./panels";
 import { hrefOf, type LinkTarget, placeOfHash, resolveLink, resolveWikilink } from "./paths";
 import { closeMenu, type MenuItems, showMenu } from "./menu";
 import { type LinkClick, Preview } from "./preview";
-import { ConnectionLost, type FileEntry, type HelloAnswer, type Kind, ProtocolError, type SearchHit, type Settings, type Style } from "./protocol";
+import {
+  ConnectionLost,
+  type FileEntry,
+  type HelloAnswer,
+  type Kind,
+  type OpenAnswer,
+  ProtocolError,
+  type SearchHit,
+  type Settings,
+  type Style,
+} from "./protocol";
 import { besideName, setKindNames } from "./kinds";
 import { alias, record, recording, report, setRecording, whenRecording } from "./record";
 import { ReportDialog } from "./report";
@@ -61,7 +71,7 @@ import { tableOf } from "./spans";
 import { onCodeTooLong, PREVIEW_CODE_MAX } from "./codepreview";
 import { StatusLine } from "./status";
 import { Tab } from "./tab";
-import { Tabs } from "./tabs";
+import { savedTabsOf, Tabs } from "./tabs";
 import { FileTree } from "./tree";
 
 function element<T extends HTMLElement>(id: string): T {
@@ -73,8 +83,9 @@ function element<T extends HTMLElement>(id: string): T {
 // after a command run from a control, the focus back where the person
 // was (focus.ts)
 followFocus();
-/** The open notes (tabs.ts; DESIGN, "Tabs inside one page"): one tab for
- * now, whose note an opening replaces. */
+/** The open notes (tabs.ts; DESIGN, "Tabs inside one page"): as many tabs
+ * as the person opens, in one group; a note opens in the current tab, or
+ * in a new one beside it. */
 const tabs = new Tabs<Tab>();
 /** The note every command and helper acts on: the focused group's current
  * tab (the one way to it: there is no page-wide note). */
@@ -105,13 +116,14 @@ const tree = new FileTree(
   (t) => actions?.setTarget(t),
   (a) => actions?.run(a),
   (at) => actions?.openMenu(at),
+  (p) => openNew(p),
 );
 const filter = new Filter(
   element<HTMLInputElement>("filter"),
   element("matches"),
   element("filter-summary"),
   element("tree"),
-  (p) => go(p),
+  (p, newTab) => (newTab ? openNew(p) : go(p)),
 );
 const quickOpen = new QuickOpen(
   element<HTMLDialogElement>("quick-open"),
@@ -120,9 +132,10 @@ const quickOpen = new QuickOpen(
   element("quick-summary"),
   element<HTMLButtonElement>("quick-text"),
   {
-    open: (p) => go(p),
-    openAt: (hit) => openAt(hit),
-    make: (name) => makeNote(name),
+    open: (p, newTab) => (newTab ? openNew(p) : go(p)),
+    openAt: (hit, newTab) => openAt(hit, newTab),
+    make: (name, newTab) => makeNote(name, newTab),
+    openTabs: () => tabs.focused.tabs.map((t) => t.path),
     search: (query) => conn.request({ t: "search", query }),
     commands: () => listedCommands(),
     run: (name) => runCommand(name),
@@ -201,6 +214,7 @@ actions = new FileActions(
   () => void history.showRemoved(),
   element<HTMLDialogElement>("links"),
   (t) => status.say(t),
+  (p) => openNew(p),
 );
 const reportDialog = new ReportDialog(element<HTMLDialogElement>("report"), (t) => status.say(t));
 // (the record on stays on across a reload, so that what goes wrong at a
@@ -366,7 +380,8 @@ function togglePreview(): boolean {
   return true;
 }
 /** The table editor (grid.ts): a panel over the editor's pane. */
-const tableEditor = new TableEditor(element("table-editor"), {
+const tableEditorPanel = element("table-editor");
+const tableEditor = new TableEditor(tableEditorPanel, {
   keys: (name) => (keysOf(keys).get(name) ?? []).map((k) => shownKeys(k, apple)).join(", "),
   say: (t) => status.say(t),
   event: (t) => status.event(t),
@@ -519,6 +534,20 @@ const app: AppCommands = {
     quickOpen.show("commands");
     return true;
   },
+  // the tabs (DESIGN, "Tabs inside one page"): no key of a browser's (its
+  // own tabs' keys are its own); bound in keymap.json, or the
+  // application's. One that does nothing leaves its key to the browser or
+  // the application's menu (keymap.ts): the last tab's close is the
+  // window's, the tab keys with one tab the system's.
+  "tab.new": () => {
+    quickOpen.show("names", "", true);
+    return true;
+  },
+  "tab.close": () => closeByPerson(current()),
+  "tab.next": () => step(1),
+  "tab.previous": () => step(-1),
+  "tab.move_left": () => moveTab(-1),
+  "tab.move_right": () => moveTab(1),
   "note.quick_open": () => {
     quickOpen.show("names");
     return true;
@@ -535,13 +564,8 @@ const app: AppCommands = {
   // does not offer to save the page.
   "note.save": () => true,
   // the link the cursor is in, followed as a click in the preview would
-  "link.follow": () => {
-    const view = current()?.view;
-    const at = view === undefined ? null : linkAtPos(view.state, view.state.selection.main.head);
-    if (at === null) return false;
-    follow(at.link);
-    return true;
-  },
+  "link.follow": () => followAtCursor(false),
+  "link.follow_new_tab": () => followAtCursor(true),
   // a TaskPaper outline's copy as Markdown, beside it (DESIGN, "TaskPaper")
   "outline.copy_markdown": () => {
     const s = current();
@@ -723,10 +747,19 @@ function runCommand(name: string): void {
     }
     const page = app[name];
     if (page === undefined || page()) return true;
-    status.say(`“${title}” does nothing here.`);
+    status.say(NOT_DONE[name]?.() ?? `“${title}” does nothing here.`);
     return false;
   });
 }
+
+/** Why a tab's command did nothing, from the command list. */
+const NOT_DONE: Record<string, () => string> = {
+  "tab.close": () => "The last tab stays open: a file opened goes in its place.",
+  "tab.next": () => "There is one tab. A file opens in a new tab with “Tab: open a file in a new tab…”.",
+  "tab.previous": () => "There is one tab. A file opens in a new tab with “Tab: open a file in a new tab…”.",
+  "tab.move_left": () => (tabs.size < 2 ? "There is one tab." : "This tab is the first already."),
+  "tab.move_right": () => (tabs.size < 2 ? "There is one tab." : "This tab is the last already."),
+};
 
 /** Commands that move the cursor or type (an arrow, Backspace, Enter,
  * Tab): typing, not a command given, for the answer before (it stays its
@@ -773,9 +806,21 @@ let kept: (Kept & { library: string; name: string })[] = (() => {
     return [];
   }
 })();
+/** Kept typing being sent (`sendKeptElsewhere`, `keepBeside`): still the
+ * page's until the core has it, so kept with the rest when the page is
+ * left meanwhile (found by the soak, seed 111: a note left with typing
+ * not confirmed, its hand-over waiting on a connection that carried
+ * nothing, then the page loaded again; sent again, nothing is doubled:
+ * `sendKept` pushes only what the core does not have). */
+const sending = new Set<Kept & { library: string; name: string }>();
+/** Everything kept that the core may not have yet. */
+function heldBack(): (Kept & { library: string; name: string })[] {
+  return [...kept, ...[...sending].filter((k) => !kept.includes(k))];
+}
 function keepUnsentTyping(): void {
+  saveTabs();
   const mine = tabs.all().flatMap((t) => t.session.kept() ?? []);
-  const all = kept.filter((k) => !(k.library === libraryId && mine.some((m) => m.path === k.path)));
+  const all = heldBack().filter((k) => !(k.library === libraryId && mine.some((m) => m.path === k.path)));
   for (const m of mine) all.push({ ...m, library: libraryId, name: libraryName });
   try {
     if (all.length > 0) sessionStorage.setItem(KEPT, JSON.stringify(all));
@@ -784,6 +829,83 @@ function keepUnsentTyping(): void {
     // not kept: lost if the page is
   }
 }
+// The tabs this browser tab had open (DESIGN, "Tabs inside one page"): a
+// reload brings them back, in their order, the same one shown. Kept where
+// unsent typing is (the tab's own storage, never the core: no restore at a
+// relaunch yet), written when the page is hidden or
+// left and when a tab shows, closes or moves; read once, checked as
+// everything read from storage is (`savedTabsOf`).
+const TABS = "panda:tabs";
+const savedTabs = (() => {
+  try {
+    const s = sessionStorage.getItem(TABS);
+    return s === null ? null : savedTabsOf(JSON.parse(s) as unknown);
+  } catch {
+    return null;
+  }
+})();
+/** Whether the saved tabs were looked at (at the first `hello`). */
+let restored = false;
+function saveTabs(): void {
+  if (libraryId === "") return;
+  const paths = tabs.focused.tabs.map((t) => t.path);
+  // (those still to open behind: in their places)
+  for (const b of behind) if (!paths.includes(b.path)) paths.splice(Math.min(b.at(), paths.length), 0, b.path);
+  try {
+    sessionStorage.setItem(TABS, JSON.stringify({ library: libraryId, paths, current: groupView.shown?.path ?? "" }));
+  } catch {
+    // not kept: a reload opens the address's note alone
+  }
+}
+
+/** Files to open behind the tab shown, one after another, each where it
+ * goes in the group: the tabs a reload brings back, a tab of another kind
+ * now (a rename), a note of kept typing. Their kept typing waits for them
+ * (`sendKeptElsewhere` leaves it): each tab takes over its own. One at a
+ * time, and never while an opening or a reconnection's resumes wait for
+ * their answers (which come first; and a file whose opening drops the
+ * connection is then known: `asked`). */
+let behind: { path: string; at: () => number }[] = [];
+let opensBehind = false;
+async function openBehind(): Promise<void> {
+  if (opensBehind) return;
+  opensBehind = true;
+  try {
+    while (behind.length > 0 && conn.status === "open" && opening === 0 && !resumingNow) {
+      const next = behind[0]!;
+      if (tabs.find(next.path) !== null || refused(next.path)) {
+        if (refused(next.path)) sayRefused(next.path);
+        behind.shift();
+        continue;
+      }
+      let opened: OpenAnswer;
+      try {
+        asking(next.path);
+        opened = await conn.request({ t: "open", path: next.path });
+        answered(next.path);
+      } catch (e) {
+        // (tried again after the next connection's resumes)
+        if (e instanceof ConnectionLost) return;
+        // gone meanwhile: what was kept for it is sent (or kept beside it)
+        behind.shift();
+        sendKeptElsewhere();
+        continue;
+      }
+      behind.shift();
+      // (opened meanwhile, shown: that tab follows it)
+      if (tabs.find(next.path) !== null) continue;
+      const tab = makeTab(next.path, opened, null);
+      tabs.open(tab, next.at(), false);
+      adoptKept(tab);
+      // (nothing shown: the address's note could not be opened)
+      if (groupView.shown === null && opening === 0) switchTo(tab);
+      record("note", { opened: alias(next.path), behind: true });
+    }
+  } finally {
+    opensBehind = false;
+  }
+}
+
 /** Sends what was kept for notes of this library other than the one the
  * address names (that one takes it over as it opens: `adopt`), so that it
  * does not wait for the person to open them. Lost with the connection, it
@@ -801,10 +923,12 @@ function sendKeptElsewhere(): void {
       `This tab holds typing that never reached its server, in ${where}: another folder than the one served here now. Keep this tab: it is sent when that folder is served here again.`,
     );
   } else status.clear("elsewhere");
-  for (const k of kept.filter((x) => x.library === libraryId && x.path !== here && tabs.find(x.path) === null)) {
+  for (const k of kept.filter((x) => x.library === libraryId && x.path !== here && tabs.find(x.path) === null && !behind.some((b) => b.path === x.path))) {
     kept = kept.filter((x) => x !== k);
+    sending.add(k);
     sendKept(conn, k, () => tabs.find(k.path) !== null)
       .then((a) => {
+        sending.delete(k);
         status.clear(`unsent:${k.path}`);
         if (a.copy !== null) {
           status.event(
@@ -813,8 +937,10 @@ function sendKeptElsewhere(): void {
         } else if (!a.clean) status.event(`${k.path}: some of your typing could not be merged or kept beside it; the server's log says why.`);
       })
       .catch((e) => {
-        if (e instanceof ConnectionLost) kept.push(k);
-        else void keepBeside(k, e instanceof Error ? e.message : String(e));
+        if (e instanceof ConnectionLost) {
+          sending.delete(k);
+          kept.push(k);
+        } else void keepBeside(k, e instanceof Error ? e.message : String(e)).finally(() => sending.delete(k));
       });
   }
 }
@@ -849,7 +975,8 @@ document.addEventListener("visibilitychange", () => {
     // (alive: kept again when hidden or left; a tab duplicated meanwhile
     // does not take it as well)
     try {
-      if (kept.length > 0) sessionStorage.setItem(KEPT, JSON.stringify(kept));
+      const held = heldBack();
+      if (held.length > 0) sessionStorage.setItem(KEPT, JSON.stringify(held));
       else sessionStorage.removeItem(KEPT);
     } catch {
       // nothing was kept
@@ -886,16 +1013,158 @@ function showStatus(): void {
     else status.set(navigator.onLine === false ? "offline" : "reconnecting");
   } else if (status.failed) status.set("failed");
   else if (tabs.isEmpty) status.set("idle");
-  // (Saving… while any open note holds typing not yet on disk)
-  else status.set(tabs.all().every((t) => t.session.isSaved()) ? "saved" : "saving");
+  else {
+    // (Saving… while any open note holds typing not yet on disk, shown
+    // or not; its tooltip names them)
+    const unsaved = tabs.all().filter((t) => !t.session.isSaved());
+    if (unsaved.length === 0) status.set("saved");
+    else status.set("saving", "", `What was typed in ${unsaved.map((t) => t.path).join(", ")} is on its way to disk`);
+  }
 }
 
 /** Opens `path` (at `fragment`) through the address, so that it is in
- * the history. */
+ * the history; a file open in another tab: that tab shows, the address
+ * following it without a step of Back (a switch). */
 function go(path: string, fragment = ""): void {
+  const open = tabs.find(path);
+  if (open !== null && open !== current()) {
+    switchTo(open, fragment);
+    return;
+  }
   const href = hrefOf(path, fragment);
   if (location.hash === href) void openFromHash();
   else location.hash = href;
+}
+
+/** A file asked for in a new tab (`openNew`): the opening of that path,
+ * through the address, makes a tab beside the current one instead of
+ * taking its place. */
+let newTabNext: string | null = null;
+
+/** Opens `path` in a new tab beside the current one (decision 3); a file
+ * open already: its tab shows (decision 5: a note is open once in a page). */
+function openNew(path: string, fragment = ""): void {
+  if (tabs.find(path) === null) newTabNext = path;
+  go(path, fragment);
+}
+
+/** Whether the person was in the text (the editor shown, or a CSV file's
+ * grid over it): where they were, even when a clicked control took the
+ * focus away (Safari's rule: focus.ts). */
+function focusInText(): boolean {
+  const at = here();
+  return at !== null && (editorBox.contains(at) || tableEditorPanel.contains(at));
+}
+
+/** The tab shown is taken off the screen, not closed (another shows):
+ * where its focus was and whether its grid showed are kept by it; the
+ * live panel and the table editor are the window's, and close (decision
+ * 10: what was done in a table is in its note). */
+function hideShown(why: string): void {
+  const tab = groupView.shown;
+  if (tab === null) return;
+  const at = here();
+  tab.focused = at !== null && tab.view.dom.contains(at) ? at : null;
+  if (tab.kind === "csv") tab.grid = tableEditor.isCsv();
+  // (a CSV file's grid is its view: it goes with it, unsaid)
+  if (tableEditor.isCsv()) tableEditor.dismiss(undefined, why);
+  else tableEditor.dismiss(`${why} (what was done in the table is in its note)`);
+  live.close();
+  groupView.hide();
+}
+
+/** A tab shown again: the focus in its text if the person was in the text
+ * (where it was in it: its text, its find panel's field), else where it
+ * is; a CSV file's grid again, its view. */
+function shownAgain(tab: Tab, inText: boolean): void {
+  if (inText) {
+    const f = tab.focused;
+    focusBack(f !== null && f.isConnected && tab.view.dom.contains(f) ? f : tab.view.contentDOM);
+  }
+  tab.focused = null;
+  if (tab.kind === "csv" && tab.grid) void tableEditor.open(tab.view, true);
+}
+
+/** Shows `tab`, open already (a switch): the address names it without a
+ * step of Back; then `fragment` and a line found in it, if one waits. */
+function switchTo(tab: Tab, fragment = ""): void {
+  // (a file chosen in the drawer: it closes)
+  layout.closeMenu();
+  if (tab !== groupView.shown) {
+    const inText = focusInText();
+    hideShown("another tab shown");
+    groupView.show(tab);
+    shownAgain(tab, inText);
+    record("note", { shown: alias(tab.path) });
+  }
+  if (fragment && !preview.scrollTo(fragment)) preview.scrollLater(fragment);
+  goToPlace(tab.path);
+  if (focusNext === tab.path) {
+    focusNext = "";
+    tab.view.focus();
+  }
+  showStatus();
+}
+
+/** `tab.next` and `tab.previous`: the group's order, wrapping (decision
+ * 11); with one tab, nothing (the key goes on). */
+function step(by: number): boolean {
+  const next = tabs.focused.beside(by);
+  if (next === null) return false;
+  switchTo(next);
+  return true;
+}
+
+/** `tab.move_left` and `tab.move_right`: the tab shown, a place in the
+ * order, not past either end. */
+function moveTab(by: number): boolean {
+  const tab = current();
+  if (tab === null || !tabs.focused.move(tab, by)) return false;
+  saveTabs();
+  return true;
+}
+
+/** Closes `tab` at the person's asking (`tab.close`): nothing is asked;
+ * its typing not yet confirmed is handed over as when another note opens
+ * (sent as kept typing: the soak's seed 303); the current tab closed, the
+ * one on its right shows (`TabGroup.remove`). The last tab stays: in the
+ * application the key goes on to the menu's Close Window; in a browser
+ * nothing closes (a page always shows a note
+ * while one is open, and the browser's own tab is closed with its key). */
+function closeByPerson(tab: Tab | null): boolean {
+  if (tab === null || tabs.size < 2) return false;
+  const shown = tab === groupView.shown;
+  const inText = shown && focusInText();
+  const left = tab.session.kept();
+  if (shown) {
+    if (tableEditor.isCsv()) tableEditor.dismiss(undefined, "its tab closed");
+    else tableEditor.dismiss("its tab closed (what was done in the table is in its note)");
+    live.close();
+    groupView.hide();
+  }
+  record("note", { closed: alias(tab.path), why: "tab closed" });
+  closeTab(tab);
+  if (shown) {
+    const next = tabs.focused.current;
+    groupView.show(next);
+    if (next !== null) shownAgain(next, inText);
+  }
+  if (left !== null) {
+    kept.push({ ...left, library: libraryId, name: libraryName });
+    sendKeptElsewhere();
+  }
+  saveTabs();
+  showStatus();
+  return true;
+}
+
+/** The link at the cursor, followed (in a new tab: `newTab`). */
+function followAtCursor(newTab: boolean): boolean {
+  const view = current()?.view;
+  const at = view === undefined ? null : linkAtPos(view.state, view.state.selection.main.head);
+  if (at === null) return false;
+  follow(at.link, newTab);
+  return true;
 }
 
 /** A line found in the notes' text, to go to when its note is open. */
@@ -903,9 +1172,10 @@ let placeNext: SearchHit | null = null;
 
 /** Opens the note of `hit` with its match selected in the editor (the
  * address names the note only: a line is not a place worth keeping). */
-function openAt(hit: SearchHit): void {
+function openAt(hit: SearchHit, newTab = false): void {
   placeNext = hit;
-  go(hit.path);
+  if (newTab) openNew(hit.path);
+  else go(hit.path);
 }
 
 /** The note `path` is open: the line found in it, if one waits, is
@@ -961,42 +1231,51 @@ function filesChanged(present: FileEntry[], gone: string[], made: string[]): voi
 
 /** Makes a note of the name typed in the quick-open, and opens it; an
  * error to show, or null. */
-async function makeNote(name: string): Promise<string | null> {
+async function makeNote(name: string, newTab = false): Promise<string | null> {
   try {
     const a = await conn.request({ t: "create", path: name, text: "" });
-    openMade(a.path);
+    openMade(a.path, newTab);
     return null;
   } catch (e) {
     return e instanceof Error ? e.message : String(e);
   }
 }
 
-/** Opens a note just made, with the editor's focus. */
-function openMade(path: string): void {
+/** Opens a note just made, with the editor's focus (in a new tab:
+ * `newTab`). */
+function openMade(path: string, newTab = false): void {
   focusNext = path;
-  go(path);
+  if (newTab) openNew(path);
+  else go(path);
 }
 
-/** The open note was removed (by this page or another; `trash` is where
- * it went, or "" when it went while this page was offline): the editor is
- * emptied, the person told, and the nearest note opens once the list has
- * followed. Typing that never reached the server is kept in a new note
- * beside it, which opens instead. */
+/** An open note was removed (by this page or another; `trash` is where
+ * it went, or "" when it went while this page was offline): its tab
+ * closes, the person told; the tab shown, the group's next shows, and when
+ * none is left the nearest note opens once the list has followed. A tab
+ * not shown closes without disturbing the one shown. Typing that never
+ * reached the server is kept in a new note beside it, which opens instead
+ * (behind the one shown, in the closed tab's place, when it was not
+ * shown). */
 function closeRemoved(tab: Tab, trash: string): void {
   const path = tab.path;
   const unsent = tab.session.unsent();
   const shown = tab === groupView.shown;
+  const inText = shown && focusInText();
   if (shown) {
     tableEditor.dismiss(undefined, "its note was removed");
     groupView.hide();
   }
-  closeTab(tab);
+  const at = closeTab(tab);
   if (recall("last") === path) remember("last", "");
   if (shown) {
     live.close();
     // (the tab the group shows now, or none)
-    groupView.show(tabs.focused.current);
+    const next = tabs.focused.current;
+    groupView.show(next);
+    if (next !== null) shownAgain(next, inText);
   }
+  saveTabs();
   const what =
     trash === ""
       ? `${path} is not there any more (removed or renamed while this page was offline).`
@@ -1016,7 +1295,12 @@ function closeRemoved(tab: Tab, trash: string): void {
       return;
     }
     status.event(`${what} You were typing in it: your text is kept in ${copy}.`, `removed:${path}`);
-    openMade(copy);
+    // (in a tab of its own: the tab shown now is another note's)
+    if (shown || groupView.shown === null) openMade(copy, !tabs.isEmpty);
+    else {
+      behind.push({ path: copy, at: () => at });
+      void openBehind();
+    }
   });
 }
 
@@ -1121,17 +1405,40 @@ function label(tab: Tab | null): void {
   document.title = `${tab.path} · Panda`;
   tree.setCurrent(tab.path);
   if (recall("last") !== tab.path) remember("last", tab.path);
-  // the address names the note shown: when it names another (a rename),
-  // it follows without a step of Back and without opening anything
+  // the address names the note shown: when it names another (a rename, a
+  // switch of tabs), it follows without a step of Back and without
+  // opening anything
   if (placeOfHash(location.hash).path !== tab.path) window.history.replaceState(null, "", hrefOf(tab.path));
+  saveTabs();
 }
+
+/** Openings asked of the core whose answer has not come. */
+let opening = 0;
+/** Where the note closed by an opening in the current tab was in its
+ * group: the new one goes there. */
+let vacancy: number | undefined;
 
 /** Opens the file the address names, if it is not open (or, `again`, even
  * if it is: its kind changed with a rename); with no file named, the one
- * this browser had open last. */
+ * this browser had open last. A file open in another tab: that tab shows.
+ * Otherwise it opens in the current tab, in the place of the note shown,
+ * which is closed at once, as before tabs; or in a new tab beside it when
+ * one was asked for (`openNew`), the note shown staying until the new one
+ * is there. */
 async function openFromHash(again = false): Promise<void> {
   const { path, fragment } = placeOfHash(location.hash);
   const open = current();
+  // (a new tab was asked for another file: not this opening's)
+  if (newTabNext !== path) newTabNext = null;
+  // a file open in another tab (Back to it, an address typed): its tab,
+  // the connection there or not
+  const there = path === "" ? null : tabs.find(path);
+  if (there !== null && there !== open && !again) {
+    layout.closeMenu();
+    newTabNext = null;
+    switchTo(there, fragment);
+    return;
+  }
   if (conn.status !== "open") {
     // (it opens when the connection is back: `onReady`)
     if (path !== "" && path !== open?.path) {
@@ -1153,96 +1460,66 @@ async function openFromHash(again = false): Promise<void> {
     goToPlace(path);
     return;
   }
-  // What the note left holds unsent (a push waiting for its answer, or a
-  // connection that looks open and carries nothing) is not dropped with
-  // its editor: sent as kept typing is (found by the soak, seed 303).
-  const left = open?.session.kept() ?? null;
-  // (a close the person did not ask for is an event: it stays)
-  // (a CSV file's grid is its view: it goes with the file, unsaid)
-  if (tableEditor.isCsv()) tableEditor.dismiss(undefined, "another file opened");
-  else tableEditor.dismiss("another note opened (what was done in the table is in its note)");
-  if (open !== null) record("note", { closed: alias(open.path), why: "another opened" });
-  // (the note opens in this tab, in the place of the one it showed; what
-  // the window says of that one stays until the new one shows)
-  groupView.hide();
-  const at = open === null ? undefined : closeTab(open);
-  live.close();
-  if (left !== null) {
-    kept.push({ ...left, library: libraryId, name: libraryName });
+  // In the current tab (decision 3): the note shown is closed at once, its
+  // typing not yet confirmed handed over (sent as kept typing: the soak's
+  // seed 303), and none shows until the new one is there, in its place.
+  // Opened again as another kind (a rename): the same (a page follows a
+  // document once).
+  const inNew = newTabNext === path && !again;
+  const leaving = again ? there : inNew ? null : groupView.shown;
+  if (leaving !== null) {
+    vacancy = retire(leaving, again ? "opened again as another kind" : "another opened");
+    tabs.focused.showNone();
     sendKeptElsewhere();
   }
   // (the answer was about the note left; states and what happened to
   // the notes stay)
   status.say("");
+  opening++;
+  /** The connection dropped meanwhile: asked for again when it is back. */
+  let waits = false;
   try {
     asking(path);
     const opened = await conn.request({ t: "open", path });
+    answered(path);
     if (placeOfHash(location.hash).path !== path) {
       // another file was asked for meanwhile
       conn.request({ t: "close", path }).catch(() => {});
       return;
     }
-    // (another opening of it finished first: that one shows)
-    if (tabs.find(path) !== null) return;
+    // (another opening of it finished first, or it opened behind
+    // meanwhile: that one shows)
+    const made = tabs.find(path);
+    if (made !== null) {
+      if (made !== groupView.shown) switchTo(made);
+      return;
+    }
+    newTabNext = null;
+    const inText = focusInText();
+    // (a new tab: the one shown is hidden, what the window says of it
+    // staying until the new one shows; in the current tab: in the place of
+    // the one closed)
+    hideShown("another tab shown");
+    const place = inNew ? undefined : vacancy;
+    vacancy = undefined;
     const kind = opened.kind ?? "markdown";
     // (the kind's layout before its editor is made in it)
     showKind(kind);
-    // (the tab, for what its text asks of the page once it is made)
-    let made: Tab | null = null;
-    const session = new Session(
-      editorBox,
-      conn,
-      path,
-      opened,
-      instance,
-      showStatus,
-      (t, kind) => (kind === "event" ? status.event(t) : status.say(t)),
-      styles,
-      hidesMarkup,
-      editorKeys(keys, app, apple, kind),
-      // links, `[[`, images and tables are a note's (and a notebook's:
-      // its Markdown cells are Markdown)
-      kind === "markdown" || kind === "notebook"
-        ? [
-            followLinks(follow, apple),
-            noteCompletion(() => notes, () => made?.path ?? path),
-            images(imageHooks(() => made)),
-            tableButton(
-              (view) => void tableEditor.open(view),
-              () => (keysOf(keys).get("table.open_editor") ?? []).map((k) => shownKeys(k, apple)).join(", "),
-            ),
-            // a code cell's run control (power mode)
-            kind === "notebook" ? [cellRunner.of((at) => power.runAt(at)), liveHooks.of(liveForEditor)] : [],
-          ]
-        : kind === "csv"
-          ? [
-              tableButton(
-                (view) => void tableEditor.open(view, true),
-                () => (keysOf(keys).get("table.open_editor") ?? []).map((k) => shownKeys(k, apple)).join(", "),
-                true,
-              ),
-            ]
-          : [],
-    );
-    const tab = new Tab(session);
-    made = tab;
-    tabs.open(tab, at);
-    // what this tab's page before had typed in it and not sent
-    const k = kept.find((x) => x.library === libraryId && x.path === path);
-    if (k !== undefined && lastHello !== null) {
-      kept = kept.filter((x) => x !== k);
-      // (lost again with the connection: sent as after any drop)
-      session.adopt(k, lastHello).catch(() => {});
-    }
+    const tab = makeTab(path, opened, editorBox);
+    tabs.open(tab, place);
+    adoptKept(tab);
     // (its kernel, if one is connected, comes in a `kernel` event)
     groupView.show(tab);
     const first = !openedOnce;
     openedOnce = true;
+    const session = tab.session;
     if (focusNext === path || (first && !layout.narrow && session.view.state.doc.length === 0)) session.view.focus();
+    // (a new tab: the focus in its text if the person was in the text)
+    else if (inNew && inText) focusBack(session.view.contentDOM);
     goToPlace(path);
     focusNext = "";
     status.clear("opening");
-    record("note", { opened: alias(path) });
+    record("note", { opened: alias(path), ...(inNew ? { tab: "new" } : {}) });
     if (fragment) preview.scrollLater(fragment);
     // a CSV file opens in the table editor's grid, its main view (a file
     // too large for it stays text, saying why)
@@ -1251,22 +1528,118 @@ async function openFromHash(again = false): Promise<void> {
     if (e instanceof ConnectionLost) {
       // the connection dropped while it was asked for: it is asked for
       // again when the connection is back (`onReady`)
+      waits = true;
       status.raise("opening", `${path} opens when the connection to the server is back.`);
       showStatus();
       return;
     }
     if (placeNext?.path === path) placeNext = null;
+    newTabNext = null;
     const why = e instanceof ProtocolError ? e.message : String(e);
     status.clear("opening");
     status.say(`${path} could not be opened: ${why}`);
     if (recall("last") === path) remember("last", "");
+    // (the note shown stays: the address names it again)
+    const shown = groupView.shown;
+    if (shown !== null) label(shown);
+  } finally {
+    opening--;
+    // (nothing shown, no other opening on its way, and none to ask for
+    // again: the tab beside the place of the one closed, as a close shows)
+    if (!waits && opening === 0 && groupView.shown === null && tabs.size > 0) {
+      const list = tabs.focused.tabs;
+      const next = tabs.focused.current ?? list[Math.min(vacancy ?? 0, list.length - 1)]!;
+      vacancy = undefined;
+      switchTo(next);
+    }
+    // (what waits to open behind, now that the answer came)
+    if (opening === 0) void openBehind();
   }
   showStatus();
 }
 
+/** Takes `tab` away for good, a note opening in its place (or none): its
+ * typing not yet confirmed is kept, to be sent as kept typing is (the
+ * soak, seed 303: a push waiting for its answer, or a connection that
+ * looks open and carries nothing); shown, the table editor and the live
+ * panel close with it. Where it was in its group. */
+function retire(tab: Tab, why: string): number {
+  const left = tab.session.kept();
+  if (tab === groupView.shown) {
+    // (a close the person did not ask for is an event: it stays)
+    // (a CSV file's grid is its view: it goes with the file, unsaid)
+    if (tableEditor.isCsv()) tableEditor.dismiss(undefined, "another file opened");
+    else tableEditor.dismiss("another note opened (what was done in the table is in its note)");
+    groupView.hide();
+    live.close();
+  }
+  record("note", { closed: alias(tab.path), why });
+  const at = closeTab(tab);
+  if (left !== null) kept.push({ ...left, library: libraryId, name: libraryName });
+  return at;
+}
+
+/** A tab for `path`, as the core opened it (`opened`), its editor made in
+ * `parent` (null: out of the page, for a tab opened behind). */
+function makeTab(path: string, opened: OpenAnswer, parent: HTMLElement | null): Tab {
+  const kind = opened.kind ?? "markdown";
+  // (the tab, for what its text asks of the page once it is made)
+  let made: Tab | null = null;
+  const session = new Session(
+    parent,
+    conn,
+    path,
+    opened,
+    instance,
+    showStatus,
+    (t, kind) => (kind === "event" ? status.event(t) : status.say(t)),
+    styles,
+    hidesMarkup,
+    editorKeys(keys, app, apple, kind),
+    // links, `[[`, images and tables are a note's (and a notebook's:
+    // its Markdown cells are Markdown)
+    kind === "markdown" || kind === "notebook"
+      ? [
+          followLinks(follow, apple),
+          noteCompletion(() => notes, () => made?.path ?? path),
+          images(imageHooks(() => made)),
+          tableButton(
+            (view) => void tableEditor.open(view),
+            () => (keysOf(keys).get("table.open_editor") ?? []).map((k) => shownKeys(k, apple)).join(", "),
+          ),
+          // a code cell's run control (power mode)
+          kind === "notebook" ? [cellRunner.of((at) => power.runAt(at)), liveHooks.of(liveForEditor)] : [],
+        ]
+      : kind === "csv"
+        ? [
+            tableButton(
+              (view) => void tableEditor.open(view, true),
+              () => (keysOf(keys).get("table.open_editor") ?? []).map((k) => shownKeys(k, apple)).join(", "),
+              true,
+            ),
+          ]
+        : [],
+  );
+  made = new Tab(session);
+  return made;
+}
+
+/** What this browser tab's page before had typed in `tab`'s note and not
+ * sent: taken over by its editor. */
+function adoptKept(tab: Tab): void {
+  const k = kept.find((x) => x.library === libraryId && x.path === tab.path);
+  if (k === undefined || lastHello === null) return;
+  kept = kept.filter((x) => x !== k);
+  // (lost again with the connection: sent as after any drop)
+  tab.session.adopt(k, lastHello).catch(() => {});
+}
+
 /** A click on a link of the preview (the frame is never navigated), or a
- * link of the text followed (editorlinks.ts): one rule for both. */
-function follow(link: LinkClick | EditorLink): void {
+ * link of the text followed (editorlinks.ts): one rule for both. A file
+ * opens in the current tab, or (`newTab`: a link of the text, followed
+ * with Shift or by its command) in a new one; a link of the preview always
+ * in the current tab (WebKit tells the page of no key held there). */
+function follow(link: LinkClick | EditorLink, newTab = false): void {
   const from = current()?.path ?? "";
   const target: LinkTarget =
     "none" in link
@@ -1279,7 +1652,8 @@ function follow(link: LinkClick | EditorLink): void {
       if (!preview.scrollTo(target.fragment)) status.say(`There is no #${target.fragment} in ${from}.`);
       break;
     case "file":
-      go(target.path, target.fragment);
+      if (newTab) openNew(target.path, target.fragment);
+      else go(target.path, target.fragment);
       break;
     case "asset":
       openTab(serverAddress("library/" + hrefOf(target.path).slice(1)).href);
@@ -1383,16 +1757,27 @@ conn.onOtherLibrary((hello) => {
 
 /** A file whose opening drops the connection (one too large to send,
  * which the server should refuse: DESIGN, "Security rules"): the file
- * asked for last and when, and how many times in a row the connection
- * dropped within `DROP_MS` of that. At `DROPS_MAX` the page stops
- * opening it again at each reconnection, and says so. */
+ * asked for last whose answer has not come (an opening, a tab resumed or
+ * opened behind: one at a time), and when; and for each file, how many
+ * times in a row the connection dropped within `DROP_MS` of asking for
+ * it, unanswered. At `DROPS_MAX` the page stops opening that file again
+ * at each reconnection, and says so; the other tabs go on. An answer
+ * clears its file's count; a drop with no opening waiting, every count. */
 const DROP_MS = 10_000;
 const DROPS_MAX = 3;
 let asked = { path: "", at: 0 };
-let drops = 0;
+const drops = new Map<string, number>();
 function asking(path: string): void {
-  if (path !== asked.path) drops = 0;
   asked = { path, at: Date.now() };
+}
+function answered(path: string): void {
+  drops.delete(path);
+  if (asked.path === path) asked = { path: "", at: 0 };
+}
+/** Whether `path` is not opened again (its opening dropped the
+ * connection each time). */
+function refused(path: string): boolean {
+  return (drops.get(path) ?? 0) >= DROPS_MAX;
 }
 let wasOpen = false;
 conn.onStatus((s) => {
@@ -1400,9 +1785,18 @@ conn.onStatus((s) => {
   const dropped = wasOpen && s !== "open";
   wasOpen = s === "open";
   if (!dropped) return;
-  if (asked.path !== "" && Date.now() - asked.at < DROP_MS) drops++;
-  else drops = 0;
+  if (asked.path !== "" && Date.now() - asked.at < DROP_MS) drops.set(asked.path, (drops.get(asked.path) ?? 0) + 1);
+  else drops.clear();
+  asked = { path: "", at: 0 };
 });
+/** Says that `path` is not opened again. */
+function sayRefused(path: string): void {
+  record("refused", { mode: "open", why: "dropped after opening" });
+  status.raise(
+    path === (current()?.path ?? placeOfHash(location.hash).path) ? "opening" : `refused:${path}`,
+    `${path} is not opened again: the connection to the server dropped each time just after it opened (${drops.get(path) ?? 0} times). Reload the page to try again, or open another file.`,
+  );
+}
 
 // a code block too long to colour in the preview (codepreview.ts): said
 // while its note is open
@@ -1425,6 +1819,19 @@ conn.onReady((hello) => {
   libraryName = hello.library;
   libraryId = hello["library-id"] ?? "";
   lastHello = hello;
+  // the tabs this browser tab had open, brought back by a reload (the
+  // first `hello` only, and of the same library): the address's note
+  // first, as ever, the others behind it, one after another, in their
+  // places (DESIGN, "Tabs inside one page")
+  if (!restored) {
+    restored = true;
+    const here = placeOfHash(location.hash).path;
+    if (savedTabs !== null && savedTabs.library === libraryId) {
+      const rank = new Map(savedTabs.paths.map((p, i) => [p, i]));
+      const before = (p: string) => () => tabs.focused.tabs.filter((t) => (rank.get(t.path) ?? -1) < rank.get(p)!).length;
+      behind = savedTabs.paths.filter((p) => p !== here).map((p) => ({ path: p, at: before(p) }));
+    }
+  }
   // what the page remembers: the core's, the first time (memory.ts)
   memoryHello(hello);
   libraryHeading.title = `The library: ${hello.library}`;
@@ -1448,38 +1855,59 @@ conn.onReady((hello) => {
   retryCode();
   sendKeptElsewhere();
   // a file whose opening dropped the connection each time is not opened
-  // again (DESIGN, "Security rules")
+  // again (DESIGN, "Security rules"); the tabs of others are
   const next = current()?.path ?? placeOfHash(location.hash).path;
-  if (drops >= DROPS_MAX && next !== "" && next === asked.path) {
-    record("refused", { mode: "open", why: "dropped after opening" });
-    status.raise(
-      "opening",
-      `${next} is not opened again: the connection to the server dropped each time just after it opened (${drops} times). Reload the page to try again, or open another file.`,
-    );
+  if (tabs.isEmpty && next !== "" && refused(next)) {
+    sayRefused(next);
     showStatus();
+    void openBehind();
     return;
   }
-  if (tabs.isEmpty) void openFromHash();
-  else void resumeTabs(hello);
+  if (tabs.isEmpty) {
+    void openFromHash();
+    // (the others a reload brings back, behind it)
+    void openBehind();
+  } else void resumeTabs(hello);
 });
 
 /** The connection's round of resuming the tabs (a newer one ends an
- * older). */
+ * older), and whether one is under way. */
 let resuming = 0;
+let resumingNow = false;
 /** After a reconnection: every open note follows its document again and
  * catches up, the current one first, then the others, one after another
  * (each `open` brings its whole rendering and styling). */
 async function resumeTabs(hello: HelloAnswer): Promise<void> {
   const round = ++resuming;
+  resumingNow = true;
+  try {
+    await resumeEach(round, hello);
+  } finally {
+    if (round === resuming) resumingNow = false;
+  }
+  // (then what waits to open behind: a reload's tabs not opened yet)
+  if (round === resuming) void openBehind();
+}
+async function resumeEach(round: number, hello: HelloAnswer): Promise<void> {
+  // (nothing shown: an opening in the current tab waited for its answer
+  // when the connection dropped; it is asked for again first)
+  if (groupView.shown === null) void openFromHash();
   for (const tab of tabs.all()) {
     if (round !== resuming) return;
     // (closed meanwhile)
     if (!tabs.has(tab)) continue;
+    // (its opening dropped the connection each time: it stays as it is,
+    // its typing kept by the page, and the others go on)
+    if (refused(tab.path)) {
+      sayRefused(tab.path);
+      continue;
+    }
     asking(tab.path);
     try {
       await tab.session.resume(hello);
+      answered(tab.path);
       // another note was asked for while the connection was away
-      if (tab === current() && placeOfHash(location.hash).path !== tab.path) void openFromHash();
+      if (tab === groupView.shown && placeOfHash(location.hash).path !== tab.path) void openFromHash();
     } catch (e) {
       // removed (or renamed) while this page was away
       if (e instanceof ProtocolError && e.code === "not-found" && tabs.has(tab)) closeRemoved(tab, "");
@@ -1581,6 +2009,16 @@ conn.onEvent((e) => {
       // last note are the current tab's)
       if (!shown) {
         session.rename(e.to);
+        record("note", { renamed: alias(e.path), to: alias(e.to) });
+        if (e.kind !== undefined && e.kind !== tab.kind) {
+          // a name of another kind: opened again as that kind, behind the
+          // tab shown, in its place, its typing not yet confirmed carried
+          // over (taken over by the new tab, as at a reload)
+          const at = retire(tab, "opened again as another kind");
+          behind.unshift({ path: e.to, at: () => at });
+          void openBehind();
+        }
+        saveTabs();
         break;
       }
       if (e.kind !== undefined && e.kind !== tab.kind) {
@@ -1669,8 +2107,15 @@ window.addEventListener("hashchange", () => void openFromHash());
 listenForKeys(window, () => keys, app, () => current()?.view ?? null, () => current()?.kind ?? "markdown");
 fileName.addEventListener("click", () => quickOpen.show("names"));
 // the open note chosen again in the drawer: no address changes, but the
-// drawer closes as for any note chosen
+// drawer closes as for any note chosen; a note open in another tab: that
+// tab shows, without a step of Back (a switch)
 element("tree").addEventListener("click", (e) => {
   const a = (e.target as Element).closest<HTMLAnchorElement>("a.row");
-  if (a !== null && a.hash === location.hash) layout.closeMenu();
+  if (a === null || e.defaultPrevented) return;
+  if (a.hash === location.hash) layout.closeMenu();
+  const open = tabs.find(placeOfHash(a.hash).path);
+  if (open !== null && open !== current()) {
+    e.preventDefault();
+    switchTo(open);
+  }
 });

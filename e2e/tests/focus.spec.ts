@@ -207,6 +207,43 @@ for (const [what, act] of Object.entries(CONTROLS)) {
   });
 }
 
+// Tabs inside one page (DESIGN, "Tabs inside one page"): a tab shown takes
+// the focus in its text when the person was in the text, wherever the
+// switch was asked from (a key, quick open opened by its button, which
+// Safari gives no focus); asked from the tree, the focus stays there.
+test("a tab shown: the focus in its text when the person was in the text, else where it was", async ({ page }, info) => {
+  const dir = `t/${info.project.name}-focus-tabs`;
+  const [a, b] = [`${dir}/a.md`, `${dir}/b.md`];
+  writeDoc(a, "# A\n");
+  writeDoc(b, "# B\n");
+  await page.setViewportSize(WIDE);
+  await page.goto(hrefOf(a));
+  await expect.poll(() => editorText(page)).toBe("# A\n");
+  await toEnd(page);
+  const mod = await secondary(page);
+  // b in a new tab, from the text: Command-Enter (Ctrl-Enter) in quick open
+  await page.keyboard.press(`${mod}+p`);
+  await page.locator("#quick-input").fill(b);
+  await expect(page.locator("#quick-list [role=option]").first()).toHaveAttribute("data-path", b);
+  await page.keyboard.press(`${mod}+Enter`);
+  await expect(page).toHaveTitle(`${b} · Panda`);
+  await expect(page.locator("#status")).toHaveAttribute("data-state", "saved");
+  await keysWork(page);
+  // (keysWork opened the right sidebar last, which took the focus: back
+  // in the text) the bar's name clicked, a's tab chosen in its list
+  await toEnd(page);
+  await page.locator("#file").click();
+  await expect(page.locator("#quick-open")).toBeVisible();
+  await page.locator(`#quick-list [role=option][data-path="${a}"]`).click();
+  await expect(page).toHaveTitle(`${a} · Panda`);
+  await keysWork(page);
+  // from the tree: the focus stays in it
+  await page.locator(`#tree [role="treeitem"][data-path="${b}"] > .row`).click();
+  await expect(page).toHaveTitle(`${b} · Panda`);
+  await expect(page.locator(".cm-content")).not.toBeFocused();
+  expect(await page.evaluate(() => document.getElementById("tree")!.contains(document.activeElement))).toBe(true);
+});
+
 // A text given the focus back is not moved: a caret put at its start for
 // it (tried on 2026-12-01, for the keys Chromium loses in the tick before
 // the editor's caret is back) took a note scrolled down to its top in

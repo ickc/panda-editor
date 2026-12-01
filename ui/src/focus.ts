@@ -61,6 +61,12 @@ export function here(): HTMLElement | null {
 export function backIfLost(): void {
   const to = lastShown();
   if (!focusLost() || to === null) return;
+  focusBack(to);
+}
+
+/** The focus to `to`, a place of the person's: not into a place one types
+ * in on a touch screen (its keyboard, put away, would rise). */
+export function focusBack(to: HTMLElement): void {
   const types = to.isContentEditable || /^(INPUT|TEXTAREA)$/.test(to.tagName);
   if (types && matchMedia("(pointer: coarse)").matches) return;
   to.focus({ preventScroll: true });

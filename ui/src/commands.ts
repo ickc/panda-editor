@@ -532,7 +532,7 @@ export const EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = {
  * code or plain text, from its command list and its keys (DESIGN, "Kinds,
  * and files of text"). */
 export function markdownOnly(name: string): boolean {
-  return /^(list|format|table)\./.test(name) || name === "link.follow";
+  return /^(list|format|table)\./.test(name) || name === "link.follow" || name === "link.follow_new_tab";
 }
 
 /** The commands of a file of text: a note's, but for Markdown's, and
@@ -730,6 +730,7 @@ export const TITLES: Readonly<Record<string, string>> = {
   "note.search": "Search the text of every note",
   "note.save": "Save (typing is saved as it is typed)",
   "link.follow": "Follow the link at the cursor (in an outline: filter by the tag)",
+  "link.follow_new_tab": "Follow the link at the cursor in a new tab",
   "outline.toggle_done": "Outline: mark done, or not done",
   "outline.toggle_cancelled": "Outline: mark cancelled, or not",
   "outline.toggle_note": "Outline: a task made a note, or a note a task",
@@ -754,6 +755,12 @@ export const TITLES: Readonly<Record<string, string>> = {
   "library.trust": "Trust this library",
   "library.restrict": "Restrict this library",
   "commands.show": "Show every command",
+  "tab.new": "Tab: open a file in a new tab…",
+  "tab.close": "Tab: close this tab",
+  "tab.next": "Tab: the next tab",
+  "tab.previous": "Tab: the tab before",
+  "tab.move_left": "Tab: move this tab left",
+  "tab.move_right": "Tab: move this tab right",
   "debug.record": "Turn the event record on or off",
   "debug.report": "Save a report (for an issue)",
   "view.right": "View: show or close the right sidebar",

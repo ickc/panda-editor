@@ -1,7 +1,8 @@
 // Links where one writes (DESIGN, "Links in the editor"): a link the
 // cursor is in is followed by a command (`link.follow`), by Command-click
 // (Ctrl-click elsewhere), or, after a touch, by a small button at the
-// link; and `[[` offers the library's notes, of which the one chosen is
+// link; in a new tab by Command-Shift-click (Ctrl-Shift-click), as a
+// browser's, or a command (`link.follow_new_tab`); and `[[` offers the library's notes, of which the one chosen is
 // written as a Markdown link.
 //
 // Where a link is, and where it points, is the reader's to say: the spans
@@ -88,10 +89,11 @@ const hasFocus = StateField.define<boolean>({
 });
 
 /** Following links: Command-click on an Apple keyboard, Ctrl-click on
- * any other (a plain click only places the cursor); after a touch, a
- * button at the link the cursor is in. `follow` is the page's (the
- * preview's rule). The key is the keymap's (`link.follow`, main.ts). */
-export function followLinks(follow: (link: EditorLink) => void, apple: boolean): Extension {
+ * any other (a plain click only places the cursor), with Shift in a new
+ * tab; after a touch, a button at the link the cursor is in. `follow` is
+ * the page's (the preview's rule). The key is the keymap's (`link.follow`,
+ * main.ts). */
+export function followLinks(follow: (link: EditorLink, newTab?: boolean) => void, apple: boolean): Extension {
   const button = (state: EditorState): { pos: number; href: string } | null => {
     if (!state.field(touched) || !state.field(hasFocus)) return null;
     const sel = state.selection;
@@ -163,12 +165,12 @@ export function followLinks(follow: (link: EditorLink) => void, apple: boolean):
         return false;
       },
       mousedown(e, v) {
-        if (e.button !== 0 || e.altKey || e.shiftKey || !(apple ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) return false;
+        if (e.button !== 0 || e.altKey || !(apple ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) return false;
         const pos = v.posAtCoords({ x: e.clientX, y: e.clientY }, false);
         const at = pos === null ? null : linkAtPos(v.state, pos);
         if (at === null) return false;
         e.preventDefault();
-        follow(at.link);
+        follow(at.link, e.shiftKey);
         return true;
       },
     }),

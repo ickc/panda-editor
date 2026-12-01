@@ -10,7 +10,8 @@
 #
 # The seed is printed; the same seed draws the same events in the same
 # order, at other moments (so what they interrupt differs). SOAK_WITHOUT
-# (`reload,swap`, say) leaves kinds of events out, to tell findings apart.
+# (`reload,swap`, say; `tab` the tabs' three) leaves kinds of events out, to
+# tell findings apart.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

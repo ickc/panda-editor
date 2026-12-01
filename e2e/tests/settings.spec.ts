@@ -172,6 +172,60 @@ test("a keymap of one's own: a key bound, a key unbound, what is not understood 
   await expectOnDisk(name, "one two");
 });
 
+// The tabs' commands have no key in a browser (DESIGN, "Tabs inside one
+// page": its own tabs' keys are its own); a keymap can bind them. A page's
+// command that does nothing leaves its key to the browser, or to the
+// application's menu (keymap.ts): the last tab's close is the window's, the
+// tab keys with one tab the system's.
+test("the tabs' commands in a keymap; one that does nothing leaves its key to the browser", async ({ page }, info) => {
+  fs.rmSync(file, { force: true });
+  const a = docName(info, "settings-tabs-a");
+  const b = docName(info, "settings-tabs-b");
+  writeDoc(a, "# A\n");
+  writeDoc(b, "# B\n");
+  await page.goto(hrefOf(a));
+  await expect.poll(() => editorText(page)).toBe("# A\n");
+  keymap([{ bindings: { f6: "tab.next", f7: "tab.close", f8: "tab.new" } }]);
+  // whether the page took each key (its default prevented), as the browser
+  // or the application's menu would see it after the page
+  await page.evaluate(() => {
+    const w = window as unknown as { taken: string[] };
+    w.taken = [];
+    window.addEventListener("keydown", (e) => w.taken.push(`${e.key} ${e.defaultPrevented ? "taken" : "left"}`));
+  });
+  const taken = () => page.evaluate(() => (window as unknown as { taken: string[] }).taken.splice(0));
+  await page.locator(".cm-content").click();
+  // (the keymap read: F8 is quick open into a new tab)
+  await expect(async () => {
+    await page.keyboard.press("F8");
+    await expect(page.getByRole("dialog", { name: "Open a file in a new tab" })).toBeVisible({ timeout: 1000 });
+  }).toPass();
+  // one tab: F6 and F7 do nothing, and are left
+  await page.keyboard.press("Escape");
+  await taken();
+  await page.keyboard.press("F6");
+  await page.keyboard.press("F7");
+  expect(await taken()).toEqual(["F6 left", "F7 left"]);
+  await expect(page).toHaveTitle(`${a} · Panda`);
+  // a second tab: they act, and are taken
+  await page.keyboard.press("F8");
+  await page.locator("#quick-input").fill(b);
+  await expect(page.locator("#quick-list [role=option]").first()).toHaveAttribute("data-path", b);
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveTitle(`${b} · Panda`);
+  await taken();
+  await page.keyboard.press("F6");
+  await expect(page).toHaveTitle(`${a} · Panda`);
+  await page.keyboard.press("F7");
+  await expect(page).toHaveTitle(`${b} · Panda`);
+  expect(await taken()).toEqual(["F6 taken", "F7 taken"]);
+  // the last tab: left again
+  await page.keyboard.press("F7");
+  expect(await taken()).toEqual(["F7 left"]);
+  await expect(page).toHaveTitle(`${b} · Panda`);
+  keymap([]);
+});
+
 test("on an Apple keyboard a keymap's Option-letter is the key, whatever it types", async ({ browser }, info) => {
   const name = docName(info, "settings-keymap-apple");
   writeDoc(name, "one two three");

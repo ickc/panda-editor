@@ -10,13 +10,19 @@
 // phrase, then the lines found by the core (`search`), each a choice of
 // the same list, which opens the note at that line.
 //
+// With two notes or more open (DESIGN, "Tabs inside one page"), the open
+// ones come first, marked; choosing one shows its tab. Command-Enter
+// (Ctrl-Enter elsewhere), or a choice made after `tab.new`, opens the file
+// in a new tab.
+//
 // And it lists the commands (Ctrl-Shift-P or Cmd-Shift-P, or F1: DESIGN,
 // "The command list"): each by its name for people, its keys beside it,
 // the list narrowed by the words typed, Enter running the one chosen.
 
 import { fileIcon } from "./fileicons";
-import { here } from "./focus";
+import { focusBack, here } from "./focus";
 import { icon } from "./icons";
+import { newTabHeld } from "./keymap";
 import { kindOfName, madeName } from "./kinds";
 import { filterPaths, rankPaths } from "./match";
 import { dirOf } from "./paths";
@@ -37,7 +43,8 @@ const SEARCH_MIN = 2;
  * it does. */
 interface Offer {
   text: string;
-  run: () => void;
+  /** `newTab`: chosen with Command (Ctrl) held. */
+  run: (newTab: boolean) => void;
 }
 
 /** A choice of a list: a file, a line found in one, or a command (its
@@ -46,6 +53,8 @@ export interface Choice {
   path: string;
   hit?: SearchHit;
   command?: { title: string; keys: string };
+  /** A file open in a tab of this page. */
+  open?: boolean;
 }
 
 const keyOf = (c: Choice) => (c.hit === undefined ? c.path : `${c.path}\n${c.hit.line}\n${c.hit.text}`);
@@ -65,7 +74,8 @@ class Combobox {
     private readonly input: HTMLInputElement,
     private readonly list: HTMLElement,
     private readonly summary: HTMLElement,
-    private readonly choose: (c: Choice) => void,
+    /** `newTab`: the choice was made with Command (Ctrl) held. */
+    private readonly choose: (c: Choice, newTab: boolean) => void,
   ) {
     input.setAttribute("role", "combobox");
     input.setAttribute("aria-autocomplete", "list");
@@ -79,10 +89,10 @@ class Combobox {
     list.addEventListener("click", (e) => {
       const li = (e.target as Element).closest<HTMLElement>('[role="option"]');
       if (li === null) return;
-      if (li.dataset["offer"] !== undefined) this.offer?.run();
+      if (li.dataset["offer"] !== undefined) this.offer?.run(newTabHeld(e));
       else {
         const c = this.choices[Number(li.dataset["index"])];
-        if (c !== undefined) this.choose(c);
+        if (c !== undefined) this.choose(c, newTabHeld(e));
       }
     });
   }
@@ -117,10 +127,10 @@ class Combobox {
     this.summary.textContent = text;
   }
 
-  /** Shows files, `total` of them in all. */
-  show(paths: string[], total: number, query: string): void {
+  /** Shows files, `total` of them in all; those of `open` marked open. */
+  show(paths: string[], total: number, query: string, open: ReadonlySet<string> = new Set()): void {
     this.showChoices(
-      paths.slice(0, SHOWN).map((path) => ({ path })),
+      paths.slice(0, SHOWN).map((path) => (open.has(path) ? { path, open: true } : { path })),
       query === "" ? "" : paths.length === 0 ? "No file matches." : `${paths.length} of ${total} files${paths.length > SHOWN ? ` (the first ${SHOWN} shown)` : ""}.`,
       query,
     );
@@ -138,7 +148,7 @@ class Combobox {
     // Files made or removed by another program change the list while it
     // is shown: what did not change is not drawn again (a click in it
     // would be lost), and the active one stays.
-    const keys = choices.map(keyOf);
+    const keys = choices.map((c) => keyOf(c) + (c.open === true ? "\nopen" : ""));
     const key = keys.join("\n\n");
     if (key === this.drawn) return;
     this.drawn = key;
@@ -170,6 +180,16 @@ class Combobox {
           dir.textContent = dirOf(c.path);
           li.append(name, dir);
           li.title = c.path;
+          if (c.open === true) {
+            // (an open tab: its words say so, for the eyes and for a screen
+            // reader alike)
+            const mark = document.createElement("span");
+            mark.className = "open-mark";
+            mark.textContent = "open";
+            name.append(mark);
+            li.classList.add("open-tab");
+            li.title = `${c.path} (open)`;
+          }
         } else {
           const h = c.hit;
           li.dataset["line"] = String(h.line);
@@ -223,7 +243,7 @@ class Combobox {
 
   private key(e: KeyboardEvent): void {
     if (this.offer !== null && e.key === "Enter") {
-      this.offer.run();
+      this.offer.run(newTabHeld(e));
       e.preventDefault();
       return;
     }
@@ -237,7 +257,7 @@ class Combobox {
         break;
       case "Enter": {
         const c = this.choices[this.active];
-        if (c !== undefined) this.choose(c);
+        if (c !== undefined) this.choose(c, newTabHeld(e));
         break;
       }
       default:
@@ -258,9 +278,9 @@ export class Filter {
     list: HTMLElement,
     summary: HTMLElement,
     private readonly tree: HTMLElement,
-    open: (path: string) => void,
+    open: (path: string, newTab: boolean) => void,
   ) {
-    this.box = new Combobox(input, list, summary, (c) => open(c.path));
+    this.box = new Combobox(input, list, summary, (c, newTab) => open(c.path, newTab));
     input.addEventListener("input", () => this.update());
     input.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && input.value !== "") {
@@ -298,12 +318,15 @@ export interface Listed {
 
 /** What the quick-open needs of the page. */
 export interface QuickOpenActions {
-  open: (path: string) => void;
+  /** Opens a file: in the current tab, or (`newTab`) in a new one. */
+  open: (path: string, newTab: boolean) => void;
   /** Opens a note at a line found. */
-  openAt: (hit: SearchHit) => void;
+  openAt: (hit: SearchHit, newTab: boolean) => void;
   /** Makes a note of the name typed; an error to show, or null when it
    * is made (and opened). */
-  make: (name: string) => Promise<string | null>;
+  make: (name: string, newTab: boolean) => Promise<string | null>;
+  /** The files open in tabs, in their order. */
+  openTabs: () => readonly string[];
   /** Searches the notes' text (the core's `search`). */
   search: (query: string) => Promise<SearchAnswer>;
   /** Every command, in the order listed. */
@@ -328,6 +351,8 @@ export class QuickOpen {
   private asked = 0;
   /** The newest answer, and the query it answers. */
   private answer: { query: string; found: SearchAnswer } | null = null;
+  /** Whether what is chosen opens in a new tab (`tab.new`). */
+  private newTab = false;
 
   constructor(
     private readonly dialog: HTMLDialogElement,
@@ -337,7 +362,7 @@ export class QuickOpen {
     private readonly textSwitch: HTMLButtonElement,
     private readonly actions: QuickOpenActions,
   ) {
-    this.box = new Combobox(input, list, summary, (c) => this.choose(c));
+    this.box = new Combobox(input, list, summary, (c, newTab) => this.choose(c, newTab));
     input.addEventListener("input", () => this.update());
     dialog.addEventListener("close", () => {
       this.stopSearch();
@@ -361,14 +386,17 @@ export class QuickOpen {
 
   /** Opens the dialog finding `finding`; when it is open, it switches to
    * it, keeping what was typed. `query` (the text's selection) is put in
-   * the field, selected. */
-  show(finding: Finding = "names", query = ""): void {
+   * the field, selected. `newTab`: the file chosen opens in a new tab
+   * (`tab.new`); Escape opens nothing, so no tab is ever empty. */
+  show(finding: Finding = "names", query = "", newTab = false): void {
     if (this.dialog.open) {
+      this.newTab = newTab;
       if (finding === "commands") this.listed = this.actions.commands();
       this.setFinding(finding);
       if (query !== "") this.fill(query);
       return;
     }
+    this.newTab = newTab;
     this.returnTo = here();
     this.input.value = "";
     if (finding === "commands") this.listed = this.actions.commands();
@@ -392,14 +420,16 @@ export class QuickOpen {
     const commands = finding === "commands";
     this.textSwitch.setAttribute("aria-pressed", String(text));
     this.textSwitch.hidden = commands;
-    this.dialog.setAttribute("aria-label", commands ? "Run a command" : text ? "Search the notes’ text" : "Open a file");
+    const where = this.newTab ? " in a new tab" : "";
+    this.dialog.setAttribute("aria-label", commands ? "Run a command" : text ? `Search the notes’ text${where}` : `Open a file${where}`);
     this.input.setAttribute("aria-label", commands ? "Words of a command’s name" : text ? "Words to find in the notes" : "File name or path");
     this.input.placeholder = commands ? "Type words of a command’s name" : text ? "Type words to find in every note" : "Type part of a file’s name or path";
     this.list.setAttribute("aria-label", commands ? "Commands" : "Files");
     this.update();
   }
 
-  private choose(c: Choice): void {
+  private choose(c: Choice, held: boolean): void {
+    const newTab = held || this.newTab;
     if (c.command !== undefined) {
       // (the focus back where it was first, for the command to act there)
       const back = this.returnTo;
@@ -409,10 +439,15 @@ export class QuickOpen {
       this.actions.run(c.path);
       return;
     }
+    // (where the person was, as for a command: the browser gives the
+    // focus to the bar's name clicked, or, in Safari, to nothing; a tab
+    // shown then takes it in its text if they were in the text)
+    const back = this.returnTo;
     this.returnTo = null;
     this.dialog.close();
-    if (c.hit === undefined) this.actions.open(c.path);
-    else this.actions.openAt(c.hit);
+    if (back !== null && back.isConnected) focusBack(back);
+    if (c.hit === undefined) this.actions.open(c.path, newTab);
+    else this.actions.openAt(c.hit, newTab);
   }
 
   private update(): void {
@@ -435,17 +470,25 @@ export class QuickOpen {
     }
     this.stopSearch();
     const q = this.input.value;
-    // with nothing typed, the files in the order the library lists them
-    const ranked = q.trim() === "" ? this.files : rankPaths(this.files, q, this.files.length);
+    // with nothing typed, the files in the order the library lists them;
+    // with two open or more, the open ones first (in their tabs' order,
+    // or as ranked), marked: the tabs' list where there is no strip
+    const tabs = this.actions.openTabs();
+    const open = new Set(tabs.length > 1 ? tabs : []);
+    let ranked = q.trim() === "" ? this.files : rankPaths(this.files, q, this.files.length);
+    if (open.size > 0) {
+      const first = q.trim() === "" ? [...open] : ranked.filter((p) => open.has(p));
+      ranked = [...first, ...ranked.filter((p) => !open.has(p))];
+    }
     const name = q.trim();
     if (ranked.length === 0 && name !== "") {
       // (a name whose extension says a kind is made as it is: `x.py`)
       const made = madeName(name);
       const what = kindOfName(made) === "markdown" ? "note" : "file";
-      this.box.showOffer({ text: `Make the ${what} ${made}`, run: () => void this.makeNote(name) }, name);
+      this.box.showOffer({ text: `Make the ${what} ${made}`, run: (held) => void this.makeNote(name, held) }, name);
       return;
     }
-    this.box.show(ranked, this.files.length, name);
+    this.box.show(ranked, this.files.length, name, open);
   }
 
   /** The text's state: the files whose path holds the phrase at once,
@@ -509,8 +552,8 @@ export class QuickOpen {
     this.asked++;
   }
 
-  private async makeNote(name: string): Promise<void> {
-    const why = await this.actions.make(name);
+  private async makeNote(name: string, held: boolean): Promise<void> {
+    const why = await this.actions.make(name, held || this.newTab);
     if (why === null) {
       this.returnTo = null;
       this.dialog.close();

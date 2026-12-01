@@ -92,13 +92,16 @@ export class StatusLine {
     this.answers.addEventListener("focusout", release);
   }
 
-  set(state: State, detail = ""): void {
-    if (state === this.current && this.line.dataset["detail"] === detail) return;
+  /** The state shown; `title`, its tooltip when it says more than the
+   * state's own (Saving…: which notes hold typing not yet on disk). */
+  set(state: State, detail = "", title = ""): void {
+    const tip = title || TITLES[state];
+    if (state === this.current && this.line.dataset["detail"] === detail && this.line.title === tip) return;
     this.current = state;
     this.line.dataset["state"] = state;
     this.line.dataset["detail"] = detail;
     this.line.textContent = detail ? `${WORDS[state]} ${detail}` : WORDS[state];
-    this.line.title = TITLES[state];
+    this.line.title = tip;
   }
 
   /** An answer to a command just given; "" takes the answer away. */

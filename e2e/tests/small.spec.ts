@@ -278,3 +278,52 @@ test("on a phone, Enter goes on with a list and ends an empty item", async ({ pa
   await page.keyboard.type("\ntwo\n\nplain");
   await expectOnDisk(name, "- one\n- two\nplain");
 });
+
+// Tabs inside one page (DESIGN, "Tabs inside one page"): a phone has no
+// strip (it is for a wide window); the open tabs come first in quick
+// open (the bar's name), the tree's menu opens a note in a new tab, and
+// the tab commands are in the command list.
+test("on a phone: the tree's menu opens a new tab, quick open lists the open tabs first, the commands switch", async ({ page, hasTouch }, info) => {
+  test.skip(info.project.name === "ipad", "an iPad is wide");
+  await phone(page, info.project.name);
+  const dir = `t/${info.project.name}-small-tabs`;
+  const [a, b] = [`${dir}/a.md`, `${dir}/b.md`];
+  writeDoc(a, "# A\n");
+  writeDoc(b, "# B\n");
+  await page.goto(hrefOf(a));
+  await expect.poll(() => editorText(page)).toBe("# A\n");
+  await page.locator("#files-toggle").click();
+  await expect.poll(async () => (await page.locator("#sidebar").boundingBox())?.x).toBe(0);
+  const row = page.locator(`#tree [data-path="${b}"] > .row`);
+  if (hasTouch) {
+    let box: { x: number; y: number; width: number; height: number } | null = null;
+    await expect.poll(async () => (box = await row.boundingBox()) !== null).toBe(true);
+    const at = { x: box!.x + 20, y: box!.y + box!.height / 2 };
+    await row.dispatchEvent("pointerdown", { pointerType: "touch", clientX: at.x, clientY: at.y, isPrimary: true });
+    await expect(page.getByRole("menu", { name: `Notes and folders: ${b}` })).toBeVisible();
+    await row.dispatchEvent("pointerup", { pointerType: "touch", clientX: at.x, clientY: at.y, isPrimary: true });
+  } else await row.click({ button: "right" });
+  await menuItem(page, "Open in a new tab").click();
+  await expect(page.locator("#file")).toHaveText(b);
+  await expect(page.locator("#sidebar")).toBeHidden();
+  await expect.poll(() => editorText(page)).toBe("# B\n");
+  // quick open: the open tabs first, marked; one chosen shows it
+  await page.locator("#file").click();
+  const options = page.locator("#quick-list [role=option]");
+  await expect(options.nth(0)).toHaveAttribute("data-path", a);
+  await expect(options.nth(1)).toHaveAttribute("data-path", b);
+  await expect(options.nth(0).locator(".open-mark")).toHaveText("open");
+  await options.nth(0).click();
+  await expect(page.locator("#file")).toHaveText(a);
+  await expect.poll(() => editorText(page)).toBe("# A\n");
+  // the commands: the next tab, then this one closed
+  for (const name of ["tab.next", "tab.close"]) {
+    await page.keyboard.press("F1");
+    await page.locator("#quick-input").fill(name);
+    await page.locator(`#quick-list [role=option][data-path="${name}"]`).click();
+    await expect(page.locator("#quick-open")).toBeHidden();
+  }
+  await expect(page.locator("#file")).toHaveText(a);
+  await page.locator("#file").click();
+  await expect(page.locator("#quick-list li.open-tab")).toHaveCount(0);
+});

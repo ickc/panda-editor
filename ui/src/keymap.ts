@@ -227,6 +227,13 @@ export function isApple(nav: { platform: string; userAgent: string } = navigator
   return /Mac|iPhone|iPad|iPod/.test(nav.platform) || (/AppleWebKit/.test(nav.userAgent) && /Mobile\/\w+/.test(nav.userAgent));
 }
 
+/** Whether a click or Enter asks for a new tab (DESIGN, "Tabs inside one
+ * page"), as on a browser's link: with Command held on an Apple keyboard
+ * (Ctrl-click is the menu's there), with Ctrl on any other. */
+export function newTabHeld(e: { metaKey: boolean; ctrlKey: boolean; altKey: boolean }, apple = isApple()): boolean {
+  return !e.altKey && (apple ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey);
+}
+
 /** The page's commands that are not the text's (main.ts gives them). */
 export type AppCommands = Readonly<Record<string, () => boolean>>;
 
@@ -423,7 +430,8 @@ export function keysOf(keys: Keys): Map<string, Stroke[][]> {
  * to, even to nothing, is not the page's while the text has the focus).
  * `current` gives the keymap, `editor` the text's view, if any, and
  * `kind` the open document's kind (a command only a note has does
- * nothing in a file of text). */
+ * nothing in a file of text). A key whose command did nothing (returned
+ * false) goes on to the browser, or the application's menu. */
 export function listenForKeys(
   target: Window,
   current: () => Keys,
@@ -457,7 +465,11 @@ export function listenForKeys(
       // (a command of the text's, with no text open: the key is not taken)
       if (ours !== undefined && view === null) return;
       const done = around(command, () => (ours !== undefined && view !== null ? ours.run(view) : (app[command]?.() ?? false)));
-      if (done || ours === undefined || ours.prevent === true) e.preventDefault();
+      // A page's command that did nothing leaves the key to the browser,
+      // or to the application's menu (DESIGN, "Tabs inside one page": the
+      // last tab's close is the window's; the tab keys with one tab are
+      // the system's), as a text's command does unless it says otherwise.
+      if (done || ours?.prevent === true) e.preventDefault();
       return;
     }
   });

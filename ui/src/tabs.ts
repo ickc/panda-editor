@@ -1,8 +1,8 @@
 // Tabs inside one page (DESIGN, "Tabs inside one page"): the open
 // documents, once each, and the group that shows them, apart from what
 // a tab is (tab.ts) and from where a group is drawn (main.ts). Stage (a)
-// has one group; since 2026-11-30 (its first step) it holds one tab, and
-// opening a note replaces that tab's note, as before tabs.
+// has one group, of as many tabs as the person opens: a
+// note opens in the current tab, or in a new one beside it.
 //
 // - A group is an ordered list of tabs and the current one: what its
 //   place shows. It knows nothing of the page.
@@ -42,13 +42,41 @@ export class TabGroup<T> {
   }
 
   /** Adds `tab` at `at` (by default after the current tab, or last), and
-   * shows it. */
-  add(tab: T, at?: number): void {
+   * shows it; `show` false: it is added behind the current one (which
+   * stays; none when there was none). */
+  add(tab: T, at?: number, show = true): void {
     if (this.has(tab)) throw new Error("a tab is in a group once");
     const after = this.shown === null ? this.order.length : this.order.indexOf(this.shown) + 1;
     const i = at === undefined ? after : Math.max(0, Math.min(at, this.order.length));
     this.order.splice(i, 0, tab);
-    this.shown = tab;
+    if (show) this.shown = tab;
+  }
+
+  /** The tab `by` places from the current one in the group's order,
+   * wrapping (`tab.next`, `tab.previous`); null with fewer than two. */
+  beside(by: number): T | null {
+    const n = this.order.length;
+    if (n < 2 || this.shown === null) return null;
+    const i = this.order.indexOf(this.shown);
+    return this.order[(((i + by) % n) + n) % n] ?? null;
+  }
+
+  /** Moves `tab` `by` places in the order (`tab.move_left`, `move_right`),
+   * not past either end; whether it moved. */
+  move(tab: T, by: number): boolean {
+    const i = this.order.indexOf(tab);
+    if (i < 0) return false;
+    const to = Math.max(0, Math.min(this.order.length - 1, i + by));
+    if (to === i) return false;
+    this.order.splice(i, 1);
+    this.order.splice(to, 0, tab);
+    return true;
+  }
+
+  /** Shows none (an opening in the place of the tab closed waits for its
+   * answer). */
+  showNone(): void {
+    this.shown = null;
   }
 
   /** Shows `tab`, one of this group's. */
@@ -105,11 +133,17 @@ export class Tabs<T extends Held> {
   }
 
   /** Registers `tab` and shows it in the focused group, at `at` (as
-   * `TabGroup.add`). A document already open under its path is refused:
-   * the caller shows that one instead. */
-  open(tab: T, at?: number): void {
+   * `TabGroup.add`; `show` false: behind the current one). A document
+   * already open under its path is refused: the caller shows that one
+   * instead. */
+  open(tab: T, at?: number, show = true): void {
     if (this.find(tab.path) !== null) throw new Error(`${tab.path} is open already`);
-    this.focused.add(tab, at);
+    this.focused.add(tab, at, show);
+  }
+
+  /** How many documents are open. */
+  get size(): number {
+    return this.group.tabs.length;
   }
 
   /** Forgets `tab` (it is the caller's to close); where it was in its
@@ -117,4 +151,35 @@ export class Tabs<T extends Held> {
   close(tab: T): number {
     return this.group.remove(tab);
   }
+}
+
+/** The tabs a browser tab kept for a reload (main.ts): its library, the
+ * paths in their order, the one shown. */
+export interface SavedTabs {
+  library: string;
+  paths: string[];
+  current: string;
+}
+
+/** The longest path kept, in UTF-8 bytes: the core's for a path it
+ * remembers (`memory.rs`, `last`). */
+const PATH_MAX = 4096;
+
+/** What the tab's storage held, checked as everything read from storage
+ * is: an object of a library's id, a list of paths (each a string of 1 to
+ * 4,096 bytes with no control character, as the core keeps `last`; a path
+ * twice is once) and the one shown (one of them, or ""); anything else is
+ * nothing. The paths are only names: the page opens them through `open`,
+ * which the core confines as every path. */
+export function savedTabsOf(v: unknown): SavedTabs | null {
+  if (typeof v !== "object" || v === null) return null;
+  const o = v as Record<string, unknown>;
+  const { library, paths, current } = o;
+  if (typeof library !== "string" || typeof current !== "string" || !Array.isArray(paths)) return null;
+  const out: string[] = [];
+  for (const p of paths) {
+    if (typeof p !== "string" || p === "" || /[\u0000-\u001f\u007f]/.test(p) || new TextEncoder().encode(p).length > PATH_MAX) return null;
+    if (!out.includes(p)) out.push(p);
+  }
+  return { library, paths: out, current: out.includes(current) ? current : "" };
 }

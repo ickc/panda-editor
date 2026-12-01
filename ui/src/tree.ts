@@ -9,6 +9,7 @@
 
 import { fileIcon, folderIcon } from "./fileicons";
 import { icon, markIcon } from "./icons";
+import { newTabHeld } from "./keymap";
 import { kindOfName } from "./kinds";
 import { baseName, hrefOf } from "./paths";
 
@@ -87,9 +88,26 @@ export class FileTree {
     /** The item's menu asked for (a right click, a long press, the menu
      * key): at a point, or under the item's row. */
     private readonly menu: (at: HTMLElement | { x: number; y: number }) => void = () => {},
+    /** Opens a file in a new tab: Command-click (Ctrl-click elsewhere),
+     * a middle click, Command-Enter (Ctrl-Enter) on its item. */
+    private readonly openNew: (path: string) => void = () => {},
   ) {
     tree.setAttribute("role", "tree");
     tree.addEventListener("click", (e) => this.click(e));
+    // a middle click: a new tab, as on a browser's link (not the browser's
+    // own tab: the row is a link)
+    tree.addEventListener("auxclick", (e) => {
+      if (e.button !== 1) return;
+      const item = (e.target as Element).closest<HTMLElement>('[role="treeitem"][data-path]');
+      if (item === null || item.dataset["kind"] === "folder" || this.editing !== null) return;
+      e.preventDefault();
+      this.makeTabStop(item);
+      this.openNew(item.dataset["path"] ?? "");
+    });
+    // (the press of the middle button scrolls nothing over a row)
+    tree.addEventListener("mousedown", (e) => {
+      if (e.button === 1 && (e.target as Element).closest('[role="treeitem"][data-path] > .row') !== null) e.preventDefault();
+    });
     tree.addEventListener("keydown", (e) => this.key(e));
     tree.addEventListener("contextmenu", (e) => {
       const item = (e.target as Element).closest<HTMLElement>('[role="treeitem"][data-path]');
@@ -462,6 +480,10 @@ export class FileTree {
     this.makeTabStop(item);
     if (item.dataset["kind"] === "folder") {
       this.toggle(item, item.getAttribute("aria-expanded") !== "true");
+    } else if (newTabHeld(e)) {
+      // (the row's link is not followed: no browser tab)
+      e.preventDefault();
+      this.openNew(item.dataset["path"] ?? "");
     } else if (!(e.target as Element).closest("a")) {
       // (a click on the row's link changes the address itself)
       this.open(item.dataset["path"] ?? "");
@@ -470,6 +492,12 @@ export class FileTree {
 
   private key(e: KeyboardEvent): void {
     const item = (e.target as Element).closest<HTMLElement>('[role="treeitem"]');
+    if (item !== null && e.key === "Enter" && !e.shiftKey && item.dataset["kind"] !== "folder" && newTabHeld(e)) {
+      this.makeTabStop(item);
+      this.openNew(item.dataset["path"] ?? "");
+      e.preventDefault();
+      return;
+    }
     if (item === null || e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key === "F2" || e.key === "Delete") {
       this.makeTabStop(item);

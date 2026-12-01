@@ -79,6 +79,11 @@ function tab(path, kind = "markdown") {
     kind,
     view: { dom },
     session: { onUpdate: () => {} },
+    // (its scroll place kept out of the page: tab.ts, run in the browser)
+    leave() {
+      this.session.onUpdate = () => {};
+    },
+    back() {},
     renderings: new Renderings(),
     folds: new Folds(),
     notices: new Notices(),

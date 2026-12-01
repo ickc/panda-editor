@@ -1,13 +1,15 @@
 // The open documents and the group that shows them (tabs.ts): a group's
 // order and current tab, the registry's one document per path, found by
-// its path through a rename, the order a reconnection resumes them in.
+// its path through a rename, the order a reconnection resumes them in;
+// the next and previous tab, a tab moved, one added behind the current;
+// the tabs a reload brings back, checked as read from storage.
 // Run by Node, which reads the TypeScript file as it is:
 //
 //     node --experimental-strip-types --test ui/tests/tabs.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { TabGroup, Tabs } from "../src/tabs.ts";
+import { savedTabsOf, TabGroup, Tabs } from "../src/tabs.ts";
 
 /** A tab as tabs.ts sees it: its path (a rename changes it). */
 const tab = (path) => ({ path });
@@ -117,4 +119,73 @@ test("every open document, the current one first, then the others in their order
   t.open(c);
   t.focused.show(b);
   assert.deepEqual(t.all(), [b, a, c]);
+});
+
+test("the next and the previous tab wrap, in the group's order; none with one tab", () => {
+  const g = new TabGroup();
+  assert.equal(g.beside(1), null);
+  g.add("a");
+  assert.equal(g.beside(1), null);
+  assert.equal(g.beside(-1), null);
+  g.add("b");
+  g.add("c");
+  assert.equal(g.current, "c");
+  assert.equal(g.beside(1), "a");
+  assert.equal(g.beside(-1), "b");
+  g.show("a");
+  assert.equal(g.beside(-1), "c");
+  assert.equal(g.beside(1), "b");
+});
+
+test("a tab moved a place, not past either end; the current one stays", () => {
+  const g = new TabGroup();
+  for (const t of ["a", "b", "c"]) g.add(t);
+  assert.equal(g.move("c", -1), true);
+  assert.deepEqual(g.tabs, ["a", "c", "b"]);
+  assert.equal(g.move("c", -1), true);
+  assert.equal(g.move("c", -1), false);
+  assert.deepEqual(g.tabs, ["c", "a", "b"]);
+  assert.equal(g.move("b", 1), false);
+  assert.equal(g.move("x", 1), false);
+  assert.equal(g.current, "c");
+});
+
+test("a tab added behind the current one leaves it shown; in an empty group, none", () => {
+  const t = new Tabs();
+  const [a, b, c] = [tab("a.md"), tab("b.md"), tab("c.md")];
+  t.open(a, undefined, false);
+  assert.equal(t.current(), null);
+  assert.equal(t.size, 1);
+  t.focused.show(a);
+  t.open(b, 0, false);
+  t.open(c, 5, false);
+  assert.equal(t.current(), a);
+  assert.deepEqual(t.focused.tabs, [b, a, c]);
+  assert.throws(() => t.open(tab("b.md"), 0, false));
+});
+
+test("the tabs a reload brings back: checked as read from storage", () => {
+  const ok = { library: "id", paths: ["a.md", "d/b.md", "a.md"], current: "d/b.md" };
+  assert.deepEqual(savedTabsOf(ok), { library: "id", paths: ["a.md", "d/b.md"], current: "d/b.md" });
+  // the one shown not among them: none shown
+  assert.deepEqual(savedTabsOf({ ...ok, current: "c.md" })?.current, "");
+  // anything else is nothing
+  for (const bad of [
+    null,
+    "a.md",
+    [],
+    { paths: ["a.md"], current: "" },
+    { library: 1, paths: ["a.md"], current: "" },
+    { library: "id", paths: "a.md", current: "" },
+    { library: "id", paths: ["a.md", 3], current: "" },
+    { library: "id", paths: [""], current: "" },
+    { library: "id", paths: ["a\u0000.md"], current: "" },
+    { library: "id", paths: ["a\n.md"], current: "" },
+    { library: "id", paths: ["é".repeat(2049)], current: "" },
+    { library: "id", paths: ["a.md"] },
+  ]) {
+    assert.equal(savedTabsOf(bad), null, JSON.stringify(bad));
+  }
+  // at the bound: 4,096 bytes
+  assert.notEqual(savedTabsOf({ library: "id", paths: ["é".repeat(2048)], current: "" }), null);
 });

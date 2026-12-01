@@ -4,7 +4,9 @@
 // (tabs.ts) is only an order and a current tab; this is given the group
 // and the window's parts it shows its current tab with:
 //
-// - the tab's editor in `#editor` (the only editor in the page);
+// - the tab's editor in `#editor` (the only editor in the page: a tab
+//   not shown has its editor out of the page, its scroll place kept and
+//   moved through the changes made meanwhile, tab.ts);
 // - the one preview frame (`#preview`) filled again from the tab's last
 //   rendering, and, following off, put where it was when the tab was
 //   hidden (following on, the editor gives the place, as always);
@@ -87,6 +89,7 @@ export class GroupView {
     // (made in it, it is there already: moved, an editor loses its scroll)
     const dom = tab.view.dom;
     if (p.editor.firstChild !== dom || dom.nextSibling !== null) p.editor.replaceChildren(dom);
+    tab.back();
     p.following.attach(tab.view);
     p.contents.attach(tab.view, tab.kind, tab.folds);
     tab.session.onUpdate = (u) => {
@@ -112,7 +115,7 @@ export class GroupView {
     if (tab === null) return;
     const p = this.place;
     tab.previewLine = p.following.isOn ? null : (p.following.previewLine() ?? tab.previewLine);
-    tab.session.onUpdate = () => {};
+    tab.leave();
     p.following.detach();
     p.contents.attach(null, "markdown");
     p.power.show(null);

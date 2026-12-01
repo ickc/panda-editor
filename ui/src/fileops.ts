@@ -68,6 +68,8 @@ export class FileActions {
     private readonly linksDialog: HTMLDialogElement,
     /** Says something to the person (the notice). */
     private readonly tell: (text: string) => void,
+    /** Opens a file in a new tab (the menu's "Open in a new tab"). */
+    private readonly openNew: (path: string) => void = () => {},
   ) {
     bar.addEventListener("click", (e) => {
       const b = (e.target as Element).closest<HTMLButtonElement>("button[data-action]");
@@ -105,6 +107,10 @@ export class FileActions {
         { label: "Rename…", keys: "F2", disabled: none, run: run("rename") },
         { label: "Move…", keys: "", disabled: none, run: run("move") },
         { label: "Remove…", keys: "Delete", disabled: none, run: run("remove") },
+        null,
+        // (after the actions on names: the menu's first and last items, and
+        // their keys, are as they were before tabs)
+        { label: "Open in a new tab", keys: "", disabled: t === null || t.kind === "folder", run: () => t !== null && this.openNew(t.path) },
         null,
         { label: "Removed, renamed…", keys: "", run: run("removed") },
       ],

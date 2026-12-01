@@ -397,10 +397,9 @@ export class Power {
         this.offerChoice(a.kernels, a.default, a.wanted);
         return;
       }
-      // (to the tab of that notebook, if it is still the one commands
-      // act on)
-      const now = this.host.tab();
-      if (a.kernel !== undefined && now !== null && now.path === s.path) this.kernelEvent(now, { ...a.kernel, path: now.path });
+      // (to the tab of that notebook, shown or not, while it is open: a
+      // switch meanwhile leaves it its kernel)
+      if (a.kernel !== undefined && [...this.host.tabs()].includes(s)) this.kernelEvent(s, { ...a.kernel, path: s.path });
       this.dialog.close();
     } catch (e) {
       this.error.textContent =

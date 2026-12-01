@@ -651,6 +651,17 @@ body[data-sidebar="hidden"] #sidebar {
 .matches .file .dir {
   padding-left: calc(16px + 0.4rem);
 }
+/* a file open in a tab (quick open, with two open or more: DESIGN, "Tabs
+   inside one page"), said at the end of its name's line */
+.matches .open-mark {
+  margin-left: auto;
+  padding-left: 0.75rem;
+  color: var(--muted);
+  font-size: 0.8em;
+}
+.matches [aria-selected="true"] .open-mark {
+  color: inherit;
+}
 
 /* ---- the editor and the preview ---- */
 #work {

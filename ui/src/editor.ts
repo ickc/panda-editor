@@ -170,7 +170,9 @@ export class Session {
   private readonly tracking = new Set<{ since: ChangeSet | null }>();
 
   constructor(
-    parent: HTMLElement,
+    /** Where its editor is made; null: out of the page (a tab opened
+     * behind the one shown: groupview.ts puts it in when it shows). */
+    parent: HTMLElement | null,
     private readonly conn: Connection,
     /** The document's path; a rename by any page changes it (`rename`). */
     public path: string,
@@ -198,7 +200,8 @@ export class Session {
     // (a CSV file's text view is a file of text's, uncoloured; its grid
     // asks the core through the tables' host)
     this.text = this.kind === "text" || this.kind === "csv" ? new TextMode(path) : null;
-    this.view = new EditorView({ parent, state: this.makeState(opened.text, opened.version) });
+    const state = this.makeState(opened.text, opened.version);
+    this.view = parent === null ? new EditorView({ state }) : new EditorView({ parent, state });
     this.unwatch = conn.onStatus((s) => {
       if (s !== "open") this.following = false;
     });

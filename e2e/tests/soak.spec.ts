@@ -7,7 +7,9 @@
 // (SIGKILL) and started again on its port; another folder served at the
 // address for a while, then the first again; the page reloaded, hidden and
 // shown again; a note changed on disk by another program; another note
-// opened. At the end, everything lifted and the page settled, the files on
+// opened; with tabs (DESIGN, "Tabs inside one page"), a note opened in a
+// new tab, another tab shown, the tab shown closed (its typing perhaps not
+// yet confirmed), and so a reload with several tabs open. At the end, everything lifted and the page settled, the files on
 // disk must hold every word typed exactly once, in the note it was typed
 // in (in order, where no merge came between), or a second file (a conflict
 // copy, a note of kept typing) or a notice the person was shown must
@@ -347,6 +349,9 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
       ["visibility", 1.5],
       ["disk", 2.5],
       ["switch", 1.5],
+      ["tab new", 1.5],
+      ["tab show", 1.5],
+      ["tab close", 0.75],
     ];
     // (SOAK_WITHOUT=reload,swap leaves kinds out: to tell findings apart)
     for (const k of (process.env.SOAK_WITHOUT ?? "").split(",")) {
@@ -360,6 +365,41 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
         if (x < 0) return k;
       }
       return kinds[kinds.length - 1]![0];
+    };
+
+    /** Runs a command of the command list by its name (as a person does:
+     * F1, its name, Enter); false when the list was not there (the page
+     * loading again, say). */
+    const command = async (name: string): Promise<boolean> => {
+      try {
+        await page.keyboard.press("F1");
+        await page.locator("#quick-input").fill(name, { timeout: 5000 });
+        await page.locator(`#quick-list [role=option][data-path="${name}"]`).waitFor({ timeout: 5000 });
+        await page.keyboard.press("Enter");
+        return true;
+      } catch {
+        await page.keyboard.press("Escape").catch(() => {});
+        return false;
+      }
+    };
+    /** Opens `note` in a new tab from quick open (Ctrl-Enter: the
+     * container's keyboard is not an Apple one), when it is listed. */
+    const inNewTab = async (note: string): Promise<string> => {
+      try {
+        await page.keyboard.press("Control+p");
+        await page.locator("#quick-input").fill(note, { timeout: 5000 });
+        const first = page.locator("#quick-list [role=option]").first();
+        await first.waitFor({ timeout: 5000 });
+        if ((await first.getAttribute("data-path")) !== note) {
+          await page.keyboard.press("Escape");
+          return "not listed (the list not there yet)";
+        }
+        await page.keyboard.press("Control+Enter");
+        return "asked for";
+      } catch (e) {
+        await page.keyboard.press("Escape").catch(() => {});
+        return `not asked for (${String(e).split("\n")[0]})`;
+      }
     };
 
     await page.goto(new URL(hrefOf(NOTES[0]!), url).href);
@@ -420,6 +460,23 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
           // in the note shown)
           await page.waitForTimeout(300);
         });
+      } else if (kind.startsWith("tab ")) {
+        const what = kind.slice(4);
+        const note = NOTES[Math.floor(draw() * NOTES.length)]!;
+        if (hidden) {
+          log(kind, "not done: the page is hidden");
+          continue;
+        }
+        await withoutTyping(async () => {
+          if (what === "new") log(kind, `${note} in a new tab: ${await inNewTab(note)}`);
+          else {
+            const name = what === "show" ? (draw() < 0.5 ? "tab.next" : "tab.previous") : "tab.close";
+            const shown = await page.title().catch(() => "?");
+            const ran = await command(name);
+            log(kind, `${name} from ${shown.replace(/ · Panda$/, "")}${ran ? "" : ": the command list was not there"}`);
+          }
+          await page.waitForTimeout(300);
+        });
       }
     }
 
@@ -432,6 +489,21 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
     }
     if (netState !== "pass") await setNet("pass");
     if (served !== "library") {
+      // What the other folder's server acknowledged is in its history's
+      // journal, and in its file 300 ms later; killed before that, it
+      // stays in the journal until that folder is served again (rule 3),
+      // which the end may never do, and the files are what is read (seed
+      // 101: the last words, held by a stall, acknowledged as it was
+      // lifted, the server killed at once). So its page settles first.
+      const until = Date.now() + 20_000;
+      let since = 0;
+      while (Date.now() < until) {
+        const saved = await page.evaluate(() => document.getElementById("status")?.dataset["state"] === "saved").catch(() => false);
+        if (!saved) since = 0;
+        else if (since === 0) since = Date.now();
+        else if (Date.now() - since > 1000) break;
+        await page.waitForTimeout(200);
+      }
       served = "library";
       await supervisor.serve("library");
     }
@@ -532,9 +604,13 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
     for (let round = 0; round < 3; round++) {
       const alert = (await page.locator("#alert").textContent().catch(() => "")) ?? "";
       // (the notice may have been replaced since: the last one that said
-      // so, since the last swap of these)
-      const notice =
-        [...shown].reverse().find((e) => e.t > after && /This tab holds typing that never reached/.test(e.detail ?? ""))?.detail ?? "";
+      // so, since the last swap of these; or the one shown now, which
+      // stays while the page holds that typing: seed 104, typing of both
+      // folders held at once, the other's said before the first swap)
+      const showing = (await page.locator("#notice").textContent().catch(() => "")) ?? "";
+      const notice = /This tab holds typing that never reached/.test(showing)
+        ? showing
+        : ([...shown].reverse().find((e) => e.t > after && /This tab holds typing that never reached/.test(e.detail ?? ""))?.detail ?? "");
       after = now();
       let theirs: Folder | null = null;
       if (!calm && alert.includes("now serves another folder")) theirs = alert.includes("(other)") ? "library" : "other";
@@ -631,6 +707,11 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
       `soak in ${engine}: seed ${SEED}, ${SECONDS} s (again: scripts/soak ${SECONDS} ${SEED} ${engine}; the events come in the same order, at other moments)`,
       `words typed: ${typed.length}, counted ${counted.length}, not counted ${unseen.length} (not seen in the editor after typing)`,
       `events: ${[...byKind].map(([k, c]) => `${k} ${c}`).join(", ")}`,
+      // (what the tabs' events did: the most tabs open, the outcomes)
+      `tabs: ${events
+        .filter((e) => e.kind.startsWith("tab "))
+        .map((e) => `${e.kind.slice(4)} ${e.detail?.replace(/^.*: /, "") ?? ""}`.trim())
+        .join("; ")}`,
       `accounted for: ${accounted.length}${accounted.length > 0 ? "\n  " + accounted.join("\n  ") : ""}`,
     ].join("\n");
     const report = [
