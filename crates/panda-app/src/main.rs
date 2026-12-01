@@ -995,9 +995,13 @@ fn app_action(app: &AppHandle, name: &str) {
         "open-folder" => choose_folder(app),
         "save" => {
             // a draft asks where it goes; a placed note is saved as it is
-            // typed: nothing to do
+            // typed: nothing to do. The person's own files the Drafts
+            // window shows (the settings file, the keymap: DESIGN,
+            // "Opened in Panda") have their place too: they are
+            // not asked where to go.
             if let Some(label) = front(app)
                 && kind_of(app, &label) == Some(Kind::Drafts)
+                && !shows_own(app, &label)
             {
                 save_as(app, &label);
             }
@@ -1092,6 +1096,16 @@ fn kind_of(app: &AppHandle, label: &str) -> Option<Kind> {
     lock(&shell.servers).get(&root).map(|s| s.kind)
 }
 
+/// Whether the window's note is one of the person's own files, which the
+/// Drafts window shows by their names (`shell::own_files`: a draft of the
+/// same name is hidden behind them, so the name says it).
+fn shows_own(app: &AppHandle, label: &str) -> bool {
+    let note = lock(&app.state::<Shell>().windows)
+        .get(label)
+        .and_then(|w| lock(&w.note).clone());
+    note.is_some_and(|n| n == panda_core::user::FILE_NAME || n == panda_core::keymap::FILE_NAME)
+}
+
 /// File > Save As… (Shift-Cmd-S), and Save on a draft: the save panel,
 /// then [`saved_as`].
 fn save_as(app: &AppHandle, label: &str) {
@@ -1110,6 +1124,10 @@ fn save_as(app: &AppHandle, label: &str) {
         return;
     };
     let name = note.rsplit('/').next().unwrap_or(&note).to_string();
+    // (said before the panel shows: the launch check reads that Save in
+    // the settings file's tab raises none)
+    #[cfg(feature = "bench")]
+    eprintln!("bench: save-panel {label} {note}");
     let app2 = app.clone();
     let mut dialog = app
         .dialog()
