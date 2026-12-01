@@ -14,7 +14,7 @@ import { Facet, type Range, type Text } from "@codemirror/state";
 import { Decoration, type EditorView, WidgetType } from "@codemirror/view";
 
 import { definesSomething, type MathRenderer } from "./math";
-import { loadMath } from "./mathload";
+import { loadMath, mathFont as mathFontNow, onMathFont } from "./mathload";
 import { type Drawn, drawnOf, type SpanTable, spansNamed } from "./spans";
 
 /** Where the text's places are in the editor's text, which may be ahead
@@ -51,19 +51,35 @@ class EditorMath {
     return () => this.waiting.delete(ready);
   }
 
+  constructor() {
+    // another formulas' font (the person's `math.font`): a renderer of it,
+    // and every formula drawn again with it once it has arrived
+    onMathFont(() => {
+      if (this.renderer === null && !this.loading) return;
+      this.renderer = null;
+      this.loading = false;
+      this.applied = null;
+      this.cache.clear();
+      this.load();
+    });
+  }
+
   private load(): void {
     if (this.loading) return;
     this.loading = true;
     // (a promise that never fails: mathload.ts tries again until the
     // code arrives)
-    void loadMath().then((m) => {
-      const r = new m.MathJaxRenderer(false);
-      if (document.getElementById("panda-editor-math") === null) {
-        const style = document.createElement("style");
+    void loadMath().then(({ m, fontData, font }) => {
+      // (the font changed meanwhile: the newer load draws)
+      if (font !== mathFontNow()) return;
+      const r = new m.MathJaxRenderer(false, fontData);
+      let style = document.getElementById("panda-editor-math");
+      if (style === null) {
+        style = document.createElement("style");
         style.id = "panda-editor-math";
-        style.textContent = r.stylesheet;
         document.head.append(style);
       }
+      style.textContent = r.stylesheet;
       this.renderer = r;
       this.generation++;
       for (const ready of this.waiting) ready();

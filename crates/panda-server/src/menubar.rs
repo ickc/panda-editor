@@ -358,7 +358,9 @@ pub fn write_zoom(data: &Path, zoom: f64) -> io::Result<()> {
 /// them (strict JSON: no comment can say more).
 pub const SETTINGS_TEMPLATE: &str = r#"{
   "write": { "ground": "auto", "font": "", "size": 16 },
-  "read": { "ground": "auto", "font": "", "size": 17 }
+  "read": { "ground": "auto", "font": "", "size": 17 },
+  "code": { "font": "" },
+  "math": { "font": "tex" }
 }
 "#;
 

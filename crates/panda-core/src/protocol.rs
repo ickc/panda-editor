@@ -1272,7 +1272,7 @@ mod tests {
         };
         assert_eq!(
             m.to_json(),
-            r#"{"t":"settings","settings":{"file":"s.json","write":{"ground":"auto","font":"","size":16},"read":{"ground":"auto","font":"","size":17}}}"#
+            r#"{"t":"settings","settings":{"file":"s.json","write":{"ground":"auto","font":"","size":16},"read":{"ground":"auto","font":"","size":17},"code":{"font":""},"math":{"font":"tex"}}}"#
         );
         let m = Message::ok(4, Answer::Push { accepted: true });
         assert_eq!(m.to_json(), r#"{"t":"ok","id":4,"accepted":true}"#);

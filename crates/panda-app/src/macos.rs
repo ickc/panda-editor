@@ -493,6 +493,7 @@ pub mod bench {
         let (code, plain, shifted): (u16, String, String) = match base {
             "tab" => (48, "\t".into(), "\u{19}".into()),
             "space" => (49, " ".into(), " ".into()),
+            "backspace" => (51, "\u{7f}".into(), "\u{7f}".into()),
             k => {
                 const KEYS: &str = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.";
                 const SHIFTED: &str = "ASDFHGZXCV\0BQWERYT!@#$^%+(&_*)}OU{IP\0LJ\"K:|<?NM>";

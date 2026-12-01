@@ -128,7 +128,7 @@ code,
 pre,
 kbd,
 samp {
-  font-family: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
+  font-family: var(--code-font, ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace);
   font-size: 0.85em;
 }
 code {
@@ -325,7 +325,7 @@ span.math.math-pending {
   color: var(--muted);
 }
 span.math-error {
-  font-family: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
+  font-family: var(--code-font, ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace);
   font-size: 0.85em;
   color: var(--seal);
   text-decoration: wavy underline;

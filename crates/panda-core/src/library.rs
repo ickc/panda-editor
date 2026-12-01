@@ -27,6 +27,11 @@ pub struct Library {
     /// A file opened alone ([`Library::open_lone`]): its name, the only one
     /// this library has.
     lone: Option<String>,
+    /// The person's own files the library shows at its root under their
+    /// names, from outside it ([`Library::with_own`]: the macOS
+    /// application's Drafts, its person's settings file): each name and
+    /// its path (its folder canonical).
+    own: Vec<(String, PathBuf)>,
 }
 
 /// Why a path was refused.
@@ -183,6 +188,27 @@ pub fn read_capped(file: &Path) -> io::Result<Vec<u8>> {
 
 /// A hidden name: one that begins with `.` (`.` and `..` are not names,
 /// and [`confine`] refuses them).
+/// Whether the person's own file `path` ([`Library::with_own`]: its folder
+/// canonical when the library was made) is still itself: its folder not
+/// replaced by a link since (it is still canonical), the file a regular
+/// file and not a link.
+fn own_still(path: &Path) -> Result<(), PathError> {
+    let dir = path.parent().ok_or(PathError::Outside)?;
+    match dir.canonicalize() {
+        Ok(real) if real == dir => {}
+        Ok(_) => return Err(PathError::Outside),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(PathError::NotFound),
+        Err(e) => return Err(PathError::Io(e)),
+    }
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_file() => Ok(()),
+        Ok(m) if m.file_type().is_symlink() => Err(PathError::Outside),
+        Ok(_) => Err(PathError::NotFound),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(PathError::NotFound),
+        Err(e) => Err(PathError::Io(e)),
+    }
+}
+
 fn is_hidden(part: &str) -> bool {
     part.starts_with('.') && part != "." && part != ".."
 }
@@ -211,7 +237,11 @@ impl Library {
         if !root.is_dir() {
             return Err(io::Error::new(io::ErrorKind::NotADirectory, "not a folder"));
         }
-        Ok(Library { root, lone: None })
+        Ok(Library {
+            root,
+            lone: None,
+            own: Vec::new(),
+        })
     }
 
     /// A library of one file opened alone, with no folder around it
@@ -247,7 +277,82 @@ impl Library {
         Ok(Library {
             root,
             lone: Some(name.to_string()),
+            own: Vec::new(),
         })
+    }
+
+    /// The library with `files` of the person's own, from outside it, shown
+    /// at its root under their names (DESIGN, "The person's settings file":
+    /// the macOS application's Drafts shows the settings file, which is in
+    /// the application's data folder). The exception to "nothing outside
+    /// the library", and the whole of it:
+    /// - a file is reached by its name exactly, byte for byte (no other
+    ///   case, normalization or path: `./settings.json`, `a/../settings.json`
+    ///   and `Settings.json` are the library's own names, resolved in it);
+    /// - it is that file itself, a regular file, never a symbolic link put
+    ///   in its place, in its folder as it was when the library was made
+    ///   (the folder not replaced since);
+    /// - nothing else of its folder is listed, read or written: its name is
+    ///   the only way to it;
+    /// - while it is not there it is neither listed nor made: a name of the
+    ///   library's own (a file of the library's root by that name is not
+    ///   shown, the person's file standing in its place).
+    ///
+    /// Refused: a file of no kind, a hidden or non-UTF-8 name, one inside
+    /// the library, a folder that is not there, two of one name, and any
+    /// for a file opened alone. Renaming, moving and removing it are the
+    /// server's to refuse ([`Library::is_own`]).
+    pub fn with_own(mut self, files: &[PathBuf]) -> io::Result<Library> {
+        let refused = |why: String| io::Error::new(io::ErrorKind::InvalidInput, why);
+        if self.lone.is_some() {
+            return Err(refused("a file opened alone shows nothing else".into()));
+        }
+        for file in files {
+            let name = file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|n| !is_hidden(n) && kind_of(n).is_some())
+                .ok_or_else(|| {
+                    refused(format!(
+                        "{}: not a name of a file Panda opens",
+                        file.display()
+                    ))
+                })?;
+            let dir = file
+                .parent()
+                .ok_or_else(|| refused(format!("{}: no folder", file.display())))?
+                .canonicalize()?;
+            if dir.starts_with(&self.root) {
+                return Err(refused(format!("{}: inside the library", file.display())));
+            }
+            if self.own.iter().any(|(n, _)| n == name) {
+                return Err(refused(format!("{name}: twice")));
+            }
+            self.own.push((name.to_string(), dir.join(name)));
+        }
+        Ok(self)
+    }
+
+    /// Whether `rel` is the name of one of the person's own files
+    /// ([`Library::with_own`]), there or not: never made, renamed, moved
+    /// or removed through the library.
+    pub fn is_own(&self, rel: &str) -> bool {
+        self.own.iter().any(|(n, _)| n == rel)
+    }
+
+    /// The person's own file `file` is (its path, as resolved), by name.
+    fn own_of(&self, file: &Path) -> Option<&str> {
+        self.own
+            .iter()
+            .find(|(_, p)| p == file)
+            .map(|(n, _)| n.as_str())
+    }
+
+    /// The person's own file named `rel` exactly: the file itself (a
+    /// regular file, not a link), in its folder as it was.
+    fn resolve_own(&self, rel: &str) -> Option<Result<PathBuf, PathError>> {
+        let (_, path) = self.own.iter().find(|(n, _)| n == rel)?;
+        Some(own_still(path).map(|()| path.clone()))
     }
 
     pub fn root(&self) -> &Path {
@@ -284,6 +389,9 @@ impl Library {
     /// [`confine`] finds it; for a file opened alone, only its name, by
     /// its path (its folder is not listed).
     pub fn has(&self, rel: &str) -> bool {
+        if let Some(own) = self.resolve_own(rel) {
+            return own.is_ok();
+        }
         match &self.lone {
             Some(name) => rel == name && self.root.join(name).exists(),
             None => confine(&self.root, rel).is_ok(),
@@ -325,6 +433,9 @@ impl Library {
     ) -> Result<PathBuf, PathError> {
         if let Some(name) = &self.lone {
             return self.resolve_lone(name, rel);
+        }
+        if let Some(own) = self.resolve_own(rel) {
+            return own;
         }
         if is_plain(rel) && rel.split('/').any(is_hidden) {
             return Err(PathError::Hidden);
@@ -410,6 +521,9 @@ impl Library {
     /// The path of `file` (canonical, inside the library) relative to the
     /// root, with `/`: the history's name for it.
     pub fn key(&self, file: &Path) -> Option<String> {
+        if let Some(name) = self.own_of(file) {
+            return Some(name.to_string());
+        }
         let rel = file.strip_prefix(&self.root).ok()?;
         let parts: Option<Vec<&str>> = rel.components().map(|c| c.as_os_str().to_str()).collect();
         parts.map(|p| p.join("/")).filter(|k| !k.is_empty())
@@ -428,6 +542,9 @@ impl Library {
         }
         if parts.iter().any(|p| is_hidden(p)) {
             return Err(PathError::Hidden);
+        }
+        if self.is_own(rel) {
+            return Ok(rel.to_string());
         }
         if let Some(name) = &self.lone {
             // (its folder is not looked into)
@@ -463,6 +580,13 @@ impl Library {
     /// that would (`openat` with `O_NOFOLLOW` on each part) are not
     /// portable.
     pub fn still_inside(&self, file: &Path) -> io::Result<()> {
+        if self.own_of(file).is_some() {
+            // (the person's own file: itself, in its folder as it was)
+            return own_still(file).map_err(|e| match e {
+                PathError::Io(e) => e,
+                e => io::Error::other(format!("the person's own file: {e}")),
+            });
+        }
         let outside = || {
             io::Error::other(
                 "its folder is no longer inside the library (a symbolic link put in its place?): \
@@ -498,6 +622,9 @@ impl Library {
     /// folder cannot be listed: a rename by another program that changes
     /// only its case is not seen as a removal on such a file system.
     pub fn named_exactly(&self, file: &Path) -> bool {
+        if self.own_of(file).is_some() {
+            return own_still(file).is_ok();
+        }
         if let Some(name) = &self.lone {
             return file == self.root.join(name);
         }
@@ -548,6 +675,12 @@ impl Library {
             return Ok(l);
         }
         self.walk(&self.root, "", false, &mut l)?;
+        // the person's own files, in the place of the root's of their names
+        l.files.retain(|f| !self.is_own(&f.path));
+        let own: Vec<String> = self.own.iter().map(|(n, _)| n.clone()).collect();
+        for name in own {
+            l.files.extend(self.entry(&name, false));
+        }
         l.files.sort_by(|a, b| a.path.cmp(&b.path));
         l.folders.sort();
         Ok(l)
@@ -558,6 +691,10 @@ impl Library {
     /// [`Library::list`] gives them; none if it is not there.
     pub fn list_under(&self, rel: &str) -> Listing {
         let mut l = Listing::default();
+        if self.is_own(rel) {
+            l.files.extend(self.entry(rel, false));
+            return l;
+        }
         if let Some(name) = &self.lone {
             if rel == name {
                 l.files.extend(self.entry(name, false));
@@ -637,6 +774,188 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A library (`drafts`) showing the person's own files of another
+    /// folder (`data`, as the application's data folder), and that folder's
+    /// other files.
+    fn with_own() -> (tempfile::TempDir, Library, PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let drafts = d.path().join("drafts");
+        let data = d.path().join("data");
+        fs::create_dir(&drafts).unwrap();
+        fs::create_dir(&data).unwrap();
+        fs::write(drafts.join("Untitled.md"), "draft\n").unwrap();
+        fs::write(data.join("settings.json"), "{}\n").unwrap();
+        fs::write(data.join("recent.json"), "secret\n").unwrap();
+        fs::write(data.join("other.json"), "other\n").unwrap();
+        fs::create_dir(data.join("0123")).unwrap();
+        fs::write(data.join("0123/history.md"), "history\n").unwrap();
+        let lib = Library::open(&drafts)
+            .unwrap()
+            .with_own(&[data.join("settings.json"), data.join("keymap.json")])
+            .unwrap();
+        let data = data.canonicalize().unwrap();
+        (d, lib, data)
+    }
+
+    #[test]
+    fn the_persons_own_files_by_their_names_only() {
+        let (_d, lib, data) = with_own();
+        let settings = data.join("settings.json");
+        // its name exactly: the file itself, as a document of its kind
+        assert_eq!(lib.resolve("settings.json").unwrap(), settings);
+        assert_eq!(
+            lib.resolve_document("settings.json").unwrap(),
+            (settings.clone(), Kind::Text)
+        );
+        assert_eq!(lib.key(&settings).as_deref(), Some("settings.json"));
+        assert_eq!(lib.key_of("settings.json").unwrap(), "settings.json");
+        assert!(lib.has("settings.json") && lib.is_own("settings.json"));
+        assert!(lib.named_exactly(&settings));
+        lib.still_inside(&settings).unwrap();
+        // listed at the root, with the drafts; not the folder's others; the
+        // keymap not there: not listed, not found
+        let names: Vec<String> = lib
+            .list()
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert_eq!(names, ["Untitled.md", "settings.json"]);
+        assert_eq!(lib.list_under("settings.json").files.len(), 1);
+        assert!(matches!(
+            lib.resolve("keymap.json"),
+            Err(PathError::NotFound)
+        ));
+        assert!(lib.is_own("keymap.json") && !lib.has("keymap.json"));
+        // no other spelling, path or file of its folder
+        for other in [
+            "./settings.json",
+            "a/../settings.json",
+            "Settings.json",
+            "SETTINGS.JSON",
+            "settings.json/",
+            "/settings.json",
+            "settings.json\0",
+            "../data/settings.json",
+            "recent.json",
+            "other.json",
+            "../data/recent.json",
+            "../data/other.json",
+            "0123/history.md",
+            "../data/0123/history.md",
+        ] {
+            assert!(lib.resolve(other).is_err(), "{other}");
+            assert!(!lib.has(other) || lib.resolve(other).is_ok(), "{other}");
+        }
+        assert!(lib.key(&data.join("recent.json")).is_none());
+        assert!(lib.still_inside(&data.join("other.json")).is_err());
+        assert!(
+            lib.still_inside(&data.join("settings (conflict).json"))
+                .is_err()
+        );
+        assert!(!lib.named_exactly(&data.join("other.json")));
+        // nothing of its folder is made
+        assert!(lib.make_folder(&data.join("new")).is_err());
+    }
+
+    #[test]
+    fn the_persons_own_file_replaced_by_a_link_or_its_folder_moved() {
+        let (d, lib, data) = with_own();
+        let settings = data.join("settings.json");
+        // a link in its place (to another file of the folder): refused
+        fs::remove_file(&settings).unwrap();
+        std::os::unix::fs::symlink(data.join("recent.json"), &settings).unwrap();
+        assert!(matches!(
+            lib.resolve("settings.json"),
+            Err(PathError::Outside)
+        ));
+        assert!(lib.still_inside(&settings).is_err());
+        assert!(!lib.named_exactly(&settings));
+        assert!(
+            lib.list()
+                .unwrap()
+                .files
+                .iter()
+                .all(|f| f.path != "settings.json")
+        );
+        // a folder in its place: not a file
+        fs::remove_file(&settings).unwrap();
+        fs::create_dir(&settings).unwrap();
+        assert!(lib.resolve("settings.json").is_err());
+        fs::remove_dir(&settings).unwrap();
+        fs::write(&settings, "{}").unwrap();
+        lib.resolve("settings.json").unwrap();
+        // its folder replaced by a link to another: refused
+        let moved = d.path().join("moved");
+        fs::rename(&data, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &data).unwrap();
+        assert!(matches!(
+            lib.resolve("settings.json"),
+            Err(PathError::Outside)
+        ));
+        assert!(lib.still_inside(&settings).is_err());
+    }
+
+    #[test]
+    fn a_file_of_the_root_by_an_own_name_is_not_shown() {
+        let (d, lib, data) = with_own();
+        let drafts = d.path().join("drafts").canonicalize().unwrap();
+        fs::write(drafts.join("settings.json"), "the drafts'\n").unwrap();
+        fs::write(drafts.join("keymap.json"), "the drafts'\n").unwrap();
+        let names: Vec<String> = lib
+            .list()
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert_eq!(names, ["Untitled.md", "settings.json"]);
+        // the person's, not the root's; the keymap not there: not found
+        assert_eq!(
+            lib.resolve("settings.json").unwrap(),
+            data.join("settings.json")
+        );
+        assert!(lib.resolve("keymap.json").is_err());
+    }
+
+    #[test]
+    fn what_is_refused_as_an_own_file() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("root");
+        fs::create_dir(&root).unwrap();
+        let data = d.path().join("data");
+        fs::create_dir(&data).unwrap();
+        let lib = || Library::open(&root).unwrap();
+        for bad in [
+            data.join(".settings.json"),
+            data.join("settings.bin"),
+            root.join("settings.json"),
+            d.path().join("missing/settings.json"),
+        ] {
+            assert!(
+                lib().with_own(std::slice::from_ref(&bad)).is_err(),
+                "{}",
+                bad.display()
+            );
+        }
+        assert!(
+            lib()
+                .with_own(&[data.join("a.json"), data.join("sub/../a.json")])
+                .is_err()
+        );
+        // (a library without own files: the name is the root's, as ever)
+        fs::write(root.join("settings.json"), "{}").unwrap();
+        assert_eq!(
+            lib().resolve("settings.json").unwrap(),
+            root.canonicalize().unwrap().join("settings.json")
+        );
+        assert!(!lib().is_own("settings.json"));
+        // a file opened alone shows nothing else
+        let lone = Library::open_lone(root.join("settings.json")).unwrap();
+        assert!(lone.with_own(&[data.join("settings.json")]).is_err());
+    }
 
     /// A file opened alone answers for its own name only, and never lists
     /// its folder: here a folder that cannot be listed (mode 300, as macOS's

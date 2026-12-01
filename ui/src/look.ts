@@ -26,12 +26,20 @@ export interface SideSettings {
 export interface LookSettings {
   write: SideSettings;
   read: SideSettings;
+  /** What is fixed-width and not the person's writing (code in the
+   * preview, files of code, the text view, code spans and blocks in the
+   * editor): a CSS font list, "" for Panda's own. */
+  code: { font: string };
+  /** The formulas' font, one of the core's `MATH_FONTS` (mathfont.ts). */
+  math: { font: string };
 }
 
 /** Panda's own, as the core's (`user.rs`). */
 export const DEFAULT_LOOK: LookSettings = {
   write: { ground: "auto", font: "", size: 16 },
   read: { ground: "auto", font: "", size: 17 },
+  code: { font: "" },
+  math: { font: "tex" },
 };
 
 export class Look {
@@ -83,15 +91,24 @@ export class Look {
     this.els.mark.dataset["ground"] = narrow && !this.layout.menuShown ? bar : write;
     this.els.reading.dataset["ground"] = read;
     side(root.style, "write", this.settings.write);
+    codeFont(root.style, this.settings.code.font);
     this.preview.setRoot((frameRoot) => {
       frameRoot.dataset["ground"] = read;
       side(frameRoot.style, "read", this.settings.read);
+      codeFont(frameRoot.style, this.settings.code.font);
     });
     if (this.themeColor !== null) {
       // (the bar's colour, as the style sheet computes it from the tokens)
       this.themeColor.content = getComputedStyle(this.els.bar).backgroundColor;
     }
   }
+}
+
+/** The code font as a custom property (style.css's `--mono` and
+ * preview.css read it, with Panda's own list as their fallback). */
+function codeFont(style: CSSStyleDeclaration, font: string): void {
+  if (font === "") style.removeProperty("--code-font");
+  else style.setProperty("--code-font", font);
 }
 
 /** A side's font and size as custom properties (style.css and

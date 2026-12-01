@@ -295,6 +295,7 @@ fn drafts_left_empty_are_let_go_and_nothing_else() {
         "/nonexistent".into(),
         None,
         idle,
+        data.path().join("tmp"),
         None,
     )
     .unwrap();
@@ -368,4 +369,115 @@ fn drafts_left_empty_are_let_go_and_nothing_else() {
         "a word"
     );
     assert!(!gone("never opened.md"));
+}
+
+/// The person's settings file in the Drafts library (DESIGN, "The person's
+/// settings file": Settings… opens it there; `Library::with_own`): listed
+/// and opened by its name, typed into and saved in its own folder, through
+/// Panda's folder for saving (nothing made beside it); never made,
+/// renamed, moved or removed from the page; no other file of its folder
+/// reached by any path. The keymap beside it, not there: neither listed
+/// nor made.
+#[test]
+fn the_persons_settings_file_in_drafts_and_nothing_else_of_its_folder() {
+    let folder = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let drafts = folder.path();
+    let settings = config.path().join("settings.json");
+    std::fs::write(&settings, "{}\n").unwrap();
+    std::fs::write(config.path().join("recent.json"), "secret\n").unwrap();
+    std::fs::write(drafts.join("Untitled.md"), "draft\n").unwrap();
+    let temporary = data.path().join("tmp");
+    let running = shell::start_drafts(
+        drafts,
+        data.path().to_path_buf(),
+        "/nonexistent".into(),
+        Some(settings.clone()),
+        Duration::from_millis(300),
+        temporary.clone(),
+        None,
+    )
+    .unwrap();
+    let base = running.base().to_string();
+    let client = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    client.block_on(async {
+        let mut c = page(&base).await;
+        let list = c.request(json!({"t": "list"})).await;
+        let names: Vec<&str> = list["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["Untitled.md", "settings.json"], "{list}");
+        let opened = c.request(json!({"t": "open", "path": "settings.json"})).await;
+        assert_eq!(opened["text"], "{}\n", "{opened}");
+        let version = opened["version"].as_u64().unwrap();
+        let pushed = c
+            .request(json!({"t": "push", "path": "settings.json", "version": version,
+                "updates": [{"client": "c", "changes": insert(3, 1, "\"code\": {\"font\": \"Menlo\"}")}]}))
+            .await;
+        assert_eq!(pushed["accepted"], true, "{pushed}");
+        // saved in its own folder (as an editor saves: a file renamed over
+        // it), nothing else made there
+        let want = "{\"code\": {\"font\": \"Menlo\"}}\n";
+        for _ in 0..60 {
+            if std::fs::read_to_string(&settings).unwrap() == want {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), want);
+        let mut there: Vec<String> = std::fs::read_dir(config.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        there.sort();
+        assert_eq!(there, ["recent.json", "settings.json"]);
+        // the server follows it as the settings it is: the page hears them
+        let m = tokio::time::timeout(Duration::from_secs(10), c.event("settings"))
+            .await
+            .expect("no settings event");
+        assert_eq!(m["settings"]["code"]["font"], "Menlo", "{m}");
+        // never made, renamed, moved or removed from the page
+        for (asked, what) in [
+            (json!({"t": "rename", "from": "settings.json", "to": "other.json"}), "rename"),
+            (json!({"t": "rename", "from": "settings.json", "to": "sub/settings.json"}), "move"),
+            (json!({"t": "rename", "from": "Untitled.md", "to": "settings.json"}), "rename over"),
+            (json!({"t": "remove", "path": "settings.json"}), "remove"),
+            (json!({"t": "create", "path": "settings.json", "text": "{}"}), "create"),
+            (json!({"t": "create", "path": "keymap.json", "text": "[]"}), "create the keymap"),
+            (json!({"t": "create-folder", "path": "keymap.json"}), "a folder"),
+        ] {
+            let answer = c.request(asked).await;
+            assert_eq!(answer["t"], "error", "{what}: {answer}");
+        }
+        assert!(settings.exists());
+        assert!(!config.path().join("keymap.json").exists());
+        assert!(!drafts.join("keymap.json").exists() && !drafts.join("settings.json").exists());
+        // no other file of its folder, by any path
+        for path in [
+            "recent.json",
+            "../recent.json",
+            "./settings.json",
+            "Settings.json",
+            "keymap.json",
+            &format!("{}", config.path().join("recent.json").display()),
+            &format!("../{}/recent.json", config.path().file_name().unwrap().to_string_lossy()),
+        ] {
+            let answer = c.request(json!({"t": "open", "path": path})).await;
+            assert_eq!(answer["t"], "error", "{path}: {answer}");
+        }
+        // its versions are in Drafts' history
+        let versions = c.request(json!({"t": "versions", "path": "settings.json"})).await;
+        assert!(!versions["versions"].as_array().unwrap().is_empty(), "{versions}");
+    });
+    running.stop();
+    // left empty: never let go as a draft
+    assert!(settings.exists());
+    let _ = temporary;
 }

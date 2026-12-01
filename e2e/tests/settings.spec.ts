@@ -89,6 +89,91 @@ test("a font and a size, for the editor and for the preview", async ({ page }, i
   await expect.poll(() => previewBody(page, "fontSize")).toBe("17px");
 });
 
+test("the code font: code in the preview, code spans in the editor, a file of code; the writing keeps its own", async ({ page }, info) => {
+  const name = docName(info, "settings-code");
+  writeDoc(name, "# Code\n\nSome `code` here.\n\n```\nblock\n```\n");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(hrefOf(name));
+  await expect(preview(page).locator("pre code")).toHaveText("block");
+  settings(JSON.stringify({ code: { font: "'Courier New', monospace" } }));
+  const inPreview = (s: string) =>
+    preview(page)
+      .locator(s)
+      .first()
+      .evaluate((e) => getComputedStyle(e).fontFamily);
+  await expect.poll(() => inPreview("pre code")).toContain("Courier New");
+  await expect.poll(() => inPreview("p code")).toContain("Courier New");
+  await expect.poll(() => editor(page, "#editor .ps-code", "fontFamily")).toContain("Courier New");
+  await expect.poll(() => editor(page, "#editor .ps-code-block", "fontFamily")).toContain("Courier New");
+  // the writing's own font is Panda's list, not the code font
+  expect(await editor(page, "#editor .cm-scroller", "fontFamily")).not.toContain("Courier New");
+  expect(await editor(page, "#editor .cm-scroller", "fontFamily")).toContain("monospace");
+  // a file of code, shown as text
+  const code = name.replace(/\.md$/, ".py");
+  writeDoc(code, "print(1)\n");
+  await page.goto(hrefOf(code));
+  await expect.poll(() => editorText(page)).toBe("print(1)\n");
+  await expect.poll(() => editor(page, "#editor .pd-text .cm-scroller", "fontFamily")).toContain("Courier New");
+  // left out: Panda's own again
+  settings("{}");
+  await expect.poll(() => editor(page, "#editor .pd-text .cm-scroller", "fontFamily")).not.toContain("Courier New");
+});
+
+/** The path of the first glyph of the preview's first formula. */
+const firstGlyph = (page: Page) =>
+  preview(page)
+    .locator("mjx-container svg path")
+    .first()
+    .getAttribute("d");
+
+test("the math font: schola draws the formulas; an unknown name is named", async ({ page }, info) => {
+  settings("{}");
+  const name = docName(info, "settings-math");
+  // (a fraktur letter: a glyph of a file MathJax would load on demand)
+  writeDoc(name, "# Math\n\nA formula $x^2 + \\mathfrak{A}$ here.\n");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(hrefOf(name));
+  await expect(preview(page).locator("mjx-container svg")).toHaveCount(1);
+  const tex = await firstGlyph(page);
+  settings(JSON.stringify({ math: { font: "schola" } }));
+  await expect.poll(() => firstGlyph(page)).not.toBe(tex);
+  await expect(preview(page).locator(".math-error")).toHaveCount(0);
+  // a fresh page with the setting: drawn with it from the start
+  await page.reload();
+  await expect(preview(page).locator("mjx-container svg")).toHaveCount(1);
+  const schola = await firstGlyph(page);
+  expect(schola).not.toBe(tex);
+  // an unknown name: said, naming the known ones; the font stays
+  settings(JSON.stringify({ math: { font: "cm" } }));
+  await expect(page.locator("#notice")).toContainText('"tex" or "schola"');
+  expect(await firstGlyph(page)).toBe(schola);
+  // left out: the TeX font again
+  settings("{}");
+  await expect.poll(() => firstGlyph(page)).toBe(tex);
+});
+
+test("by hand: the time to the first formula with each math font", async ({ browser }, info) => {
+  test.skip(!process.env["MATH_FONT_MEASURE"], "a measurement, run by hand: MATH_FONT_MEASURE=1 scripts/e2e --project=settings --no-deps tests/settings.spec.ts");
+  const name = docName(info, "settings-math-time");
+  writeDoc(name, "# Math\n\nA formula $x^2 + \\int_0^1 f(t)\\,dt$ here.\n");
+  const said: string[] = [];
+  for (const font of ["tex", "schola", "tex", "schola", "tex", "schola", "tex", "schola", "tex", "schola"]) {
+    settings(JSON.stringify({ math: { font } }));
+    // a new browser each time: nothing of the page's code cached
+    const context = await newContext(browser);
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const at = Date.now();
+    await page.goto(hrefOf(name));
+    await expect(preview(page).locator("mjx-container svg")).toHaveCount(1, { timeout: 30_000 });
+    said.push(`${font} ${Date.now() - at}`);
+    await context.close();
+  }
+  settings("{}");
+  console.log(said.join("\n"));
+  info.annotations.push({ type: "measure", description: said.join(", ") });
+});
+
 test("bad JSON: a notice that says so, and the look stays", async ({ page }, info) => {
   settings(JSON.stringify({ write: { size: 20 } }));
   await openNote(page, docName(info, "settings-bad"));

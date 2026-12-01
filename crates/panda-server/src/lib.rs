@@ -66,6 +66,16 @@ pub struct Lone {
     pub copies: PathBuf,
 }
 
+/// The person's own files a library shows ([`Config::own`]).
+#[derive(Clone, Debug)]
+pub struct Own {
+    pub files: Vec<PathBuf>,
+    /// A folder of the application's own on the same disk as the files,
+    /// where a save of one makes its temporary file (never beside it).
+    /// Made if missing.
+    pub temporary: PathBuf,
+}
+
 impl Lone {
     /// Both folders made if missing, and canonical.
     fn ready(&self) -> std::io::Result<Lone> {
@@ -124,6 +134,12 @@ pub struct Config {
     /// A file opened alone (`library` is the file): nothing is read or
     /// written in its folder but the file itself.
     pub lone: Option<Lone>,
+    /// The person's own files the library shows at its root by their names
+    /// (`Library::with_own`): the macOS application's Drafts only
+    /// (`shell::start_drafts`), with its person's settings file and the
+    /// keymap beside it. `None` everywhere else (`panda serve`, `panda
+    /// open`, a folder's library, a file opened alone).
+    pub own: Option<Own>,
     /// The library is trusted by the shell's word, not by a file's
     /// (DESIGN, "Trusting a library"): the macOS application's Drafts, or
     /// `--trusted` at the person's own command line. Otherwise the data
@@ -212,7 +228,10 @@ impl AppState {
             let settings = settings::lone(&library.home());
             (library, settings)
         } else {
-            let library = Library::open(&config.library)?;
+            let mut library = Library::open(&config.library)?;
+            if let Some(own) = &config.own {
+                library = library.with_own(&own.files)?;
+            }
             let settings = settings::load(library.root());
             (library, settings)
         };
@@ -323,6 +342,7 @@ impl AppState {
             history,
             config.debounce,
             lone,
+            config.own.as_ref().map(|o| o.temporary.clone()),
             gate,
         ));
         let user_watcher = match user.path() {

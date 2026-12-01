@@ -246,6 +246,7 @@ async fn serve_in_process(library: &Path, data: &Path) -> std::net::SocketAddr {
         memory: true,
         shell_keys: Vec::new(),
         lone: None,
+        own: None,
         trusted: false,
         host: None,
     })

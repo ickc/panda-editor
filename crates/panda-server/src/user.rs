@@ -21,6 +21,13 @@ use crate::docs::Docs;
 /// is several events.
 const GATHER: Duration = Duration::from_millis(50);
 
+/// How long what the file holds that is not used (bad JSON, a value
+/// refused) must stay so before the pages are told: the settings file
+/// typed in Panda itself is saved 300 ms after each pause (`DEBOUNCE`), and
+/// a half-typed key would otherwise raise a notice at each pause (DESIGN,
+/// "The person's settings file", measured). Values put right go at once.
+pub const HOLD: Duration = Duration::from_millis(1500);
+
 pub struct UserFile {
     /// `None` when no configuration folder is known and none was given:
     /// the defaults, always.
@@ -130,6 +137,9 @@ pub fn watch(file: Arc<UserFile>, docs: Arc<Docs>) -> Result<Watcher, String> {
     let (tx, rx) = mpsc::unbounded_channel();
     let handler = move |event: notify::Result<notify::Event>| {
         let ours = match &event {
+            // (not a file being read: reading it here, `reload`, would
+            // otherwise be a change, and what is held would never go out)
+            Ok(e) if e.kind.is_access() => false,
             Ok(e) => {
                 e.need_rescan()
                     || e.paths.iter().any(|p| {
@@ -153,12 +163,41 @@ pub fn watch(file: Arc<UserFile>, docs: Arc<Docs>) -> Result<Watcher, String> {
 }
 
 async fn run(mut rx: mpsc::UnboundedReceiver<()>, file: Arc<UserFile>, docs: Arc<Docs>) {
-    while rx.recv().await.is_some() {
+    // what is said about the file, held until it has stayed so for `HOLD`
+    // (a file being typed in Panda is saved at each pause: DESIGN, "The
+    // person's settings file"); values that are good again go at once
+    let mut held: Option<Message> = None;
+    loop {
+        let got = match &held {
+            Some(_) => match tokio::time::timeout(HOLD, rx.recv()).await {
+                Err(_) => {
+                    if let Some(m) = held.take() {
+                        docs.shared().tell_all(&m);
+                    }
+                    continue;
+                }
+                Ok(got) => got,
+            },
+            None => rx.recv().await,
+        };
+        if got.is_none() {
+            break;
+        }
         let until = tokio::time::Instant::now() + GATHER;
         while let Ok(Some(())) = tokio::time::timeout_at(until, rx.recv()).await {}
         let f = file.clone();
         if let Ok(Some(m)) = tokio::task::spawn_blocking(move || f.reload()).await {
-            docs.shared().tell_all(&m);
+            match &m {
+                Message::Settings { notes, .. } if !notes.is_empty() => held = Some(m),
+                _ => {
+                    held = None;
+                    docs.shared().tell_all(&m);
+                }
+            }
         }
+        // the file open as a document (the macOS application's Drafts shows
+        // it: `Library::with_own`) follows a change made by another program
+        let d = docs.clone();
+        let _ = tokio::task::spawn_blocking(move || d.own_touched()).await;
     }
 }

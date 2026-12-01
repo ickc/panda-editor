@@ -9,7 +9,9 @@
 //! ```json
 //! {
 //!   "write": { "ground": "auto", "font": "", "size": 16 },
-//!   "read": { "ground": "auto", "font": "", "size": 17 }
+//!   "read": { "ground": "auto", "font": "", "size": 17 },
+//!   "code": { "font": "" },
+//!   "math": { "font": "tex" }
 //! }
 //! ```
 //!
@@ -64,11 +66,41 @@ pub struct Side {
     pub size: u32,
 }
 
+/// The font of what is fixed-width and not the person's writing: code in
+/// the preview, files of code, the text view, code spans and blocks in the
+/// editor.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Code {
+    /// A CSS font-family list; empty for Panda's own.
+    pub font: String,
+}
+
+/// The formulas' font: one of MathJax 4's own that Panda carries
+/// ([`MATH_FONTS`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Math {
+    pub font: String,
+}
+
+/// The formulas' fonts Panda carries: MathJax 4's TeX font (its default),
+/// and TeX Gyre Schola Math (`@mathjax/mathjax-schola-font`).
+pub const MATH_FONTS: [&str; 2] = ["tex", "schola"];
+
+impl Default for Math {
+    fn default() -> Self {
+        Math {
+            font: MATH_FONTS[0].to_string(),
+        }
+    }
+}
+
 /// The settings in force.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserSettings {
     pub write: Side,
     pub read: Side,
+    pub code: Code,
+    pub math: Math,
 }
 
 impl Default for UserSettings {
@@ -84,6 +116,8 @@ impl Default for UserSettings {
                 font: String::new(),
                 size: 17,
             },
+            code: Code::default(),
+            math: Math::default(),
         }
     }
 }
@@ -186,9 +220,11 @@ pub fn parse(text: &str, last: &UserSettings) -> Loaded {
                 settings.write = side("write", value, &defaults.write, &last.write, &mut notes)
             }
             "read" => settings.read = side("read", value, &defaults.read, &last.read, &mut notes),
+            "code" => settings.code = code(value, &last.code, &mut notes),
+            "math" => settings.math = math(value, &last.math, &mut notes),
             _ => notes.push(format!(
-                "the key \"{key}\" is not known (the keys are \"write\" and \"read\"), so it was \
-                 left out"
+                "the key \"{key}\" is not known (the keys are \"write\", \"read\", \"code\" and \
+                 \"math\"), so it was left out"
             )),
         }
     }
@@ -215,6 +251,59 @@ fn side(name: &str, value: &Value, default: &Side, last: &Side, notes: &mut Vec<
         }
     }
     out
+}
+
+/// The only key of `code` and of `math`, `font`, from the object `value`
+/// (`None` with a sentence when it is not one, or has another key).
+fn only_font<'a>(
+    name: &str,
+    value: &'a Value,
+    example: &str,
+    notes: &mut Vec<String>,
+) -> Option<Option<&'a Value>> {
+    let Value::Object(m) = value else {
+        notes.push(format!(
+            "\"{name}\" must be an object such as {example}, so it stays as it was"
+        ));
+        return None;
+    };
+    for key in m.keys().filter(|k| *k != "font") {
+        notes.push(format!(
+            "the key \"{name}.{key}\" is not known (the key is \"font\"), so it was left out"
+        ));
+    }
+    Some(m.get("font"))
+}
+
+fn code(value: &Value, last: &Code, notes: &mut Vec<String>) -> Code {
+    match only_font("code", value, "{\"font\": \"Menlo\"}", notes) {
+        None => last.clone(),
+        Some(None) => Code::default(),
+        Some(Some(v)) => Code {
+            font: font("code", v, &last.font, notes),
+        },
+    }
+}
+
+fn math(value: &Value, last: &Math, notes: &mut Vec<String>) -> Math {
+    match only_font("math", value, "{\"font\": \"tex\"}", notes) {
+        None => last.clone(),
+        Some(None) => Math::default(),
+        Some(Some(v)) => match v.as_str().filter(|s| MATH_FONTS.contains(s)) {
+            Some(s) => Math {
+                font: s.to_string(),
+            },
+            None => {
+                notes.push(format!(
+                    "\"math.font\" is {v}; it takes one of the fonts Panda carries, {}, so it \
+                     stays \"{}\"",
+                    MATH_FONTS.map(|f| format!("\"{f}\"")).join(" or "),
+                    last.font
+                ));
+                last.clone()
+            }
+        },
+    }
 }
 
 fn ground(name: &str, v: &Value, last: Ground, notes: &mut Vec<String>) -> Ground {
@@ -430,6 +519,47 @@ mod tests {
     }
 
     #[test]
+    fn the_code_font_and_the_math_font() {
+        let s = ok(
+            r#"{"code": {"font": "\"JetBrainsMono Nerd Font\", monospace"}, "math": {"font": "schola"}}"#,
+        );
+        assert_eq!(s.code.font, "\"JetBrainsMono Nerd Font\", monospace");
+        assert_eq!(s.math.font, "schola");
+        assert_eq!(ok(r#"{"math": {"font": "tex"}}"#).math.font, "tex");
+        assert_eq!(ok(r#"{"code": {}, "math": {}}"#), UserSettings::default());
+        // the same check as the sides' fonts; an unknown math font names the
+        // ones Panda carries; each keeps its last good value
+        let mut last = UserSettings::default();
+        last.code.font = "Menlo".into();
+        last.math.font = "schola".into();
+        let l = parse(
+            r#"{"code": {"font": "a;b{}"}, "math": {"font": "cm"}}"#,
+            &last,
+        );
+        assert_eq!(l.settings.code.font, "Menlo");
+        assert_eq!(l.settings.math.font, "schola");
+        assert_eq!(l.notes.len(), 2, "{:?}", l.notes);
+        assert!(
+            l.notes[0].contains("\"code.font\" is refused"),
+            "{}",
+            l.notes[0]
+        );
+        assert!(
+            l.notes[1].contains("\"tex\" or \"schola\""),
+            "{}",
+            l.notes[1]
+        );
+        // not an object, another key
+        let l = parse(
+            r#"{"code": "Menlo", "math": {"font": "tex", "size": 3}}"#,
+            &last,
+        );
+        assert_eq!(l.settings.code.font, "Menlo");
+        assert_eq!(l.notes.len(), 2, "{:?}", l.notes);
+        assert!(l.notes[1].contains("\"math.size\""), "{}", l.notes[1]);
+    }
+
+    #[test]
     fn the_folder_is_the_platforms() {
         if let Some(p) = default_path() {
             assert!(p.is_absolute());
@@ -441,7 +571,7 @@ mod tests {
     fn written_as_the_protocol_sends_it() {
         assert_eq!(
             serde_json::to_string(&UserSettings::default()).unwrap(),
-            r#"{"write":{"ground":"auto","font":"","size":16},"read":{"ground":"auto","font":"","size":17}}"#
+            r#"{"write":{"ground":"auto","font":"","size":16},"read":{"ground":"auto","font":"","size":17},"code":{"font":""},"math":{"font":"tex"}}"#
         );
     }
 }

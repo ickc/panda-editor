@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::docs::Rechecked;
 use crate::host::Host;
-use crate::{AppState, Config, DEBOUNCE, Lone, open};
+use crate::{AppState, Config, DEBOUNCE, Lone, Own, open};
 
 /// A server running in this process, on its own runtime.
 pub struct Running {
@@ -90,7 +90,9 @@ pub fn start(
         ))
     })?;
     let fragment = note.as_deref().map(open::fragment).unwrap_or_default();
-    run(library, fragment, data, ui, settings, None, None, host)
+    run(
+        library, fragment, data, ui, settings, None, None, None, host,
+    )
 }
 
 /// How long a draft no page follows waits before it is let go when it is
@@ -107,13 +109,18 @@ pub const DRAFT_IDLE: Duration = Duration::from_secs(10);
 /// once saved, goes to the library's trash (`Docs::let_go_empty`); and at
 /// the server's stop, every note a page followed, empty once saved. Only
 /// this library's notes; never one with any text, never one a page
-/// follows.
+/// follows. And it shows the person's settings file (`settings`) and the
+/// keymap beside it at its root, by their names (DESIGN, "The person's
+/// settings file": Settings… opens it here; `Library::with_own`), their
+/// saves' temporary files made in `temporary` (Panda's own folder, on
+/// the same disk).
 pub fn start_drafts(
     folder: &Path,
     data: PathBuf,
     ui: PathBuf,
     settings: Option<PathBuf>,
     idle: Duration,
+    temporary: PathBuf,
     host: Option<Arc<dyn Host>>,
 ) -> Result<Running, StartError> {
     std::fs::read_dir(folder).map_err(|e| {
@@ -123,6 +130,10 @@ pub fn start_drafts(
         ))
     })?;
     let library = folder.canonicalize().map_err(StartError::Folder)?;
+    let own = settings.as_ref().map(|s| Own {
+        files: own_files(s),
+        temporary,
+    });
     run(
         library,
         String::new(),
@@ -131,6 +142,7 @@ pub fn start_drafts(
         settings,
         None,
         Some(idle),
+        own,
         host,
     )
 }
@@ -157,11 +169,30 @@ pub fn start_lone(
         .and_then(|n| n.to_str())
         .map(open::fragment)
         .unwrap_or_default();
-    run(file, fragment, data, ui, settings, Some(lone), None, host)
+    run(
+        file,
+        fragment,
+        data,
+        ui,
+        settings,
+        Some(lone),
+        None,
+        None,
+        host,
+    )
+}
+
+/// The person's own files the Drafts library shows: the settings file
+/// and the keymap beside it (`keymap::FILE_NAME`).
+pub fn own_files(settings: &Path) -> Vec<PathBuf> {
+    vec![
+        settings.to_path_buf(),
+        settings.with_file_name(panda_core::keymap::FILE_NAME),
+    ]
 }
 
 /// The server of [`start`], [`start_lone`] and [`start_drafts`] (`drafts`:
-/// the idle time of its rule).
+/// the idle time of its rule; `own`: its person's own files).
 #[allow(clippy::too_many_arguments)]
 fn run(
     library: PathBuf,
@@ -171,6 +202,7 @@ fn run(
     settings: Option<PathBuf>,
     lone: Option<Lone>,
     drafts: Option<Duration>,
+    own: Option<Own>,
     host: Option<Arc<dyn Host>>,
 ) -> Result<Running, StartError> {
     let is_lone = lone.is_some();
@@ -204,6 +236,7 @@ fn run(
                 memory: true,
                 shell_keys: keys(is_lone),
                 lone,
+                own,
                 // (the application trusts no folder by its own word, its
                 // Drafts neither: the list in the data folder decides)
                 trusted: false,

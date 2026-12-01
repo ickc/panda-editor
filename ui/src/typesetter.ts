@@ -15,7 +15,7 @@
 // first time).
 
 import { definesSomething, type EquationLabel, type MathRenderer, references, texOf, type Typeset } from "./math";
-import { loadMath } from "./mathload";
+import { loadMath, mathFont } from "./mathload";
 
 export interface Formula {
   /** pandoc's `<span class="math inline|display">`, in the frame. */
@@ -109,12 +109,24 @@ export class Typesetter {
   private load(): Promise<MathRenderer> {
     // (a promise that never fails: mathload.ts tries again until the
     // code arrives, and the newest pass, waiting here, then goes on)
-    this.renderer ??= loadMath().then((m) => {
-      const r = new m.MathJaxRenderer();
-      this.ready(r.stylesheet);
-      return r;
-    });
+    if (this.renderer === null) {
+      const p: Promise<MathRenderer> = loadMath().then(({ m, fontData, font }) => {
+        const r = new m.MathJaxRenderer(true, fontData);
+        // (a renderer of a font changed meanwhile draws nothing: `reset`)
+        if (this.renderer === p && font === mathFont()) this.ready(r.stylesheet);
+        return r;
+      });
+      this.renderer = p;
+    }
     return this.renderer;
+  }
+
+  /** Another formulas' font: the pass under way stops, and the next makes a
+   * renderer of the new font (preview.ts then marks every block's formulas
+   * to be typeset again). */
+  reset(): void {
+    this.generation++;
+    this.renderer = null;
   }
 
   /** Stops the pass under way, if any. */

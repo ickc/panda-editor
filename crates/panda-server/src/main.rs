@@ -265,6 +265,7 @@ async fn serve(args: ServeArgs) -> std::io::Result<()> {
         memory: args.memory,
         shell_keys: Vec::new(),
         lone: None,
+        own: None,
         trusted: args.trusted,
         host: None,
     })?;
@@ -315,6 +316,7 @@ async fn open_path(args: OpenArgs) -> std::io::Result<()> {
         memory: true,
         shell_keys: Vec::new(),
         lone: None,
+        own: None,
         trusted: false,
         host: None,
     })?;

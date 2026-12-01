@@ -95,6 +95,7 @@ async fn start_alone(debounce: Duration, before: impl FnOnce(&Path)) -> Alone {
             temporary: top.path().join("app/tmp"),
             copies: top.path().join("app/Drafts"),
         }),
+        own: None,
         trusted: false,
         host: None,
     })

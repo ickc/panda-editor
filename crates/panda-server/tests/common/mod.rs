@@ -166,6 +166,7 @@ async fn start_inner(
         memory: true,
         shell_keys: Vec::new(),
         lone: None,
+        own: None,
         trusted: false,
         host,
     })

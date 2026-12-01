@@ -451,7 +451,15 @@ fn server_for(
         // one decision for all the drafts: DESIGN, "Trusting a library";
         // with one rule more: an empty draft no page
         // follows is let go)
-        Kind::Drafts => shell::start_drafts(&root, data, ui, settings, shell::DRAFT_IDLE, None)?,
+        Kind::Drafts => shell::start_drafts(
+            &root,
+            data,
+            ui,
+            settings,
+            shell::DRAFT_IDLE,
+            shell.temporary.clone(),
+            None,
+        )?,
         Kind::Folder => shell::start(&root, data, ui, settings, None)?,
     };
     // (the address holds the secret: said only by a build with the `bench`
@@ -1031,11 +1039,12 @@ fn set_zoom(app: &AppHandle, zoom: f64) {
     eprintln!("bench: zoom {zoom}");
 }
 
-/// Panda > Settings… (Cmd-,): the person's settings file shown in the
-/// Finder, made first with Panda's defaults when it is not there. (Not
-/// opened in Panda itself: it is in the application's data folder, which
-/// the core never serves as a library, a file alone included: DESIGN,
-/// "The menu bar".)
+/// Panda > Settings… (Cmd-,): the person's settings file, made first with
+/// Panda's defaults when it is not there, opened in a tab of the Drafts
+/// window, where the Drafts
+/// server shows it by its name, the one file of the data folder it shows
+/// (`shell::start_drafts`; DESIGN, "The person's settings file"). Saved as
+/// any file, followed as it is saved.
 fn open_settings(app: &AppHandle) {
     let Some(path) = app.state::<Shell>().settings.clone() else {
         tell(
@@ -1053,9 +1062,14 @@ fn open_settings(app: &AppHandle) {
     }
     #[cfg(feature = "bench")]
     eprintln!("bench: settings {}", path.display());
-    if !macos::reveal(&path) {
-        tell(app, format!("Your settings file is {}.", path.display()));
-    }
+    let Some(root) = drafts_server(app) else {
+        return;
+    };
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    show(app, &root, Some(&name));
 }
 
 /// The library's window in front: the key window, else the one that came

@@ -1007,12 +1007,35 @@ async fn the_persons_settings_reach_every_page() {
     assert_eq!(e["settings"]["write"]["size"], 20);
     let note = e["notes"][0].as_str().unwrap();
     assert!(note.contains("not valid JSON"), "{note}");
+    // put right, then wrong again as an editor saves: said once it has
+    // stayed so (`user::HOLD`), not before
+    std::fs::write(&tmp, r#"{"write": {"size": 22}}"#).unwrap();
+    std::fs::rename(&tmp, &file).unwrap();
+    let e = c
+        .wait(|m| m["t"] == "settings" && m["settings"]["write"]["size"] == 22)
+        .await;
+    assert!(e.get("notes").is_none(), "{e}");
+    let at = std::time::Instant::now();
+    std::fs::write(&tmp, r#"{"write": {"size": 23,}}"#).unwrap();
+    std::fs::rename(&tmp, &file).unwrap();
+    let e = tokio::time::timeout(
+        Duration::from_secs(10),
+        c.wait(|m| m["t"] == "settings" && m.get("notes").is_some()),
+    )
+    .await
+    .expect("no notes");
+    assert!(
+        at.elapsed() >= Duration::from_millis(1400),
+        "{:?}",
+        at.elapsed()
+    );
+    assert_eq!(e["settings"]["write"]["size"], 22);
     // a page that comes now is told too
     let mut late = Client::connect(&s).await;
     let hello = late
         .request(json!({"t": "hello", "protocol": 0, "client": "l"}))
         .await;
-    assert_eq!(hello["settings"]["write"]["size"], 20);
+    assert_eq!(hello["settings"]["write"]["size"], 22);
     // (apart from the library's own notes, since 2026-11-28)
     assert!(hello.get("notes").is_none(), "{hello}");
     assert!(
@@ -1031,7 +1054,7 @@ async fn the_persons_settings_reach_every_page() {
                     .is_some_and(|n| n.iter().any(|n| n.as_str().unwrap().contains("write.size")))
         })
         .await;
-    assert_eq!(e["settings"]["write"]["size"], 20);
+    assert_eq!(e["settings"]["write"]["size"], 22);
     // removed: the defaults
     std::fs::remove_file(&file).unwrap();
     let e = c

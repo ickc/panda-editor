@@ -67,6 +67,7 @@ import type TexParser from "@mathjax/src/js/input/tex/TexParser.js";
 import { CommandMap } from "@mathjax/src/js/input/tex/TokenMap.js";
 
 import type { EquationLabel, MathRenderer, Numbering, Typeset } from "./math";
+import type { MathFontData } from "./mathload";
 import { formatAngle, formatNumber, formatQuantity, formatUnit } from "./siunitx";
 
 // siunitx's everyday commands (siunitx.ts), which MathJax does not have: a
@@ -171,6 +172,18 @@ function registered(): ReturnType<typeof browserAdaptor> {
   return adaptor;
 }
 
+/** Every glyph file of the font given to its instance at once, the files
+ * themselves imported with the font (mathfont-schola.ts): MathJax would
+ * otherwise load one when a formula first needs it, which Panda does not
+ * do (DESIGN, decision 8). */
+function wholeFont(font: { CLASS: unknown }): void {
+  const files = (font.CLASS as { dynamicFiles: Record<string, { setup: (f: unknown) => void; promise: Promise<void> | null }> }).dynamicFiles;
+  for (const file of Object.values(files)) {
+    file.setup(font);
+    file.promise = Promise.resolve();
+  }
+}
+
 export class MathJaxRenderer implements MathRenderer {
   readonly stylesheet: string;
   private readonly doc: MathDocument<HTMLElement, Text, Document>;
@@ -180,7 +193,7 @@ export class MathJaxRenderer implements MathRenderer {
    * one, the editor another: each walks the document at its own pace).
    * Not `numbered`: equations get no numbers, which are the whole
    * document's to give (the editor draws a formula from its own text). */
-  constructor(numbered = true) {
+  constructor(numbered = true, fontData?: MathFontData) {
     const adaptor = registered();
     this.tex = new TeX({
       packages: PACKAGES,
@@ -203,7 +216,10 @@ export class MathJaxRenderer implements MathRenderer {
       // the preview's policy refuses (fonts from this server only); an
       // inline formula stays whole, as in MathJax 3
       linebreaks: { inline: false },
+      // another font than the TeX font (mathfont-schola.ts), whole
+      ...(fontData === undefined ? {} : { fontData }),
     });
+    if (fontData !== undefined) wholeFont(svg.font);
     this.doc = mathjax.document(document, {
       InputJax: this.tex,
       OutputJax: svg,

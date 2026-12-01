@@ -48,7 +48,7 @@ import { shownKeys } from "./keys";
 import { KEY_COMMANDS, listenToApp } from "./appevent";
 import { Layout, type Pane } from "./layout";
 import { onCodeLoading, retryCode } from "./code";
-import { onMathLoading, retryMath } from "./mathload";
+import { onMathLoading, retryMath, setMathFont } from "./mathload";
 import { DEFAULT_LOOK, Look } from "./look";
 import { connect as connectMemory, hello as memoryHello, recall, remember, watch } from "./memory";
 import { type Panel, PreviewSwitch, RightSidebar } from "./panels";
@@ -1971,6 +1971,7 @@ function openTab(url: string): void {
  * key or no command is returned, a sentence each. */
 function applySettings(settings: Settings | undefined): string[] {
   look.set(settings ?? DEFAULT_LOOK);
+  setMathFont(settings?.math.font ?? "tex");
   keys = resolve([...defaults(apple), ...(settings?.keymap ?? [])], apple, app);
   for (const t of tabs.all()) t.session.setKeys(editorKeys(keys, app, apple, t.kind));
   settingsPath = settings?.file ?? "";

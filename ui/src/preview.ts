@@ -52,6 +52,7 @@ import { CodeColourer } from "./codepreview";
 import { showFigure } from "./figureload";
 import { FIGURE_TITLE, type LiveTarget, SCRIPTS_RESTRICTED, SCRIPTS_TRUSTED } from "./live";
 import { blockOf, blockWith, type Block, type Formula, Typesetter } from "./typesetter";
+import { onMathFont } from "./mathload";
 
 export interface LinkClick {
   /** The address as the document wrote it. */
@@ -137,6 +138,13 @@ export class Preview {
         this.changed();
       },
     );
+    // another formulas' font (the person's `math.font`): every formula
+    // typeset again with it, its style sheet replaced
+    onMathFont(() => {
+      this.typesetter.reset();
+      for (const b of this.blocks) if (b.context !== null) b.context.stale = true;
+      if (this.doc !== null) void this.typesetter.run(this.blocks, this.doc);
+    });
     // Whatever takes the frame elsewhere (nothing should), or a load that
     // failed (the network away: the browser's error page, the first empty
     // document left, or a style sheet missing), come back: after a pause
@@ -456,7 +464,12 @@ export class Preview {
   }
 
   private addStyles(doc: Document): void {
-    if (this.mathStyles === "" || doc.getElementById("panda-math") !== null) return;
+    if (this.mathStyles === "") return;
+    const kept = doc.getElementById("panda-math");
+    if (kept !== null) {
+      kept.textContent = this.mathStyles;
+      return;
+    }
     const style = doc.createElement("style");
     style.id = "panda-math";
     style.textContent = this.mathStyles;

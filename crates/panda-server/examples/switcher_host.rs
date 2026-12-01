@@ -205,6 +205,7 @@ async fn run() -> Result<(), String> {
         // the application's keys: Ctrl-R is the switcher's
         shell_keys: shell::keys(false),
         lone: None,
+        own: None,
         trusted: false,
         host: Some(host),
     })

@@ -38,6 +38,7 @@ fn library(library: &Path, data: &Path) -> Arc<AppState> {
         memory: true,
         shell_keys: Vec::new(),
         lone: None,
+        own: None,
         trusted: false,
         host: None,
     })

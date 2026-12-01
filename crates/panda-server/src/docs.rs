@@ -280,6 +280,9 @@ pub struct Shared {
     conns: Mutex<HashMap<ConnId, Outbox>>,
     /// A file opened alone: its folders of Panda's own (canonical).
     lone: Option<Lone>,
+    /// Where a save of one of the person's own files (`Library::with_own`)
+    /// makes its temporary file, never in their folder.
+    own_temporary: Option<PathBuf>,
     /// The documents in memory, loaded or not yet dropped by their tasks
     /// (for the tests: a document let go of is dropped).
     alive: AtomicUsize,
@@ -380,6 +383,23 @@ impl Shared {
     /// alone, through Panda's own folder for saving (its folder is not
     /// written in).
     fn replace(&self, file: &Path, bytes: &[u8], new: bool) -> io::Result<()> {
+        if let Some(key) = self.library.key(file)
+            && self.library.is_own(&key)
+        {
+            // the person's own file: through Panda's own folder for saving,
+            // nothing made beside it; never made where it is not
+            let temporary = self.own_temporary.as_ref().ok_or_else(|| {
+                io::Error::other("no folder of Panda's own for saving the person's file")
+            })?;
+            std::fs::create_dir_all(temporary)?;
+            return if new {
+                Err(io::Error::other(format!(
+                    "{key} is not there: Panda does not make it here (Settings… makes it)"
+                )))
+            } else {
+                save::write_atomic_via(file, bytes, temporary)
+            };
+        }
         match (&self.lone, new) {
             (Some(l), false) => save::write_atomic_via(file, bytes, &l.temporary),
             (Some(l), true) => save::write_new_via(file, bytes, &l.temporary),
@@ -659,6 +679,7 @@ impl Docs {
         history: History,
         debounce: Duration,
         lone: Option<Lone>,
+        own_temporary: Option<PathBuf>,
         trust: crate::trust::Gate,
     ) -> Docs {
         Docs {
@@ -670,6 +691,7 @@ impl Docs {
                 failed: AtomicBool::new(false),
                 conns: Mutex::new(HashMap::new()),
                 lone,
+                own_temporary,
                 alive: AtomicUsize::new(0),
                 trust,
             }),
@@ -686,6 +708,22 @@ impl Docs {
 
     pub fn shared(&self) -> &Shared {
         &self.shared
+    }
+
+    /// Refuses what would make, rename, move or remove one of the person's
+    /// own files (`Library::with_own`: the settings file the application's
+    /// Drafts shows): it stays where Panda reads it.
+    fn not_own(&self, rel: &str) -> Result<(), Refusal> {
+        if self.library().is_own(rel) {
+            return Err((
+                ErrorCode::BadName,
+                format!(
+                    "{rel} is your own file, where Panda reads it: it is edited here, and is not \
+                     made, renamed, moved or removed from here"
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// Refuses `to` (what was asked, as a verb) for a file opened alone:
@@ -870,6 +908,19 @@ impl Docs {
         self.library()
             .key_of(path)
             .map_err(|e| (e.code(), e.to_string()))
+    }
+
+    /// The person's own files (`Library::with_own`), open as documents, are
+    /// checked against their files: their folder is not the library's, so
+    /// the library's watcher does not see them (the settings file's does:
+    /// `user::watch`).
+    pub fn own_touched(&self) {
+        let docs: Vec<Arc<Doc>> = lock(&self.open).values().cloned().collect();
+        for doc in docs {
+            if self.library().is_own(&doc.key()) {
+                doc.check_if_touched();
+            }
+        }
     }
 
     /// The watcher saw these paths change (made, written, removed,
@@ -1060,6 +1111,7 @@ impl Docs {
         self.alone("make a note")?;
         let _one = lock(&self.loading);
         let rel = files::note_path(path);
+        self.not_own(&rel)?;
         let t = self.library().target(&rel, None).map_err(refusal)?;
         self.not_open_at(&t.path, &rel)?;
         let rel = if panda_core::kind_of(&rel) == Some(Kind::Notebook) {
@@ -1109,6 +1161,7 @@ impl Docs {
     /// `create-folder`: a folder where nothing is; its path.
     pub fn create_folder(&self, path: &str) -> Result<String, Refusal> {
         self.alone("make a folder")?;
+        self.not_own(path)?;
         let _one = lock(&self.loading);
         let rel = self.library().create_folder(path).map_err(refusal)?;
         self.tell_made(&rel, vec![]);
@@ -1122,6 +1175,8 @@ impl Docs {
     /// says whether to change them.
     pub fn rename(&self, from: &str, to: &str, mode: LinksMode) -> Result<Renamed, Refusal> {
         self.alone("rename or move it")?;
+        self.not_own(from)?;
+        self.not_own(to)?;
         if mode == LinksMode::Keep {
             let _one = lock(&self.loading);
             return Ok(Renamed::to(self.rename_locked(from, to)?));
@@ -1502,6 +1557,7 @@ impl Docs {
         only: impl FnOnce(&Path, &[Arc<Doc>], &[MutexGuard<'_, State>]) -> bool,
     ) -> Result<Option<String>, Refusal> {
         self.alone("remove it")?;
+        self.not_own(path)?;
         let _one = lock(&self.loading);
         let library = self.library();
         let item = library.item(path).map_err(refusal)?;
@@ -1587,6 +1643,8 @@ impl Docs {
             .iter()
             .filter(|d| goes(&lock(&d.state)))
             .map(|d| d.key())
+            // (never the person's own file, however empty)
+            .filter(|key| !self.library().is_own(key))
             .collect();
         keys.into_iter()
             .filter(|key| {
@@ -2866,9 +2924,16 @@ impl Doc {
     /// [`Doc::keep_beside`], the copy named with the extension `ext` (a
     /// notebook's text that could not be put into a notebook: `md`).
     fn keep_beside_as(&self, s: &State, bytes: &[u8], ext: Option<&str>) -> Option<Kept> {
+        // (the person's own file's copy goes to the library's root, never
+        // into its folder)
+        let here = self.file();
+        let here = match self.shared.library.key(&here) {
+            Some(key) if self.shared.library.is_own(&key) => self.shared.library.root().join(key),
+            _ => here,
+        };
         let file = match ext {
-            Some(ext) => self.file().with_extension(ext),
-            None => self.file(),
+            Some(ext) => here.with_extension(ext),
+            None => here,
         };
         let (copy, written, kept) = match &self.shared.lone {
             Some(l) => {

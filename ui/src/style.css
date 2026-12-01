@@ -24,7 +24,10 @@
   --mark-col: 3.5rem;
   --target: 2.25rem;
   --ui-font: system-ui, -apple-system, "Segoe UI", sans-serif;
-  --mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
+  /* Panda's own fixed-width list: the writing's when its font is not set;
+     what is code (--mono) takes the person's code font first */
+  --panda-mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
+  --mono: var(--code-font, var(--panda-mono));
   /* a selection that keeps the text readable on both grounds */
   --selection: rgb(128 128 128 / 0.35);
   font-family: var(--ui-font);
@@ -889,7 +892,7 @@ body[data-sidebar="hidden"] #work {
   font-size: var(--write-size, 16px);
 }
 #editor .cm-scroller {
-  font-family: var(--write-font, var(--mono));
+  font-family: var(--write-font, var(--panda-mono));
   line-height: 1.55;
 }
 #editor .cm-content {
@@ -1171,12 +1174,14 @@ body[data-kind="text"] #editor {
 }
 #editor .ps-code,
 #editor .ps-raw-inline {
+  font-family: var(--mono);
   border-radius: 4px;
   background: var(--raised);
   box-shadow: inset 0 0 0 1px var(--line);
 }
 #editor .ps-code-block,
 #editor .ps-raw-block {
+  font-family: var(--mono);
   background: var(--raised);
 }
 #editor .ps-link-text,
@@ -1606,7 +1611,7 @@ body[data-right="closed"] #right-sidebar {
 }
 #table-editor table {
   border-collapse: collapse;
-  font-family: var(--write-font, var(--mono));
+  font-family: var(--write-font, var(--panda-mono));
   font-size: var(--write-size, 16px);
   line-height: 1.45;
 }
@@ -2505,7 +2510,7 @@ dialog::backdrop {
   visibility: hidden;
   pointer-events: none;
   white-space: pre;
-  font-family: var(--write-font, var(--mono));
+  font-family: var(--write-font, var(--panda-mono));
   font-size: var(--write-size, 16px);
   line-height: 1.45;
 }
