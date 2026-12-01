@@ -277,7 +277,12 @@ impl Library {
     pub fn create_file(&self, rel: &str, bytes: &[u8]) -> Result<String, OpError> {
         let t = self.target(rel, None)?;
         self.make_folders(&t)?;
-        save::write_new(&t.path, bytes).map_err(|e| match e.kind() {
+        let written = match self.coordinated() {
+            None => save::write_new(&t.path, bytes),
+            // (its temporary in Panda's own folder, never in the library)
+            Some(c) => c.write(&t.path, |at| c.put(at, bytes, true)),
+        };
+        written.map_err(|e| match e.kind() {
             io::ErrorKind::AlreadyExists => {
                 OpError::new(ErrorCode::Exists, format!("{} is already there", t.rel))
             }
@@ -291,7 +296,7 @@ impl Library {
     pub fn create_folder(&self, rel: &str) -> Result<String, OpError> {
         let t = self.target(rel, None)?;
         self.make_folders(&t)?;
-        fs::create_dir(&t.path).map_err(|e| match e.kind() {
+        self.make_dir(&t.path, false).map_err(|e| match e.kind() {
             io::ErrorKind::AlreadyExists => {
                 OpError::new(ErrorCode::Exists, format!("{} is already there", t.rel))
             }
@@ -321,11 +326,17 @@ impl Library {
         self.make_folders(to)?;
         let same_name = item.path.parent() == to.path.parent()
             && names::key(&name_of(&item.path)) == names::key(&name_of(&to.path));
-        let moved = if same_name {
-            save::rename_via_temporary(&item.path, &to.path)
-        } else {
-            // never over something made since the target was checked
-            save::rename_new(&item.path, &to.path)
+        let rename = |from: &Path, to: &Path| {
+            if same_name {
+                save::rename_via_temporary(from, to)
+            } else {
+                // never over something made since the target was checked
+                save::rename_new(from, to)
+            }
+        };
+        let moved = match self.coordinated() {
+            None => rename(&item.path, &to.path),
+            Some(c) => c.moving(&item.path, &to.path, rename),
         };
         moved.map_err(|e| match e.kind() {
             io::ErrorKind::AlreadyExists => {
@@ -358,14 +369,15 @@ impl Library {
         if !to_be.starts_with(self.root()) {
             return Err(outside());
         }
-        fs::create_dir_all(&trash).map_err(|e| OpError::io(TRASH, &e))?;
+        self.make_dir(&trash, true)
+            .map_err(|e| OpError::io(TRASH, &e))?;
         let real = trash.canonicalize().map_err(|e| OpError::io(TRASH, &e))?;
         if !real.starts_with(self.root()) {
             return Err(outside());
         }
         // (a library made before the ignore file was: it gets one now)
         if let Some(panda) = real.parent() {
-            crate::settings::ignore_trash(panda);
+            crate::settings::ignore_trash(panda, self.coordinated());
         }
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -373,7 +385,7 @@ impl Library {
         let base = format!("{}.{:03}", utc(now.as_secs()), now.subsec_millis());
         let mut stamp = base.clone();
         for i in 2.. {
-            match fs::create_dir(real.join(&stamp)) {
+            match self.make_dir(&real.join(&stamp), false) {
                 Ok(()) => break,
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => stamp = format!("{base} {i}"),
                 Err(e) => return Err(OpError::io(TRASH, &e)),
@@ -382,19 +394,44 @@ impl Library {
         let mut dest = real.join(&stamp);
         dest.extend(item.rel.split('/'));
         if let Some(dir) = dest.parent() {
-            fs::create_dir_all(dir).map_err(|e| OpError::io(TRASH, &e))?;
+            self.make_dir(dir, true)
+                .map_err(|e| OpError::io(TRASH, &e))?;
         }
-        fs::rename(&item.path, &dest).map_err(|e| OpError::io(&item.rel, &e))?;
+        let moved = match self.coordinated() {
+            None => fs::rename(&item.path, &dest),
+            // (a move: the item goes on, in the trash; other programs'
+            // references follow it there)
+            Some(c) => c.moving(&item.path, &dest, |from, to| fs::rename(from, to)),
+        };
+        moved.map_err(|e| OpError::io(&item.rel, &e))?;
         sync_parent(&item.path);
         sync_parent(&dest);
         Ok((format!("{TRASH}/{stamp}/{}", item.rel), dest))
+    }
+
+    /// Makes the folder `dir` (`all`: and the folders above it, none an
+    /// error when it is there), inside a coordinated write when the
+    /// library is coordinated.
+    fn make_dir(&self, dir: &Path, all: bool) -> io::Result<()> {
+        let make = |dir: &Path| {
+            if all {
+                fs::create_dir_all(dir)
+            } else {
+                fs::create_dir(dir)
+            }
+        };
+        match self.coordinated() {
+            None => make(dir),
+            Some(_) if all && dir.is_dir() => Ok(()),
+            Some(c) => c.write(dir, make),
+        }
     }
 
     /// Makes a target's new folders, outermost first, and checks again
     /// that its folder is inside the library.
     fn make_folders(&self, t: &Target) -> Result<(), OpError> {
         for dir in &t.make {
-            match fs::create_dir(dir) {
+            match self.make_dir(dir, false) {
                 Ok(()) => sync_parent(dir),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => {}
                 Err(e) => return Err(OpError::io(&t.rel, &e)),

@@ -78,7 +78,7 @@ fn main() {
     }
     for _ in 0..2 {
         let t = Instant::now();
-        let found = panda_core::search::search(&library, "zq9xv nowhere", |_| None).unwrap();
+        let found = panda_core::search::search(&library, "zq9xv nowhere", false, |_| None).unwrap();
         println!(
             "a search that finds nothing: {:.0} ms ({} skipped)",
             t.elapsed().as_secs_f64() * 1000.0,

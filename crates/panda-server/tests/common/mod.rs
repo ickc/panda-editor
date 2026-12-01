@@ -92,6 +92,23 @@ pub async fn start_with_secret(allow_login: &str, secret: &str) -> Server {
     .await
 }
 
+/// A server whose library's reads and writes go through `coordination`
+/// (DESIGN, "Coordinated reads and saves"; the tests' recording
+/// coordinator), watching the library or not.
+pub async fn start_coordinated(coordination: panda_server::Coordination, watch: bool) -> Server {
+    start_any(
+        Duration::from_millis(50),
+        None,
+        None,
+        None,
+        watch,
+        None,
+        None,
+        Some(coordination),
+    )
+    .await
+}
+
 async fn start_inner(
     debounce: Duration,
     allow_login: Option<&str>,
@@ -100,6 +117,30 @@ async fn start_inner(
     watch: bool,
     user: Option<PathBuf>,
     host: Option<std::sync::Arc<dyn panda_server::host::Host>>,
+) -> Server {
+    start_any(
+        debounce,
+        allow_login,
+        secret,
+        settings,
+        watch,
+        user,
+        host,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_any(
+    debounce: Duration,
+    allow_login: Option<&str>,
+    secret: Option<&str>,
+    settings: Option<&str>,
+    watch: bool,
+    user: Option<PathBuf>,
+    host: Option<std::sync::Arc<dyn panda_server::host::Host>>,
+    coordination: Option<panda_server::Coordination>,
 ) -> Server {
     let library = tempfile::tempdir().unwrap();
     if let Some(text) = settings {
@@ -169,6 +210,7 @@ async fn start_inner(
         own: None,
         trusted: false,
         host,
+        coordination,
     })
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

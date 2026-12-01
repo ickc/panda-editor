@@ -61,9 +61,13 @@ export interface Choice {
   open?: boolean;
   /** Its tab is the temporary one (main.ts): its name in italics. */
   temporary?: boolean;
+  /** Not a file: the row that searches the notes not on this device too
+   * (this many: DESIGN, "Coordinated reads and saves"). */
+  fetch?: number;
 }
 
-const keyOf = (c: Choice) => (c.hit === undefined ? c.path : `${c.path}\n${c.hit.line}\n${c.hit.text}`);
+const keyOf = (c: Choice) =>
+  c.fetch !== undefined ? `\nfetch ${c.fetch}` : c.hit === undefined ? c.path : `${c.path}\n${c.hit.line}\n${c.hit.text}`;
 
 /** A text field and the list it drives. */
 class Combobox {
@@ -181,7 +185,18 @@ class Combobox {
         li.setAttribute("aria-selected", "false");
         li.dataset["path"] = c.path;
         li.dataset["index"] = String(i);
-        if (c.command !== undefined) {
+        if (c.fetch !== undefined) {
+          // (the notes iCloud Drive has not downloaded: searched only when
+          // asked, since each is fetched first)
+          const name = document.createElement("span");
+          name.className = "name";
+          name.append(icon("cloud-download"), `Search the ${c.fetch === 1 ? "note" : `${c.fetch} notes`} not downloaded too`);
+          const dir = document.createElement("span");
+          dir.className = "dir";
+          dir.textContent = "fetched first: it takes a while";
+          li.append(name, dir);
+          li.classList.add("fetch");
+        } else if (c.command !== undefined) {
           const name = document.createElement("span");
           name.className = "name";
           name.textContent = c.command.title;
@@ -383,8 +398,9 @@ export interface QuickOpenActions {
   /** The current tab's text: where the focus goes back to when the list
    * closes, if it was in the text of a tab closed meanwhile. */
   text: () => HTMLElement | null;
-  /** Searches the notes' text (the core's `search`). */
-  search: (query: string) => Promise<SearchAnswer>;
+  /** Searches the notes' text (the core's `search`; `fetch`: the notes
+   * not on this device too, fetched first). */
+  search: (query: string, fetch: boolean) => Promise<SearchAnswer>;
   /** Every command, in the order listed. */
   commands: () => Listed[];
   /** Runs a command (the focus is back where it was). */
@@ -407,6 +423,9 @@ export class QuickOpen {
   private asked = 0;
   /** The newest answer, and the query it answers. */
   private answer: { query: string; found: SearchAnswer } | null = null;
+  /** The query whose search was asked to fetch the notes not on this
+   * device too, while it runs. */
+  private fetching: string | null = null;
   /** Whether what is chosen opens in a new tab (`tab.new`). */
   private newTab = false;
 
@@ -508,6 +527,16 @@ export class QuickOpen {
   }
 
   private choose(c: Choice, held: boolean): void {
+    if (c.fetch !== undefined) {
+      // the same query again, the notes not on the device fetched first
+      const q = this.input.value.trim();
+      this.stopSearch();
+      this.answer = null;
+      this.fetching = q;
+      this.drawText(q);
+      void this.search(q, true);
+      return;
+    }
     const newTab = held || this.newTab;
     if (c.command !== undefined) {
       // (the focus back where it was first, for the command to act there)
@@ -599,28 +628,34 @@ export class QuickOpen {
       names.length === 0
         ? "No file’s name holds it"
         : `${names.length} file${names.length === 1 ? "" : "s"} by name${names.length > NAMES_WITH_TEXT ? ` (the first ${NAMES_WITH_TEXT} shown)` : ""}`;
-    let lines = "searching the text…";
+    let lines = this.fetching === q ? "fetching the notes not downloaded, then searching…" : "searching the text…";
     if (found !== null) {
       const n = found.hits.length;
       lines = n === 0 ? "no line holds it" : `${n}${found.more ? "+" : ""} line${n === 1 && !found.more ? "" : "s"}${found.more ? ` (the first ${n} shown)` : ""}`;
       const skipped = found.skipped ?? 0;
       if (skipped > 0) lines += `; ${skipped} file${skipped === 1 ? " was" : "s were"} not searched (not UTF-8, or too large)`;
+      const remote = found.remote ?? 0;
+      if (remote > 0) {
+        lines += `; ${remote} note${remote === 1 ? " was" : "s were"} not searched (not downloaded on this device)`;
+        choices.push({ path: "", fetch: remote });
+      }
     }
     this.box.showChoices(choices, `${files}; ${lines}.`, q);
   }
 
-  private async search(q: string): Promise<void> {
+  private async search(q: string, fetch = false): Promise<void> {
     this.timer = null;
     const mine = this.asked;
     let found: SearchAnswer;
     try {
-      found = await this.actions.search(q);
+      found = await this.actions.search(q, fetch);
     } catch (e) {
       if (mine === this.asked && this.dialog.open) this.box.say(`The text could not be searched: ${e instanceof Error ? e.message : String(e)}`);
       return;
     }
     // a newer search was asked meanwhile, or the dialog closed or moved on
     if (mine !== this.asked || !this.dialog.open || this.finding !== "text") return;
+    this.fetching = null;
     this.answer = { query: q, found };
     if (this.input.value.trim() === q) this.drawText(q);
   }

@@ -39,6 +39,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use panda_core::coordinated::Coordinated;
 use panda_core::files::{self, OpError};
 use panda_core::history::{self, History, LinkedNote, Origin};
 use panda_core::notebook::Notebook;
@@ -381,7 +382,8 @@ impl Shared {
     /// Writes `bytes` over `file` atomically (rule 2), or (`new`) where
     /// nothing is: through a temporary beside it, or, for a file opened
     /// alone, through Panda's own folder for saving (its folder is not
-    /// written in).
+    /// written in); in a coordinated library, inside a coordinated write,
+    /// through Panda's own folder too.
     fn replace(&self, file: &Path, bytes: &[u8], new: bool) -> io::Result<()> {
         if let Some(key) = self.library.key(file)
             && self.library.is_own(&key)
@@ -399,6 +401,11 @@ impl Shared {
             } else {
                 save::write_atomic_via(file, bytes, temporary)
             };
+        }
+        if let Some(c) = self.library.coordinated() {
+            // (DESIGN, "Coordinated reads and saves": a coordinated write,
+            // its temporary in Panda's own folder)
+            return c.write(file, |at| c.put(at, bytes, new));
         }
         match (&self.lone, new) {
             (Some(l), false) => save::write_atomic_via(file, bytes, &l.temporary),
@@ -497,6 +504,13 @@ pub const NOTEBOOK_PAUSE: u32 = 4;
 /// take a code cell's outputs away waits for the text to be quiet (9 s in
 /// the server; DESIGN, "Notebooks in the editor").
 pub const LOSSY_PAUSE: u32 = 30;
+
+/// How many times a save in a coordinated library starts again when
+/// another program wrote the file between its read and its write
+/// ([`Doc::sync_coordinated`]); then the save fails, and the saver tries
+/// again in two seconds. Each round is one such write, a few milliseconds
+/// apart: three in a row is a program writing without pause.
+const ROUNDS: usize = 3;
 
 /// How many searches scan the notes at once.
 pub const SEARCHES_AT_ONCE: usize = 2;
@@ -1657,8 +1671,10 @@ impl Docs {
     }
 
     /// `search` (off the async threads: it reads every note): the lines
-    /// that hold `query`, an open document's from its text in the core.
-    pub fn search(&self, query: &str) -> Result<search::Found, Refusal> {
+    /// that hold `query`, an open document's from its text in the core;
+    /// with `fetch`, the notes whose content is not on this device too,
+    /// fetched first (`search::search`).
+    pub fn search(&self, query: &str, fetch: bool) -> Result<search::Found, Refusal> {
         if query.chars().count() > search::QUERY_MAX {
             return Err((
                 ErrorCode::BadRequest,
@@ -1672,7 +1688,8 @@ impl Docs {
             let s = lock(&doc.state);
             (!s.trashed).then(|| s.doc.text())
         };
-        search::search(self.library(), query, open_text).map_err(|e| (ErrorCode::Io, e.to_string()))
+        search::search(self.library(), query, fetch, open_text)
+            .map_err(|e| (ErrorCode::Io, e.to_string()))
     }
 
     /// An image of the outputs of the open notebook whose file is `file`
@@ -1827,6 +1844,20 @@ fn said_large(large: usize, to: &str, done: &str) {
     }
 }
 
+/// A removed document's file not made again, in words: another file
+/// answers to its name now.
+fn name_taken(e: io::Error) -> io::Error {
+    if e.kind() == io::ErrorKind::AlreadyExists {
+        io::Error::new(
+            e.kind(),
+            "another file answers to this name now (renamed by another program to another \
+             case or normalization?): it is not written over; the text stays here",
+        )
+    } else {
+        e
+    }
+}
+
 /// Why the document must not be written over its file, from what reading
 /// the file found: another program made it larger than
 /// [`library::FILE_MAX`], so it is neither read nor replaced.
@@ -1864,7 +1895,14 @@ impl Doc {
             ErrorCode::OutsideLibrary,
             "not a file of the library".to_string(),
         ))?;
-        let bytes = library::read_capped(&file).map_err(|e| {
+        // (opening a note: a coordinated read where the library is
+        // coordinated, which waits while iCloud fetches a note not on the
+        // device)
+        let bytes = match shared.library.coordinated() {
+            None => library::read_capped(&file),
+            Some(c) => c.read(&file, library::read_capped),
+        };
+        let bytes = bytes.map_err(|e| {
             if e.kind() == io::ErrorKind::FileTooLarge {
                 (
                     ErrorCode::Io,
@@ -2439,6 +2477,15 @@ impl Doc {
     }
 
     fn sync_or_hold(&self, save: bool, may_hold: bool) -> io::Result<Option<Duration>> {
+        match self.shared.library.coordinated() {
+            None => self.sync_plain(save, may_hold),
+            Some(c) => self.sync_coordinated(c, save, may_hold),
+        }
+    }
+
+    /// [`Doc::sync_or_hold`] in a library that is not coordinated: every
+    /// read and write plain.
+    fn sync_plain(&self, save: bool, may_hold: bool) -> io::Result<Option<Duration>> {
         // (the `io` lock is held: the place does not change meanwhile)
         let file = self.file();
         let (read, refused) = self.read_disk(&file);
@@ -2494,6 +2541,9 @@ impl Doc {
     /// nothing more, so a crash at any moment loses nothing acknowledged,
     /// wherever it leaves the file.
     fn settle(&self) -> Result<MutexGuard<'_, State>, Refusal> {
+        if let Some(c) = self.shared.library.coordinated() {
+            return self.settle_coordinated(c);
+        }
         let file = self.file();
         let (read, refused) = self.read_disk(&file);
         if let Some(why) = refused {
@@ -2504,14 +2554,7 @@ impl Doc {
         self.follow_disk(&mut s, read);
         s.stamp = stamp(&file);
         if changed {
-            return Err((
-                ErrorCode::Changed,
-                format!(
-                    "{} changed on disk (another program) since the page saw it; the page has \
-                     its new text now: look at it, then try again",
-                    self.key()
-                ),
-            ));
+            return Err(self.changed_refusal());
         }
         let w = self.to_write(&mut s).map_err(|why| {
             (
@@ -2533,11 +2576,194 @@ impl Doc {
         Ok(s)
     }
 
+    /// [`Doc::sync_or_hold`] in a coordinated library (DESIGN, "Coordinated
+    /// reads and saves"). The file is read in a coordinated read and
+    /// followed (rule 6: a change from outside merged, a second file kept),
+    /// as [`Doc::sync_plain`] does; when the document must then be written,
+    /// it is written in a coordinated write of the file, inside which the
+    /// file is read again, plainly: if it still holds what the document was
+    /// merged with, the save is recorded and the file replaced, through
+    /// Panda's own folder; if another program wrote it meanwhile (its
+    /// coordinated write served first), nothing is written or recorded, and
+    /// it all starts again from the read, so that the change is merged, not
+    /// overwritten. The merge and a conflict's second file happen between
+    /// the two coordinated operations, never inside one (they are not
+    /// nested). A change that keeps coming, [`ROUNDS`] times, is a failed
+    /// save, tried again by the saver.
+    fn sync_coordinated(
+        &self,
+        c: &Coordinated,
+        save: bool,
+        may_hold: bool,
+    ) -> io::Result<Option<Duration>> {
+        // (the `io` lock is held: the place does not change meanwhile)
+        let file = self.file();
+        for _ in 0..ROUNDS {
+            let (read, refused) = self.read_disk(&file);
+            let mut s = lock(&self.state);
+            if s.trashed || s.unloaded {
+                return Ok(None);
+            }
+            self.follow_disk(&mut s, read);
+            s.stamp = stamp(&file);
+            if !save {
+                return Ok(None);
+            }
+            let w = match self.to_write(&mut s) {
+                Ok(Some(w)) => w,
+                Ok(None) => return Ok(None),
+                Err(why) => {
+                    self.refuse_save(&mut s, why);
+                    return Ok(None);
+                }
+            };
+            let long = self.shared.debounce * LOSSY_PAUSE;
+            let quiet = s.changed_at.elapsed();
+            if may_hold && w.drops && quiet < long {
+                return Ok(Some(long - quiet));
+            }
+            if let Some(why) = refused {
+                return self.saved(&mut s, &file, w, Err(why)).map(|()| None);
+            }
+            let on_disk = s.disk.clone();
+            let gone = s.gone;
+            drop(s);
+            let written = c.write(&file, |at| {
+                self.write_if_unchanged(c, at, &w, &on_disk, gone)
+            });
+            if matches!(written, Ok(false)) {
+                // another program wrote it since the read: read and merge
+                // again
+                continue;
+            }
+            let mut s = lock(&self.state);
+            return self
+                .saved(&mut s, &file, w, written.map(|_| ()))
+                .map(|()| None);
+        }
+        let e = io::Error::other(
+            "the file kept changing (another program is writing it) as Panda went to save it; \
+             the text is kept, and saved when it settles",
+        );
+        Self::not_saved(&lock(&self.state), &file, &e);
+        Err(e)
+    }
+
+    /// Inside a coordinated write of the document's file `file`: the file
+    /// read again (plainly: coordination is never nested); if it holds
+    /// `on_disk` (or, `gone`, is still not there), the save recorded and
+    /// `w` written through Panda's own folder: `true`. `false` when
+    /// another program changed it since: nothing written or recorded.
+    fn write_if_unchanged(
+        &self,
+        c: &Coordinated,
+        file: &Path,
+        w: &Write,
+        on_disk: &[u8],
+        gone: bool,
+    ) -> io::Result<bool> {
+        let (again, refused) = self.read_disk_by(file, None);
+        if let Some(why) = refused {
+            return Err(why);
+        }
+        let unchanged = match &again {
+            Ok(bytes) => !gone && bytes.as_slice() == on_disk,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => gone,
+            // (it cannot be told unchanged, so it is not written over)
+            Err(e) => return Err(io::Error::new(e.kind(), e.to_string())),
+        };
+        if !unchanged {
+            return Ok(false);
+        }
+        // recorded before the file is written, as everywhere
+        self.record_save(w, on_disk);
+        // (rule 7: confined again, just before)
+        self.shared.library.still_inside(file)?;
+        if let Some(dir) = file.parent()
+            && !dir.is_dir()
+        {
+            // (made plainly, inside the file's coordinated write)
+            self.shared.library.make_folder(dir)?;
+        }
+        let put = c.put(file, &w.snapshot.bytes, gone);
+        if gone { put.map_err(name_taken) } else { put }.map(|()| true)
+    }
+
+    /// [`Doc::settle`] in a coordinated library: the file read in a
+    /// coordinated read; what is not saved yet written as
+    /// [`Doc::sync_coordinated`] writes it, the file read again inside the
+    /// write. A change found there is followed (read again, merged) and the
+    /// operation refused, as one found by the first read is.
+    fn settle_coordinated(&self, c: &Coordinated) -> Result<MutexGuard<'_, State>, Refusal> {
+        let file = self.file();
+        let (read, refused) = self.read_disk(&file);
+        if let Some(why) = refused {
+            return Err((ErrorCode::Io, format!("{}: {why}", self.key())));
+        }
+        let mut s = lock(&self.state);
+        let changed = matches!(&read, Ok(bytes) if *bytes != s.disk);
+        self.follow_disk(&mut s, read);
+        s.stamp = stamp(&file);
+        if changed {
+            return Err(self.changed_refusal());
+        }
+        let w = self.to_write(&mut s).map_err(|why| {
+            (
+                ErrorCode::Notebook,
+                format!("{} could not be saved first: {why}", self.key()),
+            )
+        })?;
+        if let Some(w) = w {
+            let on_disk = s.disk.clone();
+            let gone = s.gone;
+            let written = c.write(&file, |at| {
+                self.write_if_unchanged(c, at, &w, &on_disk, gone)
+            });
+            if matches!(written, Ok(false)) {
+                let (read, _) = self.read_disk(&file);
+                self.follow_disk(&mut s, read);
+                s.stamp = stamp(&file);
+                return Err(self.changed_refusal());
+            }
+            self.saved(&mut s, &file, w, written.map(|_| ()))
+                .map_err(|e| {
+                    (
+                        ErrorCode::Io,
+                        format!("{} could not be saved first: {e}", self.key()),
+                    )
+                })?;
+        }
+        Ok(s)
+    }
+
+    /// Why a page's operation on the document is refused when another
+    /// program changed its file since the core last saw it.
+    fn changed_refusal(&self) -> Refusal {
+        (
+            ErrorCode::Changed,
+            format!(
+                "{} changed on disk (another program) since the page saw it; the page has \
+                 its new text now: look at it, then try again",
+                self.key()
+            ),
+        )
+    }
+
     /// What the document's file holds, read as a change from outside is
     /// (at most [`library::FILE_MAX`] bytes, its folder confined again: rule
     /// 7), and why the document must not be written over it, if it must
-    /// not.
+    /// not. In a coordinated library, a coordinated read.
     fn read_disk(&self, file: &Path) -> (io::Result<Vec<u8>>, Option<io::Error>) {
+        self.read_disk_by(file, self.shared.library.coordinated())
+    }
+
+    /// [`Doc::read_disk`], coordinated by `c` or plain (inside a coordinated
+    /// write, which must not be nested).
+    fn read_disk_by(
+        &self,
+        file: &Path,
+        c: Option<&Coordinated>,
+    ) -> (io::Result<Vec<u8>>, Option<io::Error>) {
         if let Err(e) = self.shared.library.still_inside(file) {
             let read = Err(io::Error::other(e.to_string()));
             return (read, Some(e));
@@ -2549,7 +2775,10 @@ impl Doc {
             let gone = io::Error::new(io::ErrorKind::NotFound, "not there by this name");
             return (Err(gone), None);
         }
-        let read = library::read_capped(file);
+        let read = match c {
+            None => library::read_capped(file),
+            Some(c) => c.read(file, library::read_capped),
+        };
         let refused = write_refused(file, &read);
         (read, refused)
     }
@@ -2726,13 +2955,19 @@ impl Doc {
                 Ok(())
             }
             Err(e) => {
-                eprintln!("panda: saving {} failed: {e}", file.display());
-                s.broadcast(|path| {
-                    Message::error(None, ErrorCode::Io, format!("{path} was not saved: {e}"))
-                });
+                Self::not_saved(s, file, &e);
                 Err(e)
             }
         }
+    }
+
+    /// A save failed: the server's log and the pages say so (the pages keep
+    /// the text; the saver tries again).
+    fn not_saved(s: &State, file: &Path, e: &io::Error) {
+        eprintln!("panda: saving {} failed: {e}", file.display());
+        s.broadcast(|path| {
+            Message::error(None, ErrorCode::Io, format!("{path} was not saved: {e}"))
+        });
     }
 
     /// Writes the file atomically (rule 2), making its folder again if
@@ -2756,17 +2991,7 @@ impl Doc {
         if !gone {
             return self.shared.replace(file, bytes, false);
         }
-        self.shared.replace(file, bytes, true).map_err(|e| {
-            if e.kind() == io::ErrorKind::AlreadyExists {
-                io::Error::new(
-                    e.kind(),
-                    "another file answers to this name now (renamed by another program to another \
-                     case or normalization?): it is not written over; the text stays here",
-                )
-            } else {
-                e
-            }
-        })
+        self.shared.replace(file, bytes, true).map_err(name_taken)
     }
 
     /// The file holds `bytes`, which the core did not write (rule 6). The
@@ -2952,11 +3177,12 @@ impl Doc {
             }
             None => {
                 let copy = conflict_path(&file);
-                let written = self
-                    .shared
-                    .library
-                    .still_inside(&copy)
-                    .and_then(|()| save::write_atomic(&copy, bytes));
+                let written = self.shared.library.still_inside(&copy).and_then(|()| {
+                    match self.shared.library.coordinated() {
+                        None => save::write_atomic(&copy, bytes),
+                        Some(c) => c.write(&copy, |at| c.put(at, bytes, false)),
+                    }
+                });
                 let kept = self
                     .shared
                     .library

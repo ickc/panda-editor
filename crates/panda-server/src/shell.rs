@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::docs::Rechecked;
 use crate::host::{Host, HostLibrary};
-use crate::{AppState, Config, DEBOUNCE, Lone, Own, open};
+use crate::{AppState, Config, Coordination, DEBOUNCE, Lone, Own, open};
 use panda_core::protocol::LibraryKind;
 
 /// A server running in this process, on its own runtime.
@@ -81,6 +81,21 @@ pub fn start(
     settings: Option<PathBuf>,
     host: Option<Arc<dyn Host>>,
 ) -> Result<Running, StartError> {
+    start_coordinated(path, data, ui, settings, host, None)
+}
+
+/// [`start`], every read and write of the library's notes through the
+/// system's file coordination when `coordination` is given (DESIGN,
+/// "Coordinated reads and saves": the iOS application's folders picked by
+/// the person); `None` is [`start`] exactly.
+pub fn start_coordinated(
+    path: &Path,
+    data: PathBuf,
+    ui: PathBuf,
+    settings: Option<PathBuf>,
+    host: Option<Arc<dyn Host>>,
+    coordination: Option<Coordination>,
+) -> Result<Running, StartError> {
     let (library, note) = open::library_and_note(path).map_err(StartError::Folder)?;
     // a folder that cannot be listed is refused here, not served empty (in
     // macOS's sandbox: a folder the person did not choose)
@@ -92,7 +107,16 @@ pub fn start(
     })?;
     let fragment = note.as_deref().map(open::fragment).unwrap_or_default();
     run(
-        library, fragment, data, ui, settings, None, None, None, host,
+        library,
+        fragment,
+        data,
+        ui,
+        settings,
+        None,
+        None,
+        None,
+        host,
+        coordination,
     )
 }
 
@@ -145,6 +169,7 @@ pub fn start_drafts(
         Some(idle),
         own,
         host,
+        None,
     )
 }
 
@@ -180,6 +205,7 @@ pub fn start_lone(
         None,
         None,
         host,
+        None,
     )
 }
 
@@ -205,6 +231,7 @@ fn run(
     drafts: Option<Duration>,
     own: Option<Own>,
     host: Option<Arc<dyn Host>>,
+    coordination: Option<Coordination>,
 ) -> Result<Running, StartError> {
     let is_lone = lone.is_some();
     let secret = settings::random_id().map_err(StartError::Server)?;
@@ -242,6 +269,7 @@ fn run(
                 // Drafts neither: the list in the data folder decides)
                 trusted: false,
                 host,
+                coordination,
             })
         })
         .map_err(StartError::Folder)?;

@@ -159,7 +159,7 @@ const quickOpen = new QuickOpen(
     temporaryTab: () => temporaryTab()?.path ?? "",
     closeTab: (p) => closeByPerson(tabs.find(p)),
     text: () => current()?.view.contentDOM ?? null,
-    search: (query) => conn.request({ t: "search", query }),
+    search: (query, fetch) => conn.request(fetch ? { t: "search", query, fetch } : { t: "search", query }),
     commands: () => listedCommands(),
     run: (name) => runCommand(name),
   },
@@ -1178,6 +1178,17 @@ let styles: Style[] = [];
  * what `[[` offers), and its folders. */
 let files: string[] = [];
 let fileSet = new Set<string>();
+/** The files whose content is not on this device (the list's `remote`:
+ * iCloud Drive has not downloaded them; DESIGN, "Coordinated reads and
+ * saves"): marked in the tree; an opening of one says it is being fetched
+ * when its answer has not come within [`FETCH_SAY_MS`]. */
+const remoteFiles = new Set<string>();
+/** How long an opening of a file not on the device waits before the page
+ * says it is being fetched. Measured: a note on the device opens within
+ * tens of milliseconds, a fetch from iCloud takes 1.0 to 1.4 s;
+ * a quarter of a second says nothing of the first and most of the
+ * second (DESIGN, "Coordinated reads and saves"). */
+const FETCH_SAY_MS = 250;
 let notes: string[] = [];
 let folders = new Set<string>();
 /** Each file's kind, as the core said it (the list, `files`). */
@@ -1446,7 +1457,8 @@ function setFiles(paths: string[]): void {
   files = paths;
   fileSet = new Set(files);
   notes = files.filter((p) => (kindOf.get(p) ?? "markdown") === "markdown");
-  tree.setFiles(files, [...folders]);
+  for (const p of [...remoteFiles]) if (!fileSet.has(p)) remoteFiles.delete(p);
+  tree.setFiles(files, [...folders], new Set(remoteFiles));
   filter.setFiles(files);
   quickOpen.setFiles(files);
 }
@@ -1455,7 +1467,11 @@ async function refreshList(): Promise<void> {
   const list = await conn.request({ t: "list" });
   folders = new Set(list.folders);
   kindOf.clear();
-  for (const f of list.files) kindOf.set(f.path, f.kind ?? "markdown");
+  remoteFiles.clear();
+  for (const f of list.files) {
+    kindOf.set(f.path, f.kind ?? "markdown");
+    if (f.remote === true) remoteFiles.add(f.path);
+  }
   setFiles(list.files.map((f) => f.path));
   openNearest();
 }
@@ -1471,12 +1487,18 @@ function filesChanged(present: FileEntry[], gone: string[], made: string[]): voi
     for (const d of [...folders]) if (under(d, g)) folders.delete(d);
   }
   for (const d of made) folders.add(d);
+  let marks = false;
   for (const p of present) {
     next.add(p.path);
     kindOf.set(p.path, p.kind ?? "markdown");
+    if ((p.remote === true) !== remoteFiles.has(p.path)) {
+      marks = true;
+      if (p.remote === true) remoteFiles.add(p.path);
+      else remoteFiles.delete(p.path);
+    }
   }
   const same = next.size === fileSet.size && [...next].every((f) => fileSet.has(f));
-  if (same && folders.size === before && made.length === 0 && gone.length === 0) return;
+  if (same && !marks && folders.size === before && made.length === 0 && gone.length === 0) return;
   setFiles([...next].sort());
 }
 
@@ -1747,10 +1769,22 @@ async function openFromHash(again = false): Promise<void> {
   opening++;
   /** The connection dropped meanwhile: asked for again when it is back. */
   let waits = false;
+  const fetching = remoteFiles.has(path)
+    ? setTimeout(() => {
+        status.raise("opening", `Fetching ${path}: it is not downloaded on this device yet.`);
+        showStatus();
+      }, FETCH_SAY_MS)
+    : undefined;
   try {
     asking(path);
     const opened = await conn.request({ t: "open", path });
     answered(path);
+    clearTimeout(fetching);
+    if (remoteFiles.delete(path)) {
+      // (read whole: on the device now)
+      status.clear("opening");
+      tree.setFiles(files, [...folders], new Set(remoteFiles));
+    }
     if (placeOfHash(location.hash).path !== path) {
       // another file was asked for meanwhile
       conn.request({ t: "close", path }).catch(() => {});
@@ -1824,6 +1858,7 @@ async function openFromHash(again = false): Promise<void> {
     const shown = groupView.shown;
     if (shown !== null) label(shown);
   } finally {
+    clearTimeout(fetching);
     if (!waits && quietStart === path) quietStart = null;
     opening--;
     // (nothing shown, no other opening on its way, and none to ask for

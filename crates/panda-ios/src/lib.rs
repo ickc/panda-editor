@@ -33,8 +33,22 @@
 
 #![deny(unsafe_code)]
 
+// (a picked folder's reads and saves through the system's file
+// coordination: DESIGN, "Coordinated reads and saves")
+#[cfg(target_os = "ios")]
+mod coordinate;
 #[cfg(target_os = "ios")]
 mod ios;
+
+/// Elsewhere: nothing is coordinated.
+#[cfg(not(target_os = "ios"))]
+#[allow(dead_code)]
+mod coordinate {
+    pub struct FileCoordination;
+    impl FileCoordination {
+        pub fn present_as(&self, _: &super::ios::Watching) {}
+    }
+}
 
 /// Elsewhere (only so that the crate builds on a desktop): no background
 /// task, no system to give an address to, no file presenter, no picker.
@@ -353,14 +367,21 @@ fn start(
         app: app.clone(),
         key: key.to_string(),
     });
+    // a picked folder's reads and saves through the system's file
+    // coordination (DESIGN, "Coordinated reads and saves"); Panda's own
+    // folder plain
+    let coordination = scope
+        .as_ref()
+        .and_then(|_| coordination_of(&shell.log, path));
     // (each library is restricted until the person trusts it, as any:
     // DESIGN, "Trusting a library")
-    let running = shell::start(
+    let running = shell::start_coordinated(
         path,
         shell.data.clone(),
         shell.ui.clone(),
         panda_core::user::default_path(),
         Some(host),
+        coordination.as_ref().map(|(_, c)| c.clone()),
     )
     .map_err(|e| {
         shell.log.say(&format!("did not start: {e}"));
@@ -376,6 +397,24 @@ fn start(
     lock(&shell.bases).push(running.base().to_string());
     let address = running.address();
     let watching = ios::present(running.library(), heard(app, key));
+    if let Some((c, _)) = &coordination {
+        // its coordinators made with its presenter, which then hears
+        // nothing of Panda's own operations
+        c.present_as(&watching);
+        shell.log.say("coordinated: a picked folder");
+        #[cfg(all(target_os = "ios", feature = "bench"))]
+        if std::env::var_os("PANDA_COORD_PROBE").is_some() {
+            let (log, root, c) = (
+                shell.log.clone(),
+                running.library().to_path_buf(),
+                c.clone(),
+            );
+            let temporary = coordination_temporary();
+            std::thread::spawn(move || {
+                coordinate::probe(&root, c, temporary, &|line| log.say(&line));
+            });
+        }
+    }
     lock(&shell.servers).insert(
         key.to_string(),
         Served {
@@ -386,6 +425,54 @@ fn start(
         },
     );
     Ok((key.to_string(), address))
+}
+
+/// Where a coordinated library's temporary files are made: Panda's own
+/// folder for saving in its container (`tmp/panda-saves`, as the Mac's for
+/// a file opened alone), on the same disk as the folders picked.
+fn coordination_temporary() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("tmp/panda-saves")
+}
+
+/// The file coordination of the picked folder `path`, and what the server
+/// is given of it; the bench's build says each call's kind and time.
+#[cfg(target_os = "ios")]
+fn coordination_of(
+    log: &Log,
+    path: &Path,
+) -> Option<(
+    Arc<coordinate::FileCoordination>,
+    panda_server::Coordination,
+)> {
+    #[cfg(feature = "bench")]
+    let say: Option<coordinate::Say> = {
+        let log = log.clone();
+        Some(Box::new(move |line| log.say(&line)))
+    };
+    #[cfg(not(feature = "bench"))]
+    let say = {
+        let _ = log;
+        None
+    };
+    let root = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let c = Arc::new(coordinate::FileCoordination::new(&root, say));
+    let given = panda_server::Coordination {
+        coordinator: c.clone(),
+        temporary: coordination_temporary(),
+    };
+    Some((c, given))
+}
+
+/// Elsewhere: none.
+#[cfg(not(target_os = "ios"))]
+fn coordination_of(
+    _: &Log,
+    _: &Path,
+) -> Option<(
+    Arc<coordinate::FileCoordination>,
+    panda_server::Coordination,
+)> {
+    None
 }
 
 /// The window shows the library of `key` (its server listening at

@@ -73,7 +73,10 @@ export class FileTree {
   private editing: { host: HTMLElement; end: (focus: string | null) => void } | null = null;
   /** A list that came while an edit was under way, or a press on the
    * tree was not yet released: shown after it. */
-  private deferred: { paths: readonly string[]; folders: readonly string[] } | null = null;
+  private deferred: { paths: readonly string[]; folders: readonly string[]; remote: ReadonlySet<string> } | null = null;
+  /** The files whose content is not on this device (iCloud Drive has not
+   * downloaded them): marked. */
+  private remote: ReadonlySet<string> = new Set();
   /** A press on the tree, not yet released. */
   private pressed = false;
 
@@ -148,23 +151,26 @@ export class FileTree {
     const d = this.deferred;
     if (d === null || this.editing !== null || this.pressed) return;
     this.deferred = null;
-    this.setFiles(d.paths, d.folders);
+    this.setFiles(d.paths, d.folders, d.remote);
   }
 
-  setFiles(paths: readonly string[], folders: readonly string[] = []): void {
+  /** `remote`: the files whose content is not on this device, each marked
+   * with a cloud (DESIGN, "Coordinated reads and saves"). */
+  setFiles(paths: readonly string[], folders: readonly string[] = [], remote: ReadonlySet<string> = new Set()): void {
     if (this.editing !== null || this.pressed) {
       // drawing again would take the text field away mid-word, or the
       // item away under the pointer
-      this.deferred = { paths, folders };
+      this.deferred = { paths, folders, remote };
       return;
     }
     // The same files and folders as are shown (a save changes a file's
     // size and time, not the list): nothing to draw. Drawing again would
     // replace every item, and a click whose press and release fall on
     // either side of that is lost.
-    const key = JSON.stringify([[...paths].sort(), [...folders].sort()]);
+    const key = JSON.stringify([[...paths].sort(), [...folders].sort(), [...remote].sort()]);
     if (this.listed && key === this.shown) return;
     this.shown = key;
+    this.remote = remote;
     this.root = folderOf(paths, folders);
     // (the item with the focus, or its row: a click on a file's row
     // gives the focus to the row's link, which has no path of its own)
@@ -406,6 +412,15 @@ export class FileTree {
       markIcon(a, fileIcon(path, kindOfName(path)));
       a.textContent = shownName(path);
       a.title = path;
+      if (this.remote.has(path)) {
+        // (as the Files app marks it: a cloud with its arrow down)
+        const cloud = icon("cloud-download");
+        cloud.classList.add("remote");
+        a.append(cloud);
+        a.title = `${path}: not downloaded on this device yet`;
+        li.dataset["remote"] = "true";
+        li.setAttribute("aria-description", "not downloaded");
+      }
       li.append(a);
       li.setAttribute("aria-selected", "false");
       out.push(li);

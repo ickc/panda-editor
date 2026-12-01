@@ -709,6 +709,18 @@ body[data-sidebar="hidden"] #sidebar {
 #tree [aria-selected="true"] > .row .chev {
   color: inherit;
 }
+/* a file whose content is not on this device (iCloud Drive has not
+   downloaded it): a muted cloud after its name (DESIGN, "Coordinated reads
+   and saves") */
+#tree .row .icon.remote {
+  margin-right: 0;
+  margin-left: 0.35rem;
+  color: var(--muted);
+  vertical-align: -0.125em;
+}
+#tree [aria-selected="true"] > .row .icon.remote {
+  color: inherit;
+}
 #tree [data-kind="file"] > .row {
   padding-left: calc(0.4rem + 1em + 0.15rem);
 }
@@ -2010,6 +2022,11 @@ dialog::backdrop {
   color: var(--ground);
   background: var(--text);
   border-color: var(--text);
+}
+/* the row that searches the notes not downloaded too (DESIGN, "Coordinated
+   reads and saves"): its cloud, then its words */
+.matches .fetch .icon {
+  margin-right: 0.4rem;
 }
 /* a line found in the notes' text: the line, its match marked, then
    where it is; the first under the files a rule apart */

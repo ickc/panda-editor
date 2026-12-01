@@ -16,6 +16,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::coordinated::Coordinated;
 use crate::render::DEFAULT_FORMAT;
 use crate::save;
 
@@ -116,7 +117,16 @@ const NEW_FILE: &str = "\
 /// fails: what goes wrong is said in `notes`, and the identifier then comes
 /// from the library's path.
 pub fn load(root: &Path) -> Settings {
-    read(root, true)
+    read(root, true, None)
+}
+
+/// As [`load`], each read and write in the library through the system's
+/// file coordination when `coordinated` (DESIGN, "Coordinated reads and
+/// saves"): the settings file read in a coordinated read, made (and the
+/// `.panda` folder, and its `.gitignore`) in coordinated writes through
+/// Panda's own folder, an old one renamed in a coordinated move.
+pub fn load_coordinated(root: &Path, coordinated: Option<&Coordinated>) -> Settings {
+    read(root, true, coordinated)
 }
 
 /// As [`load`], but never writes to the library: with no settings file, the
@@ -124,11 +134,11 @@ pub fn load(root: &Path) -> Settings {
 /// that could not make the file used (`panda export-git`, which only
 /// reads).
 pub fn peek(root: &Path) -> Settings {
-    read(root, false)
+    read(root, false, None)
 }
 
-fn read(root: &Path, make: bool) -> Settings {
-    let (read, name) = read_file(root, make);
+fn read(root: &Path, make: bool, c: Option<&Coordinated>) -> Settings {
+    let (read, name) = read_file(root, make, c);
     let mut notes = Vec::new();
     let fallback = |notes: &mut Vec<String>, why: String| {
         notes.push(format!(
@@ -161,7 +171,7 @@ fn read(root: &Path, make: bool) -> Settings {
             fallback(&mut notes, format!("the library has no {SETTINGS_FILE}")),
             None,
         ),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => match create(root) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => match create(root, c) {
             Ok(id) => (id, None),
             Err(e) => (
                 fallback(
@@ -188,12 +198,20 @@ fn read(root: &Path, make: bool) -> Settings {
 /// only the old one is there, [`OLD_SETTINGS_FILE`], renamed to the new
 /// name first when `make` (it is the new one's then). Not found (by either
 /// name): the new name's error.
-fn read_file(root: &Path, make: bool) -> (io::Result<String>, &'static str) {
-    match fs::read_to_string(root.join(SETTINGS_FILE)) {
+fn read_file(
+    root: &Path,
+    make: bool,
+    c: Option<&Coordinated>,
+) -> (io::Result<String>, &'static str) {
+    let read = |file: &Path| match c {
+        None => fs::read_to_string(file),
+        Some(c) => c.read(file, |at| fs::read_to_string(at)),
+    };
+    match read(&root.join(SETTINGS_FILE)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            match fs::read_to_string(root.join(OLD_SETTINGS_FILE)) {
+            match read(&root.join(OLD_SETTINGS_FILE)) {
                 Err(old) if old.kind() == io::ErrorKind::NotFound => (Err(e), SETTINGS_FILE),
-                Ok(text) if make && rename_old(root) => (Ok(text), SETTINGS_FILE),
+                Ok(text) if make && rename_old(root, c) => (Ok(text), SETTINGS_FILE),
                 old => (old, OLD_SETTINGS_FILE),
             }
         }
@@ -206,27 +224,42 @@ fn read_file(root: &Path, make: bool) -> (io::Result<String>, &'static str) {
 /// the library's own folder and the new name is not taken. Whether it was:
 /// a folder that cannot be written keeps the old name, and nothing is said
 /// (it is read by that name as well).
-fn rename_old(root: &Path) -> bool {
+fn rename_old(root: &Path, c: Option<&Coordinated>) -> bool {
     let own = root
         .join(".panda")
         .canonicalize()
         .is_ok_and(|d| d.starts_with(root));
     let new = root.join(SETTINGS_FILE);
-    own && !new.exists() && fs::rename(root.join(OLD_SETTINGS_FILE), new).is_ok()
+    if !own || new.exists() {
+        return false;
+    }
+    let old = root.join(OLD_SETTINGS_FILE);
+    match c {
+        None => fs::rename(old, new).is_ok(),
+        Some(c) => c.moving(&old, &new, |a, b| fs::rename(a, b)).is_ok(),
+    }
 }
 
 /// Makes the settings file with a new identifier.
-fn create(root: &Path) -> io::Result<String> {
+fn create(root: &Path, c: Option<&Coordinated>) -> io::Result<String> {
     let id = random_id()?;
     let dir = root.join(".panda");
-    fs::create_dir_all(&dir)?;
+    match c {
+        None => fs::create_dir_all(&dir)?,
+        Some(_) if dir.is_dir() => {}
+        Some(c) => c.write(&dir, |at| fs::create_dir_all(at))?,
+    }
     // (the folder must still be the library's: not a symbolic link out)
     if !dir.canonicalize()?.starts_with(root) {
         return Err(io::Error::other(".panda leads out of the library"));
     }
     let text = format!("{NEW_FILE}\nid = \"{id}\"\nformat = \"{DEFAULT_FORMAT}\"\n");
-    save::write_atomic(&root.join(SETTINGS_FILE), text.as_bytes())?;
-    ignore_trash(&dir);
+    let file = root.join(SETTINGS_FILE);
+    match c {
+        None => save::write_atomic(&file, text.as_bytes())?,
+        Some(c) => c.write(&file, |at| c.put(at, text.as_bytes(), false))?,
+    }
+    ignore_trash(&dir, c);
     Ok(id)
 }
 
@@ -236,18 +269,24 @@ fn create(root: &Path) -> io::Result<String> {
 /// when there is none; whatever is there is left as it is (so a person's
 /// own, and a link, are never written through). Not being able to make it
 /// stops nothing.
-pub(crate) fn ignore_trash(panda: &Path) {
+pub(crate) fn ignore_trash(panda: &Path, coordinated: Option<&Coordinated>) {
     use io::Write as _;
+    const TEXT: &[u8] =
+        b"# Panda's trash holds the notes removed in Panda: not for a repository.\n\
+              # (library.toml beside it is: it names the library, so that its history is found.)\n\
+              trash/\n";
+    let file = panda.join(".gitignore");
+    if let Some(c) = coordinated {
+        // (made where nothing is, through Panda's own folder)
+        let _ = c.write(&file, |at| c.put(at, TEXT, true));
+        return;
+    }
     let made = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(panda.join(".gitignore"));
+        .open(file);
     if let Ok(mut file) = made {
-        let _ = file.write_all(
-            b"# Panda's trash holds the notes removed in Panda: not for a repository.\n\
-              # (library.toml beside it is: it names the library, so that its history is found.)\n\
-              trash/\n",
-        );
+        let _ = file.write_all(TEXT);
     }
 }
 
@@ -475,7 +514,7 @@ mod tests {
         );
         // a person's own is left as it is
         fs::write(&ignore, "mine\n").unwrap();
-        ignore_trash(&root.join(".panda"));
+        ignore_trash(&root.join(".panda"), None);
         assert_eq!(fs::read_to_string(&ignore).unwrap(), "mine\n");
         // a link in its place, even one to nothing, is not written through
         #[cfg(unix)]
@@ -484,7 +523,7 @@ mod tests {
             let outside = tempfile::tempdir().unwrap();
             let target = outside.path().join("elsewhere");
             std::os::unix::fs::symlink(&target, &ignore).unwrap();
-            ignore_trash(&root.join(".panda"));
+            ignore_trash(&root.join(".panda"), None);
             assert!(!target.exists());
         }
     }

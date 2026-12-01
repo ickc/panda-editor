@@ -102,6 +102,10 @@ export interface FileEntry {
   size: number;
   modified: number;
   kind?: Kind;
+  /** Its content is not on this device yet (iCloud Drive has not
+   * downloaded it): opening it waits while it is fetched. Only where the
+   * application says so. */
+  remote?: boolean;
 }
 
 /** The names of a kind (`hello`'s `kinds`): extensions and whole names,
@@ -149,7 +153,7 @@ export type Request =
   /** The notes removed, newest first. */
   | { t: "removals" }
   /** The lines of the notes that hold `query` (one phrase, case ignored). */
-  | { t: "search"; query: string }
+  | { t: "search"; query: string; fetch?: boolean }
   /** An operation on the table at `at` of the text at `version` (added
    * 2026-11-27): the edit it makes, for the page to apply as its own;
    * `bad-version` at another version, `table` (in words) when it cannot
@@ -509,6 +513,9 @@ export interface SearchAnswer {
   more: boolean;
   /** Files not searched: not UTF-8, or too large. */
   skipped?: number;
+  /** Notes not searched because their content is not on this device
+   * (`fetch` not asked). */
+  remote?: number;
 }
 
 /** The answer to each request. */

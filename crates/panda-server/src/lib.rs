@@ -76,6 +76,18 @@ pub struct Own {
     pub temporary: PathBuf,
 }
 
+/// The system's file coordination for the library ([`Config::coordination`];
+/// DESIGN, "Coordinated reads and saves"): what the application does
+/// around each read and write of a note (`panda_core::coordinated`), and a
+/// folder of its own, on the same disk as the library, where a save's
+/// temporary file is made before it is renamed over the note: never in the
+/// library. Made if missing.
+#[derive(Clone)]
+pub struct Coordination {
+    pub coordinator: Arc<dyn panda_core::coordinated::Coordinator>,
+    pub temporary: PathBuf,
+}
+
 impl Lone {
     /// Both folders made if missing, and canonical.
     fn ready(&self) -> std::io::Result<Lone> {
@@ -151,6 +163,11 @@ pub struct Config {
     /// serve` and `panda open`: the page shows the library's name only,
     /// and the switcher's requests are refused.
     pub host: Option<Arc<dyn host::Host>>,
+    /// The system's file coordination (DESIGN, "Coordinated reads and
+    /// saves"): on iOS, a folder the person picked. `None` everywhere else
+    /// (`panda serve`, `panda open`, the Mac, Panda's own folder on iOS):
+    /// every read and write is plain, as always. Not with `lone` or `own`.
+    pub coordination: Option<Coordination>,
 }
 
 pub struct AppState {
@@ -222,7 +239,32 @@ impl AppState {
     /// (`notes`) and the server runs on, the files being the truth.
     pub fn new(config: Config) -> std::io::Result<Arc<AppState>> {
         let lone = config.lone.as_ref().map(Lone::ready).transpose()?;
-        let (library, settings) = if lone.is_some() {
+        let coordinated = match &config.coordination {
+            None => None,
+            Some(c) => {
+                let temporary = std::fs::create_dir_all(&c.temporary)
+                    .and_then(|()| c.temporary.canonicalize())
+                    .map_err(|e| {
+                        std::io::Error::new(e.kind(), format!("{}: {e}", c.temporary.display()))
+                    })?;
+                Some(panda_core::coordinated::Coordinated::new(
+                    c.coordinator.clone(),
+                    temporary,
+                ))
+            }
+        };
+        let (library, settings) = if let Some(c) = coordinated.clone() {
+            // (refused with a file alone or the person's own files)
+            if lone.is_some() || config.own.is_some() {
+                return Err(std::io::Error::other(
+                    "a file opened alone, or a library with the person's own files, is not \
+                     coordinated",
+                ));
+            }
+            let library = Library::open(&config.library)?.with_coordinated(c)?;
+            let settings = settings::load_coordinated(library.root(), library.coordinated());
+            (library, settings)
+        } else if lone.is_some() {
             // (its folder's `.panda` is neither read nor made)
             let library = Library::open_lone(&config.library)?;
             let settings = settings::lone(&library.home());
@@ -279,8 +321,13 @@ impl AppState {
                 }
             };
         // (a file alone's temporaries are in Panda's own folder, never
-        // beside it)
-        let temporaries = lone.as_ref().map_or(library.root(), |l| &l.temporary);
+        // beside it; so are a coordinated library's, and nothing in the
+        // library is removed or renamed at start)
+        let temporaries = match (&lone, library.coordinated()) {
+            (_, Some(c)) => c.temporary(),
+            (Some(l), None) => &l.temporary,
+            (None, None) => library.root(),
+        };
         for (path, to) in save::remove_stale_temporaries(temporaries) {
             match to {
                 None => eprintln!(

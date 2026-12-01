@@ -22,6 +22,9 @@ export const NAMES = [
   "arrow-forward-up",
   "check",
   "chevron-right",
+  // a note iCloud Drive has not downloaded (DESIGN, "Coordinated reads and
+  // saves")
+  "cloud-download",
   "dots",
   "eye",
   "file-plus",

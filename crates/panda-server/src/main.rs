@@ -268,6 +268,7 @@ async fn serve(args: ServeArgs) -> std::io::Result<()> {
         own: None,
         trusted: args.trusted,
         host: None,
+        coordination: None,
     })?;
     // the loopback address only (DESIGN, "Security rules")
     let listener =
@@ -319,6 +320,7 @@ async fn open_path(args: OpenArgs) -> std::io::Result<()> {
         own: None,
         trusted: false,
         host: None,
+        coordination: None,
     })?;
     // the loopback address only (DESIGN, "Security rules")
     let listener =

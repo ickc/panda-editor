@@ -153,6 +153,11 @@ pub enum Request {
     Search {
         id: u64,
         query: String,
+        /// Search the notes whose content is not on this device too
+        /// (`remote` in the list): they are fetched first, which takes a
+        /// while (added 2026-12-01; false when absent).
+        #[serde(default)]
+        fetch: bool,
     },
     /// An operation on the table at `at` of a followed document's text
     /// at `version` (added 2026-11-27, `table.rs`): the edit it makes, for
@@ -786,6 +791,11 @@ pub enum Answer {
         more: bool,
         #[serde(default, skip_serializing_if = "is_zero")]
         skipped: u32,
+        /// The notes not searched because their content is not on this
+        /// device (iCloud Drive has not downloaded them) and `fetch` was
+        /// not asked (added 2026-12-01; absent when none).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        remote: u32,
     },
     /// `table`: the edit and the cursor after it, or the table as cells.
     Table {
@@ -970,6 +980,10 @@ pub struct SearchHit {
     pub len: u32,
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 fn is_zero(n: &u32) -> bool {
     *n == 0
 }
@@ -1055,6 +1069,12 @@ pub struct FileEntry {
     /// Its kind (added 2026-11-27; `markdown` when absent).
     #[serde(default)]
     pub kind: Kind,
+    /// Its content is not on this device yet: iCloud Drive has not
+    /// downloaded it, and opening it waits while it is fetched (added
+    /// 2026-12-01, DESIGN, "Coordinated reads and saves"; only where the
+    /// application says so, and absent when false).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub remote: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1508,6 +1528,7 @@ mod tests {
                     }],
                     more: true,
                     skipped: 0,
+                    remote: 0,
                 },
             ),
             Message::Rendered {

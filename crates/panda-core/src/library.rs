@@ -6,6 +6,7 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use crate::coordinated::Coordinated;
 use crate::kind::{DEPENDENCY_FOLDERS, Kind, kind_of};
 use crate::protocol::{ErrorCode, FileEntry};
 
@@ -32,6 +33,10 @@ pub struct Library {
     /// application's Drafts, its person's settings file): each name and
     /// its path (its folder canonical).
     own: Vec<(String, PathBuf)>,
+    /// The system's file coordination, when the application asks for it
+    /// ([`Library::with_coordinated`]: a folder picked on iOS). `None`:
+    /// every read and write is plain, as always.
+    coordinated: Option<Coordinated>,
 }
 
 /// Why a path was refused.
@@ -241,6 +246,7 @@ impl Library {
             root,
             lone: None,
             own: Vec::new(),
+            coordinated: None,
         })
     }
 
@@ -278,6 +284,7 @@ impl Library {
             root,
             lone: Some(name.to_string()),
             own: Vec::new(),
+            coordinated: None,
         })
     }
 
@@ -331,6 +338,28 @@ impl Library {
             self.own.push((name.to_string(), dir.join(name)));
         }
         Ok(self)
+    }
+
+    /// The library with its reads and writes through the system's file
+    /// coordination (DESIGN, "Coordinated reads and saves"; the module
+    /// `coordinated`). Refused for a file opened alone and for a library
+    /// with the person's own files: neither is coordinated yet (a file
+    /// opened alone on iOS is a later task), and a combination no test
+    /// runs is not offered.
+    pub fn with_coordinated(mut self, c: Coordinated) -> io::Result<Library> {
+        if self.lone.is_some() || !self.own.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a file opened alone, or a library with the person's own files, is not coordinated",
+            ));
+        }
+        self.coordinated = Some(c);
+        Ok(self)
+    }
+
+    /// The system's file coordination, when the library has it.
+    pub fn coordinated(&self) -> Option<&Coordinated> {
+        self.coordinated.as_ref()
     }
 
     /// Whether `rel` is the name of one of the person's own files
@@ -732,11 +761,14 @@ impl Library {
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_secs());
+        // (only the application knows: the core never guesses from a name)
+        let remote = self.coordinated.as_ref().is_some_and(|c| c.remote(&path));
         Some(FileEntry {
             path: rel.to_string(),
             size: meta.len(),
             modified,
             kind,
+            remote,
         })
     }
 

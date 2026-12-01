@@ -18,6 +18,15 @@
 //! between searches while the file's size and time are the same
 //! ([`NotebookTexts`]: a notebook's text is a small part of its file), so
 //! that a search costs a notebook's reading once.
+//!
+//! A note whose content is not on this device (iCloud Drive has not
+//! downloaded it: `remote` in the list, as the application says; DESIGN,
+//! "Coordinated reads and saves") is not searched, and counted, unless
+//! the search is asked to fetch them: reading one waits about a second
+//! while iOS fetches it, so a search would otherwise download every such
+//! note, one after another, without saying so. Asked to, the application
+//! is asked to fetch them all at once first, and they are read as they
+//! come.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -52,6 +61,9 @@ pub struct Found {
     /// The files that were not searched: not UTF-8, too large, or a
     /// notebook that cannot be read.
     pub skipped: u32,
+    /// The notes not searched because their content is not on this device
+    /// (and fetching them was not asked).
+    pub remote: u32,
 }
 
 /// The query as it is matched: in lower case; `None` for one that is
@@ -68,6 +80,7 @@ pub fn needle(query: &str) -> Option<String> {
 pub fn search(
     library: &Library,
     query: &str,
+    fetch: bool,
     open_text: impl Fn(&Path) -> Option<String>,
 ) -> io::Result<Found> {
     let mut found = Found::default();
@@ -75,7 +88,17 @@ pub fn search(
         return Ok(found);
     };
     let mut seen = HashSet::new();
-    for entry in library.list()?.files {
+    let files = library.list()?.files;
+    if fetch && let Some(c) = library.coordinated() {
+        let remote: Vec<PathBuf> = files
+            .iter()
+            .filter(|e| e.remote)
+            .filter_map(|e| library.resolve_listed_document(&e.path).ok())
+            .map(|(file, _)| file)
+            .collect();
+        c.fetch(&remote);
+    }
+    for entry in files {
         // confined again: the list was made a moment ago
         // (every kind's: a line of code is found as a note's)
         let Ok((file, _)) = library.resolve_listed_document(&entry.path) else {
@@ -86,6 +109,10 @@ pub fn search(
         }
         let text = match open_text(&file) {
             Some(t) => Cow::Owned(t),
+            None if entry.remote && !fetch => {
+                found.remote += 1;
+                continue;
+            }
             None => match read_text(&file) {
                 Some(t) => t,
                 None => {

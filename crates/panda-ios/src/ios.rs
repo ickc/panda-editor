@@ -204,6 +204,13 @@ pub fn present(folder: &Path, heard: Heard) -> Watching {
 }
 
 impl Watching {
+    /// The presenter itself: the file coordination of its library makes
+    /// its coordinators with it (`coordinate.rs`), so that it hears nothing
+    /// of Panda's own operations.
+    pub fn presenter(&self) -> Retained<Presenter> {
+        self.presenter.clone()
+    }
+
     /// Registers the presenter (`on`), or takes it away
     /// (`removeFilePresenter:`): Apple's documentation says an application
     /// that enters the background with a presenter registered may be

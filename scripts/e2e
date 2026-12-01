@@ -32,6 +32,12 @@
 # here and never part of `panda`, a server with a host of made-up
 # libraries (names only: it names no folder) that writes what it is asked
 # to a file the tests read.
+#
+# A coordinated library (e2e/tests/cloud.spec.ts) runs against another
+# made-up application, the example `cloud_host`: a server whose reads and
+# writes go through a made-up file coordinator that plays iCloud Drive's
+# part (notes named in a file are "not downloaded", and an opening of one
+# waits as a fetch does), writing each call to a file the tests read.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repo=$(pwd)
@@ -40,9 +46,11 @@ image=mcr.microsoft.com/playwright:v1.65.1-noble
 
 cargo build --release --quiet -p panda-server
 cargo build --release --quiet -p panda-server --example switcher_host
+cargo build --release --quiet -p panda-server --example cloud_host
 # (where cargo built it: a working copy may build into a folder of its own)
 panda=${CARGO_TARGET_DIR:-target}/release/panda
 switcher_host=${CARGO_TARGET_DIR:-target}/release/examples/switcher_host
+cloud_host=${CARGO_TARGET_DIR:-target}/release/examples/cloud_host
 # (packages installed again when the lock file changed since: scripts/ci-local)
 npm_ready() {
     { [ -d node_modules ] && [ ! package-lock.json -nt node_modules/.package-lock.json ]; } || npm ci --no-audit --no-fund
@@ -55,6 +63,7 @@ server=""
 trust_servers=()
 relaunch_servers=()
 switcher_servers=()
+cloud_servers=()
 # the Jupyter server of power mode's tests (below), a child of this script
 jupyter=""
 jupyter_url=""
@@ -84,7 +93,7 @@ cleanup() {
         kill "$jupyter" 2>/dev/null || true
         wait "$jupyter" 2>/dev/null || true
     fi
-    for pid in "$server" "${secret_server:-}" "${first_server:-}" "${trust_servers[@]}" "${relaunch_servers[@]}" "${switcher_servers[@]}"; do
+    for pid in "$server" "${secret_server:-}" "${first_server:-}" "${trust_servers[@]}" "${relaunch_servers[@]}" "${switcher_servers[@]}" "${cloud_servers[@]}"; do
         [ -n "$pid" ] || continue
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
@@ -207,6 +216,27 @@ for project in webkit chromium firefox iphone ipad; do
         exit 1
     fi
     echo "$wurl" >"$d/url"
+done
+
+# A coordinated library (e2e/tests/cloud.spec.ts): for each engine, a
+# server of a library named Cloud with a made-up coordinator around it
+# (`cloud_host`): the notes named in DIR/remote are "not downloaded" until
+# opened; each call it is asked is written to DIR/record.
+for project in webkit chromium firefox; do
+    d="$work/cloud/$project"
+    mkdir -p "$d/Cloud" "$d/data" "$d/tmp"
+    : >"$d/record"
+    : >"$d/remote"
+    "$cloud_host" "$d/Cloud" --data "$d/data" --ui ui/dist --temporary "$d/tmp/panda-saves" \
+        --settings "$work/config/cloud-$project-settings.json" --remote "$d/remote" --record "$d/record" >"$d/log" 2>&1 &
+    cloud_servers+=("$!")
+    curl_=$(address_in "$d/log")
+    if [ -z "$curl_" ]; then
+        echo "the coordinated library's server for $project did not start:" >&2
+        cat "$d/log" >&2
+        exit 1
+    fi
+    echo "$curl_" >"$d/url"
 done
 
 # A first launch on a phone (e2e/tests/small.spec.ts): a library of its
@@ -338,6 +368,7 @@ podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -v "$work/secret/library:$work/secret/library" -e PANDA_SECRET_URL="$surl" -e PANDA_SECRET_LIBRARY="$work/secret/library" \
     -v "$work/trust:$work/trust" -e PANDA_TRUST="$work/trust" \
     -v "$work/switcher:$work/switcher" -e PANDA_SWITCHER="$work/switcher" \
+    -v "$work/cloud:$work/cloud" -e PANDA_CLOUD="$work/cloud" \
     -v "$work/relaunch:$work/relaunch" -e PANDA_RELAUNCH="$work/relaunch" -e RELAUNCH_MEASURE="${RELAUNCH_MEASURE:-}" -e RELAUNCH_COUNTS="${RELAUNCH_COUNTS:-}" \
     -v "$work/first/library:$work/first/library" -e PANDA_FIRST_URL="$furl" -e PANDA_FIRST_LIBRARY="$work/first/library" \
     -e PANDA_JUPYTER_URL="$jupyter_url" -e PANDA_JUPYTER_TOKEN="$jupyter_token" \

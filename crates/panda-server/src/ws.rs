@@ -374,16 +374,17 @@ impl Conn {
                 )
                 .await;
             }
-            Request::Search { id, query } => {
+            Request::Search { id, query, fetch } => {
                 // (on the blocking threads: another page's typing does not
                 // wait for the scan)
                 self.run(
                     id,
-                    move |s| s.docs.search(&query),
+                    move |s| s.docs.search(&query, fetch),
                     |f| Answer::Search {
                         hits: f.hits,
                         more: f.more,
                         skipped: f.skipped,
+                        remote: f.remote,
                     },
                 )
                 .await;

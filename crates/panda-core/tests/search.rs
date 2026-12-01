@@ -11,7 +11,7 @@ use panda_core::Library;
 use panda_core::search::{FILE_MAX, Found, HITS_MAX, search};
 
 fn found(v: &Library, q: &str) -> Found {
-    search(v, q, |_| None).unwrap()
+    search(v, q, false, |_| None).unwrap()
 }
 
 fn places(f: &Found) -> Vec<(String, u32)> {
@@ -102,7 +102,7 @@ fn files_that_are_not_text_or_too_large_are_counted_and_left() {
 fn an_open_document_is_searched_by_its_text() {
     let (d, v) = library();
     let a = d.path().join("a.md").canonicalize().unwrap();
-    let f = search(&v, "kalman", |p: &Path| {
+    let f = search(&v, "kalman", false, |p: &Path| {
         (p == a).then(|| "typed, not saved:\nno filter\nKalman again\n".to_string())
     })
     .unwrap();
@@ -125,7 +125,7 @@ fn an_unreadable_folder_is_skipped() {
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
     let readable_anyway = fs::read_dir(&locked).is_ok(); // run as root
     let listed = v.list();
-    let f = search(&v, "kalman", |_| None);
+    let f = search(&v, "kalman", false, |_| None);
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
     if readable_anyway {
         eprintln!("skipped: a folder of mode 000 is readable here (root?)");
