@@ -1,0 +1,96 @@
+---
+title: The words
+---
+
+What Panda calls things, and what each one means.
+The same words are used in the menus, the command list and this manual.
+
+## Libraries and drafts
+
+**Library**
+: A folder you open in Panda.
+  Panda lists its files, searches them and keeps their history.
+  Each library is restricted until you trust it on your device (see [Start here](index.md)).
+
+**Draft**
+: A note started with New Note (Cmd-N) in the Mac application, before you choose where it lives.
+  Drafts are kept together in a library of their own, called Drafts.
+
+**The library switcher**
+: In the applications, the library's name at the top of the files is also a button.
+  It lists your libraries: the one you are in first, with a tick, and then the others, each with where it is in small grey words.
+  A dot after a name means a window shows that library already.
+  Choose one to go there, or "Open a folder…" to add another.
+  Ctrl-R opens the list from the keyboard, and so does File > Switch Library… on a Mac.
+  "⋯" beside a library, or a right click on it, offers Forget, which takes it off the list and keeps its history.
+  In a web browser the name is plain text, since the page serves one library only.
+
+## Kinds of file
+
+What a file is, told from its name.
+Each kind opens in its own view (below).
+
+**Note**
+: A Markdown file: `.md`, `.markdown`, `.qmd` or `.Rmd`.
+
+**Outline**
+: A TaskPaper file (`.taskpaper`): projects, tasks and notes, one to a line.
+  Cmd-D marks a task done, and an outline can be filtered by a query.
+
+**Notebook**
+: A Jupyter notebook (`.ipynb`).
+  Panda shows its cells as one text, with their outputs under them.
+  It runs a cell only when you connect the notebook to a Jupyter server, in a library you trust.
+
+**Table file**
+: A file of comma- or tab-separated values (`.csv`, `.tsv`).
+
+**File of text**
+: Code, settings and plain text, such as `.py`, `.toml` or `.txt`: the characters as they are, coloured by their language.
+  Panda changes nothing in such a file but what you type.
+
+## Views
+
+How the editor shows a file.
+Changing the view changes how the file is drawn, nothing else: it is the same file, saved the same way.
+
+**Document**
+: The text styled as you type it.
+  Headings are larger, the Markdown marks hide when the cursor is away from them, and formulas and pictures are drawn in place.
+  Notes, outlines and notebooks open as documents.
+
+**Table**
+: A grid of cells.
+  Table files open as tables.
+
+**Text**
+: The characters as they are, in one font of fixed width, with the lines numbered and coloured by the file's language.
+  Files of text open as text.
+
+"Show as text" and "Show as document", in the command list and in the View menu, change the view of a note or an outline; "Show as text" and "Show as table" change a table file's.
+A note shown as text keeps its keys (Enter still goes on with a list) and its preview.
+In the text view, "View: show whitespace" shows each space as a faint dot and each tab as an arrow.
+
+**The table editor**
+: Not a view but a panel over one table inside a note: its cells in a grid, as in a spreadsheet.
+  Option-Cmd-Enter (Ctrl-Alt-Enter elsewhere) opens it when the cursor is in a table.
+
+## Tabs
+
+**Tab**
+: Every file you open is a tab in its library's window.
+  The row of tabs shows above the editor once two or more are open.
+  Cmd-click (Ctrl-click elsewhere) on a file opens it in a new tab; in the applications, Cmd-T asks for a file to open in a new tab and Cmd-W closes the tab.
+
+**Temporary tab**
+: A plain click on a file opens it in the temporary tab, whose name is in italics.
+  The next file you click takes its place, so reading from note to note does not fill the row with tabs.
+  The tab becomes an ordinary one, kept open, as soon as you type in it, or when you double-click its name, or choose "Tab: keep this tab open" (File > Keep Tab Open on a Mac).
+  A file opened by its name (Cmd-P) or by Cmd-click always gets an ordinary tab.
+
+## The preview
+
+**The preview**
+: The pane beside the editor that shows the note as it reads, drawn by pandoc's rules.
+  It is not a view: a note shown as text keeps it.
+  It follows the cursor as you write, unless you turn "Reading follows writing" off in Panda's menu.

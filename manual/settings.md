@@ -1,0 +1,92 @@
+---
+title: Settings
+---
+
+Panda's settings are a small file you edit, `settings.json`.
+There is no settings window.
+Every setting can be left out: what is missing takes Panda's own value.
+
+## Opening it
+
+In the Mac application, choose Panda > Settings… (Cmd-,).
+The file opens in a tab of the Drafts window, as a file of text.
+If you have none yet, Panda first writes one with its own values in it.
+It is saved as you type, like any note.
+
+When you use Panda in a web browser, the last line of Panda's menu (the Panda mark at the top left) says where the file is.
+Edit it with any editor.
+It is in your own configuration folder:
+
+| System | Where |
+|---|---|
+| macOS | `~/Library/Application Support/panda/settings.json` |
+| Linux | `~/.config/panda/settings.json` (or under `$XDG_CONFIG_HOME`) |
+| Windows | `%APPDATA%\panda\settings.json` |
+
+`panda serve --settings FILE` uses another file.
+
+## Followed as it is saved
+
+Panda reads the file again each time it is saved, and every open window takes the change at once, with nothing to reload.
+
+If something in the file cannot be used, a notice says which key and what is allowed, and that key keeps its last good value.
+A file that is not JSON at all keeps all of the last good settings.
+While you are still typing in the file, Panda waits for a moment before it says anything, and the notice goes as soon as the file is right.
+
+## An example
+
+```json
+{
+  "write": { "ground": "auto", "font": "", "size": 16 },
+  "read": { "ground": "auto", "font": "", "size": 17 },
+  "code": { "font": "" },
+  "math": { "font": "tex" }
+}
+```
+
+The file is strict JSON: no comments, and no comma after the last item.
+
+## The keys
+
+**`write`**
+: The editor's side: the editor, the menus, the bars and the dialogs.
+
+**`read`**
+: The preview's side.
+
+Each of the two has three keys:
+
+- `ground`: light or dark.
+  `"ink"` is light text on black, `"paper"` black text on white, and `"system"` follows your system's light or dark setting.
+  `"auto"`, the default, writes on ink and reads on paper when the editor and the preview are side by side, and follows your system when you see one at a time.
+- `font`: the font, by its name, such as `"Charter"`; or several names separated by commas, the first one your device has being used.
+  `""` is Panda's own.
+  Letters, digits, spaces, commas, quotes, hyphens, underscores and full stops are allowed.
+- `size`: the size of the text in pixels, a whole number from 12 to 32.
+  Panda's own are 16 for writing and 17 for reading.
+
+**`code.font`**
+: The font of fixed width: code in the editor and in the preview, and files shown as text.
+  The same rule as the other fonts; `""` is Panda's own.
+
+**`math.font`**
+: The font of formulas: `"tex"` (the default, the font of TeX) or `"schola"` (TeX Gyre Schola Math).
+
+A font must be installed on the device that shows Panda.
+Safari offers a web page only the fonts that come with the system, so in Safari a font you installed yourself may not show.
+
+## Your own keys
+
+Beside `settings.json` you can keep a `keymap.json`, which changes Panda's keys.
+It is read and followed in the same way.
+For example, this binds Cmd-Shift-O (Ctrl-Shift-O elsewhere) to open a file by its name, and leaves Ctrl-T to the system in the editor:
+
+```json
+[
+  { "bindings": { "secondary-shift-o": "note.quick_open" } },
+  { "context": "editor", "bindings": { "ctrl-t": null } }
+]
+```
+
+`secondary` means Cmd on an Apple keyboard and Ctrl on any other.
+[Keys and menus](keys.md) gives every command's name, such as `note.quick_open`.

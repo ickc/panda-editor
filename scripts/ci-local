@@ -72,6 +72,9 @@ ui_() {
     node --experimental-strip-types --test ui/tests/groupview.test.mjs >/dev/null
     # the two grounds' contrast, read from ui/public/grounds.css
     node --test ui/tests/grounds.test.mjs >/dev/null
+    # the manual's page of keys and menus is what Panda's own tables make
+    # (DESIGN, "The manual"): it cannot fall behind the program
+    node scripts/manual-keys.mjs --check
     npm_ready e2e
     (cd e2e && npm run --silent check)
 }

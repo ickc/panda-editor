@@ -1,0 +1,86 @@
+---
+title: Start here
+---
+
+Panda is a place to write notes in Markdown and read them as they will look.
+You type in the editor, and the preview beside it shows the note as pandoc renders it.
+Everything you type is saved as you type it: there is no Save to forget.
+Panda also keeps the earlier versions of every note, so you can go back to one even after the note was closed.
+
+## A library is a folder you open
+
+Your notes are ordinary files in a folder on your disk.
+When you open a folder in Panda, it becomes a **library**: Panda lists its notes, searches them and keeps their history.
+The files stay where they are and as they are, so other programs can read and change them too, and Panda follows their changes.
+
+To open a folder:
+
+- in the Mac application, choose File > Open Folder… (Shift-Cmd-O), or a folder in File > Open Recent;
+- on an iPhone or an iPad, tap the library's name at the top of the files and choose "Open a folder…";
+- from a terminal, run `panda open FOLDER`, then open the address it prints in your web browser.
+
+Panda adds one hidden folder to a library, `.panda`, for the library's own settings and for the notes you remove, which go to a trash there.
+Their history is kept in Panda's own folder, never in yours.
+
+In the applications you can have several libraries open.
+The library's name at the top of the files, or Ctrl-R, lists them, so you can go from one to another.
+
+## Drafts
+
+In the Mac application, File > New Note (Cmd-N) starts a note at once, with no folder to choose.
+Such a note is a **draft**.
+Drafts live in Panda's own folder, in a library of their own called Drafts, and are saved as you type, like any note.
+
+When a draft should live somewhere else, choose File > Save (Cmd-S): Panda asks where, and moves the draft there.
+A draft you leave empty goes away by itself.
+File > Show Drafts in Finder shows their folder.
+
+## Restricted until you trust it
+
+Every library opens **restricted**, and nothing asks you about it when it opens.
+A small shield beside the note's name, at the top, says so.
+
+While a library is restricted, Panda runs none of its code: a notebook's cells cannot be run.
+Everything else works as usual: reading, writing, the history, search, pictures.
+
+If you trust where the library's files came from, click the shield and choose "Trust this library".
+Panda remembers your choice on this device, for that folder only: a copy of the folder, or the folder moved somewhere else, is restricted again.
+"Restrict this library", in the command list, takes your trust back.
+Drafts are a library like any other: restricted until you trust them.
+
+On a phone the shield is not shown; Panda's menu begins with "Restricted library: trust it…" instead.
+
+## Where things are
+
+On a wide window there are four parts, from left to right:
+
+- **The files**, on the left: the library's name, a filter, the folders and notes, then "New note" and "⋯" for the rest (a new folder, rename, move, remove, and what was removed).
+  A right click on a note or a folder gives the same choices.
+  The Files button at the top shows or hides this side.
+- **The editor**: the note as you write it.
+  Headings are larger and words in bold are bold, and the Markdown marks around them hide when the cursor is elsewhere.
+- **The preview**: the note as it reads.
+  The eye button at the top, or Shift-Cmd-V (Ctrl-Shift-V elsewhere), shows or hides it.
+- **The right sidebar**: Contents, the note's headings (click one to go there), or History, the note's earlier versions, each of which you can restore.
+  The button at the top right, or Option-Cmd-B (Ctrl-Alt-B elsewhere), opens and closes it.
+
+At the top of the editor is the note's name: click it to open another note by its name.
+The Panda mark at the top left opens Panda's menu: the preview, the sidebar's panels, a few switches, and where your settings file is.
+When two or more notes are open, their tabs show in a row above the editor.
+
+On a phone you see one part at a time.
+Write and Read switch between the editor and the preview, and the files and the right sidebar slide in from the sides.
+
+## Every command in one list
+
+Shift-Cmd-P on a Mac (Ctrl-Shift-P or F1 elsewhere) opens the **command list**.
+Type a few words of what you want, then press Enter to do it.
+Each command's keys are shown beside it, so the list is also the way to learn them.
+Panda's menu has it too ("Every command…"), and so does Help in the Mac application, whose search field finds any item of the menus.
+
+## Where to go next
+
+- [The words](words.md): what Panda calls things.
+- [Keys and menus](keys.md): every command and its keys.
+- Coming from [VS Code or Zed](from-vs-code.md), from [a Markdown editor](from-markdown-editors.md), or from [any Mac application](from-mac.md).
+- [Settings](settings.md): fonts, sizes, light and dark.
