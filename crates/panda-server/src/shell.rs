@@ -4,8 +4,9 @@
 //! that it is tested here: the server started inside the application's
 //! process on a free loopback port under a new secret path, and stopped
 //! with what is not on disk saved; where an address the page asks for
-//! goes; the keys the application's menus take; the notes a window makes
-//! and lets go (drafts); and the list of folders opened recently.
+//! goes; the keys the application's menus take; the one line the
+//! application tells a page by; the notes a window makes and the Drafts
+//! server lets go; and the list of folders opened recently.
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -31,6 +32,8 @@ pub struct Running {
     library: PathBuf,
     /// A file opened alone ([`start_lone`]).
     lone: bool,
+    /// The Drafts library ([`start_drafts`]): its empty drafts let go.
+    drafts: bool,
     state: Option<Arc<AppState>>,
     runtime: Option<tokio::runtime::Runtime>,
 }
@@ -79,7 +82,39 @@ pub fn start(
         ))
     })?;
     let fragment = note.as_deref().map(open::fragment).unwrap_or_default();
-    run(library, fragment, data, ui, settings, None)
+    run(library, fragment, data, ui, settings, None, None)
+}
+
+/// How long a draft no page follows waits before it is let go when it is
+/// empty ([`start_drafts`]): a page loaded again, or a connection made
+/// again, follows its notes again well within it (DESIGN, "Windows, tabs
+/// and drafts": measured).
+pub const DRAFT_IDLE: Duration = Duration::from_secs(10);
+
+/// Starts the server of the Drafts folder `folder` (the macOS application's
+/// own library of new notes), as [`start`] starts one for any folder, with
+/// one rule more (DESIGN, "Windows, tabs and drafts"): a note a page
+/// followed and let go of (its tab closed, its window closed) that no
+/// page has followed again for `idle` ([`DRAFT_IDLE`]), and that is empty
+/// once saved, goes to the library's trash (`Docs::let_go_empty`); and at
+/// the server's stop, every note a page followed, empty once saved. Only
+/// this library's notes; never one with any text, never one a page
+/// follows.
+pub fn start_drafts(
+    folder: &Path,
+    data: PathBuf,
+    ui: PathBuf,
+    settings: Option<PathBuf>,
+    idle: Duration,
+) -> Result<Running, StartError> {
+    std::fs::read_dir(folder).map_err(|e| {
+        StartError::Folder(io::Error::new(
+            e.kind(),
+            format!("{}: {e}", folder.display()),
+        ))
+    })?;
+    let library = folder.canonicalize().map_err(StartError::Folder)?;
+    run(library, String::new(), data, ui, settings, None, Some(idle))
 }
 
 /// Starts a server for the Markdown file `file` opened alone, with no
@@ -103,10 +138,11 @@ pub fn start_lone(
         .and_then(|n| n.to_str())
         .map(open::fragment)
         .unwrap_or_default();
-    run(file, fragment, data, ui, settings, Some(lone))
+    run(file, fragment, data, ui, settings, Some(lone), None)
 }
 
-/// The server of [`start`] and [`start_lone`].
+/// The server of [`start`], [`start_lone`] and [`start_drafts`] (`drafts`:
+/// the idle time of its rule).
 fn run(
     library: PathBuf,
     fragment: String,
@@ -114,6 +150,7 @@ fn run(
     ui: PathBuf,
     settings: Option<PathBuf>,
     lone: Option<Lone>,
+    drafts: Option<Duration>,
 ) -> Result<Running, StartError> {
     let is_lone = lone.is_some();
     let secret = settings::random_id().map_err(StartError::Server)?;
@@ -153,27 +190,61 @@ fn run(
         })
         .map_err(StartError::Folder)?;
     runtime.spawn(crate::serve(listener, state.clone()));
+    if let Some(idle) = drafts {
+        let docs = state.docs.clone();
+        runtime.spawn(async move {
+            // (a second at most past the idle time)
+            let mut tick = tokio::time::interval(idle.min(Duration::from_secs(1)));
+            loop {
+                tick.tick().await;
+                let docs = docs.clone();
+                let gone = tokio::task::spawn_blocking(move || docs.let_go_empty(Some(idle)))
+                    .await
+                    .unwrap_or_default();
+                for path in gone {
+                    eprintln!("panda: the empty draft {path} was let go");
+                }
+            }
+        });
+    }
     Ok(Running {
         base: format!("http://127.0.0.1:{port}/{secret}/"),
         fragment,
         library: state.docs.library().home(),
         lone: is_lone,
+        drafts: drafts.is_some(),
         state: Some(state),
         runtime: Some(runtime),
     })
 }
 
-/// The keys the application's menus take from the page (DESIGN, "The
-/// macOS application"): bound to nothing in the page, so that the web view
-/// leaves them to the system, which gives them to the menu. Cmd-S is the
-/// page's `note.save` elsewhere (which does nothing: typing is saved as it
-/// is typed); in the application it is File > Save, which asks where a
-/// draft goes. The others the menus take (Cmd-N, Cmd-T, Cmd-W, Cmd-O,
+/// The keys of the application's page (DESIGN, "The macOS application",
+/// "Tabs inside one page"), before the person's keymap. Cmd-S is bound to
+/// nothing, so that the web view leaves it to the system, which gives it to
+/// File > Save (elsewhere it is the page's `note.save`, which does nothing:
+/// typing is saved as it is typed; File > Save asks where a draft goes).
+/// The tabs' keys, which a browser keeps for its own tabs (decision 9), are
+/// the page's here: Cmd-W `tab.close`, Cmd-T `tab.new`, Ctrl-Tab and
+/// Cmd-Shift-] the next tab, Ctrl-Shift-Tab and Cmd-Shift-[ the one
+/// before. A page command that does nothing leaves its key (`keymap.ts`):
+/// Cmd-W on the last tab goes on to File > Close Tab, which closes the
+/// window; the others with one tab to the system (macOS's own tabs, the
+/// libraries). The others the menus take (Cmd-N, Cmd-O, Shift-Cmd-W,
 /// Cmd-Q) the page does not bind.
 pub fn keys() -> Vec<KeyBlock> {
+    let bind = |key: &str, command: Option<&str>| (key.to_string(), command.map(str::to_string));
     vec![KeyBlock {
         context: None,
-        bindings: [("secondary-s".to_string(), None)].into(),
+        bindings: [
+            bind("secondary-s", None),
+            bind("secondary-w", Some("tab.close")),
+            bind("secondary-t", Some("tab.new")),
+            bind("ctrl-tab", Some("tab.next")),
+            bind("ctrl-shift-tab", Some("tab.previous")),
+            bind("secondary-shift-]", Some("tab.next")),
+            bind("secondary-shift-[", Some("tab.previous")),
+        ]
+        .into(),
     }]
 }
 
@@ -197,6 +268,54 @@ fn inside(root: &Path, path: &Path) -> Option<PathBuf> {
         rest.push(there.file_name()?);
         there = there.parent()?;
     }
+}
+
+/// What the application tells a page (DESIGN, "Tabs inside one page",
+/// the tabs): a page's command of a fixed few, or a note of its library to open
+/// in a new tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToPage<'a> {
+    /// File > New Tab: `tab.new` (quick open, its choice in a new tab).
+    NewTab,
+    /// File > Close Tab: `tab.close`.
+    CloseTab,
+    /// A note of the page's library (its path there) asked for from
+    /// outside the page (the Finder, the Dock, File > Open…, New Note):
+    /// opened in a new tab, with the cursor in it; a note open already
+    /// shows its tab.
+    Open(&'a str),
+}
+
+/// The one line evaluated in a page to tell it `what`: an event,
+/// `panda-app`, dispatched on its window, whose `detail` is
+/// `{"command": NAME}` or `{"open": PATH}`, made by `serde_json` from
+/// this fixed vocabulary, so a path is a JSON string, never code (and the
+/// two line separators JSON leaves bare are escaped too). Its value is
+/// whether no listener took the event (it is cancelable: the page's
+/// listener prevents its default when it did what was asked), `!!` making
+/// it a boolean whatever a script of the page put in `dispatchEvent`'s
+/// place (the web view's answer is read as JSON: [`left_by_page`]).
+pub fn to_page(what: ToPage<'_>) -> String {
+    let detail = match what {
+        ToPage::NewTab => json!({ "command": "tab.new" }),
+        ToPage::CloseTab => json!({ "command": "tab.close" }),
+        ToPage::Open(path) => json!({ "open": path }),
+    };
+    let detail = detail
+        .to_string()
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
+    format!(
+        "!!window.dispatchEvent(new CustomEvent(\"panda-app\", {{ detail: {detail}, cancelable: true }}))"
+    )
+}
+
+/// Whether the page left what [`to_page`]'s line asked (no listener took
+/// it), from the web view's answer, the line's value as JSON: `true`
+/// only; anything else (`false`, nothing: an exception, a page not loaded)
+/// is not. Close Tab on the last tab is left: the window closes.
+pub fn left_by_page(answer: &str) -> bool {
+    answer.trim() == "true"
 }
 
 /// The name of a new note: `Untitled.md`, then `Untitled 2.md`, ….
@@ -225,24 +344,6 @@ impl Running {
             }
         }
         Err("a thousand untitled notes are there already".into())
-    }
-
-    /// Removes the note `rel` if it is empty once what was typed in it is
-    /// on disk: a draft whose window closed with nothing in it does not
-    /// stay. It goes as any removal goes (the library's trash, its versions
-    /// in the history), so nothing typed can be lost by it, even typing
-    /// that arrives in the instant between the check and the removal.
-    /// Whether it was removed.
-    pub fn discard_if_empty(&self, rel: &str) -> bool {
-        let Some(state) = self.state.as_ref() else {
-            return false;
-        };
-        state.docs.flush_all();
-        let Ok((file, _)) = state.docs.library().resolve_document(rel) else {
-            return false;
-        };
-        let empty = std::fs::metadata(&file).is_ok_and(|m| m.len() == 0);
-        empty && state.docs.remove(rel).is_ok()
     }
 
     /// The bytes of the note `rel` once what was typed in it is on disk:
@@ -345,6 +446,13 @@ impl Running {
         }
         if let Some(state) = self.state.take() {
             state.docs.flush_all();
+            // Drafts: what pages had open and left empty goes too (as
+            // when a window closed on it: no page follows any more)
+            if self.drafts {
+                for path in state.docs.let_go_empty(None) {
+                    eprintln!("panda: the empty draft {path} was let go");
+                }
+            }
         }
     }
 }
@@ -848,11 +956,60 @@ mod tests {
     }
 
     #[test]
-    fn the_shells_keys_leave_cmd_s_to_the_menu() {
+    fn the_shells_keys_leave_cmd_s_to_the_menu_and_take_the_tabs() {
         let k = keys();
         assert_eq!(k.len(), 1);
         assert_eq!(k[0].context, None);
-        assert_eq!(k[0].bindings.get("secondary-s"), Some(&None));
+        let bound = |key: &str| k[0].bindings.get(key).cloned();
+        assert_eq!(bound("secondary-s"), Some(None));
+        assert_eq!(bound("secondary-w"), Some(Some("tab.close".into())));
+        assert_eq!(bound("secondary-t"), Some(Some("tab.new".into())));
+        assert_eq!(bound("ctrl-tab"), Some(Some("tab.next".into())));
+        assert_eq!(bound("secondary-shift-]"), Some(Some("tab.next".into())));
+        assert_eq!(bound("ctrl-shift-tab"), Some(Some("tab.previous".into())));
+        assert_eq!(
+            bound("secondary-shift-["),
+            Some(Some("tab.previous".into()))
+        );
+        // (Cmd-N, Cmd-O and Shift-Cmd-W are the menus' alone)
+        assert_eq!(k[0].bindings.len(), 7);
+    }
+
+    #[test]
+    fn the_line_a_page_is_told_by() {
+        let line = |what| to_page(what);
+        assert_eq!(
+            line(ToPage::CloseTab),
+            r#"!!window.dispatchEvent(new CustomEvent("panda-app", { detail: {"command":"tab.close"}, cancelable: true }))"#
+        );
+        assert_eq!(
+            line(ToPage::NewTab),
+            r#"!!window.dispatchEvent(new CustomEvent("panda-app", { detail: {"command":"tab.new"}, cancelable: true }))"#
+        );
+        // a path is a JSON string, whatever its name holds: nothing in it
+        // ends the string or the line
+        let hostile = "a\"); alert(1); (\"\\\n</script>\u{2028}\u{2029}`${x}`'.md";
+        let told = line(ToPage::Open(hostile));
+        let detail = told
+            .strip_prefix(r#"!!window.dispatchEvent(new CustomEvent("panda-app", { detail: "#)
+            .and_then(|r| r.strip_suffix(", cancelable: true }))"))
+            .unwrap();
+        let value: Value = serde_json::from_str(detail).unwrap();
+        assert_eq!(value, json!({ "open": hostile }));
+        // (one JSON string: every quote in it escaped, no bare line
+        // separator, which older JavaScript took for a line's end)
+        assert_eq!(
+            detail.matches('"').count() - detail.matches("\\\"").count(),
+            4
+        );
+        assert!(!detail.contains(['\n', '\u{2028}', '\u{2029}']), "{detail}");
+        assert!(detail.contains("\\u2028") && detail.contains("\\u2029"));
+        // what the page answered
+        assert!(left_by_page("true"));
+        assert!(left_by_page(" true\n"));
+        for not in ["false", "", "null", "\"true\"", "1", "{}"] {
+            assert!(!left_by_page(not), "{not}");
+        }
     }
 
     #[test]

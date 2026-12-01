@@ -37,8 +37,11 @@ tauri-plugin-dialog = { version = "2.8", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSError", "NSString", "NSURL"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSGraphics", "NSResponder", "NSWindow", "NSWorkspace"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSError", "NSString", "NSURL", "NSGeometry", "NSObjCRuntime"] }
+# (NSWindowTab: a library's native tab labelled by it; NSApplication,
+# NSEvent, NSGraphicsContext, NSMenu, NSMenuItem and NSWindowTabGroup: the
+# bench build's look at the windows, its keys and menu choices)
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSGraphics", "NSResponder", "NSWindow", "NSWorkspace", "NSWindowTab", "NSWindowTabGroup", "NSApplication", "NSEvent", "NSGraphicsContext", "NSMenu", "NSMenuItem"] }
 
 [lints.rust]
 # `forbid` in the other crates; here `deny`, so that one module

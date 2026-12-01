@@ -44,6 +44,7 @@ import {
   runCommandNamed,
 } from "./keymap";
 import { shownKeys } from "./keys";
+import { listenToApp } from "./appevent";
 import { Layout, type Pane } from "./layout";
 import { onCodeLoading, retryCode } from "./code";
 import { onMathLoading, retryMath } from "./mathload";
@@ -2119,6 +2120,13 @@ window.addEventListener("hashchange", () => void openFromHash());
 // The page's keys (keymap.ts): wherever the focus is in this page (in the
 // preview's frame the browser's own keys apply: it runs no script).
 listenForKeys(window, () => keys, app, () => current()?.view ?? null, () => current()?.kind ?? "markdown");
+// What the macOS application asks (appevent.ts): File > New Tab and Close
+// Tab as their keys would, and a note asked for from outside the page in
+// a new tab, the cursor in it (New Note's draft is typed in at once).
+listenToApp(window, {
+  command: (name) => runCommandNamed(name, () => app[name]?.() ?? false),
+  open: (path) => openMade(path, true),
+});
 fileName.addEventListener("click", () => quickOpen.show("names"));
 // the open note chosen again in the drawer: no address changes, but the
 // drawer closes as for any note chosen; a note open in another tab: that

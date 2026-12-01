@@ -583,6 +583,12 @@ struct State {
     /// `open` any more, its tasks end, and `open` loads the file again
     /// (a rename's notes).
     unloaded: bool,
+    /// A page followed it in this run (the Drafts rule:
+    /// [`Docs::let_go_empty`]).
+    followed: bool,
+    /// When the last page that followed it let go of it (its tab closed,
+    /// its connection gone); `None` while one follows, or before any did.
+    left: Option<Instant>,
     /// A notebook's carrier: the notebook its file holds (read when the
     /// document was loaded, after a change from outside, a restore; made
     /// by each save), into which the next save puts the text. `None` for
@@ -818,6 +824,8 @@ impl Docs {
                     tx: tx.clone(),
                 },
             );
+            s.followed = true;
+            s.left = None;
         }
         Ok(doc)
     }
@@ -1479,6 +1487,20 @@ impl Docs {
     /// page; each Markdown file's bytes are a version of its history
     /// (`removed`), and its journal is dropped.
     pub fn remove(&self, path: &str) -> Result<String, Refusal> {
+        // (nothing is left by this test: always some)
+        Ok(self.remove_if(path, |_, _, _| true)?.unwrap_or_default())
+    }
+
+    /// [`Docs::remove`] of `path` when `only` says so of the item's path,
+    /// the open documents there and their states, saved first (`settle`)
+    /// and with every lock `remove` takes held: a page that opens one of
+    /// them meanwhile waits, then finds it removed. `None`: left as it
+    /// was.
+    fn remove_if(
+        &self,
+        path: &str,
+        only: impl FnOnce(&Path, &[Arc<Doc>], &[MutexGuard<'_, State>]) -> bool,
+    ) -> Result<Option<String>, Refusal> {
         self.alone("remove it")?;
         let _one = lock(&self.loading);
         let library = self.library();
@@ -1489,6 +1511,9 @@ impl Docs {
             .iter()
             .map(|d| d.settle())
             .collect::<Result<Vec<_>, _>>()?;
+        if !only(&item.path, &docs, &states) {
+            return Ok(None);
+        }
         let (trash, at) = library.trash(&item).map_err(refusal)?;
         let key = library.key(&item.path).unwrap_or_else(|| item.rel.clone());
         // (a file over the cap goes to the trash, not into the history)
@@ -1523,7 +1548,54 @@ impl Docs {
         }
         drop(states);
         self.tell_files(vec![], vec![key], vec![]);
-        Ok(trash)
+        Ok(Some(trash))
+    }
+
+    /// The Drafts rule (DESIGN, "Windows, tabs and drafts"; the macOS
+    /// application's Drafts library only: `shell::start_drafts`): a note
+    /// a page followed and let go of at least `idle` ago, which no page
+    /// follows and which is empty once saved, is removed as [`Docs::remove`]
+    /// removes it (to the library's trash, its versions in the history).
+    /// `None` is the server's stop, when no page can follow any more (its
+    /// connections are closed): every note a page followed in this run,
+    /// empty once saved. Checked again with every lock of the removal held
+    /// (`remove_if`), so typing that arrives first keeps the note, and a
+    /// page that opens it meanwhile finds it removed rather than lost. Never
+    /// a note with any text, never a folder, never one a page follows (but
+    /// at the stop). The paths removed.
+    pub fn let_go_empty(&self, idle: Option<Duration>) -> Vec<String> {
+        let goes = |s: &State| {
+            s.followed
+                && !s.trashed
+                && !s.unloaded
+                && !s.gone
+                && s.kernel.is_none()
+                && match idle {
+                    Some(idle) => {
+                        s.followers.is_empty() && s.left.is_some_and(|t| t.elapsed() >= idle)
+                    }
+                    None => true,
+                }
+                && s.disk.is_empty()
+                && !s.doc.unsaved()
+                && s.doc.text().is_empty()
+        };
+        // (the documents first, then each one's state: `let_go` locks a
+        // state, then `open`)
+        let docs: Vec<Arc<Doc>> = lock(&self.open).values().cloned().collect();
+        let keys: Vec<String> = docs
+            .iter()
+            .filter(|d| goes(&lock(&d.state)))
+            .map(|d| d.key())
+            .collect();
+        keys.into_iter()
+            .filter(|key| {
+                let removed = self.remove_if(key, |at, docs, states| {
+                    matches!((docs, states), ([doc], [s]) if doc.file() == at && goes(s))
+                });
+                matches!(removed, Ok(Some(_)))
+            })
+            .collect()
     }
 
     /// `search` (off the async threads: it reads every note): the lines
@@ -1831,6 +1903,8 @@ impl Doc {
                 gone: false,
                 trashed: false,
                 unloaded: false,
+                followed: false,
+                left: None,
                 carrier,
                 changed_at: Instant::now(),
                 shown: None,
@@ -2261,7 +2335,9 @@ impl Doc {
     /// `conn` no longer follows; with no follower left, save now.
     pub fn unfollow(&self, conn: ConnId) {
         let mut s = lock(&self.state);
-        s.followers.remove(&conn);
+        if s.followers.remove(&conn).is_some() && s.followers.is_empty() {
+            s.left = Some(Instant::now());
+        }
         if s.followers.is_empty() && s.doc.unsaved() {
             self.flush.store(true, Ordering::SeqCst);
             self.save.notify_one();

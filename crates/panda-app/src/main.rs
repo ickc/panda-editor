@@ -1,12 +1,14 @@
 //! Panda for macOS (DESIGN, "The macOS application"): windows around the
 //! existing program. `panda-server` runs inside this process, a server per
 //! folder, each on a free loopback port under a secret path made when it
-//! starts, and each window shows one of their pages: a window (or a tab)
-//! per note; a Markdown file the system gives without its folder is served
-//! alone. The page never calls Tauri and is given no command (decision
-//! 1). What is plain Rust is `panda_server::shell`, tested on Linux; this
-//! is the thin part: windows and tabs, menus, the dialogs, the sandbox's
-//! bookmarks, the Drafts folder, Save As.
+//! starts, and a window per library shows its page, the library's notes
+//! as the page's tabs, each window one of macOS's own tabs (DESIGN, "Tabs
+//! inside one page"); a Markdown file the system gives without its
+//! folder is served alone. The page never calls Tauri and is given no
+//! command (decision 1); the application tells it what its menus ask by
+//! one fixed line (`shell::to_page`). What is plain Rust is
+//! `panda_server::shell`, tested on Linux; this is the thin part: windows,
+//! menus, the dialogs, the sandbox's bookmarks, the Drafts folder, Save As.
 
 #![deny(unsafe_code)]
 
@@ -55,8 +57,9 @@ use tauri::{
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
-/// Every note's window may be a tab of every other's (macOS's tabs: Cmd-T,
-/// Merge All Windows, the system's "prefer tabs").
+/// Every library's window is a tab of macOS's own among the others (they
+/// share this tabbing identifier, and each is made "preferred":
+/// `macos::library_tab`).
 #[cfg(target_os = "macos")]
 const TABS: &str = "panda";
 
@@ -77,14 +80,14 @@ struct Server {
     kind: Kind,
 }
 
-/// A window of a note.
+/// A library's window: its page shows the library's notes as tabs.
 struct Win {
-    /// Its server, by the folder served.
+    /// Its server, by the folder served (a window's library never
+    /// changes).
     server: PathBuf,
-    /// Its server's base address, for the window's handlers.
-    base: Arc<Mutex<String>>,
-    /// The note it shows, as its address says (read at each load and each
-    /// change of the page's title).
+    /// The note its page shows (the current tab's), as its address says
+    /// (read at each load and each change of the page's title, which a
+    /// switch of tabs changes: the title is the note's path).
     note: Arc<Mutex<Option<String>>>,
 }
 
@@ -102,10 +105,10 @@ struct Shell {
     /// A server per folder, by its root (a file opened alone: by the
     /// file).
     servers: Mutex<HashMap<PathBuf, Server>>,
-    /// The windows of notes, by label.
+    /// The libraries' windows, by label: one per server.
     windows: Mutex<HashMap<String, Win>>,
-    /// The note's window that came to the front, or was opened, last: the
-    /// one the menus act on when no window is the key window (the
+    /// The library's window that came to the front, or was opened, last:
+    /// the one the menus act on when no window is the key window (the
     /// application not in front).
     front: Mutex<Option<String>>,
     /// The windows of a library's files on their own (`/library/PATH`), by
@@ -247,21 +250,9 @@ fn main() {
             } => closed(app, &label),
             RunEvent::Exit => {
                 // what is not on disk yet goes there before the process
-                // ends (as `panda serve` at SIGHUP)
+                // ends (as `panda serve` at SIGHUP); Drafts' server lets
+                // its empty drafts go then (`shell::start_drafts`)
                 let shell = app.state::<Shell>();
-                // (an empty draft goes at the end too, as when its window
-                // closes)
-                let drafts: Vec<(PathBuf, String)> = lock(&shell.windows)
-                    .values()
-                    .filter_map(|w| Some((w.server.clone(), lock(&w.note).clone()?)))
-                    .collect();
-                for (root, note) in drafts {
-                    if let Some(s) = lock(&shell.servers).get(&root)
-                        && s.kind == Kind::Drafts
-                    {
-                        s.running.discard_if_empty(&note);
-                    }
-                }
                 let servers: Vec<Server> = lock(&shell.servers).drain().map(|(_, s)| s).collect();
                 for s in servers {
                     s.running.stop();
@@ -418,28 +409,21 @@ fn server_for(
     if lock(&shell.servers).contains_key(&root) {
         return Ok((root, note));
     }
-    let running = if kind == Kind::Lone {
-        let lone = Lone {
-            temporary: shell.temporary.clone(),
-            copies: shell.drafts.clone(),
-        };
-        shell::start_lone(
-            &root,
-            shell.data.clone(),
-            shell.ui.clone(),
-            shell.settings.clone(),
-            lone,
-        )?
-    } else {
-        // (Drafts too: a library as any other, restricted until the
-        // person trusts it, one decision for all the drafts; DESIGN,
-        // "Trusting a library")
-        shell::start(
-            &root,
-            shell.data.clone(),
-            shell.ui.clone(),
-            shell.settings.clone(),
-        )?
+    let (data, ui, settings) = (shell.data.clone(), shell.ui.clone(), shell.settings.clone());
+    let running = match kind {
+        Kind::Lone => {
+            let lone = Lone {
+                temporary: shell.temporary.clone(),
+                copies: shell.drafts.clone(),
+            };
+            shell::start_lone(&root, data, ui, settings, lone)?
+        }
+        // (a library as any other, restricted until the person trusts it,
+        // one decision for all the drafts: DESIGN, "Trusting a library";
+        // with one rule more: an empty draft no page
+        // follows is let go)
+        Kind::Drafts => shell::start_drafts(&root, data, ui, settings, shell::DRAFT_IDLE)?,
+        Kind::Folder => shell::start(&root, data, ui, settings)?,
     };
     // (the address holds the secret: said only by a build with the `bench`
     // feature, for the launch check, when asked; never by the shipped one)
@@ -464,9 +448,9 @@ fn base_of(app: &AppHandle, root: &Path) -> Option<String> {
         .map(|s| s.running.base().to_string())
 }
 
-/// Opens a folder, or a Markdown file, in a window; a folder open already
-/// keeps its server and its window comes to the front (a note of it opens
-/// in a window of its own, unless one shows it); a file outside every
+/// Opens a folder, or a Markdown file, in its library's window; a folder
+/// open already keeps its server and its window comes to the front (a
+/// note of it opens as a tab of that window's page); a file outside every
 /// open folder is served alone. Whether a window shows it. On the main
 /// thread.
 fn open_path(app: &AppHandle, how: How) -> bool {
@@ -558,21 +542,48 @@ fn serve(app: &AppHandle, how: How) -> Option<(PathBuf, Option<String>)> {
     Some((root, note))
 }
 
-/// A window of the server of `root` on `note` (or its page's last note):
-/// the window that shows it already, brought to the front, or a new one.
-/// Whether a window shows it.
+/// The window of the library of `root`, brought to the front (its native
+/// tab selected), its page showing `note` (or its last note): a note it
+/// does not show is opened in a new tab of the page (`shell::ToPage::Open`;
+/// a note open in another tab shows that tab: the page's rule); a library
+/// with no window gets a new one, on that note. Whether a window shows
+/// it.
 fn show(app: &AppHandle, root: &Path, note: Option<&str>) -> bool {
     let shell = app.state::<Shell>();
-    let showing: Option<String> = lock(&shell.windows)
+    let found: Option<(String, Option<String>)> = lock(&shell.windows)
         .iter()
-        .find(|(_, w)| w.server == root && (note.is_none() || lock(&w.note).as_deref() == note))
-        .map(|(label, _)| label.clone());
-    if let Some(window) = showing.and_then(|l| app.get_webview_window(&l)) {
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-        return true;
+        .find(|(_, w)| w.server == root)
+        .map(|(label, w)| (label.clone(), lock(&w.note).clone()));
+    let Some((window, shown)) =
+        found.and_then(|(l, shown)| Some((app.get_webview_window(&l)?, shown)))
+    else {
+        return open_window(app, root, note).is_some();
+    };
+    if let Some(note) = note
+        && shown.as_deref() != Some(note)
+    {
+        tell_page(&window, shell::ToPage::Open(note), |_| {});
     }
-    note_window(app, root, note, None).is_some()
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+    true
+}
+
+/// Tells the page of `window` `what` by the one fixed line
+/// (`shell::to_page`), and gives `then` the page's answer: whether it left
+/// what was asked (`shell::left_by_page`; never called when the line could
+/// not run: the page not loaded yet).
+fn tell_page(
+    window: &WebviewWindow,
+    what: shell::ToPage<'_>,
+    then: impl Fn(bool) + Send + 'static,
+) {
+    let told = window.eval_with_callback(shell::to_page(what), move |answer| {
+        then(shell::left_by_page(&answer));
+    });
+    if let Err(e) = told {
+        eprintln!("panda: the page could not be told {what:?}: {e}");
+    }
 }
 
 /// The Drafts folder's server, started when it is not running.
@@ -604,9 +615,9 @@ fn drafts_server(app: &AppHandle) -> Option<PathBuf> {
 }
 
 /// File > New Note (Cmd-N): `Untitled.md` (numbered when taken) in the
-/// Drafts folder, in a window of its own with the cursor in it. A file
-/// from its first character: saved, journalled and in the history as any
-/// note.
+/// Drafts folder, a tab of the Drafts window (a new window when there is
+/// none) with the cursor in it. A file from its first character: saved,
+/// journalled and in the history as any note.
 fn new_note(app: &AppHandle) {
     let Some(root) = drafts_server(app) else {
         return;
@@ -616,7 +627,7 @@ fn new_note(app: &AppHandle) {
         .map(|s| s.running.new_note());
     match made {
         Some(Ok(rel)) => {
-            note_window(app, &root, Some(&rel), None);
+            show(app, &root, Some(&rel));
         }
         Some(Err(e)) => tell(app, format!("A new note could not be made in Drafts: {e}.")),
         None => {}
@@ -649,35 +660,77 @@ fn open_last_draft(app: &AppHandle) -> bool {
     }
 }
 
-/// File > New Tab (Cmd-T): the note in front, again, in a tab beside it.
+/// File > New Tab (Cmd-T, when the page leaves the key): the page in
+/// front's `tab.new`, quick open whose choice opens in a new tab (never an
+/// empty tab: decision 6); with no window, a new note.
 fn new_tab(app: &AppHandle) {
-    let shell = app.state::<Shell>();
-    let Some((label, window)) =
-        front(app).and_then(|l| Some((l.clone(), app.get_webview_window(&l)?)))
-    else {
-        new_note(app);
-        return;
-    };
-    let (root, note) = {
-        let windows = lock(&shell.windows);
-        let Some(w) = windows.get(&label) else {
-            return;
-        };
-        (w.server.clone(), lock(&w.note).clone())
-    };
-    note_window(app, &root, note.as_deref(), Some(&window));
+    match front(app).and_then(|l| app.get_webview_window(&l)) {
+        Some(window) => tell_page(&window, shell::ToPage::NewTab, |_| {}),
+        None => new_note(app),
+    }
 }
 
-/// A new window of the server of `root`, on `note` (else the page's last
-/// note), a tab of `tab_of` when given. Its handlers: where an address
-/// goes (`route`), the second gate (`guard`), its title (the page's), a
-/// download.
-fn note_window(
-    app: &AppHandle,
-    root: &Path,
-    note: Option<&str>,
-    tab_of: Option<&WebviewWindow>,
-) -> Option<WebviewWindow> {
+/// File > Close Tab (Cmd-W, when the page leaves the key): a library
+/// file's window in front closes; a library's window, its page's
+/// `tab.close`, and when the page leaves it (its last tab) the window
+/// closes, as Close Window.
+fn close_tab(app: &AppHandle) {
+    if let Some(window) = key_file_window(app) {
+        let _ = window.close();
+        return;
+    }
+    let Some(window) = front(app).and_then(|l| app.get_webview_window(&l)) else {
+        return;
+    };
+    let closing = window.clone();
+    tell_page(&window, shell::ToPage::CloseTab, move |left| {
+        if left {
+            let _ = closing.close();
+        }
+    });
+}
+
+/// File > Close Window (Shift-Cmd-W): the window in front, whatever its
+/// page's tabs.
+fn close_window(app: &AppHandle) {
+    let window =
+        key_file_window(app).or_else(|| front(app).and_then(|l| app.get_webview_window(&l)));
+    if let Some(window) = window {
+        let _ = window.close();
+    }
+}
+
+/// A window of a library's file on its own, when it is the key window.
+fn key_file_window(app: &AppHandle) -> Option<WebviewWindow> {
+    let labels: Vec<String> = lock(&app.state::<Shell>().file_windows)
+        .keys()
+        .cloned()
+        .collect();
+    labels
+        .iter()
+        .filter_map(|l| app.get_webview_window(l))
+        .find(|w| w.is_focused().unwrap_or(false))
+}
+
+/// The name a library's native tab shows: the folder's, "Drafts", a file
+/// opened alone's.
+fn library_name(app: &AppHandle, root: &Path) -> String {
+    if lock(&app.state::<Shell>().servers)
+        .get(root)
+        .is_some_and(|s| s.kind == Kind::Drafts)
+    {
+        return "Drafts".into();
+    }
+    root.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| root.display().to_string())
+}
+
+/// A new window of the library of `root` (one of macOS's own tabs among the
+/// others, labelled by the library), on `note` (else the page's last
+/// note). Its handlers: where an address goes (`route`), the second gate
+/// (`guard`), its title (the page's), a download.
+fn open_window(app: &AppHandle, root: &Path, note: Option<&str>) -> Option<WebviewWindow> {
     let shell = app.state::<Shell>();
     let base = base_of(app, root)?;
     let address = format!("{base}{}", note.map(fragment).unwrap_or_default());
@@ -689,7 +742,6 @@ fn note_window(
         label.clone(),
         Win {
             server: root.to_path_buf(),
-            base: base.clone(),
             note: shown.clone(),
         },
     );
@@ -704,11 +756,14 @@ fn note_window(
         .title("Panda")
         .inner_size(1280.0, 840.0)
         .min_inner_size(480.0, 360.0)
-        .visible(tab_of.is_none())
+        // (shown once it is made a native tab)
+        .visible(false)
         .incognito(true)
         .disable_drag_drop_handler()
         .on_page_load(move |w, _| guard(w, bases.clone(), shown.clone(), None))
         .on_document_title_changed(move |w, title| {
+            #[cfg(feature = "bench")]
+            eprintln!("bench: title {} {title}", w.label());
             guard(w, bases2.clone(), shown2.clone(), Some(title))
         })
         .on_navigation(move |url| route(&nav, &base_nav, url, false))
@@ -722,13 +777,9 @@ fn note_window(
     match builder.build() {
         Ok(window) => {
             #[cfg(target_os = "macos")]
-            if let Some(parent) = tab_of
-                && let (Ok(p), Ok(c)) = (parent.ns_window(), window.ns_window())
-            {
-                macos::add_tab(p, c);
+            if let Ok(w) = window.ns_window() {
+                macos::library_tab(w, &library_name(app, root));
             }
-            #[cfg(not(target_os = "macos"))]
-            let _ = tab_of;
             let _ = window.show();
             let _ = window.set_focus();
             focused(app, &label);
@@ -767,30 +818,20 @@ fn focused(app: &AppHandle, label: &str) {
     }
 }
 
-/// A window is gone: an empty draft it showed goes (nothing typed can be
-/// lost by it: `Running::discard_if_empty`), and a server no window shows
-/// stops, saving first. On the main thread.
+/// A window is gone: a server no window shows stops, saving first (the
+/// Drafts server lets its empty drafts go then). On the main thread.
 fn closed(app: &AppHandle, label: &str) {
+    #[cfg(feature = "bench")]
+    eprintln!("bench: closed {label}");
     let shell = app.state::<Shell>();
     lock(&shell.file_windows).remove(label);
     let Some(win) = lock(&shell.windows).remove(label) else {
         return;
     };
-    let note = lock(&win.note).clone();
-    let still: Vec<Option<String>> = lock(&shell.windows)
+    let still = lock(&shell.windows)
         .values()
-        .filter(|w| w.server == win.server)
-        .map(|w| lock(&w.note).clone())
-        .collect();
-    if let Some(note) = note
-        && !still.contains(&Some(note.clone()))
-        && let Some(server) = lock(&shell.servers).get(&win.server)
-        && server.kind == Kind::Drafts
-        && server.running.discard_if_empty(&note)
-    {
-        eprintln!("panda: the empty draft {note} was let go");
-    }
-    if still.is_empty() {
+        .any(|w| w.server == win.server);
+    if !still {
         stop(app, &win.server);
     }
 }
@@ -817,9 +858,13 @@ fn stop(app: &AppHandle, root: &Path) {
 }
 
 fn menu_event(app: &AppHandle, id: &str) {
+    #[cfg(feature = "bench")]
+    eprintln!("bench: menu {id}");
     match id {
         "new-note" => new_note(app),
         "new-tab" => new_tab(app),
+        "close-tab" => close_tab(app),
+        "close-window" => close_window(app),
         "open" => choose_file(app),
         "open-folder" => choose_folder(app),
         "save" => {
@@ -864,7 +909,7 @@ fn menu_event(app: &AppHandle, id: &str) {
     }
 }
 
-/// The note's window in front: the key window, else the one that came
+/// The library's window in front: the key window, else the one that came
 /// to the front or was opened last, if it is still there.
 fn front(app: &AppHandle) -> Option<String> {
     let shell = app.state::<Shell>();
@@ -902,7 +947,7 @@ fn save_as(app: &AppHandle, label: &str) {
         return;
     };
     let name = note.rsplit('/').next().unwrap_or(&note).to_string();
-    let (app2, label) = (app.clone(), label.to_string());
+    let app2 = app.clone();
     let mut dialog = app
         .dialog()
         .file()
@@ -917,18 +962,18 @@ fn save_as(app: &AppHandle, label: &str) {
             return;
         };
         let main = app2.clone();
-        let _ = main.run_on_main_thread(move || saved_as(&app2, &label, &root, &note, &to));
+        let _ = main.run_on_main_thread(move || saved_as(&app2, &root, &note, &to));
     });
 }
 
-/// The note `note` of the server of `root`, shown in the window `label`,
-/// saved at `to` (which the save panel granted): its bytes, once what was
+/// The note `note` of the server of `root` saved at `to` (which the save panel granted): its bytes, once what was
 /// typed is on disk, written there as a save writes (a temporary of the
-/// container's renamed over it, or made there: never in place), then the
-/// window goes on with that file (in its folder's server when that folder
-/// is open, else alone), and a draft is removed from Drafts (its trash; its
-/// versions stay in Drafts' history). Nothing moves when the write fails.
-fn saved_as(app: &AppHandle, label: &str, root: &Path, note: &str, to: &Path) {
+/// container's renamed over it, or made there: never in place); a draft
+/// is removed from Drafts (its trash; its versions stay in Drafts'
+/// history: its tab closes as for any removal), and the file saved shows
+/// in its library's window (its folder's when that folder is open, else
+/// alone), as when it is opened. Nothing moves when the write fails.
+fn saved_as(app: &AppHandle, root: &Path, note: &str, to: &Path) {
     let shell = app.state::<Shell>();
     let (bytes, kind) = match lock(&shell.servers).get(root) {
         Some(s) => (s.running.saved_bytes(note), s.kind),
@@ -961,35 +1006,14 @@ fn saved_as(app: &AppHandle, label: &str, root: &Path, note: &str, to: &Path) {
         );
         return;
     }
-    // the window goes on with the file saved
-    let Some((new_root, Some(new_note))) = serve(app, How::Chosen(to.to_path_buf())) else {
-        return;
-    };
-    let Some(base) = base_of(app, &new_root) else {
-        return;
-    };
-    let Ok(url) = Url::parse(&format!("{base}{}", fragment(&new_note))) else {
-        return;
-    };
-    if let Some(w) = lock(&shell.windows).get_mut(label) {
-        *lock(&w.base) = base;
-        *lock(&w.note) = Some(new_note.clone());
-        w.server = new_root.clone();
-    }
-    if let Some(window) = app.get_webview_window(label) {
-        let _ = window.navigate(url);
-        let _ = window.set_focus();
-    }
     if kind == Kind::Drafts
         && let Some(s) = lock(&shell.servers).get(root)
         && let Err(e) = s.running.remove_note(note)
     {
         eprintln!("panda: the draft {note} was saved elsewhere and stays in Drafts: {e}");
     }
-    let shown = lock(&shell.windows).values().any(|w| w.server == root);
-    if !shown {
-        stop(app, root);
-    }
+    // the file saved, where it now is
+    open_path(app, How::Chosen(to.to_path_buf()));
 }
 
 /// The recent list becomes `list`: kept in the data folder (with what was
@@ -1029,10 +1053,11 @@ fn fill_recent_menu(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// macOS's standard menus, and File's. No shortcut takes a key the page
-/// uses (DESIGN, "The macOS application"): Cmd-S is left to the menu by
-/// the page in the application (`shell::keys`); Cmd-N, Cmd-T, Cmd-O and
-/// Cmd-W the page does not bind.
+/// macOS's standard menus, and File's. The page gets a key before the
+/// menus (DESIGN, "The macOS application"): Cmd-S is left to the menu by
+/// the page in the application, and Cmd-T and Cmd-W are the page's tab
+/// keys, which a page with one tab leaves to New Tab and Close Tab
+/// (`shell::keys`); Cmd-N, Cmd-O and Shift-Cmd-W the page does not bind.
 fn build_menu(app: &AppHandle) -> tauri::Result<()> {
     let recent = SubmenuBuilder::new(app, "Open Recent").build()?;
     let app_menu = SubmenuBuilder::new(app, "Panda")
@@ -1066,7 +1091,12 @@ fn build_menu(app: &AppHandle) -> tauri::Result<()> {
         )?)
         .item(&recent)
         .separator()
-        .close_window()
+        .item(&item("close-tab", "Close Tab", Some("CmdOrCtrl+W"))?)
+        .item(&item(
+            "close-window",
+            "Close Window",
+            Some("CmdOrCtrl+Shift+W"),
+        )?)
         .item(&item("save", "Save", Some("CmdOrCtrl+S"))?)
         .item(&item("save-as", "Save As…", Some("CmdOrCtrl+Shift+S"))?)
         .separator()
@@ -1275,8 +1305,10 @@ fn guard(
 
 /// The bench build's controls (the launch check): what a person's keys and clicks do, asked through
 /// a file of the data folder (`bench-control`, a line each), since the
-/// bench's account may not send keys to another application. Never in the
-/// shipped bundle.
+/// bench's account may not send keys to another application: the menus'
+/// actions (`new-note`, `new-tab`, `menu MENU/ITEM` as a click chooses
+/// it), keys synthesized inside the process (`key LABEL SPEC`), and what
+/// AppKit says of the windows (`state`). Never in the shipped bundle.
 #[cfg(feature = "bench")]
 mod bench {
     use super::*;
@@ -1320,13 +1352,78 @@ mod bench {
                         .get(label)
                         .and_then(|w| Some((w.server.clone(), lock(&w.note).clone()?)));
                     if let Some((root, note)) = found {
-                        saved_as(app, label, &root, &note, Path::new(to));
+                        saved_as(app, &root, &note, Path::new(to));
                     }
                 }
             }
             "focus" => {
                 if let Some(w) = app.get_webview_window(arg) {
                     let _ = w.set_focus();
+                }
+            }
+            "menu" => {
+                // (`File/Close Tab`: the item chosen as a click does)
+                let (menu, item) = arg.split_once('/').unwrap_or(("File", arg));
+                if !macos::bench::choose(menu, item) {
+                    eprintln!("bench: no menu item {arg}");
+                }
+            }
+            "key" => {
+                // a key pressed in the window LABEL, made the key window
+                // first (its native tab selected): synthesized, not a
+                // person's
+                let (label, spec) = arg.split_once(' ').unwrap_or((arg, ""));
+                match app
+                    .get_webview_window(label)
+                    .and_then(|w| w.ns_window().ok())
+                {
+                    Some(p) => {
+                        macos::bench::make_key(p);
+                        if let Err(e) = macos::bench::key(p, spec) {
+                            eprintln!("bench: key {spec}: {e}");
+                        }
+                    }
+                    None => eprintln!("bench: no window {label}"),
+                }
+            }
+            "eval" => {
+                // (what the page says: the bench's own questions only)
+                let (label, js) = arg.split_once(' ').unwrap_or((arg, ""));
+                if let Some(w) = app.get_webview_window(label) {
+                    let label = label.to_string();
+                    let _ = w.eval_with_callback(js, move |v| eprintln!("bench: eval {label} {v}"));
+                }
+            }
+            "state" => {
+                // AppKit's view of every window, by label
+                let seen: Vec<(String, macos::bench::Seen)> = app
+                    .webview_windows()
+                    .into_iter()
+                    .filter_map(|(l, w)| Some((l, macos::bench::seen(w.ns_window().ok()?)?)))
+                    .collect();
+                let name = |n: isize| {
+                    seen.iter()
+                        .find(|(_, s)| s.number == n)
+                        .map_or("-".to_string(), |(l, _)| l.clone())
+                };
+                let mut lines: Vec<String> = seen
+                    .iter()
+                    .map(|(l, s)| {
+                        let group: Vec<String> = s.group.iter().map(|&n| name(n)).collect();
+                        format!(
+                            "bench: state {l} key={} group={} selected={} bar={} tab={:?} title={:?}",
+                            s.key,
+                            group.join(","),
+                            name(s.selected),
+                            s.bar,
+                            s.tab,
+                            s.title
+                        )
+                    })
+                    .collect();
+                lines.sort();
+                for line in lines {
+                    eprintln!("{line}");
                 }
             }
             "windows" => {
