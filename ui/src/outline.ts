@@ -9,7 +9,7 @@
 // The filter is this page's view of the text: lines are hidden, never
 // removed, and the text is the same for every other page of the note.
 
-import { getSyncedVersion } from "@codemirror/collab";
+import { getSyncedVersion } from "./collab";
 import { insertNewlineAndIndent, isolateHistory } from "@codemirror/commands";
 import { indentUnit } from "@codemirror/language";
 import {

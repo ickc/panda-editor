@@ -15,7 +15,7 @@ import {
   receiveUpdates,
   sendableUpdates,
   type Update,
-} from "@codemirror/collab";
+} from "./collab";
 import { history } from "@codemirror/commands";
 import { search } from "@codemirror/search";
 import { type ChangeDesc, ChangeSet, Compartment, EditorState, type Extension, Text } from "@codemirror/state";

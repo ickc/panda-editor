@@ -41,11 +41,9 @@ async fn with_no_unsaved_edits_the_document_follows_the_disk() {
     std::fs::write(s.file("a.md"), "# Title\n\nOther text.\n").unwrap();
     let u = c.wait(from_disk).await;
     assert_eq!(u["version"], 0);
-    // only the line that changed is replaced: the rest keeps its place
-    assert_eq!(
-        u["updates"][0]["changes"],
-        json!([9, [11, "Other text.", ""]])
-    );
+    // only the line that changed is replaced, and of it only what changed
+    // (since 2026-12-01): the rest keeps its place
+    assert_eq!(u["updates"][0]["changes"], json!([9, [4, "Other"], 7]));
     let text2 = apply(text, &u);
     assert_eq!(text2, "# Title\n\nOther text.\n");
     // the pages hear that this version is the file's

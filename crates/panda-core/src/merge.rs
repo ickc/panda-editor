@@ -50,26 +50,61 @@ fn units(lines: &[&str]) -> usize {
 }
 
 /// The change set that turns `old` into `new` (both with `\n` only),
-/// replacing whole lines: what did not change keeps its place, so that the
-/// cursors and selections of the pages stay where they were.
+/// replacing only what changed: the lines that did not change keep their
+/// place, so that the cursors and selections of the pages stay where they
+/// were, and so does what a changed part has in common with what replaces
+/// it at its start and at its end (2026-12-01: a line appended to a file
+/// whose last line had no line break is an insertion after that line's
+/// text, not that line replaced; DESIGN, "Typing and a change at one
+/// place").
 pub fn changes(old: &str, new: &str) -> ChangeSet {
     let (a, b) = (lines(old), lines(new));
     let mut sections = Vec::new();
     let mut at = 0;
     for h in hunks(&a, &b) {
-        if h.old.0 > at {
-            sections.push(Section::Keep(units(&a[at..h.old.0])));
-        }
+        keep(&mut sections, units(&a[at..h.old.0]));
+        let (gone, came) = (a[h.old.0..h.old.1].concat(), b[h.new.0..h.new.1].concat());
+        let (start, end) = common(&gone, &came);
+        keep(&mut sections, utf16_len(&gone[..start]));
         sections.push(Section::Replace {
-            delete: units(&a[h.old.0..h.old.1]),
-            insert: b[h.new.0..h.new.1].concat(),
+            delete: utf16_len(&gone[start..gone.len() - end]),
+            insert: came[start..came.len() - end].to_string(),
         });
+        keep(&mut sections, utf16_len(&gone[gone.len() - end..]));
         at = h.old.1;
     }
-    if at < a.len() {
-        sections.push(Section::Keep(units(&a[at..])));
-    }
+    keep(&mut sections, units(&a[at..]));
     ChangeSet::new(sections)
+}
+
+/// Keeps `n` more units, joined to a keep before it.
+fn keep(sections: &mut Vec<Section>, n: usize) {
+    if n == 0 {
+        return;
+    }
+    match sections.last_mut() {
+        Some(Section::Keep(k)) => *k += n,
+        _ => sections.push(Section::Keep(n)),
+    }
+}
+
+/// The bytes two different texts have in common at their start, then at
+/// their end in what is left, in whole characters.
+fn common(a: &str, b: &str) -> (usize, usize) {
+    let start: usize = a
+        .chars()
+        .zip(b.chars())
+        .take_while(|(x, y)| x == y)
+        .map(|(x, _)| x.len_utf8())
+        .sum();
+    let end: usize = a[start..]
+        .chars()
+        .rev()
+        .zip(b[start..].chars().rev())
+        .take_while(|(x, y)| x == y)
+        .map(|(x, _)| x.len_utf8())
+        .sum();
+    (start, end)
 }
 
 /// The result of a three-way merge.
@@ -174,9 +209,44 @@ mod tests {
         ] {
             assert_eq!(apply(a, b), b, "{a:?} to {b:?}");
         }
-        // the lines that stay are kept, not rewritten
-        let set = changes("a\nb\nc\n", "a\nB\nc\n");
-        assert_eq!(serde_json::to_string(&set).unwrap(), r#"[2,[2,"B",""],2]"#);
+        // the lines that stay are kept, not rewritten, and so is what a
+        // changed line keeps
+        let json = |a: &str, b: &str| serde_json::to_string(&changes(a, b)).unwrap();
+        assert_eq!(json("a\nb\nc\n", "a\nB\nc\n"), r#"[2,[1,"B"],3]"#);
+        assert_eq!(json("a\nbig\n", "a\nbag\n"), r#"[3,[1,"a"],2]"#);
+    }
+
+    /// Lines another program put in, as the core sends them: where one
+    /// was appended to a last line with no line break, after that line's
+    /// text (a page's typing there stays joined to it: DESIGN, "Typing and
+    /// a change at one place"); a whole line, at the start of a line.
+    #[test]
+    fn lines_put_in_by_another_program() {
+        let json = |a: &str, b: &str| serde_json::to_string(&changes(a, b)).unwrap();
+        // appended to a file with no final line break (the soak's
+        // `appendFileSync(file, "\nexternal …\n")`)
+        assert_eq!(
+            json("# Note\n\nsk000", "# Note\n\nsk000\nexternal 7\n"),
+            r#"[13,[0,"","external 7",""]]"#
+        );
+        // appended to a file with one
+        assert_eq!(
+            json("# Note\n\nsk000\n", "# Note\n\nsk000\n\nexternal 7\n"),
+            r#"[14,[0,"","external 7",""]]"#
+        );
+        // a line put before another
+        assert_eq!(json("prev\nfoo", "prev\nbar\nfoo"), r#"[5,[0,"bar",""],3]"#);
+        assert_eq!(
+            json("prev\nfoo\n", "prev\nbar\nfoo\n"),
+            r#"[5,[0,"bar",""],4]"#
+        );
+        // at the very start
+        assert_eq!(json("foo", "bar\nfoo"), r#"[[0,"bar",""],3]"#);
+        // the same characters around a change are kept, in whole
+        // characters (a surrogate pair is never cut)
+        assert_eq!(json("a😀b\n", "a😁b\n"), r#"[1,[2,"😁"],2]"#);
+        assert_eq!(json("x", ""), r#"[[1]]"#);
+        assert_eq!(json("", "x"), r#"[[0,"x"]]"#);
     }
 
     fn m(base: &str, ours: &str, theirs: &str) -> (String, bool) {

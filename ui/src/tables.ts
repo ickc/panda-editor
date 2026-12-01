@@ -13,7 +13,7 @@
 // core is asked, what is typed and every command of the keys waits, in
 // order, and runs after its answer (typing that follows is sent as one).
 
-import { getSyncedVersion } from "@codemirror/collab";
+import { getSyncedVersion } from "./collab";
 import { isolateHistory } from "@codemirror/commands";
 import {
   Annotation,

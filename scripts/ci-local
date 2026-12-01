@@ -54,6 +54,9 @@ ui_() {
     node --experimental-strip-types --test ui/tests/jupyter.test.mjs >/dev/null
     # the icons: generated from the package installed, the file table's
     node --experimental-strip-types --test ui/tests/icons.test.mjs >/dev/null
+    # the page's typing and what it receives at one place, and pages and
+    # another program drawn at random ending on the core's text (collab.ts)
+    node --experimental-strip-types --test ui/tests/collab.test.mjs >/dev/null
     # the open documents and the group that shows them (tabs.ts)
     node --experimental-strip-types --test ui/tests/tabs.test.mjs >/dev/null
     # what the tab strip says of each tab, and where a dragged one lands
