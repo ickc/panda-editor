@@ -494,6 +494,11 @@ pub mod bench {
             "tab" => (48, "\t".into(), "\u{19}".into()),
             "space" => (49, " ".into(), " ".into()),
             "backspace" => (51, "\u{7f}".into(), "\u{7f}".into()),
+            // (a menu's keys: the library switcher's list by the keyboard)
+            "return" => (36, "\r".into(), "\r".into()),
+            "escape" => (53, "\u{1b}".into(), "\u{1b}".into()),
+            "up" => (126, "\u{f700}".into(), "\u{f700}".into()),
+            "down" => (125, "\u{f701}".into(), "\u{f701}".into()),
             k => {
                 const KEYS: &str = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.";
                 const SHIFTED: &str = "ASDFHGZXCV\0BQWERYT!@#$^%+(&_*)}OU{IP\0LJ\"K:|<?NM>";
@@ -509,6 +514,11 @@ pub mod bench {
                 (code as u16, c.to_string(), up.to_string())
             }
         };
+        // (an arrow is a function key of the numeric pad, as a keyboard
+        // says it)
+        if matches!(base, "up" | "down") {
+            flags |= NSEventModifierFlags::Function | NSEventModifierFlags::NumericPad;
+        }
         let chars = NSString::from_str(if shift { &shifted } else { &plain });
         let app = NSApplication::sharedApplication(mtm);
         for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {

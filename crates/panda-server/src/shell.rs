@@ -20,8 +20,9 @@ use panda_core::settings;
 use serde_json::{Value, json};
 
 use crate::docs::Rechecked;
-use crate::host::Host;
+use crate::host::{Host, HostLibrary};
 use crate::{AppState, Config, DEBOUNCE, Lone, Own, open};
+use panda_core::protocol::LibraryKind;
 
 /// A server running in this process, on its own runtime.
 pub struct Running {
@@ -781,6 +782,131 @@ pub fn keeps(bases: &[String], committed: Option<&str>, file_window: bool) -> bo
         .any(|base| target(base, url, false) == want)
 }
 
+/// The key the switcher's list gives Panda's own folder (the Mac's
+/// Drafts): it is opened by the application's own way, never by a path.
+pub const DRAFTS_KEY: &str = "drafts";
+
+/// The person's home folder, from the process's `HOME`: in macOS's sandbox
+/// `HOME` is the application's container
+/// (`/Users/NAME/Library/Containers/ID/Data`), and the person's own home is
+/// the folder above it, the one their paths are under; elsewhere `HOME`
+/// itself.
+pub fn person_home(home: &Path) -> PathBuf {
+    let parts: Vec<_> = home.components().collect();
+    let n = parts.len();
+    let contained = n >= 4
+        && parts[n - 1].as_os_str() == "Data"
+        && parts[n - 3].as_os_str() == "Containers"
+        && parts[n - 4].as_os_str() == "Library";
+    if contained {
+        parts[..n - 4].iter().collect()
+    } else {
+        home.to_path_buf()
+    }
+}
+
+/// Where `path` is, for a person: its whole path, the home folder `home`
+/// written `~` (as the Finder's and a shell's paths are read).
+pub fn place(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) if !home.as_os_str().is_empty() && home != Path::new("/") => {
+            if rest.as_os_str().is_empty() {
+                "~".into()
+            } else {
+                format!("~/{}", rest.display())
+            }
+        }
+        _ => path.display().to_string(),
+    }
+}
+
+/// The library switcher's list as an application of windows has it (the
+/// Mac's; DESIGN, "The library switcher"): the library of the page that
+/// asks (`current`) first; then the libraries a window shows (`open`, each
+/// with its kind, the one in front last first); then the recent list's
+/// that no window shows, most recent first; Panda's own folder (Drafts)
+/// last when no window shows it. Each named by its path (Drafts by
+/// [`DRAFTS_KEY`]), where it is written with `home` as `~`, a dot for the
+/// open ones; any but Panda's own folder and an open one may be forgotten
+/// (forgetting an open library would leave it in the list, by its window).
+/// A path that is not UTF-8 is left out: its key could not name it again.
+pub fn switcher_list(
+    current: Option<&Path>,
+    open: &[(PathBuf, LibraryKind)],
+    recent: &[Recent],
+    home: &Path,
+) -> Vec<HostLibrary> {
+    let row = |root: &Path, kind: LibraryKind, is_open: bool| -> Option<HostLibrary> {
+        if kind == LibraryKind::Panda {
+            return Some(HostLibrary {
+                key: DRAFTS_KEY.into(),
+                name: "Drafts".into(),
+                place: "Panda’s own folder".into(),
+                kind,
+                current: false,
+                open: is_open,
+                forgettable: false,
+            });
+        }
+        Some(HostLibrary {
+            key: root.to_str()?.to_string(),
+            name: root.file_name().map_or_else(
+                || root.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
+            place: place(root, home),
+            kind,
+            current: false,
+            open: is_open,
+            forgettable: !is_open,
+        })
+    };
+    // (a recent entry no window shows: a file alone, else a folder, gone or
+    // not)
+    let kind_on_disk = |p: &Path| {
+        if p.is_file() {
+            LibraryKind::File
+        } else {
+            LibraryKind::Folder
+        }
+    };
+    let mut out: Vec<HostLibrary> = Vec::new();
+    if let Some(current) = current {
+        let kind = open
+            .iter()
+            .find(|(r, _)| r == current)
+            .map_or_else(|| kind_on_disk(current), |(_, k)| *k);
+        let is_open = open.iter().any(|(r, _)| r == current);
+        if let Some(mut first) = row(current, kind, is_open) {
+            first.current = true;
+            first.forgettable = false;
+            out.push(first);
+        }
+    }
+    for (root, kind) in open {
+        if Some(root.as_path()) != current
+            && let Some(r) = row(root, *kind, true)
+        {
+            out.push(r);
+        }
+    }
+    for entry in recent {
+        if Some(entry.path.as_path()) == current || open.iter().any(|(r, _)| r == &entry.path) {
+            continue;
+        }
+        if let Some(r) = row(&entry.path, kind_on_disk(&entry.path), false) {
+            out.push(r);
+        }
+    }
+    if !out.iter().any(|r| r.key == DRAFTS_KEY) {
+        out.extend(row(Path::new(""), LibraryKind::Panda, false));
+    }
+    // (one row a library)
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|r| seen.insert(r.key.clone()));
+    out
+}
+
 /// The recent folders' file, in the data folder.
 pub const RECENT_FILE: &str = "recent.json";
 
@@ -1254,6 +1380,125 @@ mod tests {
         for not in ["false", "", "null", "\"true\"", "1", "{}"] {
             assert!(!left_by_page(not), "{not}");
         }
+    }
+
+    #[test]
+    fn the_persons_home_and_a_place_by_it() {
+        let container = Path::new("/Users/me/Library/Containers/dev.kolen.panda/Data");
+        assert_eq!(person_home(container), Path::new("/Users/me"));
+        assert_eq!(person_home(Path::new("/home/me")), Path::new("/home/me"));
+        assert_eq!(
+            person_home(Path::new("/Users/me/Library/Containers")),
+            Path::new("/Users/me/Library/Containers")
+        );
+        let home = Path::new("/Users/me");
+        assert_eq!(place(Path::new("/Users/me/Notes"), home), "~/Notes");
+        assert_eq!(place(Path::new("/Users/me/a b/c.md"), home), "~/a b/c.md");
+        assert_eq!(place(home, home), "~");
+        // (a name that only begins as the home's is not under it)
+        assert_eq!(
+            place(Path::new("/Users/meg/Notes"), home),
+            "/Users/meg/Notes"
+        );
+        assert_eq!(
+            place(Path::new("/Volumes/Disk/Notes"), home),
+            "/Volumes/Disk/Notes"
+        );
+        assert_eq!(place(Path::new("/x"), Path::new("")), "/x");
+    }
+
+    #[test]
+    fn the_macs_switcher_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let (notes, work, old, letter, gone) = (
+            home.join("Notes"),
+            home.join("Work"),
+            home.join("Old"),
+            home.join("Letter.md"),
+            home.join("Gone"),
+        );
+        for d in [&notes, &work, &old] {
+            std::fs::create_dir(d).unwrap();
+        }
+        std::fs::write(&letter, "x").unwrap();
+        let entry = |p: &Path| Recent {
+            path: p.to_path_buf(),
+            bookmark: vec![1],
+        };
+        let recent = [
+            entry(&work),
+            entry(&notes),
+            entry(&letter),
+            entry(&old),
+            entry(&gone),
+        ];
+        let open = [
+            (work.clone(), LibraryKind::Folder),
+            (PathBuf::from("/c/Documents/Drafts"), LibraryKind::Panda),
+            (notes.clone(), LibraryKind::Folder),
+        ];
+        let rows = switcher_list(Some(&notes), &open, &recent, home);
+        let seen: Vec<(&str, &str, LibraryKind, bool, bool, bool)> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r.name.as_str(),
+                    r.place.as_str(),
+                    r.kind,
+                    r.current,
+                    r.open,
+                    r.forgettable,
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                ("Notes", "~/Notes", LibraryKind::Folder, true, true, false),
+                ("Work", "~/Work", LibraryKind::Folder, false, true, false),
+                (
+                    "Drafts",
+                    "Panda’s own folder",
+                    LibraryKind::Panda,
+                    false,
+                    true,
+                    false
+                ),
+                (
+                    "Letter.md",
+                    "~/Letter.md",
+                    LibraryKind::File,
+                    false,
+                    false,
+                    true
+                ),
+                ("Old", "~/Old", LibraryKind::Folder, false, false, true),
+                ("Gone", "~/Gone", LibraryKind::Folder, false, false, true),
+            ]
+        );
+        assert_eq!(rows[0].key, notes.to_str().unwrap());
+        assert_eq!(rows[2].key, DRAFTS_KEY);
+        // Drafts' page: Drafts first; every other open one after it
+        let rows = switcher_list(Some(Path::new("/c/Documents/Drafts")), &open, &recent, home);
+        assert_eq!(rows[0].key, DRAFTS_KEY);
+        assert!(rows[0].current && !rows[0].forgettable);
+        assert_eq!(rows.iter().filter(|r| r.key == DRAFTS_KEY).count(), 1);
+        // no window on Drafts: it comes last, never forgettable
+        let rows = switcher_list(
+            Some(&letter),
+            &[(letter.clone(), LibraryKind::File)],
+            &recent,
+            home,
+        );
+        assert_eq!(rows[0].name, "Letter.md");
+        assert_eq!(rows[0].kind, LibraryKind::File);
+        let last = rows.last().unwrap();
+        assert_eq!(
+            (last.key.as_str(), last.open, last.forgettable),
+            (DRAFTS_KEY, false, false)
+        );
+        assert_eq!(rows.len(), 6);
     }
 
     #[test]

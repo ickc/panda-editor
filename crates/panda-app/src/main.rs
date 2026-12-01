@@ -14,6 +14,7 @@
 
 #[cfg(target_os = "macos")]
 mod macos;
+mod switcher;
 
 /// Elsewhere (not built today): no bookmarks, no browser, no tabs.
 #[cfg(not(target_os = "macos"))]
@@ -47,6 +48,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use panda_core::protocol::LibraryKind;
 use panda_core::save;
 use panda_server::Lone;
 use panda_server::menubar::{self, Item};
@@ -139,6 +141,12 @@ struct Shell {
     /// The windows' zoom (View > Zoom In, Zoom Out, Actual Size): every
     /// window's, kept in the data folder (`menubar::zoom`).
     zoom: Mutex<f64>,
+    /// The libraries by when their window came to the front, the latest
+    /// first: the library switcher's order (`switcher`).
+    order: Mutex<Vec<PathBuf>>,
+    /// The person's home folder, above the container (`shell::person_home`):
+    /// where the switcher's list says a library is.
+    home: PathBuf,
 }
 
 /// What an item of the menus does.
@@ -202,6 +210,8 @@ fn main() {
         downloads: Arc::new(Mutex::new(HashMap::new())),
         menu_actions: Mutex::new(HashMap::new()),
         zoom: Mutex::new(zoom),
+        order: Mutex::new(Vec::new()),
+        home: shell::person_home(&home),
     };
     // (before any web view: what is typed stays as typed)
     macos::text_checking();
@@ -382,23 +392,44 @@ fn choose_file(app: &AppHandle) {
         });
 }
 
-/// File > Open Folder… (Shift-Cmd-O): the folder dialog; the folder chosen
-/// is opened.
+/// File > Open Folder… (Shift-Cmd-O), and the library switcher's "Open a
+/// folder…": the folder dialog; the folder chosen is opened.
 fn choose_folder(app: &AppHandle) {
+    choose_folder_at(app, None);
+}
+
+/// The folder dialog, opened at `at` when it is given (the switcher's
+/// "Pick it again…" of a library that cannot be reached: the folder it was
+/// in); the folder chosen is opened.
+fn choose_folder_at(app: &AppHandle, at: Option<PathBuf>) {
+    #[cfg(feature = "bench")]
+    {
+        // (the panel is a person's to click: the launch check reads that it
+        // was asked for, and where)
+        eprintln!(
+            "bench: picker {}",
+            at.as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        );
+        if bench::NO_PANEL.load(Ordering::SeqCst) {
+            return;
+        }
+    }
     let app = app.clone();
-    app.clone()
-        .dialog()
-        .file()
-        .set_title("Open a folder of notes")
-        .pick_folder(move |picked| {
-            let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
-                return;
-            };
-            let main = app.clone();
-            let _ = main.run_on_main_thread(move || {
-                open_path(&app, How::Chosen(path));
-            });
+    let mut dialog = app.dialog().file().set_title("Open a folder of notes");
+    if let Some(at) = at {
+        dialog = dialog.set_directory(at);
+    }
+    dialog.pick_folder(move |picked| {
+        let Some(path) = picked.and_then(|p| p.into_path().ok()) else {
+            return;
+        };
+        let main = app.clone();
+        let _ = main.run_on_main_thread(move || {
+            open_path(&app, How::Chosen(path));
         });
+    });
 }
 
 /// The server for `path`, started unless one runs for it already: for a
@@ -438,14 +469,17 @@ fn server_for(
         return Ok((root, note));
     }
     let (data, ui, settings) = (shell.data.clone(), shell.ui.clone(), shell.settings.clone());
+    // what the application does for the page's library switcher (DESIGN,
+    // "The library switcher"): told which library it serves once it runs
+    let host = Arc::new(switcher::MacHost::new(app));
+    let hosted = Some(host.clone() as Arc<dyn panda_server::host::Host>);
     let running = match kind {
         Kind::Lone => {
             let lone = Lone {
                 temporary: shell.temporary.clone(),
                 copies: shell.drafts.clone(),
             };
-            // (no library switcher yet)
-            shell::start_lone(&root, data, ui, settings, lone, None)?
+            shell::start_lone(&root, data, ui, settings, lone, hosted)?
         }
         // (a library as any other, restricted until the person trusts it,
         // one decision for all the drafts: DESIGN, "Trusting a library";
@@ -458,10 +492,11 @@ fn server_for(
             settings,
             shell::DRAFT_IDLE,
             shell.temporary.clone(),
-            None,
+            hosted,
         )?,
-        Kind::Folder => shell::start(&root, data, ui, settings, None)?,
+        Kind::Folder => shell::start(&root, data, ui, settings, hosted)?,
     };
+    host.serves(running.library());
     // (the address holds the secret: said only by a build with the `bench`
     // feature, for the launch check, when asked; never by the shipped one)
     #[cfg(feature = "bench")]
@@ -499,51 +534,83 @@ fn open_path(app: &AppHandle, how: How) -> bool {
 
 /// [`open_path`]'s server: the grant through a bookmark, the server
 /// (`server_for`), the recent list; its key and the note asked for, or
-/// `None` with the person told why.
+/// `None` with the person told why (an entry of the recent list whose
+/// bookmark no longer opens taken off it).
 fn serve(app: &AppHandle, how: How) -> Option<(PathBuf, Option<String>)> {
+    match serve_quietly(app, how) {
+        Ok(found) => Some(found),
+        Err(Failed::Bookmark { path, why }) => {
+            let list = shell::forget(&lock(&app.state::<Shell>().recent), &path);
+            set_recent(app, list);
+            tell(
+                app,
+                format!(
+                    "{} can no longer be opened ({why}), so it was taken off the recent list. \
+                     Choose it again with File > Open… or Open Folder….",
+                    path.display()
+                ),
+            );
+            None
+        }
+        Err(Failed::Start { path, error }) => {
+            tell(app, start_failure(&path, &error));
+            None
+        }
+    }
+}
+
+/// Why a folder or a file was not opened.
+enum Failed {
+    /// Its bookmark (the recent list's) no longer opens it: moved away,
+    /// removed, its disk gone, the system's answer `why`.
+    Bookmark { path: PathBuf, why: String },
+    /// Its server did not start.
+    Start { path: PathBuf, error: StartError },
+}
+
+/// A server that did not start for `path`, in a sentence.
+fn start_failure(path: &Path, e: &StartError) -> String {
+    let why = match e {
+        StartError::Folder(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            " Panda may open only a folder or a file you chose: in File > Open… or Open Folder…, \
+             dropped on its icon, or opened with it in the Finder (macOS's sandbox)."
+        }
+        _ => "",
+    };
+    let what = if matches!(e, StartError::Folder(_)) {
+        "cannot be opened"
+    } else {
+        "was not opened"
+    };
+    format!("{} {what}: {e}.{why}", path.display())
+}
+
+/// [`serve`], saying nothing: the library switcher says why in its own
+/// list (`switch_to`), and leaves the recent list as it is (its row offers
+/// Forget).
+fn serve_quietly(app: &AppHandle, how: How) -> Result<(PathBuf, Option<String>), Failed> {
     let shell = app.state::<Shell>();
     let (path, bookmark) = match how {
         How::Chosen(path) => (path, None),
         // (through its bookmark only: an entry has one, `shell::recent`)
         How::Recent(entry) => match macos::open_bookmark(&entry.bookmark) {
             Ok(r) => (r.path, Some(r.renewed.unwrap_or(entry.bookmark))),
-            Err(e) => {
-                let list = shell::forget(&lock(&shell.recent), &entry.path);
-                set_recent(app, list);
-                tell(
-                    app,
-                    format!(
-                        "{} can no longer be opened ({e}), so it was taken off the recent \
-                         list. Choose it again with File > Open… or Open Folder….",
-                        entry.path.display()
-                    ),
-                );
-                return None;
+            Err(why) => {
+                return Err(Failed::Bookmark {
+                    path: entry.path,
+                    why,
+                });
             }
         },
     };
     let held = bookmark.is_some();
     let (root, note) = match server_for(app, &path, Kind::Folder) {
         Ok(r) => r,
-        Err(e) => {
+        Err(error) => {
             if held {
                 macos::let_go(&path);
             }
-            let why = match &e {
-                StartError::Folder(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                    " Panda may open only a folder or a file you chose: in File > Open… or Open \
-                     Folder…, dropped on its icon, or opened with it in the Finder (macOS's \
-                     sandbox)."
-                }
-                _ => "",
-            };
-            let what = if matches!(e, StartError::Folder(_)) {
-                "cannot be opened"
-            } else {
-                "was not opened"
-            };
-            tell(app, format!("{} {what}: {e}.{why}", path.display()));
-            return None;
+            return Err(Failed::Start { path, error });
         }
     };
     // (a folder or a file opened through its bookmark is held until its
@@ -576,7 +643,7 @@ fn serve(app: &AppHandle, how: How) -> Option<(PathBuf, Option<String>)> {
         );
         set_recent(app, list);
     }
-    Some((root, note))
+    Ok((root, note))
 }
 
 /// The window of the library of `root`, brought to the front (its native
@@ -695,6 +762,94 @@ fn open_last_draft(app: &AppHandle) -> bool {
         Some(root) => show(app, &root, Some(&name)),
         None => false,
     }
+}
+
+/// The libraries a window shows, each with its kind as the switcher names
+/// it, the one in front last first (`Shell::order`).
+fn open_libraries(app: &AppHandle) -> Vec<(PathBuf, LibraryKind)> {
+    let shell = app.state::<Shell>();
+    let shown: Vec<PathBuf> = lock(&shell.windows)
+        .values()
+        .map(|w| w.server.clone())
+        .collect();
+    let order = lock(&shell.order).clone();
+    let mut open: Vec<(PathBuf, LibraryKind)> = lock(&shell.servers)
+        .iter()
+        .filter(|(root, _)| shown.contains(root))
+        .map(|(root, s)| {
+            let kind = match s.kind {
+                Kind::Folder => LibraryKind::Folder,
+                Kind::Drafts => LibraryKind::Panda,
+                Kind::Lone => LibraryKind::File,
+            };
+            (root.clone(), kind)
+        })
+        .collect();
+    open.sort_by_key(|(root, _)| order.iter().position(|o| o == root).unwrap_or(usize::MAX));
+    open
+}
+
+/// The library switcher's switch to the library of `key`
+/// (`shell::switcher_list`'s): an open one's window brought to the front
+/// (its native tab selected); one of the recent list opened through its
+/// bookmark in a new window (a native tab), as Open Recent does; Drafts as
+/// New Note's window, with no new note. A library that cannot be reached:
+/// the sentence, and nothing moves (no dialog, and it stays in the recent
+/// list: the page's row offers Pick it again… and Forget). On the main
+/// thread.
+fn switch_to(app: &AppHandle, key: &str) -> Result<(), String> {
+    let shell = app.state::<Shell>();
+    if key == shell::DRAFTS_KEY {
+        let root = drafts_server(app).ok_or("Drafts cannot be opened.")?;
+        show(app, &root, None);
+        return Ok(());
+    }
+    let path = PathBuf::from(key);
+    let name = path
+        .file_name()
+        .map_or_else(|| key.to_string(), |n| n.to_string_lossy().into_owned());
+    if lock(&shell.servers).contains_key(&path) {
+        show(app, &path, None);
+        return Ok(());
+    }
+    let entry = lock(&shell.recent).iter().find(|r| r.path == path).cloned();
+    let Some(entry) = entry else {
+        return Err(format!("{name} is no longer in the recent list."));
+    };
+    match serve_quietly(app, How::Recent(entry)) {
+        Ok((root, note)) => {
+            show(app, &root, note.as_deref());
+            Ok(())
+        }
+        Err(Failed::Bookmark { why, .. }) => {
+            // (macOS's own words for it are not the person's: a folder
+            // removed is "not in the correct format")
+            eprintln!("panda: {name}'s bookmark: {why}");
+            Err(format!(
+                "{name} cannot be reached: it was moved away or removed, or its disk is not \
+                 connected."
+            ))
+        }
+        Err(Failed::Start { path, error }) => Err(start_failure(&path, &error)),
+    }
+}
+
+/// The library switcher's Forget: the library of `key` taken off the recent
+/// list (and Open Recent), its bookmark dropped with it; its history stays
+/// in the data folder. Never one a window shows (the switcher does not
+/// offer it). On the main thread.
+fn forget_library(app: &AppHandle, key: &str) -> Result<(), String> {
+    let shell = app.state::<Shell>();
+    let path = PathBuf::from(key);
+    if lock(&shell.servers).contains_key(&path) {
+        return Err("A library a window shows is not forgotten: close its window first.".into());
+    }
+    if !lock(&shell.recent).iter().any(|r| r.path == path) {
+        return Err("It is no longer in the recent list.".into());
+    }
+    let list = shell::forget(&lock(&shell.recent), &path);
+    set_recent(app, list);
+    Ok(())
 }
 
 /// File > New Tab (Cmd-T, when the page leaves the key): the page in
@@ -895,6 +1050,12 @@ fn focused(app: &AppHandle, label: &str) {
     let Some(root) = lock(&shell.windows).get(label).map(|w| w.server.clone()) else {
         return;
     };
+    {
+        // (the library switcher's order: the one in front last, first)
+        let mut order = lock(&shell.order);
+        order.retain(|r| r != &root);
+        order.insert(0, root.clone());
+    }
     let kind = lock(&shell.servers).get(&root).map(|s| s.kind);
     let last = match kind {
         Some(Kind::Drafts) => Last::Drafts,
@@ -1583,6 +1744,10 @@ fn guard(
 mod bench {
     use super::*;
 
+    /// The folder dialog not shown (`no-panel`): the launch check reads
+    /// that it was asked for (`bench: picker`), a person clicks it.
+    pub static NO_PANEL: AtomicBool = AtomicBool::new(false);
+
     pub fn listen(app: &AppHandle) {
         let file = app.state::<Shell>().data.join("bench-control");
         let app = app.clone();
@@ -1609,6 +1774,7 @@ mod bench {
         match what {
             "new-note" => new_note(app),
             "new-tab" => new_tab(app),
+            "no-panel" => NO_PANEL.store(arg != "off", Ordering::SeqCst),
             "close" => {
                 if let Some(w) = app.get_webview_window(arg) {
                     let _ = w.close();
