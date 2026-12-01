@@ -1304,9 +1304,10 @@ fn guard(
             return;
         }
         if !file_window {
-            if let Some(shown) = committed.as_ref().and_then(|u| shell::note_of(u.as_str())) {
-                *lock(&note) = Some(shown);
-            }
+            // (none when the address names none: every tab closed, the
+            // window left empty; Save and Save As then have no note to act
+            // on, and a note asked for is opened, not taken as shown)
+            *lock(&note) = committed.as_ref().and_then(|u| shell::note_of(u.as_str()));
             if let Some(title) = title.filter(|t| !t.is_empty()) {
                 let _ = window.set_title(&title);
             }
