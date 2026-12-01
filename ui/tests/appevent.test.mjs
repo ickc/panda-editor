@@ -6,7 +6,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { answerApp, listenToApp } from "../src/appevent.ts";
+import { readFileSync } from "node:fs";
+
+import { answerApp, APP_COMMANDS, listenToApp, menuCommands } from "../src/appevent.ts";
 
 /** The answers, recording what was asked; `acts`: what a command returns. */
 function answers(acts = true) {
@@ -21,13 +23,16 @@ function answers(acts = true) {
   };
 }
 
-test("the application's two commands and an opening are done", () => {
+test("the application's key commands and an opening are done", () => {
   const a = answers();
   assert.equal(answerApp({ command: "tab.new" }, a), true);
   assert.equal(answerApp({ command: "tab.close" }, a), true);
+  // (Ctrl-Tab and Ctrl-Shift-Tab, taken by the application before the web view)
+  assert.equal(answerApp({ command: "tab.next" }, a), true);
+  assert.equal(answerApp({ command: "tab.previous" }, a), true);
   assert.equal(answerApp({ open: "notes/a b.md" }, a), true);
   assert.equal(answerApp({ open: 'é/"); alert(1); ("#1?.md' }, a), true);
-  assert.deepEqual(a.asked, ["command tab.new", "command tab.close", "open notes/a b.md", 'open é/"); alert(1); ("#1?.md']);
+  assert.deepEqual(a.asked, ["command tab.new", "command tab.close", "command tab.next", "command tab.previous", "open notes/a b.md", 'open é/"); alert(1); ("#1?.md']);
 });
 
 test("a command that did nothing is left: Close Tab on the last tab", () => {
@@ -45,8 +50,9 @@ test("anything else is left alone, and nothing is run", () => {
     ["tab.close"],
     {},
     { command: "note.remove" },
-    { command: "commands.show" },
-    { command: "tab.next" },
+    { command: "files.removed" },
+    { command: "debug.record" },
+    { command: "tab.move_left" },
     { command: "tab.close", open: "a.md" },
     { command: ["tab.close"] },
     { command: { toString: () => "tab.close" } },
@@ -79,4 +85,26 @@ test("the listener prevents the default of what it did, so the line's value says
   // another event's name: not heard
   assert.equal(target.dispatchEvent(new CustomEvent("panda", { detail: { open: "b.md" }, cancelable: true })), true);
   assert.deepEqual(a.asked, ["open a.md", "command tab.close"]);
+});
+
+test("the menus' commands are the application's to ask for, read from the one table", () => {
+  // (the table as Rust reads it: crates/panda-server/src/menubar.rs)
+  const table = JSON.parse(readFileSync(new URL("../src/menus.json", import.meta.url), "utf8"));
+  const named = [];
+  const walk = (items) => {
+    for (const i of items) {
+      if (typeof i === "string") continue;
+      if (i.command !== undefined) named.push(i.command);
+      if (i.items !== undefined) walk(i.items);
+    }
+  };
+  for (const m of table.menus) walk(m.items);
+  assert.deepEqual(menuCommands(), named);
+  assert.ok(named.length > 30, `${named.length}`);
+  assert.deepEqual([...APP_COMMANDS].sort(), [...new Set(["tab.new", "tab.close", "tab.next", "tab.previous", ...named])].sort());
+  const a = answers();
+  for (const command of ["format.strong", "commands.show", "view.preview", "note.quick_open", "find.replace"]) {
+    assert.equal(answerApp({ command }, a), true, command);
+  }
+  assert.deepEqual(a.asked, ["command format.strong", "command commands.show", "command view.preview", "command note.quick_open", "command find.replace"]);
 });

@@ -37,6 +37,7 @@ mod macos {
     pub fn reveal(_: &Path) -> bool {
         false
     }
+    pub fn finish_menus(_: &[super::Finish]) {}
 }
 
 use std::collections::HashMap;
@@ -47,9 +48,10 @@ use std::time::Duration;
 
 use panda_core::save;
 use panda_server::Lone;
+use panda_server::menubar::{self, Item};
 use panda_server::open::{fragment, library_and_note};
 use panda_server::shell::{self, Last, Recent, Running, StartError, Target};
-use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder};
+use tauri::menu::{IsMenuItem, Menu, MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder};
 use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{
     AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
@@ -130,6 +132,21 @@ struct Shell {
     /// Downloads under way: the address, and where it is kept until the
     /// person says where it goes.
     downloads: Arc<Mutex<HashMap<String, PathBuf>>>,
+    /// What each item of the menus does, by its id (the menu bar's table:
+    /// `menubar::menus`).
+    menu_actions: Mutex<HashMap<String, Action>>,
+    /// The windows' zoom (View > Zoom In, Zoom Out, Actual Size): every
+    /// window's, kept in the data folder (`menubar::zoom`).
+    zoom: Mutex<f64>,
+}
+
+/// What an item of the menus does.
+#[derive(Clone, Copy, Debug)]
+enum Action {
+    /// The application's own (`menubar::APP`).
+    App(&'static str),
+    /// The page's command, told to the page in front (`shell::ToPage::Command`).
+    Page(&'static str),
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -155,6 +172,7 @@ fn main() {
         .unwrap_or_default();
     let recent = shell::recent(&data);
     let last = shell::last(&data);
+    let zoom = menubar::zoom(&data);
     // the built page, in the bundle: Contents/Resources/ui
     let ui = std::env::current_exe()
         .ok()
@@ -181,6 +199,8 @@ fn main() {
         pending: Mutex::new(Vec::new()),
         count: AtomicU32::new(0),
         downloads: Arc::new(Mutex::new(HashMap::new())),
+        menu_actions: Mutex::new(HashMap::new()),
+        zoom: Mutex::new(zoom),
     };
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -195,6 +215,11 @@ fn main() {
             });
             #[cfg(feature = "bench")]
             bench::listen(app.handle());
+            #[cfg(target_os = "macos")]
+            {
+                let handle = app.handle().clone();
+                macos::watch_tab_keys(move |number, forward| tab_key(&handle, number, forward));
+            }
             launch(app.handle());
             Ok(())
         })
@@ -700,6 +725,50 @@ fn close_tab(app: &AppHandle) {
     });
 }
 
+/// Ctrl-Tab (`forward`) or Ctrl-Shift-Tab in the window AppKit numbers
+/// `number`: in a library's window, the page's next file tab (or the one
+/// before), and when the page leaves it (one file tab, or none) macOS's
+/// next tab, the next library (Window > Show Next Tab); in a file opened
+/// alone, the next library at once. Whether the application took the key
+/// (a window of a library's file on its own is left alone). On the main
+/// thread. (The web view moved the focus
+/// through the page's controls with a Ctrl-Tab the page left.)
+#[cfg(target_os = "macos")]
+fn tab_key(app: &AppHandle, number: isize, forward: bool) -> bool {
+    let labels: Vec<String> = lock(&app.state::<Shell>().windows)
+        .keys()
+        .cloned()
+        .collect();
+    let Some((label, window)) = labels.into_iter().find_map(|l| {
+        let w = app.get_webview_window(&l)?;
+        (macos::window_number(w.ns_window().ok()?) == Some(number)).then_some((l, w))
+    }) else {
+        return false;
+    };
+    let next = move |w: &WebviewWindow| {
+        if let Ok(p) = w.ns_window() {
+            macos::select_tab(p, forward);
+        }
+    };
+    if kind_of(app, &label) == Some(Kind::Lone) {
+        next(&window);
+        return true;
+    }
+    let what = if forward {
+        shell::ToPage::NextTab
+    } else {
+        shell::ToPage::PreviousTab
+    };
+    let (main, w) = (app.clone(), window.clone());
+    tell_page(&window, what, move |left| {
+        if left {
+            let w = w.clone();
+            let _ = main.run_on_main_thread(move || next(&w));
+        }
+    });
+    true
+}
+
 /// File > Close Window (Shift-Cmd-W): the window in front, whatever its
 /// page's tabs.
 fn close_window(app: &AppHandle) {
@@ -790,6 +859,7 @@ fn open_window(app: &AppHandle, root: &Path, note: Option<&str>) -> Option<Webvi
             if let Ok(w) = window.ns_window() {
                 macos::library_tab(w, &library_name(app, root));
             }
+            let _ = window.set_zoom(*lock(&shell.zoom));
             let _ = window.show();
             let _ = window.set_focus();
             focused(app, &label);
@@ -870,7 +940,41 @@ fn stop(app: &AppHandle, root: &Path) {
 fn menu_event(app: &AppHandle, id: &str) {
     #[cfg(feature = "bench")]
     eprintln!("bench: menu {id}");
-    match id {
+    let action = lock(&app.state::<Shell>().menu_actions).get(id).copied();
+    match action {
+        Some(Action::Page(name)) => {
+            // (a command of the page: told to the page in front, which
+            // runs it as from the command list, saying why when it cannot
+            // act)
+            if let Some(window) = front(app).and_then(|l| app.get_webview_window(&l)) {
+                tell_page(&window, shell::ToPage::Command(name), |_| {});
+            }
+        }
+        Some(Action::App(name)) => app_action(app, name),
+        None => {
+            if id == "recent-clear" {
+                let shell = app.state::<Shell>();
+                let open: Vec<PathBuf> = lock(&shell.servers).keys().cloned().collect();
+                let kept: Vec<Recent> = lock(&shell.recent)
+                    .iter()
+                    .filter(|e| open.contains(&e.path))
+                    .cloned()
+                    .collect();
+                set_recent(app, kept);
+            } else if let Some(i) = id.strip_prefix("recent-").and_then(|i| i.parse().ok()) {
+                let entry = lock(&app.state::<Shell>().recent).get::<usize>(i).cloned();
+                if let Some(entry) = entry {
+                    open_path(app, How::Recent(entry));
+                }
+            }
+        }
+    }
+}
+
+/// The application's own action `name` (`menubar::APP`), chosen in a menu.
+fn app_action(app: &AppHandle, name: &str) {
+    match name {
+        "settings" => open_settings(app),
         "new-note" => new_note(app),
         "new-tab" => new_tab(app),
         "close-tab" => close_tab(app),
@@ -898,24 +1002,55 @@ fn menu_event(app: &AppHandle, id: &str) {
                 tell(app, format!("The Drafts folder is {}.", drafts.display()));
             }
         }
-        "recent-clear" => {
-            let shell = app.state::<Shell>();
-            let open: Vec<PathBuf> = lock(&shell.servers).keys().cloned().collect();
-            let kept: Vec<Recent> = lock(&shell.recent)
-                .iter()
-                .filter(|e| open.contains(&e.path))
-                .cloned()
-                .collect();
-            set_recent(app, kept);
+        "zoom-in" | "zoom-out" => {
+            let now = *lock(&app.state::<Shell>().zoom);
+            set_zoom(app, menubar::zoom_step(now, name == "zoom-in"));
         }
-        _ => {
-            if let Some(i) = id.strip_prefix("recent-").and_then(|i| i.parse().ok()) {
-                let entry = lock(&app.state::<Shell>().recent).get::<usize>(i).cloned();
-                if let Some(entry) = entry {
-                    open_path(app, How::Recent(entry));
-                }
-            }
-        }
+        "actual-size" => set_zoom(app, 1.0),
+        _ => eprintln!("panda: no action {name} of the application"),
+    }
+}
+
+/// Every window's zoom becomes `zoom` (the web view's own: WebKit's page
+/// zoom, which scales the page and its preview's frame together), kept for
+/// the next launch and the next window.
+fn set_zoom(app: &AppHandle, zoom: f64) {
+    let shell = app.state::<Shell>();
+    *lock(&shell.zoom) = zoom;
+    if let Err(e) = menubar::write_zoom(&shell.data, zoom) {
+        eprintln!("panda: the zoom could not be kept: {e}");
+    }
+    for window in app.webview_windows().values() {
+        let _ = window.set_zoom(zoom);
+    }
+    #[cfg(feature = "bench")]
+    eprintln!("bench: zoom {zoom}");
+}
+
+/// Panda > Settings… (Cmd-,): the person's settings file shown in the
+/// Finder, made first with Panda's defaults when it is not there. (Not
+/// opened in Panda itself: it is in the application's data folder, which
+/// the core never serves as a library, a file alone included: DESIGN,
+/// "The menu bar".)
+fn open_settings(app: &AppHandle) {
+    let Some(path) = app.state::<Shell>().settings.clone() else {
+        tell(
+            app,
+            "No settings file is known here (HOME is not set).".into(),
+        );
+        return;
+    };
+    if let Err(e) = menubar::settings_file(&path) {
+        tell(
+            app,
+            format!("The settings file {} cannot be made: {e}.", path.display()),
+        );
+        return;
+    }
+    #[cfg(feature = "bench")]
+    eprintln!("bench: settings {}", path.display());
+    if !macos::reveal(&path) {
+        tell(app, format!("Your settings file is {}.", path.display()));
     }
 }
 
@@ -1063,80 +1198,162 @@ fn fill_recent_menu(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// macOS's standard menus, and File's. The page gets a key before the
-/// menus (DESIGN, "The macOS application"): Cmd-S is left to the menu by
-/// the page in the application, and Cmd-T and Cmd-W are the page's tab
-/// keys, which a page leaves to New Tab and Close Tab when they do nothing
-/// (Cmd-W with no tab open, and always for a file opened alone:
-/// `shell::keys`); Cmd-N, Cmd-O and Shift-Cmd-W the page does not bind.
+/// The menu bar, from its table (`menubar::menus`, `ui/src/menus.json`:
+/// DESIGN, "The menu bar"). The page gets a key before the menus (DESIGN,
+/// "The macOS application"): a key beside an item is the page's own
+/// default for that command, which the page runs itself; the item acts
+/// when it is chosen with the pointer, from Help's search, or when the
+/// page leaves its key (Cmd-S, Cmd-W with no tab, Ctrl-Tab with one tab:
+/// `shell::keys`). Keys, hidden items and the Window menu's tab items are
+/// given by AppKit's own calls (`macos::finish_menus`): Tauri's menus take
+/// neither `+` nor Shift-Tab, nor an action of a window.
 fn build_menu(app: &AppHandle) -> tauri::Result<()> {
     let recent = SubmenuBuilder::new(app, "Open Recent").build()?;
-    let app_menu = SubmenuBuilder::new(app, "Panda")
-        .about(None)
-        .separator()
-        .services()
-        .separator()
-        .hide()
-        .hide_others()
-        .show_all()
-        .separator()
-        .quit()
-        .build()?;
-    let item = |id: &str, text: &str, key: Option<&str>| {
-        let b = MenuItemBuilder::with_id(id, text);
-        match key {
-            Some(k) => b.accelerator(k),
-            None => b,
-        }
-        .build(app)
-    };
-    let file = SubmenuBuilder::new(app, "File")
-        .item(&item("new-note", "New Note", Some("CmdOrCtrl+N"))?)
-        .item(&item("new-tab", "New Tab", Some("CmdOrCtrl+T"))?)
-        .separator()
-        .item(&item("open", "Open…", Some("CmdOrCtrl+O"))?)
-        .item(&item(
-            "open-folder",
-            "Open Folder…",
-            Some("CmdOrCtrl+Shift+O"),
-        )?)
-        .item(&recent)
-        .separator()
-        .item(&item("close-tab", "Close Tab", Some("CmdOrCtrl+W"))?)
-        .item(&item(
-            "close-window",
-            "Close Window",
-            Some("CmdOrCtrl+Shift+W"),
-        )?)
-        .item(&item("save", "Save", Some("CmdOrCtrl+S"))?)
-        .item(&item("save-as", "Save As…", Some("CmdOrCtrl+Shift+S"))?)
-        .separator()
-        .item(&item("show-drafts", "Show Drafts in Finder", None)?)
-        .build()?;
-    let edit = SubmenuBuilder::new(app, "Edit")
-        .undo()
-        .redo()
-        .separator()
-        .cut()
-        .copy()
-        .paste()
-        .select_all()
-        .build()?;
-    let view = SubmenuBuilder::new(app, "View").fullscreen().build()?;
-    let window = SubmenuBuilder::new(app, "Window")
-        .minimize()
-        .maximize()
-        .separator()
-        .bring_all_to_front()
-        .build()?;
-    let menu = MenuBuilder::new(app)
-        .items(&[&app_menu, &file, &edit, &view, &window])
-        .build()?;
-    app.set_menu(menu)?;
+    let mut made = Made::default();
+    let mut tops = Vec::new();
+    for menu in menubar::menus() {
+        tops.push(submenu(
+            app,
+            &menu.title,
+            &menu.items,
+            &[],
+            &recent,
+            &mut made,
+        )?);
+    }
+    let items: Vec<&dyn IsMenuItem<Wry>> = tops.iter().map(|s| s as &dyn IsMenuItem<Wry>).collect();
+    app.set_menu(Menu::with_items(app, &items)?)?;
     #[cfg(target_os = "macos")]
-    window.set_as_windows_menu_for_nsapp()?;
+    {
+        for (menu, sub) in menubar::menus().iter().zip(&tops) {
+            match menu.title.as_str() {
+                // (macOS adds its own to these: the list of windows, and
+                // the search field that finds any item by its words)
+                "Window" => sub.set_as_windows_menu_for_nsapp()?,
+                "Help" => sub.set_as_help_menu_for_nsapp()?,
+                _ => {}
+            }
+        }
+        macos::finish_menus(&made.finish);
+    }
+    *lock(&app.state::<Shell>().menu_actions) = made.actions;
     *lock(&app.state::<Shell>().recent_menu) = Some(recent);
     fill_recent_menu(app)
+}
+
+/// What building the menus made: each item's action by its id, and what
+/// AppKit must give items afterwards.
+#[derive(Default)]
+struct Made {
+    actions: HashMap<String, Action>,
+    finish: Vec<Finish>,
+    count: usize,
+}
+
+/// What AppKit gives an item once the menus are made
+/// (`macos::finish_menus`): its key, whether it is hidden, and for the
+/// Window menu's tab items their action (`menubar::TITLED_SYSTEM`).
+pub struct Finish {
+    /// The titles of the menus it is in, from the menu bar down.
+    pub path: Vec<&'static str>,
+    pub title: &'static str,
+    /// Which of the items of that title in its menu (Zoom In: twice).
+    pub nth: usize,
+    pub key: Option<menubar::Key>,
+    pub hidden: bool,
+    pub action: Option<&'static str>,
+}
+
+/// A menu of the table, `above` the titles of the menus it is in.
+fn submenu(
+    app: &AppHandle,
+    title: &'static str,
+    items: &'static [Item],
+    above: &[&'static str],
+    recent: &Submenu<Wry>,
+    made: &mut Made,
+) -> tauri::Result<Submenu<Wry>> {
+    let sub = Submenu::new(app, title, true)?;
+    let mut path = above.to_vec();
+    path.push(title);
+    let mut seen: HashMap<&'static str, usize> = HashMap::new();
+    for item in items {
+        // an item of Tauri's, given its key (and the rest) afterwards
+        let mut plain = |made: &mut Made,
+                         title: &'static str,
+                         key: &Option<menubar::Key>,
+                         hidden: bool,
+                         action: Option<&'static str>|
+         -> tauri::Result<String> {
+            made.count += 1;
+            let id = format!("menu-{}", made.count);
+            sub.append(&MenuItemBuilder::with_id(id.clone(), title).build(app)?)?;
+            let nth = seen.entry(title).or_insert(0);
+            made.finish.push(Finish {
+                path: path.clone(),
+                title,
+                nth: *nth,
+                key: key.clone(),
+                hidden,
+                action,
+            });
+            *nth += 1;
+            Ok(id)
+        };
+        match item {
+            Item::Separator => sub.append(&PredefinedMenuItem::separator(app)?)?,
+            Item::Submenu { title, items } => {
+                sub.append(&submenu(app, title, items, &path, recent, made)?)?
+            }
+            Item::App {
+                name,
+                title,
+                key,
+                hidden,
+            } => {
+                let id = plain(made, title, key, *hidden, None)?;
+                made.actions.insert(id, Action::App(name));
+            }
+            Item::Command { name, title, key } => {
+                let id = plain(made, title, key, false, None)?;
+                made.actions.insert(id, Action::Page(name));
+            }
+            Item::System { name, title, key } => {
+                let ready = match name.as_str() {
+                    "open_recent" => {
+                        sub.append(recent)?;
+                        continue;
+                    }
+                    "about" => PredefinedMenuItem::about(app, None, None)?,
+                    "services" => PredefinedMenuItem::services(app, None)?,
+                    "hide" => PredefinedMenuItem::hide(app, None)?,
+                    "hide_others" => PredefinedMenuItem::hide_others(app, None)?,
+                    "show_all" => PredefinedMenuItem::show_all(app, None)?,
+                    "quit" => PredefinedMenuItem::quit(app, None)?,
+                    "undo" => PredefinedMenuItem::undo(app, None)?,
+                    "redo" => PredefinedMenuItem::redo(app, None)?,
+                    "cut" => PredefinedMenuItem::cut(app, None)?,
+                    "copy" => PredefinedMenuItem::copy(app, None)?,
+                    "paste" => PredefinedMenuItem::paste(app, None)?,
+                    "select_all" => PredefinedMenuItem::select_all(app, None)?,
+                    "fullscreen" => PredefinedMenuItem::fullscreen(app, None)?,
+                    "minimize" => PredefinedMenuItem::minimize(app, None)?,
+                    "zoom" => PredefinedMenuItem::maximize(app, None)?,
+                    "bring_all_to_front" => PredefinedMenuItem::bring_all_to_front(app, None)?,
+                    // the Window menu's tab items: AppKit's own actions of
+                    // a window, given afterwards (no id of the menus')
+                    tab => {
+                        if let Some(title) = title.as_deref() {
+                            plain(made, title, key, false, Some(tab))?;
+                        }
+                        continue;
+                    }
+                };
+                sub.append(&ready)?;
+            }
+        }
+    }
+    Ok(sub)
 }
 
 /// What a window does with an address the page asks for (`new_window`:
@@ -1273,9 +1490,14 @@ fn library_window(app: &AppHandle, url: Url, base: Arc<Mutex<String>>) {
             NewWindowResponse::Deny
         })
         .build();
-    if let Err(e) = built {
-        lock(&shell.file_windows).remove(&label);
-        eprintln!("panda: a window could not be opened: {e}");
+    match built {
+        Ok(window) => {
+            let _ = window.set_zoom(*lock(&shell.zoom));
+        }
+        Err(e) => {
+            lock(&shell.file_windows).remove(&label);
+            eprintln!("panda: a window could not be opened: {e}");
+        }
     }
 }
 
@@ -1374,10 +1596,28 @@ mod bench {
                 }
             }
             "menu" => {
-                // (`File/Close Tab`: the item chosen as a click does)
-                let (menu, item) = arg.split_once('/').unwrap_or(("File", arg));
-                if !macos::bench::choose(menu, item) {
+                // (`File/Close Tab`, `Edit/Find/Find…`: the item chosen as
+                // a click does)
+                let (menu, item) = arg.rsplit_once('/').unwrap_or(("File", arg));
+                let path: Vec<&str> = menu.split('/').collect();
+                if !macos::bench::choose(&path, item) {
                     eprintln!("bench: no menu item {arg}");
+                }
+            }
+            "size" => {
+                // the window LABEL made W by H points (the zoom's extremes
+                // measured at the smallest window)
+                let mut parts = arg.split(' ');
+                let label = parts.next().unwrap_or("");
+                let n: Vec<f64> = parts.filter_map(|p| p.parse().ok()).collect();
+                if let (Some(w), [width, height]) = (app.get_webview_window(label), n.as_slice()) {
+                    let _ = w.set_size(tauri::LogicalSize::new(*width, *height));
+                }
+            }
+            "menus" => {
+                // every item of the menu bar, as AppKit has it
+                for line in macos::bench::menus() {
+                    eprintln!("bench: menus {line}");
                 }
             }
             "key" => {

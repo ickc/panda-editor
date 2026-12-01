@@ -237,7 +237,10 @@ fn run(
 /// Cmd-W closes the last tab too (the window stays, empty),
 /// and with no tab goes on to File > Close Tab, which closes
 /// the window; the others with one tab to the system (macOS's own tabs,
-/// the libraries). A file opened alone (`lone`) has one note and nothing
+/// the libraries; Ctrl-Tab and Ctrl-Shift-Tab are taken by the
+/// application before the web view since 2026-12-01 and given to the page
+/// as `ToPage::NextTab` and `PreviousTab`: DESIGN, "The menu bar"). A
+/// file opened alone (`lone`) has one note and nothing
 /// else to open: Cmd-W is not the page's there, so File > Close Tab closes
 /// its window at once. The others the menus take (Cmd-N, Cmd-O,
 /// Shift-Cmd-W, Cmd-Q) the page does not bind.
@@ -282,14 +285,24 @@ fn inside(root: &Path, path: &Path) -> Option<PathBuf> {
 }
 
 /// What the application tells a page (DESIGN, "Tabs inside one page",
-/// the tabs): a page's command of a fixed few, or a note of its library to open
-/// in a new tab.
+/// "The menu bar"): a page's command of a fixed few (New Tab, Close
+/// Tab, and the commands the menus name), or a note of its library to
+/// open in a new tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToPage<'a> {
     /// File > New Tab: `tab.new` (quick open, its choice in a new tab).
     NewTab,
     /// File > Close Tab: `tab.close`.
     CloseTab,
+    /// Ctrl-Tab, which the application takes before the web view:
+    /// `tab.next` (left with one file tab: macOS's next tab, the next
+    /// library).
+    NextTab,
+    /// Ctrl-Shift-Tab: `tab.previous`.
+    PreviousTab,
+    /// A page's command its menu item names (`menubar::commands`: the
+    /// table's, and no other; any other name is told nothing).
+    Command(&'a str),
     /// A note of the page's library (its path there) asked for from
     /// outside the page (the Finder, the Dock, File > Open…, New Note):
     /// opened in a new tab, with the cursor in it; a note open already
@@ -310,7 +323,12 @@ pub fn to_page(what: ToPage<'_>) -> String {
     let detail = match what {
         ToPage::NewTab => json!({ "command": "tab.new" }),
         ToPage::CloseTab => json!({ "command": "tab.close" }),
+        ToPage::NextTab => json!({ "command": "tab.next" }),
+        ToPage::PreviousTab => json!({ "command": "tab.previous" }),
         ToPage::Open(path) => json!({ "open": path }),
+        ToPage::Command(name) if crate::menubar::is_command(name) => json!({ "command": name }),
+        // (not the menus': nothing is asked, and nothing is left)
+        ToPage::Command(_) => return "false".into(),
     };
     let detail = detail
         .to_string()
@@ -1148,6 +1166,25 @@ mod tests {
         );
         assert!(!detail.contains(['\n', '\u{2028}', '\u{2029}']), "{detail}");
         assert!(detail.contains("\\u2028") && detail.contains("\\u2029"));
+        assert!(line(ToPage::NextTab).contains(r#"{"command":"tab.next"}"#));
+        assert!(line(ToPage::PreviousTab).contains(r#"{"command":"tab.previous"}"#));
+        // a menu's command: the table's only (`menubar`)
+        assert_eq!(
+            line(ToPage::Command("format.strong")),
+            r#"!!window.dispatchEvent(new CustomEvent("panda-app", { detail: {"command":"format.strong"}, cancelable: true }))"#
+        );
+        for not in [
+            "files.removed",
+            "debug.record",
+            "tab.close\"",
+            "",
+            "format.strong ",
+        ] {
+            assert_eq!(line(ToPage::Command(not)), "false", "{not}");
+        }
+        for name in crate::menubar::commands() {
+            assert!(line(ToPage::Command(name)).contains(&format!(r#"{{"command":"{name}"}}"#)));
+        }
         // what the page answered
         assert!(left_by_page("true"));
         assert!(left_by_page(" true\n"));

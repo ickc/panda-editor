@@ -3,7 +3,8 @@
 //! application's for this run only, and a security-scoped bookmark is what
 //! opens it again at a later launch; a web address goes to the default
 //! browser; a folder is shown in the Finder; a library's window made one
-//! of macOS's own tabs, labelled by the library. The only `unsafe` of the
+//! of macOS's own tabs, labelled by the library; the menus' keys, hidden
+//! items and the Window menu's tab items. The only `unsafe` of the
 //! application is here: the methods that objc2 leaves `unsafe` (a pointer
 //! argument; a balance of start and stop calls, which `HELD` keeps) and a
 //! window's pointer given by Tauri.
@@ -13,10 +14,16 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
 
+use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::Bool;
-use objc2_app_kit::{NSWindow, NSWindowTabbingMode, NSWorkspace};
+use objc2::{MainThreadMarker, sel};
+use objc2_app_kit::{
+    NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem,
+    NSWindow, NSWindowTabbingMode, NSWorkspace,
+};
 use objc2_foundation::{
     NSData, NSString, NSURL, NSURLBookmarkCreationOptions, NSURLBookmarkResolutionOptions,
 };
@@ -160,13 +167,134 @@ pub fn library_tab(ns_window: *mut std::ffi::c_void, name: &str) {
     w.tab().setTitle(Some(&NSString::from_str(name)));
 }
 
+/// The menu `path` names (its titles, from the menu bar down).
+fn menu_at(path: &[&str]) -> Option<Retained<NSMenu>> {
+    let mtm = MainThreadMarker::new()?;
+    let mut menu = NSApplication::sharedApplication(mtm).mainMenu()?;
+    for title in path {
+        menu = menu
+            .itemArray()
+            .iter()
+            .filter_map(|i| i.submenu())
+            .find(|s| s.title().to_string() == *title)?;
+    }
+    Some(menu)
+}
+
+/// The `nth` item titled `title` of `menu`.
+fn item_of(menu: &NSMenu, title: &str, nth: usize) -> Option<Retained<NSMenuItem>> {
+    menu.itemArray()
+        .iter()
+        .filter(|i| i.title().to_string() == title)
+        .nth(nth)
+}
+
+/// What Tauri's menus cannot give, given to the items once the menu bar is
+/// set (DESIGN, "The menu bar"): each key (AppKit's key equivalent and its
+/// modifiers: `+`, Shift-Tab and the rest alike), a hidden item (Zoom In's
+/// second key, Cmd-=), and the Window menu's tab items their action,
+/// AppKit's own of the key window (`selectNextTab:` and the others),
+/// found through the responder chain (no target). On the main thread.
+pub fn finish_menus(items: &[super::Finish]) {
+    for f in items {
+        let Some(item) = menu_at(&f.path).and_then(|m| item_of(&m, f.title, f.nth)) else {
+            eprintln!("panda: no menu item {}/{}", f.path.join("/"), f.title);
+            continue;
+        };
+        if let Some(k) = &f.key {
+            let mut mask = NSEventModifierFlags::empty();
+            for (on, flag) in [
+                (k.cmd, NSEventModifierFlags::Command),
+                (k.ctrl, NSEventModifierFlags::Control),
+                (k.alt, NSEventModifierFlags::Option),
+                (k.shift, NSEventModifierFlags::Shift),
+            ] {
+                if on {
+                    mask |= flag;
+                }
+            }
+            item.setKeyEquivalent(&NSString::from_str(&k.equivalent));
+            item.setKeyEquivalentModifierMask(mask);
+        }
+        if f.hidden {
+            item.setHidden(true);
+        }
+        let action = match f.action {
+            Some("next_tab") => Some(sel!(selectNextTab:)),
+            Some("previous_tab") => Some(sel!(selectPreviousTab:)),
+            Some("move_tab") => Some(sel!(moveTabToNewWindow:)),
+            Some("merge_windows") => Some(sel!(mergeAllWindows:)),
+            _ => None,
+        };
+        if let Some(action) = action {
+            // SAFETY: no target (the responder chain: the key window, which
+            // has these actions) and a selector AppKit's windows answer.
+            unsafe {
+                item.setTarget(None);
+                item.setAction(Some(action));
+            }
+        }
+    }
+}
+
+/// The window's number (AppKit's: what a key's event names), if any.
+pub fn window_number(ns_window: *mut std::ffi::c_void) -> Option<isize> {
+    window(ns_window).map(|w| w.windowNumber())
+}
+
+/// The next of macOS's own tabs (`forward`), or the one before, of the
+/// window's tab group selected: Window > Show Next Tab's and Show Previous
+/// Tab's action. On the main thread.
+pub fn select_tab(ns_window: *mut std::ffi::c_void, forward: bool) {
+    if let Some(w) = window(ns_window) {
+        if forward {
+            w.selectNextTab(None);
+        } else {
+            w.selectPreviousTab(None);
+        }
+    }
+}
+
+/// Ctrl-Tab and Ctrl-Shift-Tab, seen before any window has them (a local
+/// monitor of AppKit's events, for the process's life): `take(WINDOW,
+/// FORWARD)` says whether the application takes the key (the event is then
+/// dropped). Without it the web view would take Ctrl-Tab for its own move
+/// of the focus through the page's controls when the page leaves it, and
+/// the menu would never have it. On the
+/// main thread.
+pub fn watch_tab_keys(take: impl Fn(isize, bool) -> bool + 'static) {
+    let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+        // SAFETY: AppKit gives the monitor a live event for the call.
+        let e = unsafe { event.as_ref() };
+        let flags = e.modifierFlags() & NSEventModifierFlags::DeviceIndependentFlagsMask;
+        let ctrl_tab = e.r#type() == NSEventType::KeyDown
+            && e.keyCode() == 48
+            && flags.contains(NSEventModifierFlags::Control)
+            && !flags.intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Option);
+        if ctrl_tab
+            && take(
+                e.windowNumber(),
+                !flags.contains(NSEventModifierFlags::Shift),
+            )
+        {
+            return std::ptr::null_mut();
+        }
+        event.as_ptr()
+    });
+    // SAFETY: the block returns the event it was given, or null (dropped),
+    // as the method asks.
+    let monitor = unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block)
+    };
+    // (kept for the process's life: never removed)
+    std::mem::forget(monitor);
+}
+
 /// The bench build's look at the windows and its synthesized keys and menu
 /// choices (the launch check's). Never in the shipped bundle.
 #[cfg(feature = "bench")]
 pub mod bench {
     use super::*;
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
     use objc2_foundation::NSPoint;
 
     /// What AppKit says of the window: its number, whether it is the key
@@ -210,21 +338,11 @@ pub mod bench {
         }
     }
 
-    /// Chooses the item `title` of the main menu's menu `menu`, as a click
-    /// does (`performActionForItemAtIndex:`). Whether there was one.
-    pub fn choose(menu: &str, title: &str) -> bool {
-        let Some(mtm) = MainThreadMarker::new() else {
-            return false;
-        };
-        let Some(main) = NSApplication::sharedApplication(mtm).mainMenu() else {
-            return false;
-        };
-        let Some(sub) = main
-            .itemArray()
-            .iter()
-            .filter_map(|i| i.submenu())
-            .find(|s| s.title().to_string() == menu)
-        else {
+    /// Chooses the item `title` of the menu `path` (its titles from the
+    /// menu bar down: `Edit/Find`), as a click does
+    /// (`performActionForItemAtIndex:`). Whether there was one.
+    pub fn choose(path: &[&str], title: &str) -> bool {
+        let Some(sub) = menu_at(path) else {
             return false;
         };
         let i = sub.indexOfItemWithTitle(&NSString::from_str(title));
@@ -233,6 +351,73 @@ pub mod bench {
         }
         sub.performActionForItemAtIndex(i);
         true
+    }
+
+    /// Every item of the menu bar, a line each: its menu's path, its
+    /// title, its key equivalent (its characters' code points) and
+    /// modifiers, whether it is hidden or enabled, its action; then which
+    /// menus AppKit holds as the Window and the Help menu.
+    pub fn menus() -> Vec<String> {
+        fn walk(menu: &NSMenu, path: &str, out: &mut Vec<String>) {
+            for item in menu.itemArray().iter() {
+                if item.isSeparatorItem() {
+                    continue;
+                }
+                let key: Vec<String> = item
+                    .keyEquivalent()
+                    .to_string()
+                    .chars()
+                    .map(|c| format!("{:x}", c as u32))
+                    .collect();
+                let m = item.keyEquivalentModifierMask();
+                let mods: String = [
+                    (NSEventModifierFlags::Control, 'c'),
+                    (NSEventModifierFlags::Option, 'a'),
+                    (NSEventModifierFlags::Shift, 's'),
+                    (NSEventModifierFlags::Command, 'm'),
+                ]
+                .iter()
+                .filter(|(f, _)| !key.is_empty() && m.contains(*f))
+                .map(|(_, c)| *c)
+                .collect();
+                let action = item
+                    .action()
+                    .map(|s| s.name().to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                out.push(format!(
+                    "{path}|{}|{}|{mods}|hidden={}|enabled={}|{action}",
+                    item.title(),
+                    key.join(","),
+                    item.isHidden(),
+                    item.isEnabled()
+                ));
+                if let Some(sub) = item.submenu() {
+                    walk(&sub, &format!("{path}/{}", sub.title()), out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let Some(mtm) = MainThreadMarker::new() else {
+            return out;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        if let Some(main) = app.mainMenu() {
+            for item in main.itemArray().iter() {
+                if let Some(sub) = item.submenu() {
+                    walk(&sub, &sub.title().to_string(), &mut out);
+                }
+            }
+        }
+        out.push(format!(
+            "windows-menu={} help-menu={}",
+            app.windowsMenu()
+                .map(|m| m.title().to_string())
+                .unwrap_or_default(),
+            app.helpMenu()
+                .map(|m| m.title().to_string())
+                .unwrap_or_default()
+        ));
+        out
     }
 
     /// A key pressed (down, then up), synthesized and given to `NSApp`'s
@@ -257,19 +442,28 @@ pub mod bench {
                 k => base = k,
             }
         }
-        let (code, plain, shifted): (u16, &str, &str) = match base {
-            "w" => (13, "w", "W"),
-            "t" => (17, "t", "T"),
-            "n" => (45, "n", "N"),
-            "tab" => (48, "\t", "\u{19}"),
-            "]" => (30, "]", "}"),
-            "[" => (33, "[", "{"),
-            // (the tab of a number: Ctrl-1 and Ctrl-2)
-            "1" => (18, "1", "!"),
-            "2" => (19, "2", "@"),
-            _ => return Err(format!("unknown key {base}")),
+        // (a US keyboard's keys: the tab keys, the tab of a number, the
+        // menus' keys, and letters typed to see what the system's text
+        // services do with them)
+        let (code, plain, shifted): (u16, String, String) = match base {
+            "tab" => (48, "\t".into(), "\u{19}".into()),
+            "space" => (49, " ".into(), " ".into()),
+            k => {
+                const KEYS: &str = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.";
+                const SHIFTED: &str = "ASDFHGZXCV\0BQWERYT!@#$^%+(&_*)}OU{IP\0LJ\"K:|<?NM>";
+                let mut chars = k.chars();
+                let (Some(c), None) = (chars.next(), chars.next()) else {
+                    return Err(format!("unknown key {base}"));
+                };
+                let code = KEYS
+                    .chars()
+                    .position(|x| x == c && x != '\0')
+                    .ok_or_else(|| format!("unknown key {base}"))?;
+                let up = SHIFTED.chars().nth(code).unwrap_or(c);
+                (code as u16, c.to_string(), up.to_string())
+            }
         };
-        let chars = NSString::from_str(if shift { shifted } else { plain });
+        let chars = NSString::from_str(if shift { &shifted } else { &plain });
         let app = NSApplication::sharedApplication(mtm);
         for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
             let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(

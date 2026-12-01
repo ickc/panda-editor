@@ -9,7 +9,7 @@ import { serverAddress } from "./address";
 import "./style.css";
 import "./drawn.css";
 
-import { availableIn, commandsOf, notebookOnly, outlineOnly, TITLES } from "./commands";
+import { ALL_EDITOR_COMMANDS, availableIn, commandsOf, notebookOnly, outlineOnly, TITLES } from "./commands";
 import { Connection } from "./connection";
 import { Contents } from "./contents";
 import { type Kept, keptIn, keptText, Session, sendKept } from "./editor";
@@ -44,7 +44,7 @@ import {
   runCommandNamed,
 } from "./keymap";
 import { shownKeys } from "./keys";
-import { listenToApp } from "./appevent";
+import { KEY_COMMANDS, listenToApp } from "./appevent";
 import { Layout, type Pane } from "./layout";
 import { onCodeLoading, retryCode } from "./code";
 import { onMathLoading, retryMath } from "./mathload";
@@ -754,8 +754,8 @@ function listedCommands(): { name: string; title: string; keys: string }[] {
 /** Runs a command chosen in the command list: the table editor's while it
  * is open and the command is one of its own, else the text's or the
  * page's; one that does nothing there says so. */
-function runCommand(name: string): void {
-  runCommandNamed(name, () => {
+function runCommand(name: string): boolean {
+  return runCommandNamed(name, () => {
     if (tableEditor.isOpen() && tableEditor.run(name)) return true;
     const title = TITLES[name] ?? name;
     const kind = current()?.kind ?? "markdown";
@@ -2329,8 +2329,18 @@ listenForKeys(window, () => keys, app, () => current()?.view ?? null, () => curr
 // What the macOS application asks (appevent.ts): File > New Tab and Close
 // Tab as their keys would, and a note asked for from outside the page in
 // a new tab, the cursor in it (New Note's draft is typed in at once).
+// A command of the menus (menus.json) runs as from the command list, and
+// says why when it cannot act; it is taken (not left to the application)
+// whenever the page has it. New Tab, Close Tab and the tab keys are their
+// keys' (left when they do nothing: Close Tab with no tab open, the
+// window closes; Ctrl-Tab with one file tab, the next library shows).
 listenToApp(window, {
-  command: (name) => runCommandNamed(name, () => app[name]?.() ?? false),
+  command: (name) => {
+    if (KEY_COMMANDS.has(name)) return runCommandNamed(name, () => app[name]?.() ?? false);
+    if (!(name in app) && !(name in ALL_EDITOR_COMMANDS)) return false;
+    runCommand(name);
+    return true;
+  },
   open: (path) => openMade(path),
 });
 fileName.addEventListener("click", () => quickOpen.show("names"));

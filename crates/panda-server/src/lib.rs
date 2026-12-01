@@ -6,6 +6,7 @@
 
 pub mod docs;
 pub mod kernel;
+pub mod menubar;
 pub mod open;
 pub mod shell;
 pub mod trust;

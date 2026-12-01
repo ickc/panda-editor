@@ -12,9 +12,11 @@
 // following its notes when the page is loaded again and when its
 // connection is made again (recorded, not asserted).
 
+import fs from "node:fs";
+
 import { expect, type Page, type WebSocketRoute } from "@playwright/test";
 
-import { editorCursor, hrefOf, summary, test, writeDoc } from "./helpers";
+import { editorCursor, hrefOf, newContext, openDoc, summary, test, writeDoc } from "./helpers";
 
 const WIDE = { width: 1280, height: 800 };
 
@@ -82,7 +84,7 @@ test("the application's line: a note opened in a new tab with the cursor in it, 
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   // anything outside the vocabulary: left, and nothing done
-  for (const d of [{ command: "note.remove" }, { command: "tab.next" }, { command: "tab.close", open: a }, { open: "" }, { open: "a\nb.md" }, { path: a }, {}]) {
+  for (const d of [{ command: "note.remove" }, { command: "tab.move_left" }, { command: "tab.close", open: a }, { open: "" }, { open: "a\nb.md" }, { path: a }, {}]) {
     expect(await tell(page, d), JSON.stringify(d)).toBe(true);
   }
   await expect(page).toHaveTitle("Panda");
@@ -97,6 +99,100 @@ test("the application's line: a note opened in a new tab with the cursor in it, 
     window.dispatchEvent = (() => new Date()) as unknown as typeof window.dispatchEvent;
   });
   expect(await page.evaluate(told({ command: "tab.close" }))).toBe(true);
+});
+
+/** An item of the menu bar's table (ui/src/menus.json). */
+interface MenuItem {
+  command?: string;
+  title?: string;
+  key?: string;
+  items?: (MenuItem | string)[];
+}
+
+/** The page's commands of the menu bar's table, with their keys. */
+function menuCommands(): { command: string; title: string; key?: string }[] {
+  const table = JSON.parse(fs.readFileSync(new URL("../../ui/src/menus.json", import.meta.url), "utf8")) as { menus: { items: (MenuItem | string)[] }[] };
+  const walk = (items: (MenuItem | string)[]): { command: string; title: string; key?: string }[] =>
+    items.flatMap((i) => (typeof i === "string" ? [] : [...(i.command === undefined ? [] : [{ command: i.command, title: i.title!, ...(i.key === undefined ? {} : { key: i.key }) }]), ...walk(i.items ?? [])]));
+  return table.menus.flatMap((m) => walk(m.items));
+}
+
+/** A key of keymap.json (`secondary-shift-p`) as the command list shows
+ * it on an Apple keyboard (keys.ts's `shownKeys`: `Shift-Cmd-P`). */
+function shownOnAMac(key: string): string {
+  const parts = key.split("-");
+  const name = parts.pop()!;
+  const has = (m: string) => parts.includes(m);
+  const cmd = has("secondary") || has("cmd");
+  const mods = [has("ctrl") ? "Ctrl" : "", has("alt") ? "Option" : "", has("shift") ? "Shift" : "", cmd ? "Cmd" : ""].filter((m) => m !== "");
+  return [...mods, name.length === 1 ? name.toUpperCase() : name[0]!.toUpperCase() + name.slice(1)].join("-");
+}
+
+test("the menus' commands: each one the page has, taken when the application asks for it, its key the one a Mac has by default, a tab key left with one tab", async ({ browser }, info) => {
+  const dir = `t/${info.project.name}-app-menus`;
+  const name = `${dir}/m.md`;
+  writeDoc(name, "# m\n\nsome words\n");
+  const context = await newContext(browser);
+  await context.addInitScript(() => Object.defineProperty(navigator, "platform", { get: () => "MacIntel" }));
+  const page = await context.newPage();
+  await page.setViewportSize(WIDE);
+  await openDoc(page, name, "# m\n\nsome words\n");
+  await expect(page.locator("html")).toHaveAttribute("data-keyboard", "apple");
+  const items = menuCommands();
+  expect(items.length).toBeGreaterThan(30);
+  // the command list's keys, by command (each row's `data-path` is its name)
+  expect(await tell(page, { command: "commands.show" })).toBe(false);
+  const list = page.getByRole("dialog", { name: "Run a command" });
+  await expect(list).toBeVisible();
+  const listed = new Map<string, string>(
+    await list.locator("li[data-path]").evaluateAll((lis) => lis.map((li) => [(li as HTMLElement).dataset["path"]!, li.querySelector(".keys")?.textContent ?? ""] as [string, string])),
+  );
+  await page.keyboard.press("Escape");
+  await expect(list).toBeHidden();
+  // (the application's own block gives Cmd-Shift-T to tab.reopen, which a
+  // browser keeps for itself: shell.rs's test checks that one)
+  const applicationsKeys = new Set(["tab.reopen"]);
+  for (const { command, key } of items) {
+    const shown = (listed.get(command) ?? "").split(", ")[0] ?? "";
+    if (key === undefined) expect(shown, `${command} has a key by default: it belongs beside its item`).toBe("");
+    else if (!applicationsKeys.has(command)) expect(shown, `${command}'s key in the menu`).toBe(shownOnAMac(key));
+  }
+  // each command of the menus is the page's: in its command list (which
+  // lists every command the page has for a note)... (not each run here:
+  // the files' would change the library every test's page shows)
+  for (const { command } of items) expect(listed.has(command), `${command} is no command of the page's`).toBe(true);
+  // ...and taken when the application asks for it (the line's value
+  // false), run as from the command list
+  expect(await tell(page, { command: "find.open" })).toBe(false);
+  await expect(page.locator(".cm-search")).toBeVisible();
+  await page.keyboard.press("Escape");
+  const preview = page.locator("#preview");
+  const shown = await preview.isVisible();
+  expect(await tell(page, { command: "view.preview" })).toBe(false);
+  await expect(preview).toBeVisible({ visible: !shown });
+  expect(await tell(page, { command: "view.preview" })).toBe(false);
+  await expect(preview).toBeVisible({ visible: shown });
+  // one that cannot act says so, as from the command list
+  expect(await tell(page, { command: "tab.keep" })).toBe(false);
+  expect(await tell(page, { command: "tab.keep" })).toBe(false);
+  await expect(page.locator('#notice [data-kind="answer"]')).toContainText("kept open already");
+  // Ctrl-Tab and Ctrl-Shift-Tab, which the application takes before the
+  // web view: left with one file tab (macOS's next tab then shows the
+  // next library), done with two
+  expect(await tell(page, { command: "tab.next" })).toBe(true);
+  expect(await tell(page, { command: "tab.previous" })).toBe(true);
+  const other = `${dir}/n.md`;
+  writeDoc(other, "# n\n");
+  expect(await tell(page, { open: other })).toBe(false);
+  await shows(page, other);
+  expect(await tell(page, { command: "tab.next" })).toBe(false);
+  await shows(page, name);
+  expect(await tell(page, { command: "tab.previous" })).toBe(false);
+  await shows(page, other);
+  // a name outside the table is still left alone
+  expect(await tell(page, { command: "files.removed" })).toBe(true);
+  expect(await tell(page, { command: "debug.record" })).toBe(true);
+  await context.close();
 });
 
 test("by hand: how long the server goes without a page following its notes, at a reload and at a reconnection", async ({ page }, info) => {

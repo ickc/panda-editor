@@ -1,0 +1,147 @@
+{
+  "about": "The macOS application's menu bar, written once (DESIGN, \"The menu bar\"): crates/panda-server/src/shell.rs reads it at build time and the application builds its menus from it; ui/src/appevent.ts reads it for the page's commands the application may ask for. An item is \"-\" (a separator), {\"system\": NAME} (macOS's own item), {\"app\": NAME, \"title\": ...} (the application's own action), {\"command\": NAME, \"title\": ...} (the page's command, told to the page by the one fixed line), or {\"submenu\": TITLE, \"items\": [...]}. A key is written as in keymap.json; a command's is its default key on a Mac (tests: ui/tests/menus.test.mjs, shell.rs's).",
+  "menus": [
+    {
+      "title": "Panda",
+      "items": [
+        { "system": "about" },
+        "-",
+        { "app": "settings", "title": "Settings…", "key": "secondary-," },
+        "-",
+        { "system": "services" },
+        "-",
+        { "system": "hide" },
+        { "system": "hide_others" },
+        { "system": "show_all" },
+        "-",
+        { "system": "quit" }
+      ]
+    },
+    {
+      "title": "File",
+      "items": [
+        { "app": "new-note", "title": "New Note", "key": "secondary-n" },
+        { "app": "new-tab", "title": "New Tab", "key": "secondary-t" },
+        "-",
+        { "app": "open", "title": "Open…", "key": "secondary-o" },
+        { "app": "open-folder", "title": "Open Folder…", "key": "secondary-shift-o" },
+        { "command": "note.quick_open", "title": "Open Quickly…", "key": "secondary-p" },
+        { "system": "open_recent" },
+        { "command": "tab.reopen", "title": "Reopen Closed Tab", "key": "secondary-shift-t" },
+        "-",
+        { "app": "close-tab", "title": "Close Tab", "key": "secondary-w" },
+        { "app": "close-window", "title": "Close Window", "key": "secondary-shift-w" },
+        { "command": "tab.keep", "title": "Keep Tab Open" },
+        { "app": "save", "title": "Save", "key": "secondary-s" },
+        { "app": "save-as", "title": "Save As…", "key": "secondary-shift-s" },
+        "-",
+        { "command": "files.new_note", "title": "New Note Here…" },
+        { "command": "files.new_folder", "title": "New Folder…" },
+        { "command": "files.rename", "title": "Rename…" },
+        { "command": "files.move", "title": "Move To…" },
+        { "command": "files.remove", "title": "Remove…" },
+        "-",
+        { "app": "show-drafts", "title": "Show Drafts in Finder" }
+      ]
+    },
+    {
+      "title": "Edit",
+      "items": [
+        { "system": "undo" },
+        { "system": "redo" },
+        "-",
+        { "system": "cut" },
+        { "system": "copy" },
+        { "system": "paste" },
+        { "system": "select_all" },
+        "-",
+        {
+          "submenu": "Find",
+          "items": [
+            { "command": "find.open", "title": "Find…", "key": "secondary-f" },
+            { "command": "find.replace", "title": "Find and Replace…", "key": "secondary-alt-f" },
+            { "command": "find.next", "title": "Find Next", "key": "secondary-g" },
+            { "command": "find.previous", "title": "Find Previous", "key": "secondary-shift-g" },
+            "-",
+            { "command": "note.search", "title": "Search All Notes…", "key": "secondary-shift-f" }
+          ]
+        },
+        { "command": "view.spelling", "title": "Check Spelling While Typing" }
+      ]
+    },
+    {
+      "title": "Format",
+      "items": [
+        { "command": "format.strong", "title": "Strong", "key": "secondary-b" },
+        { "command": "format.emphasis", "title": "Emphasis", "key": "secondary-i" },
+        { "command": "format.code", "title": "Inline Code" },
+        { "command": "format.strikeout", "title": "Strikeout" },
+        { "command": "format.link", "title": "Link", "key": "secondary-k" },
+        "-",
+        {
+          "submenu": "Heading",
+          "items": [
+            { "command": "format.heading_1", "title": "Heading 1" },
+            { "command": "format.heading_2", "title": "Heading 2" },
+            { "command": "format.heading_3", "title": "Heading 3" },
+            { "command": "format.heading_4", "title": "Heading 4" },
+            { "command": "format.heading_5", "title": "Heading 5" },
+            { "command": "format.heading_6", "title": "Heading 6" },
+            "-",
+            { "command": "format.plain", "title": "Plain Text" }
+          ]
+        },
+        { "command": "format.quote", "title": "Block Quote" },
+        { "command": "format.code_block", "title": "Code Block" },
+        "-",
+        { "command": "list.bullets", "title": "Bullet List" },
+        { "command": "list.numbers", "title": "Numbered List" },
+        { "command": "list.tasks", "title": "Task List" },
+        { "command": "list.toggle_task", "title": "Tick or Untick Task" },
+        "-",
+        { "command": "table.insert", "title": "Insert Table" },
+        { "command": "table.open_editor", "title": "Open Table Editor", "key": "secondary-alt-enter" }
+      ]
+    },
+    {
+      "title": "View",
+      "items": [
+        { "command": "view.files", "title": "Files" },
+        { "command": "view.preview", "title": "Preview", "key": "secondary-shift-v" },
+        { "command": "view.right", "title": "Right Sidebar", "key": "secondary-alt-b" },
+        { "command": "view.contents", "title": "Contents" },
+        { "command": "view.history", "title": "History" },
+        "-",
+        { "command": "view.hide_markup", "title": "Hide Markup" },
+        { "command": "view.follow", "title": "Reading Follows Writing" },
+        "-",
+        { "app": "zoom-in", "title": "Zoom In", "key": "secondary-+" },
+        { "app": "zoom-in", "title": "Zoom In", "key": "secondary-=", "hidden": true },
+        { "app": "zoom-out", "title": "Zoom Out", "key": "secondary--" },
+        { "app": "actual-size", "title": "Actual Size", "key": "secondary-0" },
+        "-",
+        { "system": "fullscreen" }
+      ]
+    },
+    {
+      "title": "Window",
+      "items": [
+        { "system": "minimize" },
+        { "system": "zoom" },
+        "-",
+        { "system": "previous_tab", "title": "Show Previous Tab", "key": "ctrl-shift-tab" },
+        { "system": "next_tab", "title": "Show Next Tab", "key": "ctrl-tab" },
+        { "system": "move_tab", "title": "Move Tab to New Window" },
+        { "system": "merge_windows", "title": "Merge All Windows" },
+        "-",
+        { "system": "bring_all_to_front" }
+      ]
+    },
+    {
+      "title": "Help",
+      "items": [
+        { "command": "commands.show", "title": "Show Every Command", "key": "secondary-shift-p" }
+      ]
+    }
+  ]
+}
