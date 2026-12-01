@@ -37,7 +37,9 @@ tauri-plugin-dialog = { version = "2.8", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSError", "NSString", "NSURL", "NSGeometry", "NSObjCRuntime"] }
+# (NSDictionary, NSUserDefaults, NSValue: macOS's substitutions off for the
+# web views, registered as defaults at launch)
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSString", "NSURL", "NSGeometry", "NSObjCRuntime", "NSUserDefaults", "NSValue"] }
 # (NSWindowTab: a library's native tab labelled by it; NSApplication,
 # NSEvent, NSGraphicsContext, NSMenu, NSMenuItem and NSWindowTabGroup: the
 # bench build's look at the windows, its keys and menu choices)

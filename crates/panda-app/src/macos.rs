@@ -18,6 +18,7 @@ use std::ptr::NonNull;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2::runtime::Bool;
 use objc2::{MainThreadMarker, sel};
 use objc2_app_kit::{
@@ -25,7 +26,8 @@ use objc2_app_kit::{
     NSWindow, NSWindowTabbingMode, NSWorkspace,
 };
 use objc2_foundation::{
-    NSData, NSString, NSURL, NSURLBookmarkCreationOptions, NSURLBookmarkResolutionOptions,
+    NSData, NSDictionary, NSNumber, NSString, NSURL, NSURLBookmarkCreationOptions,
+    NSURLBookmarkResolutionOptions, NSUserDefaults,
 };
 
 thread_local! {
@@ -235,6 +237,36 @@ pub fn finish_menus(items: &[super::Finish]) {
             }
         }
     }
+}
+
+/// WebKit's text substitutions, which macOS's text services would apply to
+/// what is typed in a web view (the system's Keyboard settings: smart quotes
+/// and dashes, text replacement, spelling corrected), off for the
+/// application's web views: Markdown's own marks (`"`, `'`, `--`, `...`)
+/// stay as typed (DESIGN, "Spelling": nothing rewrites what is typed;
+/// B6). Registered as the application's defaults,
+/// which WebKit reads when a web view's text checker starts: nothing is
+/// written to the person's preferences, and a value set there would still
+/// win (Panda has no Edit > Substitutions to set one). The spelling's
+/// underline (`WebContinuousSpellCheckingEnabled`) is left alone. Before any
+/// web view is made.
+pub fn no_substitutions() {
+    let names: Vec<Retained<NSString>> = [
+        "WebAutomaticQuoteSubstitutionEnabled",
+        "WebAutomaticDashSubstitutionEnabled",
+        "WebAutomaticTextReplacementEnabled",
+        "WebAutomaticSpellingCorrectionEnabled",
+    ]
+    .iter()
+    .map(|k| NSString::from_str(k))
+    .collect();
+    let no = NSNumber::new_bool(false);
+    let keys: Vec<&NSString> = names.iter().map(|k| &**k).collect();
+    let off: &AnyObject = &no;
+    let values: Vec<&AnyObject> = names.iter().map(|_| off).collect();
+    let defaults = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &values);
+    // SAFETY: a dictionary of strings to numbers, as the method takes.
+    unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&defaults) };
 }
 
 /// The window's number (AppKit's: what a key's event names), if any.
