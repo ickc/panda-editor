@@ -178,7 +178,6 @@ impl Conn {
                 let listed = blocking(move || {
                     state
                         .docs
-                        .library()
                         .list()
                         .map_err(|e| (ErrorCode::Io, e.to_string()))
                 })

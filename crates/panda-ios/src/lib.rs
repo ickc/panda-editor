@@ -8,7 +8,13 @@
 //! `Library/Application Support/panda`, never in the library. When the
 //! application leaves the screen it asks iOS for a background task and
 //! writes what is not on disk yet (`Running::flush`), so that the files
-//! are current before iOS suspends the process. What is plain Rust is
+//! are current before iOS suspends the process. Nothing watches the
+//! library while the process is held: when it comes back on the screen the
+//! server looks at it again (`Running::recheck`: the open notes against
+//! their files, and the list). While it is on the screen a file presenter
+//! on the library hears other programs' coordinated writes and hands them
+//! to the server (`Running::changed`); it is taken away when the
+//! application leaves the screen. What is plain Rust is
 //! `panda_server::shell`, tested on Linux; this is the thin part.
 
 #![deny(unsafe_code)]
@@ -17,9 +23,10 @@
 mod ios;
 
 /// Elsewhere (only so that the crate builds on a desktop): no background
-/// task, no system to give an address to.
+/// task, no system to give an address to, no file presenter.
 #[cfg(not(target_os = "ios"))]
 mod ios {
+    use std::path::{Path, PathBuf};
     pub struct Task;
     pub fn begin_background_task() -> Option<Task> {
         None
@@ -28,9 +35,18 @@ mod ios {
     pub fn open_in_browser(_: &str) -> bool {
         false
     }
+    pub type Heard = Box<dyn Fn(&'static str, Vec<PathBuf>) + Send + Sync>;
+    pub struct Watching;
+    pub fn present(_: &Path, _: Heard) -> Watching {
+        Watching
+    }
+    impl Watching {
+        pub fn set(&self, _: bool) {}
+    }
 }
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -45,6 +61,11 @@ struct Shell {
     running: Mutex<Option<Running>>,
     /// Its base address, for the second gate (empty when none runs).
     base: Arc<Mutex<String>>,
+    /// The file presenter on the library, while the server runs.
+    watching: Mutex<Option<ios::Watching>>,
+    /// Off the screen since the last return: the next return checks the
+    /// library.
+    away: AtomicBool,
     log: Log,
 }
 
@@ -109,6 +130,8 @@ pub fn run() {
             let shell = Shell {
                 running: Mutex::new(None),
                 base: Arc::new(Mutex::new(String::new())),
+                watching: Mutex::new(None),
+                away: AtomicBool::new(false),
                 log,
             };
             app.manage(shell);
@@ -119,8 +142,12 @@ pub fn run() {
             // applicationWillResignActive (or the scene's): the application
             // is leaving the screen, and may be suspended soon after
             WindowEvent::Suspended => leave(window.app_handle()),
-            // (I2: the open notes and the list looked at again here)
-            WindowEvent::Resumed => window.app_handle().state::<Shell>().log.say("resumed"),
+            // applicationWillEnterForeground (or the scene's), and the
+            // scene's sceneDidBecomeActive (also after a moment away, as
+            // for Control Centre, when there is no foreground to enter):
+            // back on the screen
+            WindowEvent::Resumed => back(window.app_handle(), "resumed"),
+            WindowEvent::Focused(true) => back(window.app_handle(), "active"),
             _ => {}
         })
         .build(tauri::generate_context!())
@@ -178,7 +205,9 @@ fn open(app: &AppHandle, library: PathBuf, data: PathBuf, ui: PathBuf) {
     let Ok(url) = Url::parse(&running.address()) else {
         return;
     };
+    let watching = ios::present(running.library(), heard(app));
     *lock(&shell.running) = Some(running);
+    *lock(&shell.watching) = Some(watching);
     let (nav, new) = (app.clone(), app.clone());
     let (base_nav, base_new) = (shell.base.clone(), shell.base.clone());
     let (base_load, base_title) = (shell.base.clone(), shell.base.clone());
@@ -294,12 +323,32 @@ fn guard(window: WebviewWindow, base: Arc<Mutex<String>>) {
     });
 }
 
-/// The application leaves the screen: a background task asked for, what is
-/// not on disk yet written (`Running::flush`, off the main thread), the
-/// task ended. So the files are current, for the Files app and for a
-/// backup, before iOS suspends the process; a kill while suspended loses
-/// nothing acknowledged either way (the journal).
+/// What the file presenter hears goes to the server (`Running::changed`),
+/// from the presenter's own queue.
+fn heard(app: &AppHandle) -> ios::Heard {
+    let app = app.clone();
+    Box::new(move |what, paths| {
+        let shell = app.state::<Shell>();
+        shell.log.say(&format!("presenter: {what} {paths:?}"));
+        if let Some(running) = lock(&shell.running).as_ref() {
+            running.changed(&paths);
+        }
+    })
+}
+
+/// The application leaves the screen: the file presenter taken away (iOS
+/// may terminate an application that enters the background with one), a
+/// background task asked for, what is not on disk yet written
+/// (`Running::flush`, off the main thread), the task ended. So the files
+/// are current, for the Files app and for a backup, before iOS suspends
+/// the process; a kill while suspended loses nothing acknowledged either
+/// way (the journal).
 fn leave(app: &AppHandle) {
+    let shell = app.state::<Shell>();
+    shell.away.store(true, Ordering::SeqCst);
+    if let Some(w) = lock(&shell.watching).as_ref() {
+        w.set(false);
+    }
     let task = ios::begin_background_task();
     let asked = task.is_some();
     let app = app.clone();
@@ -316,6 +365,41 @@ fn leave(app: &AppHandle) {
         ));
         if let Some(task) = task {
             let _ = app.run_on_main_thread(move || ios::end(task));
+        }
+    });
+}
+
+/// The application is back on the screen after leaving it (`why`: the
+/// event that said so; the first of them since it left does this): the
+/// file presenter registered again, then the library looked at again
+/// (`Running::recheck`, off the main thread), since nothing watched it
+/// while iOS held the process: an open note another program changed
+/// meanwhile shows the change, merged by the usual rules, and the list
+/// what came and went.
+fn back(app: &AppHandle, why: &str) {
+    let shell = app.state::<Shell>();
+    if !shell.away.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(w) = lock(&shell.watching).as_ref() {
+        w.set(true);
+    }
+    shell.log.say(why);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let shell = app.state::<Shell>();
+        let t = Instant::now();
+        let r = lock(&shell.running).as_ref().and_then(Running::recheck);
+        if let Some(r) = r {
+            shell.log.say(&format!(
+                "back: rechecked in {} ms ({} open, {} changed; {} files listed, {} came, {} went)",
+                t.elapsed().as_millis(),
+                r.open,
+                r.changed,
+                r.files,
+                r.came,
+                r.went
+            ));
         }
     });
 }

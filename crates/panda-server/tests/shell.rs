@@ -132,6 +132,60 @@ fn a_flush_puts_what_was_typed_on_disk_and_the_server_goes_on() {
     running.stop();
 }
 
+/// The iOS application's check on return and its file presenter's reports
+/// (DESIGN, "The iOS application"; `tests/recheck.rs` tests them on a
+/// server that does not watch): through the running server, a reported
+/// path named by another name of the library.
+#[cfg(unix)]
+#[test]
+fn a_check_on_return_and_a_reported_change_through_the_running_server() {
+    let top = tempfile::tempdir().unwrap();
+    let library = top.path().join("library");
+    std::fs::create_dir(&library).unwrap();
+    std::os::unix::fs::symlink(&library, top.path().join("link")).unwrap();
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(library.join("a.md"), "one\n").unwrap();
+    let running = shell::start(
+        &library,
+        data.path().to_path_buf(),
+        "/nonexistent".into(),
+        None,
+    )
+    .unwrap();
+    let base = running.base().to_string();
+    let client = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    client.block_on(async {
+        let origin = base.trim_end_matches('/').rsplit_once('/').unwrap().0;
+        let ws = format!("ws{}ws", base.strip_prefix("http").unwrap());
+        let mut req = ws.as_str().into_client_request().unwrap();
+        req.headers_mut().insert("Origin", origin.parse().unwrap());
+        let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+        let mut c = Client {
+            ws,
+            next: 1,
+            pending: VecDeque::new(),
+        };
+        c.request(json!({"t": "hello", "protocol": 0, "client": "test"}))
+            .await;
+        c.request(json!({"t": "list"})).await;
+        c.request(json!({"t": "open", "path": "a.md"})).await;
+        std::fs::write(library.join("b.md"), "two\n").unwrap();
+        let r = running.recheck().unwrap();
+        assert_eq!((r.open, r.files), (1, 2), "{r:?}");
+        // (whether the check or the system's watcher told first)
+        c.wait(|m| m["t"] == "files" && m["present"].to_string().contains("b.md"))
+            .await;
+        std::fs::write(library.join("a.md"), "changed\n").unwrap();
+        running.changed(&[top.path().join("link/a.md"), "/elsewhere/a.md".into()]);
+        c.wait(|m| m["t"] == "updates" && m["updates"][0]["client"] == "disk")
+            .await;
+    });
+    running.stop();
+}
+
 #[test]
 fn a_new_note_is_untitled_and_an_empty_one_is_let_go() {
     let library = tempfile::tempdir().unwrap();

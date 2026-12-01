@@ -159,7 +159,9 @@ pub struct AppState {
     _user_watcher: Option<user::Watcher>,
     /// Held for the server's life: one server per library and data folder.
     _lock: Option<File>,
-    _watcher: Option<watch::Watcher>,
+    /// What tells of other programs' changes (the system, or on iOS the
+    /// application: `watch`); none when the library is not watched.
+    watcher: Option<watch::Watcher>,
 }
 
 /// Locks the library's folder in the data folder, so that a second server on
@@ -354,8 +356,20 @@ impl AppState {
             user,
             _user_watcher: user_watcher,
             _lock: lock,
-            _watcher: watcher,
+            watcher,
         }))
+    }
+
+    /// Paths another program changed, as a window around the server heard
+    /// of them (the iOS application's file presenter): into the watcher's
+    /// gathering, handled as the system's reports are; with no watcher, to
+    /// the documents at once, on this thread (which must not be one of the
+    /// runtime's).
+    pub fn report(&self, paths: Vec<PathBuf>) {
+        match &self.watcher {
+            Some(w) => w.report(paths),
+            None => self.docs.changed(&paths),
+        }
     }
 }
 

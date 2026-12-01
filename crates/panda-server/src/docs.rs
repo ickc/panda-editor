@@ -31,7 +31,7 @@
 //! only by an operation, in the order of their paths), its `state` (the
 //! same), then the database. A document's `place` is taken alone.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -410,6 +410,63 @@ pub struct Docs {
     /// others wait their turn (a scan holds about five bytes for each
     /// byte of the note it reads).
     searches: Gate,
+    /// The files and folders the pages were last told of (the list's
+    /// answer, then each `files` message), so that the check on return
+    /// ([`Docs::recheck`]) can say what went while nothing watched. `None`
+    /// until a page asks for the list.
+    told: Mutex<Option<Told>>,
+}
+
+/// What the pages were told is in the library: paths relative to its
+/// root, with `/`.
+struct Told {
+    files: BTreeSet<String>,
+    folders: BTreeSet<String>,
+}
+
+impl Told {
+    fn of(l: &library::Listing) -> Told {
+        Told {
+            files: l.files.iter().map(|f| f.path.clone()).collect(),
+            folders: l.folders.iter().cloned().collect(),
+        }
+    }
+
+    /// Follows a `files` message as a page does: what is gone (a folder
+    /// with everything under it) first, then what is there.
+    fn follow(&mut self, present: &[FileEntry], gone: &[String], folders: &[String]) {
+        for g in gone {
+            for set in [&mut self.files, &mut self.folders] {
+                set.remove(g);
+                // (everything under `g/`: from "g/" to "g0", '0' following '/')
+                let under: Vec<String> = set
+                    .range(format!("{g}/")..format!("{g}0"))
+                    .cloned()
+                    .collect();
+                for u in under {
+                    set.remove(&u);
+                }
+            }
+        }
+        self.files.extend(present.iter().map(|f| f.path.clone()));
+        self.folders.extend(folders.iter().cloned());
+    }
+}
+
+/// What the check on return ([`Docs::recheck`]) found.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rechecked {
+    /// The open documents whose files were compared (their size and time).
+    pub open: usize,
+    /// Those whose file had changed, read again and followed.
+    pub changed: usize,
+    /// The files listed (the library walked); 0 when no page had asked
+    /// for the list yet (nothing walked then).
+    pub files: usize,
+    /// Files and folders that came, and that went, since the pages were
+    /// last told.
+    pub came: usize,
+    pub went: usize,
 }
 
 /// How many times longer than a note's a notebook's save waits for a
@@ -613,6 +670,7 @@ impl Docs {
             open: Mutex::new(HashMap::new()),
             loading: Mutex::new(()),
             searches: Gate::new(SEARCHES_AT_ONCE),
+            told: Mutex::new(None),
         }
     }
 
@@ -857,9 +915,76 @@ impl Docs {
         self.tell_files(present, gone, folders);
     }
 
+    /// The library's files and folders (a page's `list`), remembered as
+    /// what the pages know, for [`Docs::recheck`]. Call it off the async
+    /// threads.
+    pub fn list(&self) -> io::Result<library::Listing> {
+        let l = self.library().list()?;
+        *lock(&self.told) = Some(Told::of(&l));
+        Ok(l)
+    }
+
+    /// The check on return (DESIGN, "The iOS application": the application
+    /// back on the screen after iOS suspended it, when nothing watched the
+    /// library). Every open document whose file's size or time is not what
+    /// the core last saw reads its file again and follows it (merged by
+    /// the rules of `outside`, as for a change the watcher reports); then
+    /// the library is walked and the pages are told what files and
+    /// folders came and went since they were last told. Nothing else is
+    /// read: the other open files only have their size and time looked
+    /// at, and the walk reads folders, not files. Before any page has
+    /// asked for the list there is no list to keep current, and nothing is
+    /// walked. Call it off the async threads.
+    pub fn recheck(&self) -> Rechecked {
+        let docs: Vec<Arc<Doc>> = lock(&self.open).values().cloned().collect();
+        let mut r = Rechecked {
+            open: docs.len(),
+            changed: docs.iter().filter(|d| d.check_if_touched()).count(),
+            ..Rechecked::default()
+        };
+        if lock(&self.told).is_none() {
+            return r;
+        }
+        let Ok(now) = self.library().list() else {
+            return r;
+        };
+        r.files = now.files.len();
+        let (present, gone, folders) = {
+            let mut told = lock(&self.told);
+            let Some(before) = told.as_ref() else {
+                return r;
+            };
+            let after = Told::of(&now);
+            let present: Vec<FileEntry> = now
+                .files
+                .into_iter()
+                .filter(|f| !before.files.contains(&f.path))
+                .collect();
+            let folders: Vec<String> = after.folders.difference(&before.folders).cloned().collect();
+            let gone: Vec<String> = (before.files.difference(&after.files))
+                .chain(before.folders.difference(&after.folders))
+                .cloned()
+                .collect();
+            *told = Some(after);
+            (present, gone, folders)
+        };
+        r.came = present.len() + folders.len();
+        r.went = gone.len();
+        self.send_files(present, gone, folders);
+        r
+    }
+
     /// Tells every page what files and folders are there now, and what is
     /// gone (nothing when there is nothing to tell).
-    fn tell_files(
+    fn tell_files(&self, present: Vec<FileEntry>, gone: Vec<String>, folders: Vec<String>) {
+        if let Some(told) = lock(&self.told).as_mut() {
+            told.follow(&present, &gone, &folders);
+        }
+        self.send_files(present, gone, folders);
+    }
+
+    /// [`Docs::tell_files`]'s message, sent.
+    fn send_files(
         &self,
         mut present: Vec<FileEntry>,
         mut gone: Vec<String>,
@@ -2144,12 +2269,14 @@ impl Doc {
     }
 
     /// When the file's size or time is not what the core last saw, checks
-    /// it (the fallback where watching does not work).
-    fn check_if_touched(&self) {
+    /// it (the fallback where watching does not work); whether it did.
+    fn check_if_touched(&self) -> bool {
         let known = lock(&self.state).stamp;
-        if stamp(&self.file()) != known {
+        let touched = stamp(&self.file()) != known;
+        if touched {
             let _ = self.sync(false);
         }
+        touched
     }
 
     /// Reads the file and reacts to a change from outside; with `save`,

@@ -18,6 +18,7 @@ use panda_core::protocol::ErrorCode;
 use panda_core::settings;
 use serde_json::{Value, json};
 
+use crate::docs::Rechecked;
 use crate::{AppState, Config, DEBOUNCE, Lone, open};
 
 /// A server running in this process, on its own runtime.
@@ -176,6 +177,28 @@ pub fn keys() -> Vec<KeyBlock> {
     }]
 }
 
+/// `path` named under `root` (canonical), when it is in the library by
+/// some name: as given, or with its symbolic links resolved (iOS's `/var`
+/// is `/private/var`; the file presenter's addresses may use either). A
+/// path that is gone has the nearest folder above it that is there
+/// resolved.
+fn inside(root: &Path, path: &Path) -> Option<PathBuf> {
+    if path.starts_with(root) {
+        return Some(path.to_path_buf());
+    }
+    let mut there = path;
+    let mut rest = Vec::new();
+    loop {
+        if let Ok(real) = there.canonicalize() {
+            let mut p = real;
+            p.extend(rest.iter().rev());
+            return p.starts_with(root).then_some(p);
+        }
+        rest.push(there.file_name()?);
+        there = there.parent()?;
+    }
+}
+
 /// The name of a new note: `Untitled.md`, then `Untitled 2.md`, ….
 fn untitled(n: usize) -> String {
     if n <= 1 {
@@ -252,6 +275,36 @@ impl Running {
     pub fn flush(&self) {
         if let Some(state) = self.state.as_ref() {
             state.docs.flush_all();
+        }
+    }
+
+    /// Looks at the library again, now, and goes on serving: every open
+    /// note against its file (its size and time; one that changed is read
+    /// and followed, merged as for a change the watcher reports), and the
+    /// list (the pages told what came and went). What the iOS application
+    /// does when it comes back on the screen, since nothing watched the
+    /// library while iOS held the process (DESIGN, "The iOS
+    /// application"). Off the runtime's threads (it reads files); `None`
+    /// when the server is stopped.
+    pub fn recheck(&self) -> Option<Rechecked> {
+        self.state.as_ref().map(|state| state.docs.recheck())
+    }
+
+    /// Paths of the library another program changed (made, written,
+    /// removed, moved), as the window heard of them (the iOS application's
+    /// file presenter): the open notes there check their files, and the
+    /// pages hear what is there now, as for the system's watcher. A path
+    /// may name the library by another of its names (iOS's `/var` for
+    /// `/private/var`); one outside it is left. From any thread; it does
+    /// not wait for them to be handled.
+    pub fn changed(&self, paths: &[PathBuf]) {
+        let Some(state) = self.state.as_ref() else {
+            return;
+        };
+        let root = state.docs.library().root();
+        let paths: Vec<PathBuf> = paths.iter().filter_map(|p| inside(root, p)).collect();
+        if !paths.is_empty() {
+            state.report(paths);
         }
     }
 
@@ -593,6 +646,34 @@ mod tests {
     use super::*;
 
     const BASE: &str = "http://127.0.0.1:4321/0123456789abcdef0123456789abcdef/";
+
+    /// A path the file presenter gives may name the library by another of
+    /// its names (iOS's `/var` is `/private/var`): it is named under the
+    /// library's own, even when it is gone; one outside it is left.
+    #[cfg(unix)]
+    #[test]
+    fn a_reported_path_under_the_library_by_another_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/a.md"), "a").unwrap();
+        let root = root.canonicalize().unwrap();
+        std::os::unix::fs::symlink(&root, dir.path().join("link")).unwrap();
+        let link = dir.path().join("link");
+        assert_eq!(inside(&root, &root.join("a.md")), Some(root.join("a.md")));
+        assert_eq!(
+            inside(&root, &link.join("sub/a.md")),
+            Some(root.join("sub/a.md"))
+        );
+        // gone, and its folder too
+        assert_eq!(
+            inside(&root, &link.join("gone/b.md")),
+            Some(root.join("gone/b.md"))
+        );
+        assert_eq!(inside(&root, &link), Some(root.clone()));
+        assert_eq!(inside(&root, dir.path()), None);
+        assert_eq!(inside(&root, Path::new("/nonexistent/x.md")), None);
+    }
 
     #[test]
     fn where_an_address_goes() {
