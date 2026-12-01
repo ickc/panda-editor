@@ -66,19 +66,6 @@ export function backIfLost(): void {
   to.focus({ preventScroll: true });
 }
 
-/** A text given the focus with the caret outside it gets one at its
- * start, as `focus()` gives it: the browser's own giving back (Chromium's,
- * when a dialog closes; the click on its button had put the selection
- * outside the text) leaves the caret where it was, and what is typed
- * goes nowhere until the editor puts its own back, a timer's tick later
- * (CodeMirror's). The editor moves a caret at its start, just focused, to
- * its own (before a key's insertion too). */
-function caretIn(t: HTMLElement): void {
-  if (!t.isContentEditable || (t.parentElement?.isContentEditable ?? false)) return;
-  const sel = getSelection();
-  if (sel !== null && (sel.rangeCount === 0 || !t.contains(sel.anchorNode))) sel.collapse(t, 0);
-}
-
 /** Starts following the focus (once, as the page starts). */
 export function followFocus(): void {
   document.addEventListener(
@@ -86,7 +73,6 @@ export function followFocus(): void {
     (e) => {
       const t = e.target;
       if (!(t instanceof HTMLElement) || t.closest(PASSING) !== null) return;
-      caretIn(t);
       if (pressed !== null && t.contains(pressed.control)) pressed.took = t;
       else places = [t, ...places.filter((p) => p !== t && p.isConnected)].slice(0, 8);
     },

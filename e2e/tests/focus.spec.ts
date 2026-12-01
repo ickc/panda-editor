@@ -24,6 +24,16 @@ async function keysWork(page: Page): Promise<void> {
   // (Linux's WebKit types into the text's selection even with the focus
   // on nothing, which Escape and the text's own keys are not heard from)
   await expect(page.locator(".cm-content"), "the focus is back in the text").toBeFocused();
+  // (and its caret: Chromium gives the focus back, when a dialog closes
+  // after a click on its button, with the selection still outside the
+  // text, and keys typed then go nowhere until the editor puts its caret
+  // back, a timer's tick later: about 10 ms, which no person meets and a
+  // test alone does. A condition waited for, not a time.)
+  await expect
+    .poll(() => page.evaluate(() => document.querySelector(".cm-content")?.contains(getSelection()?.anchorNode ?? null) ?? false), {
+      message: "the caret is back in the text",
+    })
+    .toBe(true);
   await page.keyboard.type("Qz");
   await expect.poll(() => editorText(page), { message: "typing goes into the text" }).toContain("Qz");
   await page.keyboard.press(`${mod}+z`);
@@ -192,22 +202,48 @@ for (const [what, act] of Object.entries(CONTROLS)) {
       await expect(page.getByRole("button", { name: "Open the table editor" })).toHaveCount(1);
     }
     else await toEnd(page);
-    // Each time the focus comes back to the text, the caret is in it: a
-    // focus without one takes no keys until the editor puts its own back,
-    // a timer's tick later (Chromium's after a dialog closed by a click:
-    // the first keys of a quick typist, or of a test alone, went nowhere).
-    await page.locator(".cm-content").evaluate((text) => {
-      const w = window as unknown as { caretless: number };
-      w.caretless = 0;
-      text.addEventListener("focusin", () => {
-        const at = getSelection()?.anchorNode ?? null;
-        if (at === null || !text.contains(at)) w.caretless++;
-      });
-    });
     await act(page);
-    await expect(page.locator(".cm-content")).toBeFocused();
-    const caretless = await page.evaluate(() => (window as unknown as { caretless: number }).caretless);
-    expect(caretless, "the focus came back to the text with its caret").toBe(0);
     await keysWork(page);
   });
 }
+
+// A text given the focus back is not moved: a caret put at its start for
+// it (tried on 2026-12-01, for the keys Chromium loses in the tick before
+// the editor's caret is back) took a note scrolled down to its top in
+// WebKit each time quick open or the command list closed.
+test("a note scrolled down stays there when quick open and the command list close", async ({ page }, info) => {
+  const name = docName(info, "focus-scrolled");
+  const text = Array.from({ length: 300 }, (_, i) => `Line ${i + 1} of a long note.\n`).join("\n");
+  writeDoc(name, text);
+  await page.setViewportSize(WIDE);
+  await page.goto(hrefOf(name));
+  // (a long note's text is drawn where it shows: its first line is there)
+  await expect(page.locator(".cm-line").first()).toHaveText("Line 1 of a long note.");
+  await expect(page.locator("#status")).toHaveAttribute("data-state", "saved");
+  const mod = await secondary(page);
+  const scroller = page.locator(".cm-scroller");
+  /** Where the text is scrolled, once it has had time to move. */
+  const settled = () =>
+    scroller.evaluate(
+      (el) => new Promise<number>((done) => setTimeout(() => requestAnimationFrame(() => done(Math.round(el.scrollTop))), 300)),
+    );
+  // the caret at the top, the text scrolled away from it; then in view
+  for (const caretInView of [false, true]) {
+    await page.locator(".cm-line").first().click();
+    await scroller.evaluate((el) => (el.scrollTop = 2400));
+    if (caretInView) {
+      const box = (await scroller.boundingBox())!;
+      await page.mouse.click(box.x + 80, box.y + box.height / 2);
+    }
+    const at = await settled();
+    expect(at).toBeGreaterThan(2000);
+    for (const key of [`${mod}+p`, `${mod}+Shift+p`]) {
+      await page.keyboard.press(key);
+      await expect(page.locator("#quick-open")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(page.locator("#quick-open")).toBeHidden();
+      await expect(page.locator(".cm-content")).toBeFocused();
+      expect(await settled(), `after ${key} and Escape, the caret ${caretInView ? "in view" : "out of view"}`).toBe(at);
+    }
+  }
+});
