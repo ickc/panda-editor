@@ -264,6 +264,9 @@ pub mod bench {
             "tab" => (48, "\t", "\u{19}"),
             "]" => (30, "]", "}"),
             "[" => (33, "[", "{"),
+            // (the tab of a number: Ctrl-1 and Ctrl-2)
+            "1" => (18, "1", "!"),
+            "2" => (19, "2", "@"),
             _ => return Err(format!("unknown key {base}")),
         };
         let chars = NSString::from_str(if shift { shifted } else { plain });
