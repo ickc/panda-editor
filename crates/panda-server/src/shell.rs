@@ -907,6 +907,86 @@ pub fn switcher_list(
     out
 }
 
+/// Where a folder of an iPhone or iPad is, in Files' words, from its path
+/// alone (DESIGN, "The iOS application":
+/// iOS names iCloud Drive but never another application's folder, only
+/// its container's number): `on_my` is "On My iPhone" or "On My iPad".
+///
+/// - in iCloud Drive (`…/Mobile Documents/com~apple~CloudDocs/…`):
+///   "iCloud Drive", then the folders above it there ("iCloud Drive ›
+///   Notes" for `…/CloudDocs/Notes/Work`);
+/// - in another application's iCloud folder (`…/Mobile Documents/ID/…`):
+///   "iCloud Drive" (its application's name is not in the path);
+/// - in an application's container (`…/Containers/Data/Application/…`,
+///   another application's folder in Files): `on_my` alone;
+/// - elsewhere (another provider): nothing.
+pub fn ios_place(path: &Path, on_my: &str) -> String {
+    let parts: Vec<String> = path
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let at = |name: &str| parts.iter().position(|p| p == name);
+    if let Some(i) = at("Mobile Documents") {
+        let mut out = vec!["iCloud Drive".to_string()];
+        if parts.get(i + 1).map(String::as_str) == Some("com~apple~CloudDocs") {
+            // (the folders between iCloud Drive and this one)
+            let above = parts.len().saturating_sub(1);
+            out.extend(parts[(i + 2).min(above)..above].iter().cloned());
+        }
+        return out.join(" › ");
+    }
+    let contained = parts
+        .windows(3)
+        .any(|w| w[0] == "Containers" && w[1] == "Data" && w[2] == "Application");
+    if contained {
+        return on_my.to_string();
+    }
+    String::new()
+}
+
+/// The library switcher's list as the iOS application has it (DESIGN, "The
+/// iOS application", "Several libraries"): the library of the page that
+/// asks (`current`, a key of this list) first; then the folders picked,
+/// most recent first (`recent`, each named by its path); Panda's own folder
+/// (key [`DRAFTS_KEY`], the container's `Documents`: "Panda", "On My
+/// iPhone") last when it is not the current one. No dot: every library of
+/// the list is a switch away, none has a window of its own. Any but Panda's
+/// own folder and the current one may be forgotten. A path that is not
+/// UTF-8 is left out.
+pub fn ios_switcher_list(current: &str, recent: &[Recent], on_my: &str) -> Vec<HostLibrary> {
+    let own = || HostLibrary {
+        key: DRAFTS_KEY.into(),
+        name: "Panda".into(),
+        place: on_my.to_string(),
+        kind: LibraryKind::Panda,
+        current: current == DRAFTS_KEY,
+        open: false,
+        forgettable: false,
+    };
+    let picked = |r: &Recent| -> Option<HostLibrary> {
+        let key = r.path.to_str()?.to_string();
+        Some(HostLibrary {
+            current: key == current,
+            forgettable: key != current,
+            name: r
+                .path
+                .file_name()
+                .map_or_else(|| key.clone(), |n| n.to_string_lossy().into_owned()),
+            place: ios_place(&r.path, on_my),
+            kind: LibraryKind::Folder,
+            open: false,
+            key,
+        })
+    };
+    let mut out: Vec<HostLibrary> = recent.iter().filter_map(picked).collect();
+    out.push(own());
+    // (the current one first, the rest in their order; one row a library)
+    out.sort_by_key(|r| !r.current);
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|r| seen.insert(r.key.clone()));
+    out
+}
+
 /// The recent folders' file, in the data folder.
 pub const RECENT_FILE: &str = "recent.json";
 
@@ -1405,6 +1485,99 @@ mod tests {
             "/Volumes/Disk/Notes"
         );
         assert_eq!(place(Path::new("/x"), Path::new("")), "/x");
+    }
+
+    #[test]
+    fn where_a_folder_of_the_phone_is() {
+        let on = "On My iPhone";
+        let cloud = "/private/var/mobile/Library/Mobile Documents/com~apple~CloudDocs";
+        assert_eq!(
+            ios_place(Path::new(&format!("{cloud}/Notes")), on),
+            "iCloud Drive"
+        );
+        assert_eq!(
+            ios_place(Path::new(&format!("{cloud}/Notes/Work/Week")), on),
+            "iCloud Drive › Notes › Work"
+        );
+        // (iOS's `/var` is `/private/var`: either)
+        assert_eq!(
+            ios_place(
+                Path::new("/var/mobile/Library/Mobile Documents/com~apple~CloudDocs/A"),
+                on
+            ),
+            "iCloud Drive"
+        );
+        // another application's iCloud folder: its name is not in the path
+        assert_eq!(
+            ios_place(
+                Path::new(
+                    "/private/var/mobile/Library/Mobile Documents/iCloud~com~example~app/Documents/Vault"
+                ),
+                on
+            ),
+            "iCloud Drive"
+        );
+        // another application's folder: iOS gives its number, not its name
+        assert_eq!(
+            ios_place(
+                Path::new(
+                    "/private/var/mobile/Containers/Data/Application/00000000-0000-0000-0000-000000000000/Documents/Notes"
+                ),
+                "On My iPad"
+            ),
+            "On My iPad"
+        );
+        assert_eq!(ios_place(Path::new("/somewhere/else"), on), "");
+    }
+
+    #[test]
+    fn the_phones_switcher_list() {
+        let entry = |p: &str| Recent {
+            path: PathBuf::from(p),
+            bookmark: vec![1],
+        };
+        let cloud = "/private/var/mobile/Library/Mobile Documents/com~apple~CloudDocs";
+        let recent = vec![
+            entry(&format!("{cloud}/Work")),
+            entry("/private/var/mobile/Containers/Data/Application/X/Documents/Notes"),
+            entry(&format!("{cloud}/Old")),
+        ];
+        let rows = |current: &str| ios_switcher_list(current, &recent, "On My iPhone");
+        let summary = |rows: Vec<HostLibrary>| -> Vec<(String, String, bool, bool)> {
+            rows.into_iter()
+                .map(|r| (r.name, r.place, r.current, r.forgettable))
+                .collect()
+        };
+        let s = |a: &str, b: &str, c, f| (a.to_string(), b.to_string(), c, f);
+        // in Panda's own folder: it first, the picked ones most recent first
+        assert_eq!(
+            summary(rows(DRAFTS_KEY)),
+            vec![
+                s("Panda", "On My iPhone", true, false),
+                s("Work", "iCloud Drive", false, true),
+                s("Notes", "On My iPhone", false, true),
+                s("Old", "iCloud Drive", false, true),
+            ]
+        );
+        // in a picked folder: it first, the others in their order, Panda last
+        let all = rows(&format!("{cloud}/Old"));
+        assert_eq!(
+            summary(all.clone()),
+            vec![
+                s("Old", "iCloud Drive", true, false),
+                s("Work", "iCloud Drive", false, true),
+                s("Notes", "On My iPhone", false, true),
+                s("Panda", "On My iPhone", false, false),
+            ]
+        );
+        assert_eq!(all[3].kind, LibraryKind::Panda);
+        assert!(all.iter().all(|r| !r.open));
+        assert_eq!(all[1].key, format!("{cloud}/Work"));
+        // nothing picked yet
+        assert_eq!(
+            summary(ios_switcher_list(DRAFTS_KEY, &[], "On My iPad")),
+            vec![s("Panda", "On My iPad", true, false)]
+        );
     }
 
     #[test]

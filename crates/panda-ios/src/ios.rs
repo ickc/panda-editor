@@ -1,27 +1,39 @@
 //! What the iOS application asks of UIKit and Foundation, through Apple's
 //! own calls (objc2's bindings): time to finish its writes when it leaves
 //! the screen (a background task), a web address given to the system
-//! (Safari, or the application that takes it), and a file presenter on
-//! the library's folder (what other programs' coordinated writes there are
-//! heard by). The only `unsafe` of the application is here: reading
-//! UIKit's constant for "no task", the one method that objc2 leaves
-//! `unsafe` (its options' type, an empty dictionary here), and the file
-//! presenter's class, declared to the Objective-C runtime.
+//! (Safari, or the application that takes it), a file presenter on each
+//! library's folder (what other programs' writes there are heard by), and
+//! for the folders the person picks (DESIGN, "Several libraries"): the
+//! system's folder picker, the folder's security scope and its bookmark,
+//! and an alert for what has no row to be said in. The only `unsafe` of
+//! the application is here: reading UIKit's constant for "no task", the
+//! methods objc2 leaves `unsafe` (an options dictionary, a bookmark's
+//! stale flag, the security scope's two calls, a class looked up at run
+//! time), and the two classes declared to the Objective-C runtime (the
+//! presenter, the picker's delegate).
 
 #![allow(unsafe_code)]
 
+use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{AnyThread, DefinedClass, MainThreadMarker, define_class, msg_send};
-use objc2_foundation::{
-    NSDictionary, NSFileCoordinator, NSFilePresenter, NSOperationQueue, NSString, NSURL,
+use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
 };
-use objc2_ui_kit::{UIApplication, UIBackgroundTaskInvalid};
+use objc2_foundation::{
+    NSArray, NSData, NSDictionary, NSError, NSFileCoordinator, NSFilePresenter, NSOperationQueue,
+    NSString, NSURL, NSURLBookmarkCreationOptions, NSURLBookmarkResolutionOptions,
+};
+use objc2_ui_kit::{
+    UIAlertAction, UIAlertActionStyle, UIAlertController, UIAlertControllerStyle, UIApplication,
+    UIBackgroundTaskInvalid, UIDevice, UIDocumentPickerDelegate, UIDocumentPickerViewController,
+    UIUserInterfaceIdiom, UIViewController,
+};
 
 /// A background task begun, until [`end`]: its identifier, or "no task"
 /// once it has ended (by `end`, or by the system's expiry, whichever comes
@@ -141,6 +153,13 @@ define_class!(
         fn presented_subitem_did_move(&self, from: &NSURL, to: &NSURL) {
             self.tell("moved", &[from, to]);
         }
+
+        // (the folder itself: all a change iCloud brings from another
+        // device may say, a rename there among them)
+        #[unsafe(method(presentedItemDidChange))]
+        fn presented_item_did_change(&self) {
+            self.tell("folder", &[]);
+        }
     }
 );
 
@@ -201,4 +220,266 @@ impl Watching {
             NSFileCoordinator::removeFilePresenter(p);
         }
     }
+}
+
+// ---- the folders the person picks
+
+/// A folder the person granted, accessed (`startAccessingSecurityScopedResource`)
+/// until this is dropped (`stop…`, which Apple asks to balance each start).
+pub struct Scope(Retained<NSURL>);
+
+// SAFETY: an NSURL is immutable, and Foundation's immutable objects may be
+// used from any thread (Apple's "Thread Safety Summary"); the scope's two
+// calls are made once each
+unsafe impl Send for Scope {}
+// SAFETY: as above
+unsafe impl Sync for Scope {}
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        // SAFETY: a plain call on a file URL whose access this started
+        unsafe { self.0.stopAccessingSecurityScopedResource() }
+    }
+}
+
+/// A folder granted: where it is now, the bookmark that opens it again,
+/// and its access.
+pub struct Granted {
+    pub path: PathBuf,
+    pub bookmark: Vec<u8>,
+    pub scope: Scope,
+}
+
+fn path_of(url: &NSURL) -> PathBuf {
+    url.path()
+        .map(|p| PathBuf::from(p.to_string()))
+        .unwrap_or_default()
+}
+
+fn error(e: &NSError) -> String {
+    format!("{} {}: {}", e.domain(), e.code(), e.localizedDescription())
+}
+
+/// The bookmark of `url` (no options: iOS has no security-scope option;
+/// a plain bookmark resolved after a relaunch and a restart, 1.8 KB).
+fn bookmark(url: &NSURL) -> Result<Vec<u8>, String> {
+    url.bookmarkDataWithOptions_includingResourceValuesForKeys_relativeToURL_error(
+        NSURLBookmarkCreationOptions::empty(),
+        None,
+        None,
+    )
+    .map(|d| d.to_vec())
+    .map_err(|e| error(&e))
+}
+
+/// Accesses the folder the picker gave (`url`) and makes its bookmark. On
+/// the main thread, in the picker's answer.
+fn grant(url: &NSURL) -> Result<Granted, String> {
+    // SAFETY: a plain call on the picker's file URL
+    if !unsafe { url.startAccessingSecurityScopedResource() } {
+        return Err("iOS did not give Panda access to it".into());
+    }
+    let scope = Scope(url.retain());
+    Ok(Granted {
+        path: path_of(url),
+        bookmark: bookmark(url)?,
+        scope,
+    })
+}
+
+/// Opens a kept bookmark: the folder's path now, its access, and the
+/// bookmark to keep (a new one when the old one is stale: the folder moved
+/// or was renamed). `Err`: iOS's own words, for the log.
+pub fn resolve(kept: &[u8]) -> Result<Granted, String> {
+    let data = NSData::with_bytes(kept);
+    let mut stale = Bool::NO;
+    // SAFETY: `stale` is a valid pointer for the call
+    let url = unsafe {
+        NSURL::URLByResolvingBookmarkData_options_relativeToURL_bookmarkDataIsStale_error(
+            &data,
+            NSURLBookmarkResolutionOptions::empty(),
+            None,
+            &mut stale,
+        )
+    }
+    .map_err(|e| error(&e))?;
+    // SAFETY: a plain call on the resolved file URL
+    if !unsafe { url.startAccessingSecurityScopedResource() } {
+        return Err("access refused".into());
+    }
+    let scope = Scope(url.clone());
+    let bookmark = if stale.as_bool() {
+        bookmark(&url)?
+    } else {
+        kept.to_vec()
+    };
+    Ok(Granted {
+        path: path_of(&url),
+        bookmark,
+        scope,
+    })
+}
+
+/// What the picker gave: a folder granted, an error, or nothing (cancelled).
+pub type Picked = Box<dyn Fn(Option<Result<Granted, String>>)>;
+
+pub struct PickerIvars {
+    picked: Picked,
+}
+
+define_class!(
+    // SAFETY: NSObject has no rule for its subclasses; no `Drop`; the two
+    // methods have UIKit's selectors and types
+    // (`UIDocumentPickerDelegate`)
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = PickerIvars]
+    struct PickerDelegate;
+
+    unsafe impl NSObjectProtocol for PickerDelegate {}
+
+    unsafe impl UIDocumentPickerDelegate for PickerDelegate {
+        #[unsafe(method(documentPicker:didPickDocumentsAtURLs:))]
+        fn did_pick(&self, _c: &UIDocumentPickerViewController, urls: &NSArray<NSURL>) {
+            (self.ivars().picked)(urls.firstObject().map(|u| grant(&u)));
+        }
+
+        #[unsafe(method(documentPickerWasCancelled:))]
+        fn cancelled(&self, _c: &UIDocumentPickerViewController) {
+            (self.ivars().picked)(None);
+        }
+    }
+);
+
+/// Shows the system's folder picker over the web view's view controller
+/// `vc` (Tauri's `PlatformWebview::view_controller`), opened in `at` when
+/// it is given; `picked` is told on the main thread. On the main thread.
+pub fn pick_folder(vc: *mut c_void, at: Option<&Path>, picked: Picked) -> Result<(), String> {
+    let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
+    if vc.is_null() {
+        return Err("no window to show it over".into());
+    }
+    // SAFETY: Tauri gives the web view's UIViewController, alive while
+    // its window is
+    let vc: &UIViewController = unsafe { &*vc.cast::<UIViewController>() };
+    let cls = AnyClass::get(c"UTType").ok_or("no UTType")?;
+    // SAFETY: +[UTType typeWithIdentifier:] takes a string and gives a
+    // UTType or nil
+    let folder: Option<Retained<AnyObject>> =
+        unsafe { msg_send![cls, typeWithIdentifier: &*NSString::from_str("public.folder")] };
+    let types = NSArray::from_retained_slice(&[folder.ok_or("no folder type")?]);
+    // SAFETY: the initializer takes an array of UTType
+    let picker: Retained<UIDocumentPickerViewController> = unsafe {
+        msg_send![UIDocumentPickerViewController::alloc(mtm), initForOpeningContentTypes: &*types]
+    };
+    if let Some(at) = at {
+        let url =
+            NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&at.to_string_lossy()), true);
+        picker.setDirectoryURL(Some(&url));
+    }
+    let delegate = PickerDelegate::alloc(mtm).set_ivars(PickerIvars { picked });
+    // SAFETY: NSObject's init on an object whose ivars are set
+    let delegate: Retained<PickerDelegate> = unsafe { msg_send![super(delegate), init] };
+    picker.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    // (the picker holds its delegate weakly: kept for the process's life,
+    // a few dozen bytes a pick)
+    std::mem::forget(delegate);
+    vc.presentViewController_animated_completion(&picker, true, None);
+    Ok(())
+}
+
+/// A sentence in an alert with one button, over `vc`. On the main thread.
+pub fn alert(vc: *mut c_void, message: &str) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    if vc.is_null() {
+        return;
+    }
+    // SAFETY: as in `pick_folder`
+    let vc: &UIViewController = unsafe { &*vc.cast::<UIViewController>() };
+    let a = UIAlertController::alertControllerWithTitle_message_preferredStyle(
+        Some(&NSString::from_str("Panda")),
+        Some(&NSString::from_str(message)),
+        UIAlertControllerStyle::Alert,
+        mtm,
+    );
+    let ok = UIAlertAction::actionWithTitle_style_handler(
+        Some(&NSString::from_str("OK")),
+        UIAlertActionStyle::Default,
+        None,
+        mtm,
+    );
+    a.addAction(&ok);
+    vc.presentViewController_animated_completion(&a, true, None);
+}
+
+/// "On My iPhone" or "On My iPad", as Files says it. On the main thread
+/// ("On My iPhone" elsewhere).
+pub fn on_my() -> &'static str {
+    match MainThreadMarker::new().map(|mtm| UIDevice::currentDevice(mtm).userInterfaceIdiom()) {
+        Some(UIUserInterfaceIdiom::Pad) => "On My iPad",
+        _ => "On My iPhone",
+    }
+}
+
+/// The bench's build: a folder given by its path taken as picked (its
+/// bookmark made from a plain file URL; the simulator does not confine an
+/// application).
+#[cfg(feature = "bench")]
+pub fn granted_path(path: &Path) -> Result<Granted, String> {
+    let url =
+        NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&path.to_string_lossy()), true);
+    grant(&url)
+}
+
+/// The bench's build: the process's physical footprint (what Xcode's gauge
+/// and the system's limit count: `task_info`'s `TASK_VM_INFO`) and what is
+/// left before the limit (`os_proc_available_memory`), in MB.
+#[cfg(feature = "bench")]
+pub fn memory() -> String {
+    /// `struct task_vm_info` of `<mach/task_info.h>` up to
+    /// `phys_footprint` (its first revision)
+    #[repr(C)]
+    #[derive(Default)]
+    struct VmInfo {
+        virtual_size: u64,
+        region_count: i32,
+        page_size: i32,
+        resident_size: u64,
+        resident_size_peak: u64,
+        rest: [u64; 14],
+        phys_footprint: u64,
+    }
+    const TASK_VM_INFO: u32 = 22;
+    unsafe extern "C" {
+        static mach_task_self_: u32;
+        fn task_info(task: u32, flavor: u32, out: *mut i32, count: *mut u32) -> i32;
+        fn os_proc_available_memory() -> usize;
+    }
+    let mut info = VmInfo::default();
+    let mut count = (std::mem::size_of::<VmInfo>() / 4) as u32;
+    // SAFETY: our own task, a buffer of `count` words of the flavour's
+    // layout; the other call takes nothing
+    let (r, avail) = unsafe {
+        (
+            task_info(
+                mach_task_self_,
+                TASK_VM_INFO,
+                (&raw mut info).cast(),
+                &mut count,
+            ),
+            os_proc_available_memory(),
+        )
+    };
+    let mb = |b: u64| b as f64 / 1_048_576.0;
+    if r != 0 {
+        return format!("task_info failed ({r})");
+    }
+    format!(
+        "footprint {:.1} MB (resident {:.1}), available {:.0} MB",
+        mb(info.phys_footprint),
+        mb(info.resident_size),
+        mb(avail as u64)
+    )
 }

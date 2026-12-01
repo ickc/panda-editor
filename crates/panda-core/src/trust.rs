@@ -233,6 +233,32 @@ mod tests {
         assert_eq!(list.libraries.len(), 1);
     }
 
+    /// A folder picked on iOS is judged as any: a folder inside a
+    /// trusted library, or the folder around it, is another library and
+    /// restricted; the same folder by another of its names (iOS's `/var`
+    /// is `/private/var`) is the same library.
+    #[test]
+    fn a_folder_inside_or_around_a_trusted_one_is_restricted() {
+        let (top, data, lib) = dirs();
+        let inner = lib.join("Notes");
+        fs::create_dir(&inner).unwrap();
+        set(&data, &lib, true).unwrap();
+        assert_eq!(is_trusted(&data, &lib), Ok(true));
+        assert_eq!(is_trusted(&data, &inner), Ok(false));
+        assert_eq!(is_trusted(&data, top.path()), Ok(false));
+        #[cfg(unix)]
+        {
+            let other_name = top.path().join("var");
+            std::os::unix::fs::symlink(&lib, &other_name).unwrap();
+            assert_eq!(is_trusted(&data, &other_name), Ok(true));
+            // trusting the inner folder does not trust the outer, nor back
+            set(&data, &inner, true).unwrap();
+            set(&data, &lib, false).unwrap();
+            assert_eq!(is_trusted(&data, &inner), Ok(true));
+            assert_eq!(is_trusted(&data, &lib), Ok(false));
+        }
+    }
+
     #[test]
     fn the_list_is_its_owners_alone() {
         let (_top, data, lib) = dirs();

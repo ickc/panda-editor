@@ -40,8 +40,8 @@ tauri = { version = "2.12", default-features = false, features = ["wry", "webvie
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDictionary", "NSFileCoordinator", "NSFilePresenter", "NSOperation", "NSString", "NSURL"] }
-objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "block2", "UIApplication", "UIResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSFileCoordinator", "NSFilePresenter", "NSOperation", "NSString", "NSURL"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "block2", "UIAlertController", "UIApplication", "UIDevice", "UIDocumentPickerViewController", "UIResponder", "UIViewController"] }
 
 [lints.rust]
 # `forbid` in the other crates; here `deny`, so that one module
