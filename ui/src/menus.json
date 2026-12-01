@@ -27,6 +27,7 @@
         { "app": "open-folder", "title": "Open Folder…", "key": "secondary-shift-o" },
         { "command": "note.quick_open", "title": "Open Quickly…", "key": "secondary-p" },
         { "system": "open_recent" },
+        { "command": "library.switch", "title": "Switch Library…", "key": "ctrl-r" },
         { "command": "tab.reopen", "title": "Reopen Closed Tab", "key": "secondary-shift-t" },
         "-",
         { "app": "close-tab", "title": "Close Tab", "key": "secondary-w" },

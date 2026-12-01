@@ -266,6 +266,7 @@ async fn serve(args: ServeArgs) -> std::io::Result<()> {
         shell_keys: Vec::new(),
         lone: None,
         trusted: args.trusted,
+        host: None,
     })?;
     // the loopback address only (DESIGN, "Security rules")
     let listener =
@@ -315,6 +316,7 @@ async fn open_path(args: OpenArgs) -> std::io::Result<()> {
         shell_keys: Vec::new(),
         lone: None,
         trusted: false,
+        host: None,
     })?;
     // the loopback address only (DESIGN, "Security rules")
     let listener =

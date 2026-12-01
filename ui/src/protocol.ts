@@ -191,7 +191,33 @@ export type Request =
   /** The core lets go of the kernel (it keeps running on the server). */
   | { t: "kernel-disconnect"; path: string }
   /** The kernel stopped on the server, then let go of. */
-  | { t: "kernel-shutdown"; path: string };
+  | { t: "kernel-shutdown"; path: string }
+  /** The library switcher (added 2026-12-01; switcher.ts): the person's
+   * libraries as the application around the server lists them, each by a
+   * token made for this run; a switch, the folder picker (at a library
+   * that could not be reached: "Pick it again…"), a library forgotten.
+   * `no-libraries` from a server with no application around it. */
+  | { t: "libraries" }
+  | { t: "switch"; library: string }
+  | { t: "open-folder"; library?: string }
+  | { t: "forget"; library: string };
+
+/** A library of the switcher's list (`libraries`): never its address or
+ * path, only what the person reads and the token it is asked by. */
+export interface LibraryRow {
+  token: string;
+  name: string;
+  /** Where it is, in the application's words; absent when it does not say. */
+  place?: string;
+  /** A folder, Panda's own folder (the Mac's Drafts), a file opened alone. */
+  kind: "folder" | "panda" | "file";
+  /** The library this page shows. */
+  current?: boolean;
+  /** A window of the application shows it. */
+  open?: boolean;
+  /** It may be forgotten. */
+  forget?: boolean;
+}
 
 /** An outliner's operation (the core's `outline.rs`). */
 export type OutlineOp = "done" | "cancelled" | "note" | "sort-due" | "archive" | "format" | "indent" | "outdent" | "up" | "down" | "markdown";
@@ -341,6 +367,9 @@ export interface HelloAnswer {
   /** Whether this library is trusted on this device (added 2026-11-28;
    * trust.ts); absent, it is not. */
   trust?: Trust;
+  /** An application around the server switches libraries (added
+   * 2026-12-01; switcher.ts); absent, the page shows the name only. */
+  libraries?: boolean;
 }
 
 /** Whether the library is trusted on this device (DESIGN, "Trusting a
@@ -515,6 +544,10 @@ export interface Answers {
   "kernel-restart": Record<string, never>;
   "kernel-disconnect": Record<string, never>;
   "kernel-shutdown": Record<string, never>;
+  libraries: { libraries: LibraryRow[] };
+  switch: Record<string, never>;
+  "open-folder": Record<string, never>;
+  forget: { libraries: LibraryRow[] };
 }
 
 export type LineEnding = "lf" | "crlf" | "cr";

@@ -170,6 +170,7 @@ impl Conn {
                     kinds: panda_core::kind::all_names(),
                     power: crate::kernel::POWER,
                     trust: Some(trust),
+                    libraries: self.state.switcher.is_some(),
                 };
                 self.send(Message::ok(id, answer));
             }
@@ -435,7 +436,61 @@ impl Conn {
                 )
                 .await;
             }
+            // the library switcher (DESIGN, "The library switcher"): asked
+            // of the application around the server, by tokens only
+            // (`host.rs`); refused when there is none
+            Request::Libraries { id } => {
+                self.hosted(
+                    id,
+                    |s| s.list(),
+                    |libraries| Answer::Libraries { libraries },
+                )
+                .await;
+            }
+            Request::Switch { id, library } => {
+                self.hosted(id, move |s| s.switch(&library), |()| Answer::Done {})
+                    .await;
+            }
+            Request::OpenFolder { id, library } => {
+                self.hosted(
+                    id,
+                    move |s| s.open_folder(library.as_deref()),
+                    |()| Answer::Done {},
+                )
+                .await;
+            }
+            Request::Forget { id, library } => {
+                self.hosted(
+                    id,
+                    move |s| s.forget(&library),
+                    |libraries| Answer::Libraries { libraries },
+                )
+                .await;
+            }
         }
+    }
+
+    /// A request of the library switcher: asked of the application around
+    /// the server off the async threads (it may wait for its own), or
+    /// refused when there is none.
+    async fn hosted<T: Send + 'static>(
+        &self,
+        id: u64,
+        f: impl FnOnce(&crate::host::Switcher) -> Result<T, Refusal> + Send + 'static,
+        ok: impl FnOnce(T) -> Answer,
+    ) {
+        if self.state.switcher.is_none() {
+            return self.refuse(Some(id), ErrorCode::NoLibraries, crate::host::NO_HOST);
+        }
+        self.run(
+            id,
+            move |state| match &state.switcher {
+                Some(s) => f(s),
+                None => Err((ErrorCode::NoLibraries, crate::host::NO_HOST.to_string())),
+            },
+            ok,
+        )
+        .await;
     }
 
     /// Power mode's requests (DESIGN, "Power mode: a Jupyter server"):

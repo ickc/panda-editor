@@ -23,6 +23,7 @@ fn what_was_typed_is_on_disk_when_the_application_stops_the_server() {
         data.path().to_path_buf(),
         "/nonexistent".into(),
         None,
+        None,
     )
     .unwrap();
     let base = running.base().to_string();
@@ -90,6 +91,7 @@ fn a_flush_puts_what_was_typed_on_disk_and_the_server_goes_on() {
         data.path().to_path_buf(),
         "/nonexistent".into(),
         None,
+        None,
     )
     .unwrap();
     let base = running.base().to_string();
@@ -151,6 +153,7 @@ fn a_check_on_return_and_a_reported_change_through_the_running_server() {
         data.path().to_path_buf(),
         "/nonexistent".into(),
         None,
+        None,
     )
     .unwrap();
     let base = running.base().to_string();
@@ -200,6 +203,7 @@ fn a_new_note_is_untitled_and_saved_as_elsewhere() {
         library.path(),
         data.path().to_path_buf(),
         "/nonexistent".into(),
+        None,
         None,
     )
     .unwrap();
@@ -291,6 +295,7 @@ fn drafts_left_empty_are_let_go_and_nothing_else() {
         "/nonexistent".into(),
         None,
         idle,
+        None,
     )
     .unwrap();
     let base = running.base().to_string();

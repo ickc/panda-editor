@@ -31,6 +31,8 @@ export const NAMES = [
   "layout-sidebar-right",
   "list-tree",
   "player-play",
+  // the library switcher's chevron (DESIGN, "The library switcher")
+  "selector",
   "shield-lock",
   "x",
   // files (ui/src/fileicons.ts)

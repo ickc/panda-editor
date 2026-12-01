@@ -182,7 +182,8 @@ fn open(app: &AppHandle, library: PathBuf, data: PathBuf, ui: PathBuf) {
     let path = library.clone();
     // (the library is restricted until the person trusts it, as any:
     // DESIGN, "Trusting a library")
-    let started = shell::start(&path, data, ui, panda_core::user::default_path());
+    // (no library switcher yet)
+    let started = shell::start(&path, data, ui, panda_core::user::default_path(), None);
     let running = match started {
         Ok(running) => running,
         Err(e) => {

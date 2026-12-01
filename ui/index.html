@@ -67,7 +67,13 @@
     <!-- The left side, where: a drawer on a narrow screen, the files'
          column on a wide one. -->
     <nav id="sidebar" aria-label="Files" tabindex="-1">
-      <div class="head"><strong id="library">Panda</strong></div>
+      <!-- The library's name: with an application around the server, the
+           library switcher's button (switcher.ts), a menu of the person's
+           libraries; in a browser, plain text. -->
+      <div class="head">
+        <strong id="library">Panda</strong>
+        <button id="library-switch" type="button" hidden></button>
+      </div>
       <input id="filter" type="search" placeholder="Filter by path" aria-label="Filter files by path" />
       <p id="filter-summary" class="summary" aria-live="polite"></p>
       <ul id="matches" class="matches" aria-label="Matching files"></ul>

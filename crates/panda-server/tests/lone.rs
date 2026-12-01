@@ -96,6 +96,7 @@ async fn start_alone(debounce: Duration, before: impl FnOnce(&Path)) -> Alone {
             copies: top.path().join("app/Drafts"),
         }),
         trusted: false,
+        host: None,
     })
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -380,6 +381,7 @@ fn the_application_starts_a_file_alone_and_stops_it_with_the_typing_saved() {
             temporary: top.path().join("tmp"),
             copies: top.path().join("Drafts"),
         },
+        None,
     )
     .unwrap();
     assert!(running.is_lone());

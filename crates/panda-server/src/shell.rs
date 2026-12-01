@@ -20,6 +20,7 @@ use panda_core::settings;
 use serde_json::{Value, json};
 
 use crate::docs::Rechecked;
+use crate::host::Host;
 use crate::{AppState, Config, DEBOUNCE, Lone, open};
 
 /// A server running in this process, on its own runtime.
@@ -69,12 +70,15 @@ impl std::error::Error for StartError {}
 /// Starts a server for `path` (a folder, or a note of one: as `panda
 /// open`), on 127.0.0.1 and a free port, under a secret path of 128 random
 /// bits made for this run. `ui` is the built interface; `settings` the
-/// person's settings file.
+/// person's settings file; `host` what the application does for the
+/// page's library switcher (DESIGN, "The library switcher"; `None`: the
+/// page shows the library's name only).
 pub fn start(
     path: &Path,
     data: PathBuf,
     ui: PathBuf,
     settings: Option<PathBuf>,
+    host: Option<Arc<dyn Host>>,
 ) -> Result<Running, StartError> {
     let (library, note) = open::library_and_note(path).map_err(StartError::Folder)?;
     // a folder that cannot be listed is refused here, not served empty (in
@@ -86,7 +90,7 @@ pub fn start(
         ))
     })?;
     let fragment = note.as_deref().map(open::fragment).unwrap_or_default();
-    run(library, fragment, data, ui, settings, None, None)
+    run(library, fragment, data, ui, settings, None, None, host)
 }
 
 /// How long a draft no page follows waits before it is let go when it is
@@ -110,6 +114,7 @@ pub fn start_drafts(
     ui: PathBuf,
     settings: Option<PathBuf>,
     idle: Duration,
+    host: Option<Arc<dyn Host>>,
 ) -> Result<Running, StartError> {
     std::fs::read_dir(folder).map_err(|e| {
         StartError::Folder(io::Error::new(
@@ -118,7 +123,16 @@ pub fn start_drafts(
         ))
     })?;
     let library = folder.canonicalize().map_err(StartError::Folder)?;
-    run(library, String::new(), data, ui, settings, None, Some(idle))
+    run(
+        library,
+        String::new(),
+        data,
+        ui,
+        settings,
+        None,
+        Some(idle),
+        host,
+    )
 }
 
 /// Starts a server for the Markdown file `file` opened alone, with no
@@ -133,6 +147,7 @@ pub fn start_lone(
     ui: PathBuf,
     settings: Option<PathBuf>,
     lone: Lone,
+    host: Option<Arc<dyn Host>>,
 ) -> Result<Running, StartError> {
     let file = file.canonicalize().map_err(|e| {
         StartError::Folder(io::Error::new(e.kind(), format!("{}: {e}", file.display())))
@@ -142,11 +157,12 @@ pub fn start_lone(
         .and_then(|n| n.to_str())
         .map(open::fragment)
         .unwrap_or_default();
-    run(file, fragment, data, ui, settings, Some(lone), None)
+    run(file, fragment, data, ui, settings, Some(lone), None, host)
 }
 
 /// The server of [`start`], [`start_lone`] and [`start_drafts`] (`drafts`:
 /// the idle time of its rule).
+#[allow(clippy::too_many_arguments)]
 fn run(
     library: PathBuf,
     fragment: String,
@@ -155,6 +171,7 @@ fn run(
     settings: Option<PathBuf>,
     lone: Option<Lone>,
     drafts: Option<Duration>,
+    host: Option<Arc<dyn Host>>,
 ) -> Result<Running, StartError> {
     let is_lone = lone.is_some();
     let secret = settings::random_id().map_err(StartError::Server)?;
@@ -190,6 +207,7 @@ fn run(
                 // (the application trusts no folder by its own word, its
                 // Drafts neither: the list in the data folder decides)
                 trusted: false,
+                host,
             })
         })
         .map_err(StartError::Folder)?;
@@ -242,8 +260,11 @@ fn run(
 /// as `ToPage::NextTab` and `PreviousTab`: DESIGN, "The menu bar"). A
 /// file opened alone (`lone`) has one note and nothing
 /// else to open: Cmd-W is not the page's there, so File > Close Tab closes
-/// its window at once. The others the menus take (Cmd-N, Cmd-O,
-/// Shift-Cmd-W, Cmd-Q) the page does not bind.
+/// its window at once. Ctrl-R is the library switcher's
+/// (`library.switch`: VS Code's Open Recent key, on every platform; DESIGN,
+/// "The library switcher"), which a browser keeps for reloading the page.
+/// The others the menus take (Cmd-N, Cmd-O, Shift-Cmd-W, Cmd-Q) the page
+/// does not bind.
 pub fn keys(lone: bool) -> Vec<KeyBlock> {
     let bind = |key: &str, command: Option<&str>| (key.to_string(), command.map(str::to_string));
     vec![KeyBlock {
@@ -257,6 +278,7 @@ pub fn keys(lone: bool) -> Vec<KeyBlock> {
             bind("secondary-shift-]", Some("tab.next")),
             bind("secondary-shift-[", Some("tab.previous")),
             bind("secondary-shift-t", Some("tab.reopen")),
+            bind("ctrl-r", Some("library.switch")),
         ]
         .into(),
     }]
@@ -900,6 +922,7 @@ mod tests {
             data.path().to_path_buf(),
             "/nonexistent".into(),
             None,
+            None,
         )
         .unwrap();
         let within = Duration::from_secs(2);
@@ -1132,9 +1155,16 @@ mod tests {
             Some(Some("tab.previous".into()))
         );
         assert_eq!(bound("secondary-shift-t"), Some(Some("tab.reopen".into())));
+        // the library switcher: the application's key only (a browser's
+        // Ctrl-R reloads), for a file opened alone too
+        assert_eq!(bound("ctrl-r"), Some(Some("library.switch".into())));
+        assert_eq!(
+            lone[0].bindings.get("ctrl-r"),
+            Some(&Some("library.switch".into()))
+        );
         // (Cmd-N, Cmd-O and Shift-Cmd-W are the menus' alone; Ctrl-1 to
         // Ctrl-9 the page's own on an Apple keyboard: keymap.ts)
-        assert_eq!(k[0].bindings.len(), 8);
+        assert_eq!(k[0].bindings.len(), 9);
     }
 
     #[test]
@@ -1306,6 +1336,7 @@ mod tests {
             data.clone(),
             "/nonexistent".into(),
             None,
+            None,
         )
         .unwrap();
         let base = running.base().to_string();
@@ -1323,12 +1354,12 @@ mod tests {
         // while the first holds it, and allowed once it stopped
         // (the folder's fault: another server holds it)
         assert!(matches!(
-            start(&library, data.clone(), "/nonexistent".into(), None),
+            start(&library, data.clone(), "/nonexistent".into(), None, None),
             Err(StartError::Folder(_))
         ));
         running.stop();
         assert!(std::net::TcpStream::connect(&addr).is_err());
-        let again = start(&library, data.clone(), "/nonexistent".into(), None).unwrap();
+        let again = start(&library, data.clone(), "/nonexistent".into(), None, None).unwrap();
         assert_ne!(again.base(), base);
         drop(again);
         // a folder that cannot be listed is refused, as it is
@@ -1338,7 +1369,7 @@ mod tests {
         std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o300)).unwrap();
         if std::fs::read_dir(&closed).is_err() {
             // (not as root, which may list anything)
-            let e = start(&closed, data, "/nonexistent".into(), None)
+            let e = start(&closed, data, "/nonexistent".into(), None, None)
                 .err()
                 .unwrap();
             match e {

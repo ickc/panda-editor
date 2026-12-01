@@ -261,6 +261,31 @@ pub enum Request {
         id: u64,
         path: String,
     },
+    /// The person's libraries, as the application around the server lists
+    /// them (added 2026-12-01; DESIGN, "The library switcher"): refused
+    /// (`no-libraries`) by a server with no application around it.
+    Libraries {
+        id: u64,
+    },
+    /// Shows the library of `library`, a token of the last `libraries`
+    /// answer (never an address or a path): the application's business.
+    Switch {
+        id: u64,
+        library: String,
+    },
+    /// The application's folder picker; with `library` (a token), "Pick it
+    /// again…" of a library that cannot be reached, opened where it was.
+    #[serde(rename = "open-folder")]
+    OpenFolder {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library: Option<String>,
+    },
+    /// Takes the library of `library` (a token) off the list.
+    Forget {
+        id: u64,
+        library: String,
+    },
 }
 
 /// A secret a page sends (a Jupyter server's token): never written by
@@ -328,7 +353,11 @@ impl Request {
             | Request::KernelInterrupt { id, .. }
             | Request::KernelRestart { id, .. }
             | Request::KernelDisconnect { id, .. }
-            | Request::KernelShutdown { id, .. } => *id,
+            | Request::KernelShutdown { id, .. }
+            | Request::Libraries { id }
+            | Request::Switch { id, .. }
+            | Request::OpenFolder { id, .. }
+            | Request::Forget { id, .. } => *id,
         }
     }
 }
@@ -677,6 +706,11 @@ pub enum Answer {
         /// 2026-11-28; DESIGN, "Trusting a library"); missing, it is not.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         trust: Option<Trust>,
+        /// An application around this server lists the person's libraries
+        /// and switches between them (added 2026-12-01; DESIGN, "The
+        /// library switcher"): the page then offers the switcher.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        libraries: bool,
     },
     List {
         files: Vec<FileEntry>,
@@ -788,8 +822,50 @@ pub enum Answer {
     Queued {
         queued: u32,
     },
+    /// `libraries`, `forget`: the person's libraries, in the application's
+    /// order (the current one first).
+    Libraries {
+        libraries: Vec<LibraryRow>,
+    },
     /// `close`, `restore`: nothing more to say.
     Done {},
+}
+
+/// A library of the switcher's list (`libraries`; DESIGN, "The library
+/// switcher"): what the page shows of it, and the token it names it by.
+/// Never its address, its path or its server's secret.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryRow {
+    /// Random, made for this run of the server: what `switch`, `forget`
+    /// and `open-folder` name the library by.
+    pub token: String,
+    pub name: String,
+    /// Where it is, in words for the person (the application's: `~/Notes`,
+    /// "On My iPhone › …"); empty when it does not say.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub place: String,
+    pub kind: LibraryKind,
+    /// The library this page shows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub current: bool,
+    /// A window of the application shows it (the Mac says so; iOS does
+    /// not).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+    /// It can be forgotten (`forget`): never the current library, nor
+    /// Panda's own folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forget: bool,
+}
+
+/// What a library of the switcher's list is: a folder, Panda's own folder
+/// (the Mac's Drafts, iOS's folder of Panda's own), or a file opened alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LibraryKind {
+    Folder,
+    Panda,
+    File,
 }
 
 /// What is shown under a notebook's code cell (`styled`'s `cells`).
@@ -1050,6 +1126,13 @@ pub enum ErrorCode {
     /// change of trust that cannot be made here (a file opened alone): the
     /// message says why and how to trust it.
     Restricted,
+    /// The switcher's requests to a server with no application around it
+    /// (added 2026-12-01; DESIGN, "The library switcher"): a browser's page
+    /// serves one library.
+    NoLibraries,
+    /// A library the application cannot reach (moved, removed, its access
+    /// taken back; added 2026-12-01): the application's sentence.
+    Unreachable,
 }
 
 /// A file's line ending (integrity rule 4).
@@ -1143,6 +1226,11 @@ mod tests {
             r#"{"t":"kernel-shutdown","id":29,"path":"a/n.ipynb"}"#,
             r#"{"t":"kernel-run","id":30,"path":"a/n.ipynb","version":7,"all":true}"#,
             r#"{"t":"trust","id":31,"trusted":true}"#,
+            r#"{"t":"libraries","id":32}"#,
+            r#"{"t":"switch","id":33,"library":"0a1b"}"#,
+            r#"{"t":"open-folder","id":34}"#,
+            r#"{"t":"open-folder","id":35,"library":"0a1b"}"#,
+            r#"{"t":"forget","id":36,"library":"0a1b"}"#,
         ];
         for (i, c) in cases.iter().enumerate() {
             let r = parse_request(c).unwrap();
@@ -1167,6 +1255,7 @@ mod tests {
                 kinds: vec![],
                 power: false,
                 trust: None,
+                libraries: false,
             },
         );
         assert_eq!(
@@ -1504,6 +1593,7 @@ mod tests {
                         trusted: false,
                         fixed: "alone".into(),
                     }),
+                    libraries: true,
                 },
             ),
             Message::Trust {
@@ -1563,6 +1653,32 @@ mod tests {
                 },
             ),
             Message::ok(25, Answer::Queued { queued: 3 }),
+            Message::ok(
+                32,
+                Answer::Libraries {
+                    libraries: vec![
+                        LibraryRow {
+                            token: "0a1b".into(),
+                            name: "Notes".into(),
+                            place: "~/Notes".into(),
+                            kind: LibraryKind::Folder,
+                            current: true,
+                            open: true,
+                            forget: false,
+                        },
+                        LibraryRow {
+                            token: "2c3d".into(),
+                            name: "Drafts".into(),
+                            place: String::new(),
+                            kind: LibraryKind::Panda,
+                            current: false,
+                            open: false,
+                            forget: false,
+                        },
+                    ],
+                },
+            ),
+            Message::ok(32, Answer::Libraries { libraries: vec![] }),
         ] {
             let back: Message = serde_json::from_str(&m.to_json()).unwrap();
             assert_eq!(back, m);
@@ -1584,6 +1700,60 @@ mod tests {
             e.to_json(),
             r#"{"t":"error","id":3,"code":"restricted","message":"x"}"#
         );
+    }
+
+    #[test]
+    fn the_switchers_list_is_written_as_design_shows() {
+        let m = Message::ok(
+            5,
+            Answer::Libraries {
+                libraries: vec![
+                    LibraryRow {
+                        token: "0a1b".into(),
+                        name: "Notes".into(),
+                        place: "~/Notes".into(),
+                        kind: LibraryKind::Folder,
+                        current: true,
+                        open: true,
+                        forget: false,
+                    },
+                    LibraryRow {
+                        token: "2c3d".into(),
+                        name: "Letter.md".into(),
+                        place: String::new(),
+                        kind: LibraryKind::File,
+                        current: false,
+                        open: false,
+                        forget: true,
+                    },
+                ],
+            },
+        );
+        assert_eq!(
+            m.to_json(),
+            r#"{"t":"ok","id":5,"libraries":[{"token":"0a1b","name":"Notes","place":"~/Notes","kind":"folder","current":true,"open":true},{"token":"2c3d","name":"Letter.md","kind":"file","forget":true}]}"#
+        );
+        for (code, text) in [
+            (ErrorCode::NoLibraries, "no-libraries"),
+            (ErrorCode::Unreachable, "unreachable"),
+        ] {
+            assert_eq!(
+                Message::error(Some(1), code, "x").to_json(),
+                format!(r#"{{"t":"error","id":1,"code":"{text}","message":"x"}}"#)
+            );
+        }
+        // (a request names a library by its token only: anything else in
+        // it is ignored, as every unknown field)
+        let r = parse_request(r#"{"t":"switch","id":2,"library":"0a1b","path":"/etc"}"#).unwrap();
+        assert_eq!(
+            r,
+            Request::Switch {
+                id: 2,
+                library: "0a1b".into()
+            }
+        );
+        assert!(parse_request(r#"{"t":"switch","id":2}"#).is_err());
+        assert!(parse_request(r#"{"t":"forget","id":2,"library":7}"#).is_err());
     }
 
     #[test]

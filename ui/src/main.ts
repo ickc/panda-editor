@@ -20,6 +20,7 @@ import { cellRunner, copyNames, type LiveHooks, liveAtCursor, liveHooks, newCode
 import { LivePanel } from "./live";
 import { Power } from "./power";
 import { LibraryTrust } from "./trust";
+import { LibrarySwitcher } from "./switcher";
 import { FileActions, nearest } from "./fileops";
 import { Filter, QuickOpen } from "./finder";
 import { focusBack, followFocus, here } from "./focus";
@@ -469,6 +470,27 @@ const library = new LibraryTrust(
   element<HTMLDialogElement>("trust-choice"),
   element<HTMLButtonElement>("trust"),
 );
+/** The library switcher (switcher.ts; DESIGN, "The library switcher"):
+ * the library's name at the top of the files, a menu of the person's
+ * libraries when an application around the server switches them. */
+const switcher = new LibrarySwitcher(
+  {
+    conn,
+    say: (t) => status.say(t),
+    // (every tab's typing the server has not confirmed, and what a page
+    // before kept unsent: a switch waits for it; the connection down, so
+    // does what is typed meanwhile)
+    unconfirmed: () => [...new Set([...tabs.all().filter((t) => t.session.unsent() !== null).map((t) => t.path), ...heldBack().map((k) => k.path)])],
+    narrow: () => layout.narrow,
+    reveal: () => {
+      if (layout.narrow && !layout.menuShown) layout.openMenu();
+    },
+    key: () => keyOf("library.switch"),
+  },
+  libraryHeading,
+  element<HTMLButtonElement>("library-switch"),
+  element("sidebar"),
+);
 /** What the live panel showed to be seen (the preview's pane on a wide
  * window, the Read pane on a phone), undone when it closes. */
 let liveShowed: { preview: boolean; pane: Pane | null } | null = null;
@@ -544,7 +566,7 @@ const groupView = new GroupView(tabs.focused, {
 });
 // (its commands are there only while they can act: keymap.ts lets
 // Jupyter's keys fall through to the text's otherwise)
-offerCommands((name) => power.offers(name) && library.offers(name));
+offerCommands((name) => power.offers(name) && library.offers(name) && switcher.offers(name));
 conn.onStatus((s) => {
   if (s !== "open") power.lost();
 });
@@ -553,6 +575,7 @@ conn.onStatus((s) => {
 const app: AppCommands = {
   ...power.commands(),
   ...library.commands(),
+  ...switcher.commands(),
   "notebook.live": () => {
     const tab = current();
     if (tab === null || tab.kind !== "notebook") return false;
@@ -781,7 +804,7 @@ function listedCommands(): { name: string; title: string; keys: string }[] {
   const asText = current()?.session.shownAsText ?? false;
   const viewNow = (n: string) => (n === "view.show_text" ? !asText : n === "view.show_document" || n === "view.whitespace" ? asText : true);
   const names = [...new Set([...Object.keys(commandsOf(kind)), ...Object.keys(app)])].filter(
-    (n) => availableIn(n, kind) && power.offers(n) && library.offers(n) && csvNow(n) && viewNow(n),
+    (n) => availableIn(n, kind) && power.offers(n) && library.offers(n) && switcher.offers(n) && csvNow(n) && viewNow(n),
   );
   return names.map((name) => ({
     name,
@@ -810,6 +833,10 @@ function runCommand(name: string): boolean {
     }
     if (!library.offers(name)) {
       status.say(library.changeable ? (name === "library.trust" ? "This library is trusted on this device already." : "This library is restricted already.") : library.heldBack());
+      return false;
+    }
+    if (!switcher.offers(name)) {
+      status.say("This page serves one library: there is no other to switch to here.");
       return false;
     }
     if (!power.offers(name)) {
@@ -2116,6 +2143,8 @@ conn.onReady((hello) => {
   }
   libraryHeading.title = `The library: ${hello.library}`;
   const unknown = applySettings(hello.settings);
+  // (after the settings: the switcher's key is the application's block's)
+  switcher.hello(hello.library, hello.libraries === true);
   // (a notice of the server's run before is not true of another run)
   if (hello.instance !== instance) status.clear("server");
   instance = hello.instance;

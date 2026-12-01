@@ -1,0 +1,374 @@
+//! The library switcher's channel (DESIGN, "The library switcher"): the
+//! one way a page asks something of the application around its server.
+//! The application gives the server a [`Host`] when it starts it
+//! (`Config::host`; `shell::start` and its kin); `panda serve` and `panda
+//! open` give none, and the four requests are then refused.
+//!
+//! The rules, kept here whatever the host does:
+//!
+//! - **The page never sees a library's key.** The host names each library
+//!   by a key of its own (a path, a bookmark's number: anything); the page
+//!   gets a random token for it instead, made for this run, and the server
+//!   gives the host back only keys it listed itself. A token is good while
+//!   its library is in the list the host gave last.
+//! - **Nothing the page sends reaches the host but a token's key.** No
+//!   address, path or name from the page is passed on.
+//! - **Only what the host allows.** A library is forgotten only when the
+//!   host said it can be, and never the current one; a switch to the
+//!   current library asks nothing of the host.
+//! - The requests come only from the server's own page, after `hello`, as
+//!   every request does (`ws.rs`, the `Origin` check in `lib.rs`).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use panda_core::protocol::{ErrorCode, LibraryKind, LibraryRow};
+use panda_core::settings;
+
+use crate::docs::Refusal;
+
+/// A library as the application lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostLibrary {
+    /// The application's own name for it, given back to it by
+    /// [`Host::switch`], [`Host::forget`] and [`Host::open_folder`]; never
+    /// sent to the page. Unique in a list (a second row of the same key is
+    /// left out).
+    pub key: String,
+    /// What the person calls it: the folder's name, "Drafts", a file's.
+    pub name: String,
+    /// Where it is, in words for the person ("~/Notes", "On My iPhone ›
+    /// Panda"); may be empty.
+    pub place: String,
+    pub kind: LibraryKind,
+    /// The library of the server that asks (one at most: the first).
+    pub current: bool,
+    /// A window of the application shows it (a small dot; the Mac's).
+    pub open: bool,
+    /// It may be forgotten (not Panda's own folder). Never the current
+    /// one, whatever this says.
+    pub forgettable: bool,
+}
+
+/// What the application does for the switcher of one server's page. Each
+/// call is made on a blocking thread of the server's runtime, never on the
+/// async ones; the application answers once it has acted (or failed), and
+/// should not wait long for its own main thread (the server stops with a
+/// grace of two seconds: `shell::Running::stop`).
+pub trait Host: Send + Sync + 'static {
+    /// The person's libraries, the current one first, then the others,
+    /// most recent first: as many as the application keeps.
+    fn libraries(&self) -> Vec<HostLibrary>;
+    /// Shows the library of `key` (a key [`Host::libraries`] gave): the
+    /// window goes there. `Err`: one sentence for the person saying why it
+    /// cannot be reached; the window stays where it is.
+    fn switch(&self, key: &str) -> Result<(), String>;
+    /// Shows the application's folder picker, opened at the library of
+    /// `key` when the person picks one again that could not be reached.
+    /// What the person picks is the application's business (it opens it
+    /// as File > Open Folder… does). `Err`: one sentence.
+    fn open_folder(&self, key: Option<&str>) -> Result<(), String>;
+    /// Takes the library of `key` off the list (its history stays in the
+    /// data folder). `Err`: one sentence.
+    fn forget(&self, key: &str) -> Result<(), String>;
+}
+
+/// A row of the list the page was given last.
+#[derive(Clone, Debug)]
+struct Listed {
+    token: String,
+    key: String,
+    current: bool,
+    forgettable: bool,
+}
+
+/// The server's side of the switcher: the host, and the tokens of the
+/// list it gave last.
+pub(crate) struct Switcher {
+    host: Arc<dyn Host>,
+    listed: Mutex<Vec<Listed>>,
+}
+
+/// Why a token names nothing (an old list, or a made-up token).
+const GONE: &str = "That library is no longer in the list: open the list again.";
+
+impl Switcher {
+    pub(crate) fn new(host: Arc<dyn Host>) -> Switcher {
+        Switcher {
+            host,
+            listed: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The host's list, as the page gets it: each library by its token (the
+    /// same token for the same key all this run), one current at most, the
+    /// current one never forgettable.
+    pub(crate) fn list(&self) -> Result<Vec<LibraryRow>, Refusal> {
+        let given = self.host.libraries();
+        let mut listed = self.listed.lock().unwrap_or_else(PoisonError::into_inner);
+        let before: HashMap<&str, &str> = listed
+            .iter()
+            .map(|l| (l.key.as_str(), l.token.as_str()))
+            .collect();
+        let mut now: Vec<Listed> = Vec::with_capacity(given.len());
+        let mut rows = Vec::with_capacity(given.len());
+        let mut seen_current = false;
+        for l in given {
+            if now.iter().any(|n| n.key == l.key) {
+                continue;
+            }
+            let token = match before.get(l.key.as_str()) {
+                Some(t) => (*t).to_string(),
+                None => settings::random_id().map_err(|e| {
+                    (
+                        ErrorCode::Io,
+                        format!("the list could not be made: no randomness ({e})"),
+                    )
+                })?,
+            };
+            let current = l.current && !seen_current;
+            seen_current |= current;
+            let forgettable = l.forgettable && !current;
+            rows.push(LibraryRow {
+                token: token.clone(),
+                name: l.name,
+                place: l.place,
+                kind: l.kind,
+                current,
+                open: l.open,
+                forget: forgettable,
+            });
+            now.push(Listed {
+                token,
+                key: l.key,
+                current,
+                forgettable,
+            });
+        }
+        *listed = now;
+        Ok(rows)
+    }
+
+    /// The row of `token` in the list given last.
+    fn find(&self, token: &str) -> Result<Listed, Refusal> {
+        self.listed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|l| l.token == token)
+            .cloned()
+            .ok_or_else(|| (ErrorCode::NotFound, GONE.to_string()))
+    }
+
+    /// Shows the library of `token`; the current one asks nothing.
+    pub(crate) fn switch(&self, token: &str) -> Result<(), Refusal> {
+        let row = self.find(token)?;
+        if row.current {
+            return Ok(());
+        }
+        self.host
+            .switch(&row.key)
+            .map_err(|why| (ErrorCode::Unreachable, why))
+    }
+
+    /// The folder picker; at the library of `token`, if one is named.
+    pub(crate) fn open_folder(&self, token: Option<&str>) -> Result<(), Refusal> {
+        let key = token.map(|t| self.find(t)).transpose()?.map(|r| r.key);
+        self.host
+            .open_folder(key.as_deref())
+            .map_err(|why| (ErrorCode::Unreachable, why))
+    }
+
+    /// Forgets the library of `token`, when it may be; the list after it.
+    pub(crate) fn forget(&self, token: &str) -> Result<Vec<LibraryRow>, Refusal> {
+        let row = self.find(token)?;
+        if !row.forgettable {
+            let why = if row.current {
+                "The library you are in cannot be forgotten."
+            } else {
+                "This library cannot be forgotten: it is Panda’s own."
+            };
+            return Err((ErrorCode::BadRequest, why.to_string()));
+        }
+        self.host
+            .forget(&row.key)
+            .map_err(|why| (ErrorCode::Io, why))?;
+        self.list()
+    }
+}
+
+/// Why the switcher's requests are refused by a server with no
+/// application around it.
+pub(crate) const NO_HOST: &str =
+    "This page’s server has no other library to switch to: a browser’s page serves one library.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A host that records what it is asked.
+    #[derive(Default)]
+    struct Recording {
+        list: Mutex<Vec<HostLibrary>>,
+        asked: Mutex<Vec<String>>,
+    }
+
+    fn library(key: &str, current: bool, forgettable: bool) -> HostLibrary {
+        HostLibrary {
+            key: key.into(),
+            name: format!("name of {key}"),
+            place: format!("place of {key}"),
+            kind: LibraryKind::Folder,
+            current,
+            open: false,
+            forgettable,
+        }
+    }
+
+    impl Host for Recording {
+        fn libraries(&self) -> Vec<HostLibrary> {
+            self.list.lock().unwrap().clone()
+        }
+        fn switch(&self, key: &str) -> Result<(), String> {
+            self.asked.lock().unwrap().push(format!("switch {key}"));
+            if key == "/gone" {
+                Err("It was moved.".into())
+            } else {
+                Ok(())
+            }
+        }
+        fn open_folder(&self, key: Option<&str>) -> Result<(), String> {
+            self.asked
+                .lock()
+                .unwrap()
+                .push(format!("open-folder {}", key.unwrap_or("-")));
+            Ok(())
+        }
+        fn forget(&self, key: &str) -> Result<(), String> {
+            self.asked.lock().unwrap().push(format!("forget {key}"));
+            self.list.lock().unwrap().retain(|l| l.key != key);
+            Ok(())
+        }
+    }
+
+    fn switcher() -> (Arc<Recording>, Switcher) {
+        let host = Arc::new(Recording::default());
+        *host.list.lock().unwrap() = vec![
+            library("/home/me/Notes", true, true),
+            library("drafts", false, false),
+            library("/home/me/Work", false, true),
+            library("/gone", false, true),
+            // (a key twice, a second current: the first of each counts)
+            library("/home/me/Work", false, true),
+            library("/home/me/Other", true, true),
+        ];
+        let s = Switcher::new(host.clone());
+        (host, s)
+    }
+
+    #[test]
+    fn the_page_gets_tokens_never_keys() {
+        let (_, s) = switcher();
+        let rows = s.list().unwrap();
+        assert_eq!(rows.len(), 5, "the key given twice is listed once");
+        let json = serde_json::to_string(&rows).unwrap();
+        for key in ["/home/me", "drafts", "/gone"] {
+            assert!(!json.contains(&format!("\"{key}")), "{json}");
+        }
+        for r in &rows {
+            assert_eq!(r.token.len(), 32);
+            assert!(r.token.bytes().all(|b| b.is_ascii_hexdigit()));
+        }
+        let tokens: std::collections::HashSet<_> = rows.iter().map(|r| &r.token).collect();
+        assert_eq!(tokens.len(), rows.len(), "each its own token");
+        // one current, never forgettable; the others as the host says
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.current, r.forget))
+                .collect::<Vec<_>>(),
+            vec![
+                (true, false),
+                (false, false),
+                (false, true),
+                (false, true),
+                (false, true)
+            ]
+        );
+        // the same token for the same library while the server runs
+        let again = s.list().unwrap();
+        assert_eq!(
+            rows.iter().map(|r| &r.token).collect::<Vec<_>>(),
+            again.iter().map(|r| &r.token).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn the_host_is_given_only_its_own_keys() {
+        let (host, s) = switcher();
+        // nothing listed yet: no token names anything
+        assert_eq!(s.switch("0").unwrap_err().0, ErrorCode::NotFound);
+        let rows = s.list().unwrap();
+        let token = |name: &str| {
+            rows.iter()
+                .find(|r| r.name == format!("name of {name}"))
+                .unwrap()
+                .token
+                .clone()
+        };
+        s.switch(&token("/home/me/Work")).unwrap();
+        // the current library: nothing asked
+        s.switch(&token("/home/me/Notes")).unwrap();
+        // what cannot be reached says why, in the host's words
+        assert_eq!(
+            s.switch(&token("/gone")).unwrap_err(),
+            (ErrorCode::Unreachable, "It was moved.".to_string())
+        );
+        s.open_folder(None).unwrap();
+        s.open_folder(Some(&token("/gone"))).unwrap();
+        // a path, a key, a made-up token: refused before the host hears it
+        for not in [
+            "/home/me/Work",
+            "drafts",
+            "",
+            "../x",
+            "0123456789abcdef0123456789abcdef",
+        ] {
+            assert_eq!(s.switch(not).unwrap_err().0, ErrorCode::NotFound, "{not}");
+            assert_eq!(s.forget(not).unwrap_err().0, ErrorCode::NotFound, "{not}");
+            assert_eq!(
+                s.open_folder(Some(not)).unwrap_err().0,
+                ErrorCode::NotFound,
+                "{not}"
+            );
+        }
+        assert_eq!(
+            *host.asked.lock().unwrap(),
+            vec![
+                "switch /home/me/Work",
+                "switch /gone",
+                "open-folder -",
+                "open-folder /gone"
+            ]
+        );
+    }
+
+    #[test]
+    fn only_what_may_be_forgotten_is() {
+        let (host, s) = switcher();
+        let rows = s.list().unwrap();
+        let (current, drafts, work) = (&rows[0].token, &rows[1].token, &rows[2].token);
+        // the current library, and one the host keeps: refused, unasked
+        assert_eq!(s.forget(current).unwrap_err().0, ErrorCode::BadRequest);
+        assert_eq!(s.forget(drafts).unwrap_err().0, ErrorCode::BadRequest);
+        assert!(host.asked.lock().unwrap().is_empty());
+        // the list after it, without it
+        let after = s.forget(work).unwrap();
+        assert_eq!(after.len(), 4);
+        assert!(after.iter().all(|r| &r.token != work));
+        // and its token names nothing any more
+        assert_eq!(s.switch(work).unwrap_err().0, ErrorCode::NotFound);
+        assert_eq!(*host.asked.lock().unwrap(), vec!["forget /home/me/Work"]);
+        // the other tokens stay
+        assert_eq!(after[0].token, rows[0].token);
+    }
+}

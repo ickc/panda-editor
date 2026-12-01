@@ -45,7 +45,22 @@ pub async fn start_full(
     settings: Option<&str>,
     watch: bool,
 ) -> Server {
-    start_inner(debounce, allow_login, None, settings, watch, None).await
+    start_inner(debounce, allow_login, None, settings, watch, None, None).await
+}
+
+/// A server with an application around it, `host` (the library
+/// switcher's: DESIGN, "The library switcher").
+pub async fn start_hosted(host: std::sync::Arc<dyn panda_server::host::Host>) -> Server {
+    start_inner(
+        Duration::from_millis(50),
+        None,
+        None,
+        None,
+        true,
+        None,
+        Some(host),
+    )
+    .await
 }
 
 /// A server that reads the person's settings file `user`.
@@ -57,6 +72,7 @@ pub async fn start_with_user_settings(user: PathBuf) -> Server {
         None,
         true,
         Some(user),
+        None,
     )
     .await
 }
@@ -71,6 +87,7 @@ pub async fn start_with_secret(allow_login: &str, secret: &str) -> Server {
         None,
         true,
         None,
+        None,
     )
     .await
 }
@@ -82,6 +99,7 @@ async fn start_inner(
     settings: Option<&str>,
     watch: bool,
     user: Option<PathBuf>,
+    host: Option<std::sync::Arc<dyn panda_server::host::Host>>,
 ) -> Server {
     let library = tempfile::tempdir().unwrap();
     if let Some(text) = settings {
@@ -149,6 +167,7 @@ async fn start_inner(
         shell_keys: Vec::new(),
         lone: None,
         trusted: false,
+        host,
     })
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

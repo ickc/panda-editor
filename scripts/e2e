@@ -24,6 +24,12 @@
 # usable (e2e/tests/cursors.spec.ts, "by hand: ..."); RELAUNCH_MEASURE=1 a
 # fresh page restoring a library's tabs (e2e/tests/relaunch.spec.ts, "by
 # hand: ...").
+#
+# The library switcher (e2e/tests/switcher.spec.ts) runs against a
+# made-up application: the example `switcher_host` of panda-server, built
+# here and never part of `panda`, a server with a host of made-up
+# libraries (names only: it names no folder) that writes what it is asked
+# to a file the tests read.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repo=$(pwd)
@@ -31,8 +37,10 @@ repo=$(pwd)
 image=mcr.microsoft.com/playwright:v1.65.1-noble
 
 cargo build --release --quiet -p panda-server
+cargo build --release --quiet -p panda-server --example switcher_host
 # (where cargo built it: a working copy may build into a folder of its own)
 panda=${CARGO_TARGET_DIR:-target}/release/panda
+switcher_host=${CARGO_TARGET_DIR:-target}/release/examples/switcher_host
 # (packages installed again when the lock file changed since: scripts/ci-local)
 npm_ready() {
     { [ -d node_modules ] && [ ! package-lock.json -nt node_modules/.package-lock.json ]; } || npm ci --no-audit --no-fund
@@ -44,6 +52,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/panda-e2e.XXXXXX")
 server=""
 trust_servers=()
 relaunch_servers=()
+switcher_servers=()
 # the Jupyter server of power mode's tests (below), a child of this script
 jupyter=""
 jupyter_url=""
@@ -73,7 +82,7 @@ cleanup() {
         kill "$jupyter" 2>/dev/null || true
         wait "$jupyter" 2>/dev/null || true
     fi
-    for pid in "$server" "${secret_server:-}" "${first_server:-}" "${trust_servers[@]}" "${relaunch_servers[@]}"; do
+    for pid in "$server" "${secret_server:-}" "${first_server:-}" "${trust_servers[@]}" "${relaunch_servers[@]}" "${switcher_servers[@]}"; do
         [ -n "$pid" ] || continue
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
@@ -175,6 +184,27 @@ for project in webkit chromium firefox; do
         exit 1
     fi
     echo "$lurl" >"$d/url"
+done
+
+# The library switcher (e2e/tests/switcher.spec.ts): for each project that
+# runs it, a server of a library named Notes with a made-up application
+# around it (`switcher_host`: its libraries are names only, and it writes
+# what it is asked to DIR/record), since forgetting a library changes the
+# list every page of that server is given.
+for project in webkit chromium firefox iphone ipad; do
+    d="$work/switcher/$project"
+    mkdir -p "$d/Notes" "$d/data"
+    : >"$d/record"
+    "$switcher_host" "$d/Notes" --data "$d/data" --ui ui/dist \
+        --settings "$work/config/switcher-$project-settings.json" --record "$d/record" >"$d/log" 2>&1 &
+    switcher_servers+=("$!")
+    wurl=$(address_in "$d/log")
+    if [ -z "$wurl" ]; then
+        echo "the library switcher's server for $project did not start:" >&2
+        cat "$d/log" >&2
+        exit 1
+    fi
+    echo "$wurl" >"$d/url"
 done
 
 # A first launch on a phone (e2e/tests/small.spec.ts): a library of its
@@ -305,6 +335,7 @@ podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -v "$work/restart:$work/restart" -v "$work/soak:$work/soak" -v "$work/config:$work/config" \
     -v "$work/secret/library:$work/secret/library" -e PANDA_SECRET_URL="$surl" -e PANDA_SECRET_LIBRARY="$work/secret/library" \
     -v "$work/trust:$work/trust" -e PANDA_TRUST="$work/trust" \
+    -v "$work/switcher:$work/switcher" -e PANDA_SWITCHER="$work/switcher" \
     -v "$work/relaunch:$work/relaunch" -e PANDA_RELAUNCH="$work/relaunch" -e RELAUNCH_MEASURE="${RELAUNCH_MEASURE:-}" -e RELAUNCH_COUNTS="${RELAUNCH_COUNTS:-}" \
     -v "$work/first/library:$work/first/library" -e PANDA_FIRST_URL="$furl" -e PANDA_FIRST_LIBRARY="$work/first/library" \
     -e PANDA_JUPYTER_URL="$jupyter_url" -e PANDA_JUPYTER_TOKEN="$jupyter_token" \

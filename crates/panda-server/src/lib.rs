@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod docs;
+pub mod host;
 pub mod kernel;
 pub mod menubar;
 pub mod open;
@@ -128,6 +129,12 @@ pub struct Config {
     /// `--trusted` at the person's own command line. Otherwise the data
     /// folder's list decides; a file opened alone is never trusted.
     pub trusted: bool,
+    /// The application around the server, for the page's library switcher
+    /// (DESIGN, "The library switcher"): the person's libraries listed, a
+    /// switch, the folder picker, a library forgotten. `None` for `panda
+    /// serve` and `panda open`: the page shows the library's name only,
+    /// and the switcher's requests are refused.
+    pub host: Option<Arc<dyn host::Host>>,
 }
 
 pub struct AppState {
@@ -163,6 +170,9 @@ pub struct AppState {
     /// What tells of other programs' changes (the system, or on iOS the
     /// application: `watch`); none when the library is not watched.
     watcher: Option<watch::Watcher>,
+    /// The library switcher's side of the server, when an application is
+    /// around it (`Config::host`).
+    switcher: Option<host::Switcher>,
 }
 
 /// Locks the library's folder in the data folder, so that a second server on
@@ -358,6 +368,7 @@ impl AppState {
             _user_watcher: user_watcher,
             _lock: lock,
             watcher,
+            switcher: config.host.map(host::Switcher::new),
         }))
     }
 

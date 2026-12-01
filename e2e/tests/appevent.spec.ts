@@ -154,7 +154,15 @@ test("the menus' commands: each one the page has, taken when the application ask
   // (the application's own block gives Cmd-Shift-T to tab.reopen, which a
   // browser keeps for itself: shell.rs's test checks that one)
   const applicationsKeys = new Set(["tab.reopen"]);
+  // (the library switcher is offered only with an application around the
+  // server, which this page's has not: switcher.spec.ts runs it, with its
+  // key, Ctrl-R, the application's block's)
+  const hosted = new Set(["library.switch"]);
   for (const { command, key } of items) {
+    if (hosted.has(command)) {
+      expect(listed.has(command), `${command} is offered with no application around the server`).toBe(false);
+      continue;
+    }
     const shown = (listed.get(command) ?? "").split(", ")[0] ?? "";
     if (key === undefined) expect(shown, `${command} has a key by default: it belongs beside its item`).toBe("");
     else if (!applicationsKeys.has(command)) expect(shown, `${command}'s key in the menu`).toBe(shownOnAMac(key));
@@ -165,7 +173,7 @@ test("the menus' commands: each one the page has, taken when the application ask
   // (Show as Document and Show Whitespace are the list's only while the
   // note is shown as text, where Show as Text is not: "Kinds and views")
   const inTextView = new Set(["view.show_document", "view.whitespace"]);
-  for (const { command } of items) if (!inTextView.has(command)) expect(listed.has(command), `${command} is no command of the page's`).toBe(true);
+  for (const { command } of items) if (!inTextView.has(command) && !hosted.has(command)) expect(listed.has(command), `${command} is no command of the page's`).toBe(true);
   expect(await tell(page, { command: "view.show_text" })).toBe(false);
   const ofTheView = async () => [...(await commandList()).keys()].filter((c) => c === "view.show_text" || inTextView.has(c)).sort();
   await expect.poll(ofTheView).toEqual(["view.show_document", "view.whitespace"]);

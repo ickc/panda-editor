@@ -1358,6 +1358,7 @@ export const TITLES: Readonly<Record<string, string>> = {
   "note.copy_notebook": "Save a copy as a notebook",
   "library.trust": "Trust this library",
   "library.restrict": "Restrict this library",
+  "library.switch": "Switch library…",
   "commands.show": "Show every command",
   "tab.new": "Tab: open a file in a new tab…",
   "tab.close": "Tab: close this tab",

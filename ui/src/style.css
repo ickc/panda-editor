@@ -614,6 +614,31 @@ body[data-sidebar="hidden"] #sidebar {
 #library {
   font-weight: 650;
 }
+/* the library's name as the switcher's button (switcher.ts): its name and
+   a small chevron, Tabler's selector; plain text in a browser */
+#library-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-width: 0;
+  max-width: 100%;
+  margin-left: -0.45rem;
+  padding: 0 0.45rem;
+  border: 0;
+}
+#library-switch .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 650;
+}
+#library-switch .chevron {
+  color: var(--muted);
+}
+#library-switch:hover,
+#library-switch[aria-expanded="true"] {
+  background: var(--line);
+}
 #filter {
   flex: none;
   margin: 0 0.75rem 0.5rem;
@@ -1764,6 +1789,98 @@ body[data-right="closed"] #right-sidebar {
 }
 .pd-menu button:is(:hover, :focus):not([aria-disabled="true"]) .keys {
   color: inherit;
+}
+/* an item's icon before its words, Panda's mark among them (the library
+   switcher's rows) */
+.pd-menu button > .icon,
+.pd-menu button > .mark-icon {
+  flex: none;
+  margin-right: -0.9rem;
+}
+.pd-menu .mark-icon {
+  width: 16px;
+  height: 16px;
+}
+/* its words and, under them, a second line (where a library is), and a
+   dot after them (a window shows that library) */
+.pd-menu button .text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0.2rem 0;
+}
+.pd-menu button .text .label,
+.pd-menu button .text .detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pd-menu button .detail {
+  font-size: 12px;
+  color: var(--muted);
+}
+.pd-menu button:is(:hover, :focus):not([aria-disabled="true"]) .detail {
+  color: inherit;
+}
+.pd-menu .dot {
+  position: absolute;
+  right: 0.6rem;
+  top: calc(50% - 3px);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.pd-menu button:has(.dot) {
+  position: relative;
+  padding-right: 1.6rem;
+}
+.pd-menu .visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* the item that is its library, chosen: bold, as the tree's open note */
+.pd-menu.libraries button[aria-checked="true"] .label {
+  font-weight: 650;
+}
+/* a sentence in an item's place (why a library cannot be reached) */
+.pd-menu button.note .label {
+  max-width: 20rem;
+  padding: 0.3rem 0;
+  white-space: normal;
+  color: var(--text);
+}
+.pd-menu.libraries {
+  max-width: min(24rem, calc(100vw - 8px));
+}
+/* an item with a menu of its own, and its "⋯" */
+.pd-menu-row {
+  display: flex;
+  align-items: stretch;
+}
+.pd-menu-row > button[role^="menuitem"] {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.pd-menu-row > button.more {
+  flex: none;
+  width: 2rem;
+  padding: 0;
+  justify-content: center;
+  color: var(--muted);
+}
+/* on a phone the drawer's width, each row a finger's height */
+@media (pointer: coarse) {
+  .pd-menu.libraries button {
+    min-height: calc(var(--target) + 0.5rem);
+  }
+  .pd-menu-row > button.more {
+    width: var(--target);
+  }
 }
 
 /* the button at a table's top right corner in the text */

@@ -444,14 +444,15 @@ fn server_for(
                 temporary: shell.temporary.clone(),
                 copies: shell.drafts.clone(),
             };
-            shell::start_lone(&root, data, ui, settings, lone)?
+            // (no library switcher yet)
+            shell::start_lone(&root, data, ui, settings, lone, None)?
         }
         // (a library as any other, restricted until the person trusts it,
         // one decision for all the drafts: DESIGN, "Trusting a library";
         // with one rule more: an empty draft no page
         // follows is let go)
-        Kind::Drafts => shell::start_drafts(&root, data, ui, settings, shell::DRAFT_IDLE)?,
-        Kind::Folder => shell::start(&root, data, ui, settings)?,
+        Kind::Drafts => shell::start_drafts(&root, data, ui, settings, shell::DRAFT_IDLE, None)?,
+        Kind::Folder => shell::start(&root, data, ui, settings, None)?,
     };
     // (the address holds the secret: said only by a build with the `bench`
     // feature, for the launch check, when asked; never by the shipped one)

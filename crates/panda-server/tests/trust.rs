@@ -39,6 +39,7 @@ fn library(library: &Path, data: &Path) -> Arc<AppState> {
         shell_keys: Vec::new(),
         lone: None,
         trusted: false,
+        host: None,
     })
     .unwrap()
 }
@@ -301,7 +302,7 @@ fn drafts_are_a_library_as_any_other_and_a_file_alone_is_never_trusted() {
     // the application's Drafts, started as any folder is (one
     // library, one decision, restricted until trusted, so
     // that what was pasted from elsewhere runs nothing by itself)
-    let running = shell::start(&drafts, data.clone(), "/nonexistent".into(), None).unwrap();
+    let running = shell::start(&drafts, data.clone(), "/nonexistent".into(), None, None).unwrap();
     let base = running.base().to_string();
     rt.block_on(async {
         let mut c = shell_client(&base).await;
@@ -343,6 +344,7 @@ fn drafts_are_a_library_as_any_other_and_a_file_alone_is_never_trusted() {
             temporary: top.path().join("app/tmp"),
             copies: drafts.clone(),
         },
+        None,
     )
     .unwrap();
     let base = running.base().to_string();
@@ -380,6 +382,7 @@ fn drafts_are_a_library_as_any_other_and_a_file_alone_is_never_trusted() {
             temporary: top.path().join("app/tmp"),
             copies: drafts,
         },
+        None,
     )
     .unwrap();
     let base = running.base().to_string();
