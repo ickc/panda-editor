@@ -11,7 +11,10 @@
 // the same list, which opens the note at that line.
 //
 // With two notes or more open (DESIGN, "Tabs inside one page"), the open
-// ones come first, marked; choosing one shows its tab. Command-Enter
+// ones come first, marked; choosing one shows its tab, and each has a ×
+// (or Shift-Delete on the one chosen) that closes its tab and leaves the
+// list open: a phone's way to its tabs, where there is no strip, and the
+// same on every screen. Command-Enter
 // (Ctrl-Enter elsewhere), or a choice made after `tab.new`, opens the file
 // in a new tab.
 //
@@ -76,6 +79,9 @@ class Combobox {
     private readonly summary: HTMLElement,
     /** `newTab`: the choice was made with Command (Ctrl) held. */
     private readonly choose: (c: Choice, newTab: boolean) => void,
+    /** Closes an open file's tab (its × or Shift-Delete); whether it
+     * closed. The list is drawn again by then. */
+    private readonly closeTab: ((c: Choice) => boolean) | null = null,
   ) {
     input.setAttribute("role", "combobox");
     input.setAttribute("aria-autocomplete", "list");
@@ -89,7 +95,8 @@ class Combobox {
     list.addEventListener("click", (e) => {
       const li = (e.target as Element).closest<HTMLElement>('[role="option"]');
       if (li === null) return;
-      if (li.dataset["offer"] !== undefined) this.offer?.run(newTabHeld(e));
+      if ((e.target as Element).closest(".close-tab") !== null) this.closeAt(Number(li.dataset["index"]));
+      else if (li.dataset["offer"] !== undefined) this.offer?.run(newTabHeld(e));
       else {
         const c = this.choices[Number(li.dataset["index"])];
         if (c !== undefined) this.choose(c, newTabHeld(e));
@@ -189,6 +196,17 @@ class Combobox {
             name.append(mark);
             li.classList.add("open-tab");
             li.title = `${c.path} (open)`;
+            if (this.closeTab !== null) {
+              // (the pointer's and a finger's; the keys' is Shift-Delete,
+              // the option's own name says the rest)
+              const close = document.createElement("span");
+              close.className = "close-tab";
+              close.setAttribute("aria-hidden", "true");
+              close.title = `Close the tab of ${c.path} (Shift-Delete)`;
+              close.append(icon("x"));
+              li.append(close);
+              li.title = `${c.path} (open; Shift-Delete closes its tab)`;
+            }
           }
         } else {
           const h = c.hit;
@@ -212,7 +230,7 @@ class Combobox {
     );
     this.input.setAttribute("aria-expanded", String(choices.length > 0));
     this.active = -1;
-    const kept = sameQuery && beforeKey !== null ? keys.indexOf(beforeKey) : -1;
+    const kept = sameQuery && beforeKey !== null ? choices.map(keyOf).indexOf(beforeKey) : -1;
     this.setActive(kept >= 0 ? kept : choices.length > 0 ? 0 : -1);
   }
 
@@ -241,7 +259,20 @@ class Combobox {
     li.scrollIntoView({ block: "nearest" });
   }
 
+  /** Closes the tab of the open file at `i`; the one after it (or the
+   * last) is then the one chosen. */
+  private closeAt(i: number): void {
+    const c = this.choices[i];
+    if (c?.open !== true || this.closeTab === null || !this.closeTab(c)) return;
+    if (this.choices.length > 0) this.setActive(Math.min(i, this.choices.length - 1));
+  }
+
   private key(e: KeyboardEvent): void {
+    if (e.key === "Delete" && e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && this.choices[this.active]?.open === true) {
+      this.closeAt(this.active);
+      e.preventDefault();
+      return;
+    }
     if (this.offer !== null && e.key === "Enter") {
       this.offer.run(newTabHeld(e));
       e.preventDefault();
@@ -327,6 +358,12 @@ export interface QuickOpenActions {
   make: (name: string, newTab: boolean) => Promise<string | null>;
   /** The files open in tabs, in their order. */
   openTabs: () => readonly string[];
+  /** Closes the tab of `path` (nothing is asked; the last tab stays);
+   * whether it closed. */
+  closeTab: (path: string) => boolean;
+  /** The current tab's text: where the focus goes back to when the list
+   * closes, if it was in the text of a tab closed meanwhile. */
+  text: () => HTMLElement | null;
   /** Searches the notes' text (the core's `search`). */
   search: (query: string) => Promise<SearchAnswer>;
   /** Every command, in the order listed. */
@@ -362,7 +399,13 @@ export class QuickOpen {
     private readonly textSwitch: HTMLButtonElement,
     private readonly actions: QuickOpenActions,
   ) {
-    this.box = new Combobox(input, list, summary, (c, newTab) => this.choose(c, newTab));
+    this.box = new Combobox(
+      input,
+      list,
+      summary,
+      (c, newTab) => this.choose(c, newTab),
+      (c) => this.closeTab(c.path),
+    );
     input.addEventListener("input", () => this.update());
     dialog.addEventListener("close", () => {
       this.stopSearch();
@@ -426,6 +469,16 @@ export class QuickOpen {
     this.input.placeholder = commands ? "Type words of a command’s name" : text ? "Type words to find in every note" : "Type part of a file’s name or path";
     this.list.setAttribute("aria-label", commands ? "Commands" : "Files");
     this.update();
+  }
+
+  /** Closes the tab of `path`, the list kept open and drawn again. */
+  private closeTab(path: string): boolean {
+    if (!this.actions.closeTab(path)) return false;
+    // (the focus was in the text of the tab closed: the text shown now)
+    if (this.returnTo !== null && !this.returnTo.isConnected) this.returnTo = this.actions.text();
+    this.update();
+    this.box.say(`The tab of ${path} is closed.`);
+    return true;
   }
 
   private choose(c: Choice, held: boolean): void {

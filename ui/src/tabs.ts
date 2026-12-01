@@ -26,6 +26,17 @@ export interface Held {
 export class TabGroup<T> {
   private readonly order: T[] = [];
   private shown: T | null = null;
+  private readonly listeners: (() => void)[] = [];
+
+  /** Calls `f` after each change of the order or of the current tab
+   * (where the group is drawn follows it: the strip, strip.ts). */
+  listen(f: () => void): void {
+    this.listeners.push(f);
+  }
+
+  private changed(): void {
+    for (const f of this.listeners) f();
+  }
 
   /** The tab this group shows. */
   get current(): T | null {
@@ -50,6 +61,7 @@ export class TabGroup<T> {
     const i = at === undefined ? after : Math.max(0, Math.min(at, this.order.length));
     this.order.splice(i, 0, tab);
     if (show) this.shown = tab;
+    this.changed();
   }
 
   /** The tab `by` places from the current one in the group's order,
@@ -70,6 +82,7 @@ export class TabGroup<T> {
     if (to === i) return false;
     this.order.splice(i, 1);
     this.order.splice(to, 0, tab);
+    this.changed();
     return true;
   }
 
@@ -77,12 +90,15 @@ export class TabGroup<T> {
    * answer). */
   showNone(): void {
     this.shown = null;
+    this.changed();
   }
 
   /** Shows `tab`, one of this group's. */
   show(tab: T): void {
     if (!this.has(tab)) throw new Error("not a tab of this group");
+    if (this.shown === tab) return;
     this.shown = tab;
+    this.changed();
   }
 
   /** Takes `tab` out, and returns where it was (-1: not here). When it
@@ -93,6 +109,7 @@ export class TabGroup<T> {
     if (i < 0) return -1;
     this.order.splice(i, 1);
     if (this.shown === tab) this.shown = this.order[i] ?? this.order[i - 1] ?? null;
+    this.changed();
     return i;
   }
 }

@@ -42,8 +42,8 @@ export default defineConfig<{ focusRule: FocusRule }>({
     { name: "firefox", use: { ...devices["Desktop Firefox"] }, testIgnore: LAST },
     // An iPhone and an iPad (Safari, so WebKit): the small screens'
     // tests only. A real on-screen keyboard cannot be tested here.
-    { name: "iphone", use: { ...devices["iPhone 15"], ...apple }, testMatch: ["small.spec.ts", "reading.spec.ts", "tableeditor.spec.ts", "trust.spec.ts"] },
-    { name: "ipad", use: { ...devices["iPad Pro 11"], ...apple }, testMatch: ["small.spec.ts", "reading.spec.ts"] },
+    { name: "iphone", use: { ...devices["iPhone 15"], ...apple }, testMatch: ["small.spec.ts", "reading.spec.ts", "tableeditor.spec.ts", "trust.spec.ts", "strip.spec.ts"] },
+    { name: "ipad", use: { ...devices["iPad Pro 11"], ...apple }, testMatch: ["small.spec.ts", "reading.spec.ts", "strip.spec.ts"] },
     // After all the others, in WebKit alone: the tests that write the
     // person's settings file, which changes the look of every page of the
     // one server (a font size would move the scroll tests' lines), and

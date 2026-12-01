@@ -55,7 +55,7 @@ body {
   --right-w: var(--right);
   display: grid;
   grid-template-columns: [mark] var(--mark-col) [side] var(--side-w) [write] minmax(0, 1fr) [right] var(--right-w);
-  grid-template-rows: [head] var(--head) [alert] auto [notice] auto [main] minmax(0, 1fr);
+  grid-template-rows: [head] var(--head) [tabs] auto [alert] auto [notice] auto [main] minmax(0, 1fr);
   font-size: 14px;
   line-height: 1.4;
   color: var(--text);
@@ -327,6 +327,145 @@ body[data-sidebar="hidden"] #bar {
 }
 #panes {
   display: none;
+}
+
+/* ---- the tab strip (strip.ts; DESIGN, "Tabs inside one page") ----
+   Under the bar, on its ground, over the editor and the preview; from two
+   tabs on. A tab: its icon, its name, its folder when two have one name;
+   quiet, the current one in the text's colour with a rule under it; a ×
+   on the current one and under the pointer (always for a finger); a dot
+   on the icon while its typing is not on disk. Each as wide as its words,
+   up to the files' column's width (a name the tree shows whole, a tab
+   shows whole); more than fit: the row scrolls, its bar hidden (a wheel,
+   a trackpad, a finger, the keys and the current tab kept in view move
+   it). */
+#strip {
+  grid-column: write / right;
+  grid-row: tabs;
+  position: relative;
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+  padding: 4px 1rem 0 calc(1.25rem - 0.6rem);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--line);
+  color: var(--text);
+  background: var(--ground);
+}
+#strip::-webkit-scrollbar {
+  display: none;
+}
+body[data-sidebar="hidden"] #strip {
+  grid-column: 1 / right;
+  padding-left: max(calc(1.25rem - 0.6rem), env(safe-area-inset-left));
+}
+#strip .tab {
+  flex: none;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  box-sizing: border-box;
+  max-width: var(--side);
+  height: var(--target);
+  padding: 0 0.25rem 0 0.6rem;
+  border-radius: 8px 8px 0 0;
+  color: var(--muted);
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+#strip .tab:hover {
+  color: var(--text);
+  background: var(--raised);
+}
+#strip .tab[aria-selected="true"] {
+  color: var(--text);
+  box-shadow: inset 0 -2px 0 var(--text);
+}
+#strip .tab-mark {
+  position: relative;
+  display: inline-flex;
+}
+/* typing not on disk yet: a dot on the icon */
+#strip .tab[data-unsaved] .tab-mark::after {
+  content: "";
+  position: absolute;
+  top: -3px;
+  right: -4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text);
+  box-shadow: 0 0 0 2px var(--ground);
+}
+#strip .tab:hover .tab-mark::after,
+#strip .tab.dragged .tab-mark::after {
+  box-shadow: 0 0 0 2px var(--raised);
+}
+#strip .tab-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#strip .tab-folder {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-size: 0.85em;
+}
+#strip .tab-folder:empty {
+  display: none;
+}
+#strip .tab-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 6px;
+  color: var(--muted);
+  visibility: hidden;
+}
+#strip .tab-close:hover {
+  color: var(--text);
+  background: var(--line);
+}
+#strip .tab[aria-selected="true"] .tab-close,
+#strip .tab:hover .tab-close,
+#strip .tab:focus-visible .tab-close {
+  visibility: visible;
+}
+#strip .tab.dragged .tab-close {
+  visibility: hidden;
+}
+/* (a finger: the × always, a finger's width, the tab's height) */
+@media (pointer: coarse) {
+  #strip .tab-close {
+    visibility: visible;
+    width: 2rem;
+    height: 100%;
+  }
+}
+/* a tab dragged: above the others, which make room for it */
+#strip .tab.dragged {
+  z-index: 1;
+  color: var(--text);
+  background: var(--raised);
+}
+#strip.dragging .tab:not(.dragged) {
+  transition: transform 150ms ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  #strip.dragging .tab:not(.dragged) {
+    transition: none;
+  }
 }
 
 /* A failed save: across the page, in the seal's colour, until the file is
@@ -661,6 +800,36 @@ body[data-sidebar="hidden"] #sidebar {
 }
 .matches [aria-selected="true"] .open-mark {
   color: inherit;
+}
+/* its ×: closes its tab, the list staying (a finger's size on a touch
+   screen, as every target) */
+.matches .open-tab {
+  position: relative;
+  padding-right: var(--target);
+}
+.matches .close-tab {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--target);
+  height: var(--target);
+  transform: translateY(-50%);
+  border-radius: 8px;
+  color: var(--muted);
+}
+.matches .close-tab:hover {
+  color: var(--text);
+  background: var(--line);
+}
+.matches [aria-selected="true"] .close-tab {
+  color: inherit;
+}
+.matches [aria-selected="true"] .close-tab:hover {
+  color: var(--text);
+  background: var(--ground);
 }
 
 /* ---- the editor and the preview ---- */
@@ -1916,7 +2085,7 @@ dialog::backdrop {
   body,
   body[data-sidebar="hidden"] {
     grid-template-columns: [mark] calc(var(--mark-col) + env(safe-area-inset-left)) minmax(0, 1fr);
-    grid-template-rows: [head] var(--head) [alert] auto [notice] auto [main] minmax(0, 1fr);
+    grid-template-rows: [head] var(--head) [tabs] auto [alert] auto [notice] auto [main] minmax(0, 1fr);
   }
   .mark {
     margin-bottom: calc((56px - 44px) / 2);
@@ -1974,6 +2143,10 @@ dialog::backdrop {
   }
   #preview-toggle,
   #right-toggle {
+    display: none;
+  }
+  /* (no strip: quick open lists the open tabs, each closable) */
+  #strip {
     display: none;
   }
   /* (a finger's size in the one bar) */

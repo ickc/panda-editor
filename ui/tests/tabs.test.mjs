@@ -189,3 +189,25 @@ test("the tabs a reload brings back: checked as read from storage", () => {
   // at the bound: 4,096 bytes
   assert.notEqual(savedTabsOf({ library: "id", paths: ["é".repeat(2048)], current: "" }), null);
 });
+
+test("a group tells who listens of each change of its order or current tab, and of nothing else", () => {
+  const g = new TabGroup();
+  let n = 0;
+  g.listen(() => n++);
+  const [a, b, c] = [tab("a.md"), tab("b.md"), tab("c.md")];
+  g.add(a);
+  g.add(b);
+  g.add(c, undefined, false);
+  assert.equal(n, 3);
+  g.show(b);
+  assert.equal(n, 3, "the current one shown again is no change");
+  g.show(a);
+  g.move(a, 1);
+  assert.equal(n, 5);
+  assert.equal(g.move(a, 5), true);
+  assert.equal(g.move(a, 1), false);
+  assert.equal(n, 6, "a move that moves nothing is no change");
+  g.remove(c);
+  g.showNone();
+  assert.equal(n, 8);
+});

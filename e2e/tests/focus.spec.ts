@@ -284,3 +284,55 @@ test("a note scrolled down stays there when quick open and the command list clos
     }
   }
 });
+
+// The tab strip (DESIGN, "Tabs inside one page": the strip): a tab, its ×
+// and a middle click take no focus in any engine (as Safari would give a
+// clicked control none), so the person stays where they were: in the
+// text, the tab shown takes it in its text; in the tree, it stays there.
+test("the strip's tab, its × and a middle click: the text's keys work after each; from the tree the focus stays there", async ({ page }, info) => {
+  const dir = `t/${info.project.name}-focus-strip`;
+  const [a, b, c, d] = [`${dir}/a.md`, `${dir}/b.md`, `${dir}/c.md`, `${dir}/d.md`];
+  for (const p of [a, b, c, d]) writeDoc(p, "# Focus\n\nSome words.\n");
+  await page.setViewportSize(WIDE);
+  await page.goto(hrefOf(a));
+  await expect.poll(() => editorText(page)).toBe("# Focus\n\nSome words.\n");
+  const mod = await secondary(page);
+  for (const p of [b, c, d]) {
+    await page.keyboard.press(`${mod}+p`);
+    await page.locator("#quick-input").fill(p);
+    await expect(page.locator("#quick-list [role=option]").first()).toHaveAttribute("data-path", p);
+    await page.keyboard.press(`${mod}+Enter`);
+    await expect(page).toHaveTitle(`${p} · Panda`);
+  }
+  await expect(page.locator("#status")).toHaveAttribute("data-state", "saved");
+  const tab = (p: string) => page.locator(`#strip [role=tab][data-path="${p}"]`);
+  // a tab clicked, from the text
+  await toEnd(page);
+  await tab(a).click();
+  await expect(page).toHaveTitle(`${a} · Panda`);
+  await keysWork(page);
+  // the × of a tab not shown
+  await toEnd(page);
+  await tab(b).hover();
+  await tab(b).locator(".tab-close").click();
+  await expect(tab(b)).toHaveCount(0);
+  await keysWork(page);
+  // a middle click on a tab not shown
+  await toEnd(page);
+  await tab(d).click({ button: "middle" });
+  await expect(tab(d)).toHaveCount(0);
+  await keysWork(page);
+  // from the tree: a tab clicked leaves the focus there
+  await page.locator(`#tree [role="treeitem"][data-path="${c}"] > .row`).click();
+  await expect(page).toHaveTitle(`${c} · Panda`);
+  await tab(a).click();
+  await expect(page).toHaveTitle(`${a} · Panda`);
+  expect(await page.evaluate(() => document.getElementById("tree")!.contains(document.activeElement))).toBe(true);
+  // the current tab's ×, from the text: the one beside shows, the text's
+  // keys work in it
+  await toEnd(page);
+  await tab(a).locator(".tab-close").click();
+  await expect(page).toHaveTitle(`${c} · Panda`);
+  await expect(page.locator("#strip")).toBeHidden();
+  await keysWork(page);
+});

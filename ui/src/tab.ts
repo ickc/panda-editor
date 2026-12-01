@@ -17,7 +17,7 @@
 // above): `leave` and `back`.
 
 import type { StateEffect } from "@codemirror/state";
-import type { EditorView, ViewUpdate } from "@codemirror/view";
+import { EditorView, type ViewUpdate } from "@codemirror/view";
 
 import type { Session } from "./editor";
 import { Folds } from "./folds";
@@ -52,6 +52,11 @@ export class Tab {
    * CodeMirror's snapshot, moved through each change since, and the text's
    * length it holds for. */
   private place: { snapshot: StateEffect<unknown>; length: number } | null = null;
+  /** Where its caret's bottom was in its editor's box when it was hidden
+   * (pixels from the box's top), if the caret was in view: in view again
+   * when it shows, though the editor is shorter by then (the tab strip
+   * came when a second tab opened, strip.ts; the window was resized). */
+  private caretBottom: number | null = null;
 
   constructor(readonly session: Session) {}
 
@@ -61,6 +66,9 @@ export class Tab {
   leave(): void {
     const view = this.session.view;
     this.place = { snapshot: view.scrollSnapshot(), length: view.state.doc.length };
+    const caret = view.coordsAtPos(view.state.selection.main.head);
+    const box = view.scrollDOM.getBoundingClientRect();
+    this.caretBottom = caret !== null && caret.top >= box.top && caret.bottom <= box.bottom ? caret.bottom - box.top : null;
     this.session.onUpdate = (u) => this.follow(u);
   }
 
@@ -78,7 +86,12 @@ export class Tab {
     const p = this.place;
     this.place = null;
     const view = this.session.view;
-    if (p !== null && p.length === view.state.doc.length) view.dispatch({ effects: p.snapshot });
+    const below = this.caretBottom !== null && this.caretBottom > view.scrollDOM.clientHeight;
+    this.caretBottom = null;
+    if (p === null || p.length !== view.state.doc.length) return;
+    // (put where it was; but its caret, in view then and below the box's
+    // end now, at the end)
+    view.dispatch({ effects: below ? EditorView.scrollIntoView(view.state.selection.main.head, { y: "end", yMargin: 4 }) : p.snapshot });
   }
 
   /** Its document's path (a rename changes it). */

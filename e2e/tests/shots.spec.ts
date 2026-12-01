@@ -3,7 +3,8 @@
 // under the system's light and dark; an iPad upright; a wide screen with
 // the files shown and hidden, the preview hidden, both sidebars (the
 // contents on the right), the history there, Panda's menu and the tree's
-// menu open; a phone's right drawer.
+// menu open; a phone's right drawer; a wide screen with three tabs (the
+// strip), light and dark.
 // Written to e2e/test-results/look-shots/. In the project that runs last (after
 // the settings' tests), so that nothing else moves meanwhile; in a new browser, as a person's
 // (markup hidden).
@@ -122,6 +123,23 @@ test("the look, as pictures", async ({ browser }) => {
   await shot(browser, "wide-tree-menu", wide, async (page) => {
     await page.locator('#tree [data-path="t/look/Bamboo.md"] > .row').click({ button: "right" });
   });
+  // the tab strip: two more notes in new tabs, the first shown again
+  for (const colorScheme of ["light", "dark"] as const) {
+    await shot(browser, `wide-tabs-${colorScheme}`, { ...wide, colorScheme }, async (page) => {
+      const m = (await page.locator("html").getAttribute("data-keyboard")) === "apple" ? "Meta" : "Control";
+      for (const name of ["t/look/Bamboo.md", "t/look/Reading list.md"]) {
+        await page.keyboard.press(`${m}+p`);
+        await page.locator("#quick-input").fill(name);
+        await expect(page.locator("#quick-list [role=option]").first()).toHaveAttribute("data-path", name);
+        await page.keyboard.press(`${m}+Enter`);
+        await expect(page).toHaveTitle(`${name} · Panda`);
+      }
+      await page.locator('#strip [role=tab][data-path="t/look/Ink and paper.md"]').click();
+      await expect(preview(page).locator("mjx-container")).toHaveCount(1);
+      // (the pointer away from the strip: the × on the current tab only)
+      await page.mouse.move(700, 500);
+    });
+  }
 });
 
 /** Files of every icon (DESIGN, "Icons"), made up. */

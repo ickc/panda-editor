@@ -70,6 +70,7 @@ import { ReportDialog } from "./report";
 import { tableOf } from "./spans";
 import { onCodeTooLong, PREVIEW_CODE_MAX } from "./codepreview";
 import { StatusLine } from "./status";
+import { Strip } from "./strip";
 import { Tab } from "./tab";
 import { savedTabsOf, Tabs } from "./tabs";
 import { FileTree } from "./tree";
@@ -94,6 +95,14 @@ function current(): Tab | null {
 }
 /** Where the group shows its current tab's editor (`groupView`). */
 const editorBox = element("editor");
+/** The group's tab strip (strip.ts): from two tabs, on a wider screen
+ * than a phone's. */
+const strip = new Strip(element("strip"), element("work"), tabs.focused, {
+  show: (t) => switchTo(t),
+  close: (t) => closeByPerson(t),
+  moved: () => saveTabs(),
+  text: () => current()?.view.contentDOM ?? null,
+});
 const libraryHeading = element("library");
 const fileName = element("file");
 const status = new StatusLine(element("status"), element("notice"), element("alert"));
@@ -136,6 +145,8 @@ const quickOpen = new QuickOpen(
     openAt: (hit, newTab) => openAt(hit, newTab),
     make: (name, newTab) => makeNote(name, newTab),
     openTabs: () => tabs.focused.tabs.map((t) => t.path),
+    closeTab: (p) => closeByPerson(tabs.find(p)),
+    text: () => current()?.view.contentDOM ?? null,
     search: (query) => conn.request({ t: "search", query }),
     commands: () => listedCommands(),
     run: (name) => runCommand(name),
@@ -1008,6 +1019,9 @@ let afterRemoval: string | null = null;
 let connected = false;
 
 function showStatus(): void {
+  // (and the strip's dots and names: a tab's typing on disk or not, a
+  // rename)
+  strip.update();
   if (conn.status !== "open") {
     if (!connected) status.set("connecting");
     else status.set(navigator.onLine === false ? "offline" : "reconnecting");
