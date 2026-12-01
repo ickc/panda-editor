@@ -249,6 +249,44 @@ test.describe("the connection on a narrow window, reading", () => {
     await expect.poll(() => readDoc(first).toString(), { timeout: 30_000 }).toBe("# First note\ntyped meanwhile");
   });
 
+  // A socket that never opens and never closes (an iPhone's, made as the
+  // application left the screen: "Reconnecting…" for
+  // good): given up when the page is shown again, and by itself after the
+  // time a hello is given. The socket is a made-up one that stays
+  // "connecting" (no browser here makes one).
+  for (const how of ["when the page is shown again", "after a while by itself"] as const) {
+    test(`a socket that never opens is given up ${how}, and the typing sent on the next`, async ({ page }, info) => {
+      test.setTimeout(60_000);
+      const net = await relay(page);
+      await page.addInitScript(() => {
+        const w = window as unknown as { neverOpens: boolean; hung: number; WebSocket: unknown };
+        const Real = WebSocket;
+        const Hung = function (url: string | URL, protocols?: string | string[]) {
+          if (!w.neverOpens) return new Real(url, protocols);
+          w.hung = (w.hung ?? 0) + 1;
+          return { readyState: 0, onopen: null, onclose: null, onmessage: null, send() {}, close() {} };
+        };
+        Object.assign(Hung, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+        w.WebSocket = Hung;
+      });
+      const { first } = await twoNotes(page, info.project.name, `net-unopened-${how.split(" ")[0]}`);
+      await openDoc(page, first, "# First note\n");
+      await page.evaluate(() => ((window as unknown as { neverOpens: boolean }).neverOpens = true));
+      await net.kill();
+      await expect(page.locator("#status")).toHaveAttribute("data-state", /reconnecting|offline/);
+      await expect.poll(() => page.evaluate(() => (window as unknown as { hung?: number }).hung ?? 0)).toBeGreaterThan(0);
+      await toEnd(page);
+      await page.keyboard.type("typed meanwhile");
+      await page.evaluate(() => ((window as unknown as { neverOpens: boolean }).neverOpens = false));
+      if (how === "when the page is shown again") {
+        // (at once: well within the time a socket is given to open)
+        await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+        await expect.poll(() => readDoc(first).toString(), { timeout: 5_000 }).toBe("# First note\ntyped meanwhile");
+      } else await expect.poll(() => readDoc(first).toString(), { timeout: 30_000 }).toBe("# First note\ntyped meanwhile");
+      await expect(page.locator("#status")).toHaveAttribute("data-state", "saved");
+    });
+  }
+
   test("the list of files whose request was lost with the connection comes when it is back", async ({ page }, info) => {
     const net = await relay(page);
     const { first } = await twoNotes(page, info.project.name, "net-list");

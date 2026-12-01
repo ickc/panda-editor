@@ -11,7 +11,7 @@
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use panda_core::keymap::KeyBlock;
@@ -34,6 +34,10 @@ pub struct Running {
     lone: bool,
     /// The Drafts library ([`start_drafts`]): its empty drafts let go.
     drafts: bool,
+    /// The loopback port it listens on, and the task that serves it (made
+    /// again by [`Running::listen_again`]).
+    port: u16,
+    serving: Mutex<Option<tokio::task::JoinHandle<io::Result<()>>>>,
     state: Option<Arc<AppState>>,
     runtime: Option<tokio::runtime::Runtime>,
 }
@@ -189,7 +193,7 @@ fn run(
             })
         })
         .map_err(StartError::Folder)?;
-    runtime.spawn(crate::serve(listener, state.clone()));
+    let serving = runtime.spawn(crate::serve(listener, state.clone()));
     if let Some(idle) = drafts {
         let docs = state.docs.clone();
         runtime.spawn(async move {
@@ -213,6 +217,8 @@ fn run(
         library: state.docs.library().home(),
         lone: is_lone,
         drafts: drafts.is_some(),
+        port,
+        serving: Mutex::new(Some(serving)),
         state: Some(state),
         runtime: Some(runtime),
     })
@@ -389,6 +395,81 @@ impl Running {
     /// when the server is stopped.
     pub fn recheck(&self) -> Option<Rechecked> {
         self.state.as_ref().map(|state| state.docs.recheck())
+    }
+
+    /// Whether the server answers at its address: a request for its
+    /// `healthz` under the secret path, answered within `within` (a
+    /// connection taken is not enough: the system takes it before the
+    /// server does). On an iPhone it may not after the application was
+    /// held: iOS may take a held application's listening socket away
+    /// (Apple's Technical Note TN2277, "Networking and Multitasking"; the
+    /// simulator never does), and the page then finds no server at its
+    /// address. Off the runtime's threads.
+    pub fn answers(&self, within: Duration) -> bool {
+        use std::io::{Read, Write};
+        let at = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
+        let Ok(mut tcp) = std::net::TcpStream::connect_timeout(&at, within) else {
+            return false;
+        };
+        let _ = tcp.set_read_timeout(Some(within));
+        let _ = tcp.set_write_timeout(Some(within));
+        let path = self
+            .base
+            .strip_prefix("http://")
+            .and_then(|r| r.split_once('/'));
+        let Some((host, under)) = path else {
+            return false;
+        };
+        let asked = write!(
+            tcp,
+            "GET /{under}healthz HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+        );
+        let mut answer = [0u8; 12];
+        asked.is_ok() && tcp.read_exact(&mut answer).is_ok() && &answer == b"HTTP/1.1 200"
+    }
+
+    /// Listens again at the same address (the same loopback port, the
+    /// same secret path), the listener before closed first: what the iOS
+    /// application does on its return when [`Running::answers`] says it
+    /// does not, so that the page, which asks for its server
+    /// again every few seconds, finds it. The documents, their followers
+    /// and the connections still alive are untouched: only where new
+    /// connections are taken changes. Off the runtime's threads.
+    pub fn listen_again(&self) -> io::Result<()> {
+        let (Some(runtime), Some(state)) = (self.runtime.as_ref(), self.state.as_ref()) else {
+            return Err(io::Error::other("the server is stopped"));
+        };
+        let mut serving = self.serving.lock().unwrap_or_else(PoisonError::into_inner);
+        self.unlisten(runtime, &mut serving);
+        let at = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
+        // (the port is this process's own, just let go: a moment at most
+        // until the system gives it again)
+        let mut tries = 0;
+        let listener = loop {
+            match runtime.block_on(tokio::net::TcpListener::bind(at)) {
+                Ok(l) => break l,
+                Err(e) if e.kind() == io::ErrorKind::AddrInUse && tries < 40 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        *serving = Some(runtime.spawn(crate::serve(listener, state.clone())));
+        Ok(())
+    }
+
+    /// Stops taking connections: the serving task ended and waited for,
+    /// its listener closed with it.
+    fn unlisten(
+        &self,
+        runtime: &tokio::runtime::Runtime,
+        serving: &mut Option<tokio::task::JoinHandle<io::Result<()>>>,
+    ) {
+        if let Some(old) = serving.take() {
+            old.abort();
+            let _ = runtime.block_on(old);
+        }
     }
 
     /// Paths of the library another program changed (made, written,
@@ -781,6 +862,55 @@ mod tests {
         assert_eq!(inside(&root, &link), Some(root.clone()));
         assert_eq!(inside(&root, dir.path()), None);
         assert_eq!(inside(&root, Path::new("/nonexistent/x.md")), None);
+    }
+
+    /// The listener gone (as iOS may take it from a held application):
+    /// nothing answers; made again, the same address answers, and a
+    /// second time does no harm.
+    #[test]
+    fn the_listener_made_again_at_the_same_address() {
+        let library = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(library.path().join("a.md"), "one\n").unwrap();
+        let running = start(
+            library.path(),
+            data.path().to_path_buf(),
+            "/nonexistent".into(),
+            None,
+        )
+        .unwrap();
+        let within = Duration::from_secs(2);
+        /// `GET PATH` under the server's secret path: the status line.
+        fn get(running: &Running, path: &str) -> String {
+            use std::io::{Read, Write};
+            let rest = running.base().strip_prefix("http://").unwrap();
+            let (host, under) = rest.split_once('/').unwrap();
+            let mut tcp = std::net::TcpStream::connect(host).unwrap();
+            tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            write!(
+                tcp,
+                "GET /{under}{path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut answer = String::new();
+            let _ = tcp.read_to_string(&mut answer);
+            answer.lines().next().unwrap_or_default().to_string()
+        }
+        assert!(running.answers(within));
+        assert_eq!(get(&running, "healthz"), "HTTP/1.1 200 OK");
+        {
+            let mut serving = running.serving.lock().unwrap();
+            running.unlisten(running.runtime.as_ref().unwrap(), &mut serving);
+        }
+        assert!(!running.answers(within), "nothing listens");
+        running.listen_again().unwrap();
+        assert!(running.answers(within));
+        assert_eq!(get(&running, "healthz"), "HTTP/1.1 200 OK");
+        // (a listener that was fine, made again: the same)
+        running.listen_again().unwrap();
+        assert_eq!(get(&running, "healthz"), "HTTP/1.1 200 OK");
+        assert_eq!(get(&running, "library/a.md"), "HTTP/1.1 200 OK");
+        running.stop();
     }
 
     #[test]

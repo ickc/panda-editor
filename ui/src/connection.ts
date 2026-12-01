@@ -12,6 +12,14 @@
 // the core answers at once and which changes nothing (no message of its
 // own was needed).
 //
+// A socket can also never open: one made as an iPhone's application left
+// the screen stayed "connecting" for good, with no `close` and no error,
+// and the page with it ("Reconnecting…" until Panda was started again,
+// on an iPhone). So a socket that has not opened in the time
+// a hello is given is given up like one that does not answer; and when the
+// page is shown again, a socket still opening is given up and another made
+// at once, as is one waited for (the wait between tries is not sat out).
+//
 // The server that answers may not be the one this page came from: one
 // `panda open` stopped and another started on another folder at the same
 // port. `hello` names the library by its id.
@@ -65,6 +73,8 @@ export class Connection {
   private lastHeard = 0;
   /** A check is waiting for its answer. */
   private checking = false;
+  /** The wait before the next try, while one is waited for. */
+  private retry: ReturnType<typeof setTimeout> | null = null;
   /** The library this page came from: the id in its first `hello`. */
   private libraryId: string | null = null;
   private otherLibrary: ((hello: HelloAnswer) => void) | null = null;
@@ -86,7 +96,21 @@ export class Connection {
    * is made at once). */
   check(): void {
     const ws = this.ws;
-    if (ws === null || ws.readyState !== WebSocket.OPEN || this.status !== "open" || this.checking) return;
+    if (ws === null) {
+      // (between two tries: the next one now)
+      if (this.retry !== null) {
+        clearTimeout(this.retry);
+        this.retry = null;
+        this.connect();
+      }
+      return;
+    }
+    // (still opening: it may never open; another, at once)
+    if (ws.readyState === WebSocket.CONNECTING) {
+      this.lost(ws, 0);
+      return;
+    }
+    if (ws.readyState !== WebSocket.OPEN || this.status !== "open" || this.checking) return;
     this.checking = true;
     const sent = Date.now();
     const id = this.nextId++;
@@ -149,7 +173,12 @@ export class Connection {
     this.setStatus("connecting");
     const ws = new WebSocket(this.url);
     this.ws = ws;
+    // (a socket that neither opens nor closes would be waited for for ever)
+    const unopened = setTimeout(() => {
+      if (ws.readyState === WebSocket.CONNECTING) this.lost(ws, this.delay);
+    }, QUIET_MS);
     ws.onopen = async () => {
+      clearTimeout(unopened);
       // A hello never answered (a network gone deaf as the socket opened)
       // would wait for ever: the check below needs an open connection.
       const unanswered = setTimeout(() => this.lost(ws, this.delay), QUIET_MS);
@@ -193,7 +222,11 @@ export class Connection {
     for (const w of this.waiting.values()) w.reject(new ConnectionLost());
     this.waiting.clear();
     this.setStatus("offline");
-    setTimeout(() => this.connect(), wait);
+    if (this.retry !== null) clearTimeout(this.retry);
+    this.retry = setTimeout(() => {
+      this.retry = null;
+      this.connect();
+    }, wait);
     this.delay = Math.min(Math.max(this.delay, 250) * 2, 5000);
   }
 

@@ -369,13 +369,19 @@ fn leave(app: &AppHandle) {
     });
 }
 
+/// How long the server is given to answer at its own address on the
+/// application's return (`back`): a loopback request is answered in about
+/// a millisecond; this only bounds a server that does not answer at all.
+const ANSWERS_WITHIN: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// The application is back on the screen after leaving it (`why`: the
 /// event that said so; the first of them since it left does this): the
 /// file presenter registered again, then the library looked at again
 /// (`Running::recheck`, off the main thread), since nothing watched it
 /// while iOS held the process: an open note another program changed
 /// meanwhile shows the change, merged by the usual rules, and the list
-/// what came and went.
+/// what came and went. Before that, the server's listener is made again
+/// if iOS took it while the process was held.
 fn back(app: &AppHandle, why: &str) {
     let shell = app.state::<Shell>();
     if !shell.away.swap(false, Ordering::SeqCst) {
@@ -389,7 +395,24 @@ fn back(app: &AppHandle, why: &str) {
     std::thread::spawn(move || {
         let shell = app.state::<Shell>();
         let t = Instant::now();
-        let r = lock(&shell.running).as_ref().and_then(Running::recheck);
+        let running = lock(&shell.running);
+        // (iOS may take a held application's listening socket away, which
+        // the simulator never does: `Running::answers`. The page
+        // asks for its server again every few seconds, and finds it.)
+        if let Some(r) = running.as_ref()
+            && !r.answers(ANSWERS_WITHIN)
+        {
+            match r.listen_again() {
+                Ok(()) => shell
+                    .log
+                    .say("back: the server did not answer: listening again"),
+                Err(e) => shell.log.say(&format!(
+                    "back: the server does not answer, and no listener could be made: {e}"
+                )),
+            }
+        }
+        let r = running.as_ref().and_then(Running::recheck);
+        drop(running);
         if let Some(r) = r {
             shell.log.say(&format!(
                 "back: rechecked in {} ms ({} open, {} changed; {} files listed, {} came, {} went)",
