@@ -10,7 +10,7 @@
 // Home and End go to the ends, Enter and Space choose, Escape closes, a
 // letter goes to the next item that begins with it.
 
-import { focusLost, here } from "./focus";
+import { focusLost, here, present } from "./focus";
 import { keyHints } from "./hints";
 import { icon } from "./icons";
 
@@ -154,7 +154,11 @@ export function showMenu(items: MenuItems, place: MenuPlace, label: string, opti
   root.addEventListener("contextmenu", (e) => e.preventDefault());
   const away = () => finish(false, false);
   // where the focus goes back: what had it, or what stands for it now
-  const where = (): HTMLElement | null => (before?.isConnected ? before : (options.back?.() ?? null));
+  // (an item of the files' tree drawn again meanwhile: the item now)
+  const where = (): HTMLElement | null => {
+    const was = before === null ? null : present(before);
+    return was?.isConnected ? was : (options.back?.() ?? null);
+  };
 
   function finish(chosen: boolean, back: boolean): void {
     if (open?.root !== root) return;

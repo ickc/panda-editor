@@ -36,9 +36,24 @@ function shown(e: HTMLElement | null): e is HTMLElement {
   return e !== null && e.isConnected && e.getClientRects().length > 0 && e.closest("[inert]") === null;
 }
 
+/** The element that is the same place now. The files' tree replaces every
+ * item when the list of files changes (a file made elsewhere, a sync):
+ * an item taken out of the page that way is still where the person was,
+ * the item now shown for the same path. Without this a list drawn again
+ * while a menu or a dialog was open lost the place, and the focus went
+ * back to the place before it (the text, the bar). Any other element gone
+ * stays gone. */
+export function present(e: HTMLElement): HTMLElement {
+  if (e.isConnected) return e;
+  const path = e.closest<HTMLElement>('[role="treeitem"][data-path]')?.dataset["path"];
+  if (path === undefined) return e;
+  for (const item of document.querySelectorAll<HTMLElement>('#tree [role="treeitem"][data-path]')) if (item.dataset["path"] === path) return item;
+  return e;
+}
+
 /** The latest place that is still shown. */
 function lastShown(): HTMLElement | null {
-  return places.find(shown) ?? null;
+  return places.map(present).find(shown) ?? null;
 }
 
 /** Whether the focus is lost: on nothing, on an element gone or hidden,
@@ -80,7 +95,7 @@ export function followFocus(): void {
       const t = e.target;
       if (!(t instanceof HTMLElement) || t.closest(PASSING) !== null) return;
       if (pressed !== null && t.contains(pressed.control)) pressed.took = t;
-      else places = [t, ...places.filter((p) => p !== t && p.isConnected)].slice(0, 8);
+      else places = [t, ...places.map(present).filter((p) => p !== t && p.isConnected)].slice(0, 8);
     },
     true,
   );

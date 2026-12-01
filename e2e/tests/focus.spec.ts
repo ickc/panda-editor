@@ -380,3 +380,55 @@ test("the last tab closed from its text: the focus on the bar's Open a note…; 
   // in a full run)
   await expect.poll(() => page.evaluate(() => document.getElementById("tree")!.contains(document.activeElement))).toBe(true);
 });
+
+test("the files' list drawn again while the command list or a menu is open: the focus goes back to the same item of the tree", async ({ page }, info) => {
+  // (the tree replaces every item when the list of files changes; the item
+  // remembered as the person's place was then out of the page, and the
+  // focus went to the place before it. Seen as the test above failing in
+  // full runs only, where other tests make files meanwhile.)
+  const dir = `t/${info.project.name}-focus-redrawn`;
+  const [a, b] = [`${dir}/a.md`, `${dir}/b.md`];
+  writeDoc(a, "# A\n");
+  writeDoc(b, "# B\n");
+  await page.setViewportSize(WIDE);
+  await page.goto(hrefOf(a));
+  await expect.poll(() => editorText(page)).toBe("# A\n");
+  const item = (p: string) => page.locator(`#tree [role="treeitem"][data-path="${p}"]`);
+  const focused = () => page.evaluate(() => document.activeElement?.closest<HTMLElement>('#tree [role="treeitem"]')?.dataset["path"] ?? null);
+  // a file made by another program, new at every run of this test (a
+  // file there already changes no list): every item of the tree is drawn
+  // again
+  const made = async (letter: string) => {
+    const name = `${dir}/${letter}-${Date.now()}.md`;
+    writeDoc(name, "# made\n");
+    await expect(item(name)).toHaveCount(1);
+  };
+  await item(b).locator("> .row").click();
+  await expect(page).toHaveTitle(`${b} · Panda`);
+  await expect.poll(focused).toBe(b);
+  // the command list, closed by Escape
+  await page.keyboard.press("F1");
+  await expect(page.locator("#quick-open")).toBeVisible();
+  await made("c");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#quick-open")).toBeHidden();
+  await expect.poll(focused).toBe(b);
+  // the item's menu, closed by Escape
+  await page.keyboard.press("Shift+F10");
+  await expect(page.locator(".pd-menu")).toHaveCount(1);
+  await made("d");
+  // (the menu has the focus by now: Escape is the menu's)
+  await expect.poll(() => page.evaluate(() => document.activeElement?.closest(".pd-menu") !== null)).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".pd-menu")).toHaveCount(0);
+  await expect.poll(focused).toBe(b);
+  // a command chosen in the list: it acts where the person was (the last
+  // tab closed from the tree leaves the focus there)
+  await page.keyboard.press("F1");
+  await expect(page.locator("#quick-open")).toBeVisible();
+  await made("e");
+  await page.locator("#quick-input").fill("tab.close");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveTitle("Panda");
+  await expect.poll(focused).toBe(b);
+});

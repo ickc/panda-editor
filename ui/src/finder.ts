@@ -23,7 +23,7 @@
 // the list narrowed by the words typed, Enter running the one chosen.
 
 import { fileIcon } from "./fileicons";
-import { focusBack, here } from "./focus";
+import { focusBack, here, present } from "./focus";
 import { keyHints } from "./hints";
 import { icon } from "./icons";
 import { newTabHeld } from "./keymap";
@@ -428,7 +428,7 @@ export class QuickOpen {
     input.addEventListener("input", () => this.update());
     dialog.addEventListener("close", () => {
       this.stopSearch();
-      this.returnTo?.focus();
+      this.back()?.focus();
       this.returnTo = null;
     });
     // a click on the backdrop closes it
@@ -490,11 +490,18 @@ export class QuickOpen {
     this.update();
   }
 
+  /** Where the focus goes back: where the person was when the list
+   * opened (an item of the files' tree drawn again since: the item now). */
+  private back(): HTMLElement | null {
+    if (this.returnTo !== null) this.returnTo = present(this.returnTo);
+    return this.returnTo;
+  }
+
   /** Closes the tab of `path`, the list kept open and drawn again. */
   private closeTab(path: string): boolean {
     if (!this.actions.closeTab(path)) return false;
     // (the focus was in the text of the tab closed: the text shown now)
-    if (this.returnTo !== null && !this.returnTo.isConnected) this.returnTo = this.actions.text();
+    if (this.back()?.isConnected === false) this.returnTo = this.actions.text();
     this.update();
     this.box.say(`The tab of ${path} is closed.`);
     return true;
@@ -504,7 +511,7 @@ export class QuickOpen {
     const newTab = held || this.newTab;
     if (c.command !== undefined) {
       // (the focus back where it was first, for the command to act there)
-      const back = this.returnTo;
+      const back = this.back();
       this.returnTo = null;
       this.dialog.close();
       back?.focus();
@@ -514,7 +521,7 @@ export class QuickOpen {
     // (where the person was, as for a command: the browser gives the
     // focus to the bar's name clicked, or, in Safari, to nothing; a tab
     // shown then takes it in its text if they were in the text)
-    const back = this.returnTo;
+    const back = this.back();
     this.returnTo = null;
     this.dialog.close();
     if (back !== null && back.isConnected) focusBack(back);
