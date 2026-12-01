@@ -217,9 +217,14 @@ impl Client {
 
     pub async fn read(&mut self) -> Value {
         loop {
-            let m = tokio::time::timeout(Duration::from_secs(10), self.ws.next())
+            // (longer than the longest wait an answer of the server's has
+            // in it: a kernel's server that never answers is given up on
+            // after 10 s, `kernel::client::CONNECT_TIME`; at 10 s here
+            // kernel.rs's test of the refusals, which took 10.03 to
+            // 10.05 s, failed now and then)
+            let m = tokio::time::timeout(Duration::from_secs(20), self.ws.next())
                 .await
-                .expect("no message within 10 s")
+                .expect("no message within 20 s")
                 .expect("the connection closed")
                 .unwrap();
             if let tungstenite::Message::Text(t) = m {
