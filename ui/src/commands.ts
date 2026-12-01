@@ -17,7 +17,7 @@ import { type ChangeSpec, countColumn, EditorSelection, EditorState, type Extens
 import { EditorView, type MouseSelectionStyle } from "@codemirror/view";
 
 import { allOccurrences, type Column, columnOf, columnSelection, fenceLanguage, lineCommentOf, lineEnds, lineSelection, MAX_CURSORS } from "./cursors";
-import { entered, type Lead, leadOf, shift } from "./lists";
+import { codeTicks, entered, fenceFor, headingAt, type Lead, leadOf, pastedAddress, relist, setHeading, shift, tickTasks, toggleQuote } from "./lists";
 import { closeFilter, filterByTag, newLine as outlineNewLine, openFilter, outlineOp } from "./outline";
 import type { Kind } from "./protocol";
 import { lineInCell, newTable, tableCommand, toGrid } from "./tables";
@@ -260,13 +260,14 @@ function count(state: EditorState, pos: number, char: string, forward: boolean):
   return n;
 }
 
-/** Strong (`**`) or emphasis (`*`), on and off: around the selection; with
+/** Strong (`**`), emphasis (`*`) or strikeout (`~~`), on and off: around the selection; with
  * nothing selected, the pair with the cursor between. At the end of one
  * already there the cursor leaves it (so the key, the words, the key
  * again writes strong words and goes on plain); inside one, or with its
  * text selected, its markers go. */
-function toggleMark(kind: "strong" | "emphasis"): (view: EditorView) => boolean {
-  const mark = kind === "strong" ? "**" : "*";
+function toggleMark(kind: "strong" | "emphasis" | "strikeout"): (view: EditorView) => boolean {
+  const mark = kind === "strong" ? "**" : kind === "strikeout" ? "~~" : "*";
+  const char = mark[0]!;
   const width = mark.length;
   return (view) => {
     const { state } = view;
@@ -297,8 +298,8 @@ function toggleMark(kind: "strong" | "emphasis"): (view: EditorView) => boolean 
     };
     // The stars right around it: two or more are strong's, an odd number
     // has emphasis's one.
-    const stars = Math.min(count(state, from, "*", false), count(state, to, "*", true));
-    if (kind === "strong" ? stars >= 2 : stars % 2 === 1) return remove(from - width, to);
+    const stars = Math.min(count(state, from, char, false), count(state, to, char, true));
+    if (width === 2 ? stars >= 2 : stars % 2 === 1) return remove(from - width, to);
     // what the reader says it is in
     const syn = syntaxOf(state);
     const line = [state.doc.lineAt(from).from, state.doc.lineAt(to).to] as const;
@@ -318,8 +319,8 @@ function toggleMark(kind: "strong" | "emphasis"): (view: EditorView) => boolean 
       }
     } else if (sel.empty && state.sliceDoc(to, to + width) === mark && state.sliceDoc(line[0], from).includes(mark)) {
       // typed since the reader last saw the line: at the closing marker
-      const after = count(state, to, "*", true);
-      if (kind === "strong" ? after >= 2 : after % 2 === 1) {
+      const after = count(state, to, char, true);
+      if (width === 2 ? after >= 2 : after % 2 === 1) {
         view.dispatch({ selection: { anchor: to + width }, scrollIntoView: true, userEvent: "select" });
         return true;
       }
@@ -341,7 +342,7 @@ function toggleMark(kind: "strong" | "emphasis"): (view: EditorView) => boolean 
   };
 }
 
-/** Strong's or emphasis's `mark` at one of several cursors: taken off
+/** Strong's, emphasis's or strikeout's `mark` at one of several cursors: taken off
  * where the stars right around the selection hold it, else put around it
  * (inside its spaces), the selection staying on its text. */
 function markAt(state: EditorState, r: SelectionRange, mark: string): { changes?: ChangeSpec; range: SelectionRange } {
@@ -354,7 +355,7 @@ function markAt(state: EditorState, r: SelectionRange, mark: string): { changes?
   }
   const forward = r.anchor <= r.head;
   const range = (a: number, b: number) => (a === b ? EditorSelection.cursor(a) : forward ? EditorSelection.range(a, b) : EditorSelection.range(b, a));
-  const stars = Math.min(count(state, from, "*", false), count(state, to, "*", true));
+  const stars = Math.min(count(state, from, mark[0]!, false), count(state, to, mark[0]!, true));
   if (width === 2 ? stars >= 2 : stars % 2 === 1) {
     return {
       changes: [
@@ -513,6 +514,353 @@ function orTable(op: Parameters<typeof tableCommand>[0], other: (view: EditorVie
   const table = tableCommand(op);
   return (view) => table(view) || other(view);
 }
+
+// ---- the formatting commands (DESIGN, "Commands and keys", "The
+// formatting commands"): a block quote, headings, inline code, strikeout,
+// a code block, lists, a task's box, an address pasted over words. Which
+// line is an item, a heading or code is the reader's to say (the spans,
+// where they are current: `leadOfLine`, `headingOf`, `opaque`); where a
+// line was typed in since, its text is read as `lists.ts` reads it, only
+// to know what to write.
+
+/** Whether `line` is in code, a table, a formula, metadata or HTML (the
+ * reader's spans; a line typed in since they were read is as it was): the
+ * line commands leave such lines alone. */
+function opaque(state: EditorState, line: Line): boolean {
+  const syn = syntaxOf(state);
+  if (syn === null) return false;
+  return reaching(syn, line.from, line.to).some((i) => OPAQUE.includes(named(syn, i)) && syn.startOf(syn.table.start[i]!) <= line.from && syn.endOf(syn.table.end[i]!) >= line.from);
+}
+
+/** Whether a line begins a list item, as the reader says. */
+function beginsItem(state: EditorState, line: Line): boolean {
+  const lead = leadOfLine(state, line);
+  return lead !== null && lead.marker !== "";
+}
+
+/** The lines a command for blocks acts on, of one range: those a
+ * selection touches; at a cursor, its paragraph (the lines around it up
+ * to a blank one, a heading, or an item's beginning, which begins its
+ * own). */
+function blockOf(state: EditorState, r: SelectionRange): [number, number] {
+  const doc = state.doc;
+  if (!r.empty) {
+    const first = doc.lineAt(r.from).number;
+    let last = doc.lineAt(r.to).number;
+    if (last > first && doc.line(last).from === r.to) last--;
+    return [first, last];
+  }
+  const here = doc.lineAt(r.head);
+  if (here.text.trim() === "") return [here.number, here.number];
+  const stops = (l: Line) => l.text.trim() === "" || headingAt(l.text, /^ {0,3}/.exec(l.text)![0].length) > 0;
+  let first = here.number;
+  while (first > 1 && !beginsItem(state, doc.line(first)) && !stops(doc.line(first - 1)) && headingAt(here.text, 0) === 0) first--;
+  let last = here.number;
+  while (last < doc.lines && !stops(doc.line(last + 1)) && !beginsItem(state, doc.line(last + 1)) && headingAt(here.text, 0) === 0) last++;
+  return [first, last];
+}
+
+/** The changes that turn `lines` (the editor's) into `texts`, each line
+ * changed only where it differs, so that the cursors stay on their text. */
+function lineChanges(lines: readonly Line[], texts: readonly string[]): ChangeSpec[] {
+  const out: ChangeSpec[] = [];
+  lines.forEach((line, i) => {
+    const a = line.text;
+    const b = texts[i]!;
+    if (a === b) return;
+    let start = 0;
+    while (start < a.length && start < b.length && a[start] === b[start]) start++;
+    let end = 0;
+    while (end < a.length - start && end < b.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+    out.push({ from: line.from + start, to: line.to - end, insert: b.slice(start, b.length - end) });
+  });
+  return out;
+}
+
+/** A command on the beginnings of lines: `rewrite` is given each run of
+ * lines the cursors' blocks hold (code and the like left out: a run ends
+ * there), with which of them begin an item, and gives their new texts, or
+ * null for no change. At several cursors, each one's block, each line
+ * once; one change: one undo. */
+function linesCommand(rewrite: (texts: string[], items: boolean[]) => string[] | null, how: { say?: string; together?: boolean } = {}): (view: EditorView) => boolean {
+  return (view) => {
+    const { state } = view;
+    if (state.readOnly) return true;
+    const numbers = new Set<number>();
+    for (const r of state.selection.ranges) {
+      const [a, b] = blockOf(state, r);
+      for (let n = a; n <= b; n++) numbers.add(n);
+    }
+    const runs: Line[][] = [];
+    let run: Line[] = [];
+    for (const n of [...numbers].sort((x, y) => x - y)) {
+      const line = state.doc.line(n);
+      const skip = opaque(state, line);
+      // (`together`: every cursor's lines at once, as one decision: every
+      // task ticked when one is not)
+      if (!how.together && run.length > 0 && (skip || run[run.length - 1]!.number !== n - 1)) {
+        runs.push(run);
+        run = [];
+      }
+      if (!skip) run.push(line);
+    }
+    if (run.length > 0) runs.push(run);
+    const changes: ChangeSpec[] = [];
+    for (const lines of runs) {
+      const texts = rewrite(
+        lines.map((l) => l.text),
+        lines.map((l) => beginsItem(state, l)),
+      );
+      if (texts !== null) changes.push(...lineChanges(lines, texts));
+    }
+    if (changes.length === 0) {
+      if (how.say !== undefined) state.facet(sayFacet)?.(how.say);
+      return true;
+    }
+    view.dispatch({ changes, scrollIntoView: true, userEvent: "input.format" });
+    return true;
+  };
+}
+
+/** Where a heading's `#`s go on a line: after a list's or a quote's
+ * beginning, else after up to three spaces. */
+function headingColumn(state: EditorState, line: Line): number {
+  const lead = leadOfLine(state, line);
+  if (lead !== null) return lead.end;
+  return /^ {0,3}/.exec(line.text)![0].length;
+}
+
+/** The heading a line is in, as the reader says (`heading-1` to
+ * `heading-6`): its level, its first line, and a setext heading's
+ * underline; where the line was typed in since, its `#`s. Level 0: none. */
+function headingOf(state: EditorState, line: Line): { level: number; first: Line; underline: Line | null } {
+  const syn = syntaxOf(state);
+  if (syn !== null && syn.current(line.from, line.to)) {
+    for (const i of reaching(syn, line.from, line.to)) {
+      const m = /^heading-([1-6])$/.exec(named(syn, i));
+      if (m === null) continue;
+      const a = syn.startOf(syn.table.start[i]!);
+      const b = syn.endOf(syn.table.end[i]!);
+      if (a > line.to || b < line.from) continue;
+      const first = state.doc.lineAt(a);
+      let last = state.doc.lineAt(b);
+      if (b > a && b === last.from) last = state.doc.lineAt(b - 1);
+      const setext = last.number > first.number && /^ {0,3}(=+|-+)[ \t]*$/.test(last.text);
+      return { level: Number(m[1]), first, underline: setext ? last : null };
+    }
+    return { level: 0, first: line, underline: null };
+  }
+  return { level: headingAt(line.text, headingColumn(state, line)), first: line, underline: null };
+}
+
+/** A heading of `level` (1 to 6), or plain text (0), on each line the
+ * selection touches (at a cursor, its line): the level asked again is
+ * plain text. A setext heading becomes an ATX one (its underline goes, its
+ * lines joined into one). Not in code. */
+function heading(level: number): (view: EditorView) => boolean {
+  return (view) => {
+    const { state } = view;
+    if (state.readOnly) return true;
+    const seen = new Set<number>();
+    const changes: ChangeSpec[] = [];
+    for (const r of state.selection.ranges) {
+      const a = state.doc.lineAt(r.from).number;
+      let b = state.doc.lineAt(r.to).number;
+      if (b > a && state.doc.line(b).from === r.to) b--;
+      for (let n = a; n <= b; n++) {
+        const line = state.doc.line(n);
+        if (seen.has(n) || opaque(state, line)) continue;
+        const h = headingOf(state, line);
+        if (seen.has(h.first.number)) continue;
+        const to = h.level === level ? 0 : level;
+        const at = headingColumn(state, h.first);
+        if (h.underline === null) {
+          seen.add(n);
+          if (line.text.trim() === "" && to === 0) continue;
+          changes.push(...lineChanges([line], [setHeading(line.text, at, to)]));
+          continue;
+        }
+        for (let k = h.first.number; k <= h.underline.number; k++) seen.add(k);
+        const words: string[] = [];
+        for (let k = h.first.number; k < h.underline.number; k++) words.push(state.doc.line(k).text.slice(k === h.first.number ? at : 0).trim());
+        const text = h.first.text.slice(0, at) + (to === 0 ? "" : "#".repeat(to) + " ") + words.join(" ");
+        changes.push({ from: h.first.from, to: h.underline.to, insert: text });
+      }
+    }
+    if (changes.length > 0) view.dispatch({ changes, scrollIntoView: true, userEvent: "input.format" });
+    return true;
+  };
+}
+
+/** Inline code, on and off: around the selection, with backticks enough
+ * for those in it; with nothing selected, a pair with the cursor between.
+ * In code already (the reader's span, or backticks right around the
+ * selection), its backticks go; at the end of one, the cursor leaves it.
+ * At several cursors, the plain rule at each (no span asked). */
+function inlineCode(view: EditorView): boolean {
+  const { state } = view;
+  if (state.readOnly) return true;
+  const several = state.selection.ranges.length > 1;
+  const syn = several ? null : syntaxOf(state);
+  const main = state.selection.main;
+  if (syn !== null && syn.current(state.doc.lineAt(main.from).from, state.doc.lineAt(main.to).to)) {
+    for (const i of reaching(syn, main.from, main.to).reverse()) {
+      if (named(syn, i) !== "code") continue;
+      const a = syn.startOf(syn.table.start[i]!);
+      const b = syn.endOf(syn.table.end[i]!);
+      if (a > main.from || b < main.to) continue;
+      const open = /^`+/.exec(state.sliceDoc(a, b))![0].length;
+      if (main.empty && main.head === b - open) {
+        view.dispatch({ selection: { anchor: b }, scrollIntoView: true, userEvent: "select" });
+        return true;
+      }
+      // (a space inside each backtick run, put there for a backtick at
+      // the text's edge, goes with it)
+      const inner = state.sliceDoc(a + open, b - open);
+      const pad = inner.length > 2 && inner.startsWith(" ") && inner.endsWith(" ") && inner.trim().length > 0 ? 1 : 0;
+      view.dispatch({
+        changes: [
+          { from: a, to: a + open + pad },
+          { from: b - open - pad, to: b },
+        ],
+        scrollIntoView: true,
+        userEvent: "delete.format",
+      });
+      return true;
+    }
+  }
+  view.dispatch(
+    state.update(
+      state.changeByRange((r) => {
+        const text = state.sliceDoc(r.from, r.to);
+        const forward = r.anchor <= r.head;
+        const range = (a: number, b: number) => (a === b ? EditorSelection.cursor(a) : forward ? EditorSelection.range(a, b) : EditorSelection.range(b, a));
+        // backticks right around it, as many on each side: taken off
+        const before = /`+ ?$/.exec(state.sliceDoc(Math.max(0, r.from - 20), r.from))?.[0] ?? "";
+        const after = /^ ?`+/.exec(state.sliceDoc(r.to, r.to + 20))?.[0] ?? "";
+        if (!r.empty && before !== "" && before.replace(/ /g, "") === after.replace(/ /g, "")) {
+          return {
+            changes: [
+              { from: r.from - before.length, to: r.from },
+              { from: r.to, to: r.to + after.length },
+            ],
+            range: range(r.from - before.length, r.to - before.length),
+          };
+        }
+        const { open, close } = codeTicks(text);
+        return {
+          changes: [
+            { from: r.from, insert: open },
+            { from: r.to, insert: close },
+          ],
+          range: range(r.from + open.length, r.to + open.length),
+        };
+      }),
+      { scrollIntoView: true, userEvent: "input.format" },
+    ),
+  );
+  return true;
+}
+
+/** A fenced code block around the lines of each cursor's block (at a
+ * blank line, an empty block with the cursor in it); in a fenced block
+ * already (the reader's `code-block`), its fences go. */
+function codeBlock(view: EditorView): boolean {
+  const { state } = view;
+  if (state.readOnly) return true;
+  const syn = syntaxOf(state);
+  const changes: ChangeSpec[] = [];
+  const done = new Set<number>();
+  let cursorAt: number | null = null;
+  for (const r of state.selection.ranges) {
+    // in a fenced block: its fences go
+    const block = syn === null ? undefined : reaching(syn, r.from, r.to).find((i) => named(syn, i) === "code-block");
+    if (syn !== null && block !== undefined) {
+      const first = state.doc.lineAt(syn.startOf(syn.table.start[block]!));
+      const end = syn.endOf(syn.table.end[block]!);
+      const last = state.doc.lineAt(end > first.from && state.doc.lineAt(end).from === end ? end - 1 : end);
+      const fence = /^[ \t>]*(`{3,}|~{3,})/.exec(first.text);
+      if (fence === null || done.has(first.number)) continue;
+      done.add(first.number);
+      changes.push({ from: first.from, to: Math.min(first.to + 1, state.doc.length) });
+      if (last.number > first.number && /^[ \t>]*(`{3,}|~{3,})[ \t]*$/.test(last.text)) {
+        changes.push({ from: Math.max(last.from - 1, first.to + 1), to: last.to });
+      }
+      continue;
+    }
+    const [a, b] = blockOf(state, r);
+    if (done.has(a)) continue;
+    for (let n = a; n <= b; n++) done.add(n);
+    const first = state.doc.line(a);
+    const last = state.doc.line(b);
+    const texts: string[] = [];
+    for (let n = a; n <= b; n++) texts.push(state.doc.line(n).text);
+    const fence = fenceFor(texts);
+    const prefix = /^(?:[ \t]{0,3}>[ ]?)*[ \t]*/.exec(first.text)![0];
+    if (a === b && first.text.trim() === "") {
+      changes.push({ from: first.from, to: first.to, insert: `${prefix}${fence}\n${prefix}\n${prefix}${fence}` });
+      if (state.selection.ranges.length === 1) cursorAt = first.from + prefix.length * 2 + fence.length + 1;
+      continue;
+    }
+    changes.push({ from: first.from, insert: `${prefix}${fence}\n` }, { from: last.to, insert: `\n${prefix}${fence}` });
+  }
+  if (changes.length === 0) return true;
+  const set = state.changes(changes);
+  view.dispatch({ changes: set, ...(cursorAt === null ? {} : { selection: { anchor: cursorAt } }), scrollIntoView: true, userEvent: "input.format" });
+  return true;
+}
+
+/** The kinds of text an address pasted over is left alone in: its words
+ * are code, a formula, an address, markup. */
+const NOT_WORDS = [...OPAQUE, "code", "inline-math", "link-destination", "autolink", "wikilink", "raw-html", "html-comment", "raw-tex", "raw-inline", "attributes", "citation-key", "info-string"];
+
+/** An address pasted over selected words makes them a link to it (VS
+ * Code's paste as a link; DESIGN, "The formatting commands"): when the
+ * clipboard holds one address of the web or of mail (`pastedAddress`), and
+ * every selection is words on one line, not an address itself, and not in
+ * code, a formula or a link's address. Two steps, so that undo once
+ * leaves the address pasted plainly. */
+export const linkOnPaste: Extension = EditorView.domEventHandlers({
+  paste(event, view) {
+    const { state } = view;
+    const address = pastedAddress(event.clipboardData?.getData("text/plain") ?? "");
+    if (address === null || state.readOnly) return false;
+    const ranges = state.selection.ranges;
+    const syn = syntaxOf(state);
+    const words = (r: SelectionRange) => {
+      if (r.empty || state.doc.lineAt(r.from).number !== state.doc.lineAt(r.to).number) return false;
+      const text = state.sliceDoc(r.from, r.to);
+      if (text.trim() === "" || pastedAddress(text) !== null || /^[a-z][a-z0-9+.-]*:\S/i.test(text.trim())) return false;
+      if (syn === null) return true;
+      return !reaching(syn, r.from, r.to).some((i) => NOT_WORDS.includes(named(syn, i)) && syn.startOf(syn.table.start[i]!) <= r.from && syn.endOf(syn.table.end[i]!) >= r.to);
+    };
+    if (!ranges.every(words)) return false;
+    event.preventDefault();
+    // the paste as it would be: the address in the words' place
+    view.dispatch(
+      state.update(
+        state.changeByRange((r) => ({ changes: { from: r.from, to: r.to, insert: address }, range: EditorSelection.cursor(r.from + address.length) })),
+        { scrollIntoView: true, userEvent: "input.paste" },
+      ),
+    );
+    // then the link, a step of its own
+    const texts = ranges.map((r) => state.sliceDoc(r.from, r.to));
+    let i = 0;
+    const now = view.state;
+    view.dispatch(
+      now.update(
+        now.changeByRange((r) => {
+          const text = texts[i++]!;
+          const at = r.head - address.length;
+          const insert = `[${text}](${address})`;
+          return { changes: { from: at, to: r.head, insert }, range: EditorSelection.cursor(at + insert.length) };
+        }),
+        { scrollIntoView: true, userEvent: "input.paste.link", annotations: cm.isolateHistory.of("full") },
+      ),
+    );
+    return true;
+  },
+});
 
 // ---- several cursors and the line keys (DESIGN, "Several cursors")
 
@@ -705,6 +1053,21 @@ export const EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = {
   "format.strong": { run: toggleMark("strong"), prevent: true },
   "format.emphasis": { run: toggleMark("emphasis"), prevent: true },
   "format.link": { run: link, prevent: true },
+  "format.strikeout": { run: toggleMark("strikeout"), prevent: true },
+  "format.code": { run: inlineCode, prevent: true },
+  "format.code_block": { run: codeBlock, prevent: true },
+  "format.quote": { run: linesCommand(toggleQuote), prevent: true },
+  "format.heading_1": { run: heading(1), prevent: true },
+  "format.heading_2": { run: heading(2), prevent: true },
+  "format.heading_3": { run: heading(3), prevent: true },
+  "format.heading_4": { run: heading(4), prevent: true },
+  "format.heading_5": { run: heading(5), prevent: true },
+  "format.heading_6": { run: heading(6), prevent: true },
+  "format.plain": { run: heading(0), prevent: true },
+  "list.bullets": { run: linesCommand((t, i) => relist(t, i, "bullet")), prevent: true },
+  "list.numbers": { run: linesCommand((t, i) => relist(t, i, "numbered")), prevent: true },
+  "list.tasks": { run: linesCommand((t, i) => relist(t, i, "task")), prevent: true },
+  "list.toggle_task": { run: linesCommand(tickTasks, { say: "No task here: “List: make the lines a task list” makes one.", together: true }), prevent: true },
   // grid tables (DESIGN, "Tables in the text"): false outside one, but
   // the conversion of a pipe table and a new table
   "table.next_cell": { run: tableCommand({ do: "next" }) },
@@ -913,6 +1276,21 @@ export const TITLES: Readonly<Record<string, string>> = {
   "format.strong": "Format: strong",
   "format.emphasis": "Format: emphasis",
   "format.link": "Format: a link",
+  "format.strikeout": "Format: strikeout",
+  "format.code": "Format: inline code",
+  "format.code_block": "Format: a code block (again: the fences off)",
+  "format.quote": "Format: toggle block quote",
+  "format.heading_1": "Format: heading 1 (again: plain text)",
+  "format.heading_2": "Format: heading 2 (again: plain text)",
+  "format.heading_3": "Format: heading 3 (again: plain text)",
+  "format.heading_4": "Format: heading 4 (again: plain text)",
+  "format.heading_5": "Format: heading 5 (again: plain text)",
+  "format.heading_6": "Format: heading 6 (again: plain text)",
+  "format.plain": "Format: plain text, no heading",
+  "list.bullets": "List: make the lines a bullet list (again: plain)",
+  "list.numbers": "List: make the lines a numbered list (again: plain)",
+  "list.tasks": "List: make the lines a task list (again: plain)",
+  "list.toggle_task": "List: tick the task, or untick it",
   "table.next_cell": "Table: the next cell",
   "table.previous_cell": "Table: the cell before",
   "table.realign": "Table: realign",
@@ -1002,6 +1380,7 @@ export const TITLES: Readonly<Record<string, string>> = {
   "view.files": "View: show or hide the files",
   "view.hide_markup": "View: hide markup away from the cursor (on or off)",
   "view.follow": "View: reading follows writing (on or off)",
+  "view.spelling": "Check spelling (on or off)",
   "files.new_note": "Files: a new note beside the chosen one",
   "files.new_folder": "Files: a new folder beside the chosen note",
   "files.rename": "Files: rename the chosen note or folder",

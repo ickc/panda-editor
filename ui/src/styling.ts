@@ -172,6 +172,38 @@ function touches(tr: Transaction): boolean {
   );
 }
 
+/** The core's styles whose text is not words, which the system's
+ * spelling checker is told to leave alone (DESIGN, "Spelling"): code,
+ * formulas, addresses and labels, the header of metadata, raw HTML and
+ * TeX, attributes, citation keys, a TaskPaper tag. */
+export const NOT_SPELLED: ReadonlySet<string> = new Set([
+  "code-block",
+  "raw-block",
+  "html-block",
+  "metadata",
+  "info-string",
+  "code",
+  "link-destination",
+  "link-label",
+  "autolink",
+  "wikilink",
+  "inline-math",
+  "display-math",
+  "raw-html",
+  "html-comment",
+  "raw-tex",
+  "raw-inline",
+  "citation-key",
+  "footnote-reference",
+  "emoji",
+  "attributes",
+  "footnote-marker",
+  "link-definition-marker",
+  "html-tag",
+  "entity",
+  "tp-tag",
+]);
+
 /** What `styling` makes of the core's styles. */
 interface Looks {
   names: readonly string[];
@@ -184,10 +216,13 @@ interface Looks {
  * span's characters or, for a style of lines, on each of its lines; every
  * marker has the class `ps-marker` too. */
 export function styling(styles: readonly Style[]): Extension {
+  // (what is not words is not checked for spelling: `spellcheck="false"`
+  // on it, inside the text's `spellcheck`, DESIGN, "Spelling")
+  const words = (name: string) => (NOT_SPELLED.has(name) ? { attributes: { spellcheck: "false" } } : {});
   const marks = styles.map((s) =>
-    s.shape === "line" ? null : Decoration.mark({ class: s.shape === "marker" ? `ps-marker ps-${s.name}` : `ps-${s.name}` }),
+    s.shape === "line" ? null : Decoration.mark({ class: s.shape === "marker" ? `ps-marker ps-${s.name}` : `ps-${s.name}`, ...words(s.name) }),
   );
-  const lines = styles.map((s) => (s.shape === "line" ? Decoration.line({ class: `ps-${s.name}` }) : null));
+  const lines = styles.map((s) => (s.shape === "line" ? Decoration.line({ class: `ps-${s.name}`, ...words(s.name) }) : null));
   const names = styles.map((s) => s.name);
   const looks: Looks = { names, marks, lines };
 

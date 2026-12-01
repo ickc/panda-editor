@@ -8,7 +8,8 @@
 // the middle, each timed to the editor's next frame, to the preview's
 // text showing it, and the longest frame in the second after it; with
 // markup hidden (a new browser's) and shown, the preview hidden, the right
-// sidebar open on Contents. TYPING_MEASURE may narrow it, as
+// sidebar open on Contents, the spelling unchecked (`nospell`).
+// TYPING_MEASURE may narrow it, as
 // `kinds=list,prose;sizes=10,100;looks=hidden,shown` (sizes in KB):
 //
 //     TYPING_MEASURE=1 scripts/e2e tests/speed.spec.ts --project webkit
@@ -85,6 +86,9 @@ const LOOKS: Record<string, Record<string, string>> = {
   shown: { markup: "shown", preview: "shown", panel: "closed" },
   nopreview: { markup: "hidden", preview: "hidden", panel: "closed" },
   contents: { markup: "hidden", preview: "shown", panel: "contents" },
+  // the system's spelling checker off (it is on in the others: DESIGN,
+  // "Spelling")
+  nospell: { markup: "hidden", preview: "shown", panel: "closed", spelling: "off" },
 };
 
 interface KeyTimes {

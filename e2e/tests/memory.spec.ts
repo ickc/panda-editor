@@ -3,7 +3,8 @@
 // under a secret path, which keeps it in its data folder as the macOS
 // application does, a browser that forgets everything at every start (the
 // application's web view) finds the files hidden, the preview hidden, the
-// right sidebar on Contents, following off and the last note as the page
+// right sidebar on Contents, following off, spelling unchecked and the
+// last note as the page
 // before left them. In the
 // project that runs last, alone (the values are the server's, for every
 // page of it).
@@ -40,6 +41,11 @@ test("a browser that forgot everything finds the page as it was left", async ({ 
   await expect(page.locator("body")).toHaveAttribute("data-right", "contents");
   await fromMenu(page, "Reading follows writing");
   await expect(page.locator("body")).toHaveAttribute("data-follow", "off");
+  // the spelling's switch (DESIGN, "Spelling"): the text not checked
+  await expect(page.locator(".cm-content")).toHaveAttribute("spellcheck", "true");
+  await fromMenu(page, "Check spelling");
+  await expect(page.locator("body")).toHaveAttribute("data-spelling", "off");
+  await expect(page.locator(".cm-content")).toHaveAttribute("spellcheck", "false");
   // (the core told: its `hello` says so)
   await expect
     .poll(() =>
@@ -52,10 +58,10 @@ test("a browser that forgot everything finds the page as it was left", async ({ 
         ws.send(JSON.stringify({ t: "hello", id: 1, protocol: 0, client: "probe" }));
         const memory = await answer;
         ws.close();
-        return [memory["left"], memory["preview"], memory["panel"], memory["follow"], memory["last"]];
+        return [memory["left"], memory["preview"], memory["panel"], memory["follow"], memory["spelling"], memory["last"]];
       }, `${base.replace(/^http/, "ws")}ws`),
     )
-    .toEqual(["hidden", "hidden", "contents", "off", name]);
+    .toEqual(["hidden", "hidden", "contents", "off", "off", name]);
   await first.close();
 
   // a new browser, its storage empty, at the page's address with no note
@@ -69,6 +75,8 @@ test("a browser that forgot everything finds the page as it was left", async ({ 
   await expect(again.locator("body")).toHaveAttribute("data-right", "contents");
   await expect(again.locator("#contents-pane [role=treeitem]")).toHaveText(["Left here"]);
   await expect(again.locator("body")).toHaveAttribute("data-follow", "off");
+  await expect(again.locator("body")).toHaveAttribute("data-spelling", "off");
+  await expect(again.locator(".cm-content")).toHaveAttribute("spellcheck", "false");
   // put back, for whoever comes next
   await again.locator("#files-toggle").click();
   await again.locator("#preview-toggle").click();
@@ -76,6 +84,8 @@ test("a browser that forgot everything finds the page as it was left", async ({ 
   await expect(again.locator("body")).toHaveAttribute("data-right", "closed");
   await fromMenu(again, "Reading follows writing");
   await expect(again.locator("body")).toHaveAttribute("data-follow", "on");
+  await fromMenu(again, "Check spelling");
+  await expect(again.locator(".cm-content")).toHaveAttribute("spellcheck", "true");
   await next.close();
   // nothing of it in the library
   const all = fs.readdirSync(library, { recursive: true }).map(String);

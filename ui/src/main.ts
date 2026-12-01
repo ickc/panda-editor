@@ -196,6 +196,21 @@ function switchMarkup(): void {
 }
 // (the core's value, once it answers)
 watch("markup", (v) => setMarkup(v !== "shown"));
+/** Whether the system checks the spelling of a note's text: a switch, on
+ * until the person turns it off (DESIGN, "Spelling"; remembered on the
+ * device: memory.ts). */
+let checksSpelling = recall("spelling") !== "off";
+function setSpelling(on: boolean): void {
+  checksSpelling = on;
+  document.body.dataset["spelling"] = on ? "on" : "off";
+  for (const t of tabs.all()) t.session.checkSpelling(on);
+}
+setSpelling(checksSpelling);
+function switchSpelling(): void {
+  setSpelling(!checksSpelling);
+  remember("spelling", checksSpelling ? "on" : "off");
+}
+watch("spelling", (v) => setSpelling(v !== "off"));
 
 const scheme = location.protocol === "https:" ? "wss:" : "ws:";
 const socket = serverAddress("ws");
@@ -350,6 +365,7 @@ function pandaMenu(): MenuItems {
     null,
     { label: "Hide markup", keys: keyOf("view.hide_markup"), checked: hidesMarkup, toggle: true, run: switchMarkup },
     { label: "Reading follows writing", keys: keyOf("view.follow"), checked: following.isOn, toggle: true, run: () => following.switch() },
+    { label: "Check spelling", keys: keyOf("view.spelling"), checked: checksSpelling, toggle: true, run: switchSpelling },
     null,
     { label: "Every command…", keys: keyOf("commands.show"), run: () => runCommand("commands.show") },
     ...(settingsPath === "" ? [] : [null, { label: `Settings: ${settingsPath}`, keys: "", disabled: true, run: () => {} }]),
@@ -647,6 +663,10 @@ const app: AppCommands = {
   },
   "view.follow": () => {
     following.switch();
+    return true;
+  },
+  "view.spelling": () => {
+    switchSpelling();
     return true;
   },
   // the files' menu, on the tree's item with the focus (the note open,
@@ -1775,6 +1795,7 @@ function makeTab(path: string, opened: OpenAnswer, parent: HTMLElement | null): 
     (t, kind) => (kind === "event" ? status.event(t) : status.say(t)),
     styles,
     hidesMarkup,
+    checksSpelling,
     editorKeys(keys, app, apple, kind),
     // links, `[[`, images and tables are a note's (and a notebook's:
     // its Markdown cells are Markdown)

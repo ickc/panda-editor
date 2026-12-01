@@ -23,6 +23,7 @@ async fn remembered_in_the_data_folder_and_sent_with_hello() {
         ("panel", "closed"),
         ("markup", "shown"),
         ("follow", "off"),
+        ("spelling", "off"),
         ("record", "on"),
         ("last", "a/b.md"),
         (
@@ -40,7 +41,7 @@ async fn remembered_in_the_data_folder_and_sent_with_hello() {
         .await;
     assert_eq!(
         hello["memory"],
-        json!({"left": "hidden", "preview": "hidden", "panel": "closed", "markup": "shown", "follow": "off", "record": "on", "last": "a/b.md",
+        json!({"left": "hidden", "preview": "hidden", "panel": "closed", "markup": "shown", "follow": "off", "spelling": "off", "record": "on", "last": "a/b.md",
             "tabs": r#"{"paths":["a/b.md","c.md"],"current":"a/b.md","temporary":"c.md"}"#})
     );
     // in the data folder, the last note in the library's own folder there;

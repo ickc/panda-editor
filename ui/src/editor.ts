@@ -23,7 +23,7 @@ import { drawSelection, EditorView, highlightSpecialChars, tooltips, type ViewUp
 
 import { serverAddress } from "./address";
 import { codeColours } from "./codeblocks";
-import { closePairs, killBuffer, noteComments, sayFacet, severalCursors, wrapSelection } from "./commands";
+import { closePairs, killBuffer, linkOnPaste, noteComments, sayFacet, severalCursors, wrapSelection } from "./commands";
 import type { Connection } from "./connection";
 import { imageBase } from "./drawing";
 import { isApple } from "./keymap";
@@ -148,6 +148,9 @@ export class Session {
   private readonly look = new Compartment();
   /** Whether markup is hidden away from the cursor (a switch). */
   private readonly hiding = new Compartment();
+  /** Whether the system checks the spelling (a switch; a note's, an
+   * outline's and a notebook's text only: DESIGN, "Spelling"). */
+  private readonly spelling = new Compartment();
   /** The text's keys (a person's keymap may change them). */
   private readonly keys = new Compartment();
   /** Called after every update of the editor (the preview follows it). */
@@ -193,6 +196,8 @@ export class Session {
     private styles: readonly Style[],
     /** Whether markup is hidden away from the cursor. */
     private hidesMarkup: boolean,
+    /** Whether the system checks the spelling (the switch). */
+    private checksSpelling: boolean,
     /** The text's keys (keymap.ts). */
     private keymap: Extension,
     /** What else the text does that is the page's (links: editorlinks.ts). */
@@ -230,6 +235,8 @@ export class Session {
           : [
               wrapSelection,
               noteComments,
+              // an address pasted over words: a link
+              linkOnPaste,
               tableHelpers,
               tableHost.of(this.tables()),
               this.look.of([styling(this.styles), codeColours()]),
@@ -255,6 +262,7 @@ export class Session {
         closePairs,
         killBuffer,
         this.keys.of(this.keymap),
+        this.spelling.of(this.spellAttributes()),
         this.extra,
         // a tooltip (a formula being typed, the notes `[[` offers, the
         // button at a link) stays in the text's pane: not under the bar
@@ -387,6 +395,23 @@ export class Session {
     this.hidesMarkup = on;
     if (this.text !== null) return;
     this.view.dispatch({ effects: this.hiding.reconfigure(hideMarkup.of(on)) });
+  }
+
+  /** The text's attributes for the system's spelling checker: on in a
+   * note, an outline and a notebook while the switch is; never in a file
+   * of code or plain text, nor a CSV file's text. What is not words in a
+   * note is left out by its styles (styling.ts, `NOT_SPELLED`). Nothing
+   * rewrites what is typed: CodeMirror's own `autocorrect`,
+   * `autocapitalize` and `writingsuggestions` stay off. */
+  private spellAttributes(): Extension {
+    return this.checksSpelling && this.text === null ? EditorView.contentAttributes.of({ spellcheck: "true" }) : [];
+  }
+
+  /** Turns the system's spelling checker on or off (the switch). */
+  checkSpelling(on: boolean): void {
+    if (this.checksSpelling === on) return;
+    this.checksSpelling = on;
+    this.view.dispatch({ effects: this.spelling.reconfigure(this.spellAttributes()) });
   }
 
   /** Gives the text other keys (the keymap changed). */

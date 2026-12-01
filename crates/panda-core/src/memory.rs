@@ -1,6 +1,7 @@
 //! What the page remembers (DESIGN.md, "What the page remembers"): a few
 //! values of the page's state (whether the files show, whether the
-//! preview does, the right sidebar's panel, the view's switches, the last
+//! preview does, the right sidebar's panel, the view's switches (the
+//! spelling's among them), the last
 //! note), kept by the core in the
 //! data folder of this device, never in the library. Two files: the
 //! device's (`DATA/memory.json`, for every library served from that data
@@ -119,6 +120,8 @@ const KEYS: &[(&str, Scope, Kind)] = &[
     ("markup", Scope::Device, Kind::OneOf(&["hidden", "shown"])),
     // reading follows writing
     ("follow", Scope::Device, Kind::OneOf(&["on", "off"])),
+    // the system's spelling checker in a note's text (2026-12-01)
+    ("spelling", Scope::Device, Kind::OneOf(&["on", "off"])),
     // the event record (record.ts)
     ("record", Scope::Device, Kind::OneOf(&["on", "off"])),
     // the note open last in this library
@@ -389,7 +392,10 @@ mod tests {
         assert_eq!(check("panel", "closed"), Ok(Scope::Device));
         assert_eq!(check("last", "a/b.md"), Ok(Scope::Library));
         assert_eq!(check("last", ""), Ok(Scope::Library));
+        assert_eq!(check("spelling", "off"), Ok(Scope::Device));
+        assert_eq!(check("spelling", "on"), Ok(Scope::Device));
         for (k, v) in [
+            ("spelling", "shown"),
             ("left", "maybe"),
             ("right", ""),
             ("right", "Preview"),

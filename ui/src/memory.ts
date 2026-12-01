@@ -1,6 +1,6 @@
 // What the page remembers (DESIGN, "What the page remembers"): whether the
 // files show, whether the preview does, the right sidebar's panel or
-// closed, the view's switches, the
+// closed, the view's switches (spelling's among them), the
 // event record's switch, the last note of the library, its open tabs (for a
 // fresh page: a relaunch, a new window), and (power mode) the
 // address of the Jupyter server last connected to, never its token. The core keeps
@@ -21,9 +21,9 @@
 // copy is lost, nothing else.
 
 /** The values the page remembers; each module reads and watches its own. */
-export type Key = "left" | "preview" | "panel" | "markup" | "follow" | "record" | "last" | "tabs" | "jupyter";
+export type Key = "left" | "preview" | "panel" | "markup" | "follow" | "spelling" | "record" | "last" | "tabs" | "jupyter";
 
-const KEYS: readonly Key[] = ["left", "preview", "panel", "markup", "follow", "record", "last", "tabs", "jupyter"];
+const KEYS: readonly Key[] = ["left", "preview", "panel", "markup", "follow", "spelling", "record", "last", "tabs", "jupyter"];
 /** The keys whose values are the library's (the core keeps them in the
  * library's folder of its data folder; the browser's copy is named after the
  * library). */
