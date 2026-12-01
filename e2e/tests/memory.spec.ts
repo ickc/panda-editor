@@ -83,10 +83,10 @@ test("a browser that forgot everything finds the page as it was left", async ({ 
 });
 
 // Tabs inside one page (DESIGN, "Tabs inside one page"): a reload brings
-// the tabs back from the browser tab's own storage; the core keeps none of
-// them (no restore at a relaunch in the first
-// version): a browser that forgot everything opens the last note alone.
-test("the tabs come back at a reload, and are not remembered by the core", async ({ browser }) => {
+// the tabs back from the browser tab's own storage; the core remembers
+// them too (`tabs`, the library's, since 2026-12-01): a browser that forgot
+// everything opens them again (relaunch.spec.ts has the rest).
+test("the tabs come back at a reload, and at a fresh page from the core", async ({ browser }) => {
   test.skip(base === "", "no server under a secret path (scripts/e2e starts one)");
   const [one, two] = ["t/memory-tabs/one.md", "t/memory-tabs/two.md"];
   for (const n of [one, two]) {
@@ -96,6 +96,21 @@ test("the tabs come back at a reload, and are not remembered by the core", async
   const wide = { viewport: { width: 1280, height: 800 } };
   const first = await bareContext(browser, wide);
   const page = await first.newPage();
+  // (the tabs other tests of this server left: none)
+  await page.goto(`${base}healthz`);
+  await page.evaluate(async (url) => {
+    const ws = new WebSocket(url);
+    const answers: (() => void)[] = [];
+    ws.onmessage = () => answers.shift()?.();
+    await new Promise((r) => (ws.onopen = r));
+    for (const m of [
+      { t: "hello", id: 1, protocol: 0, client: "probe" },
+      { t: "remember", id: 2, key: "tabs", value: JSON.stringify({ paths: [], current: "", temporary: "" }) },
+    ]) {
+      await new Promise<void>((r) => (answers.push(r), ws.send(JSON.stringify(m))));
+    }
+    ws.close();
+  }, `${base.replace(/^http/, "ws")}ws`);
   await page.goto(base + "#" + one.split("/").map(encodeURIComponent).join("/"));
   await expect(page.locator("#file")).toHaveText(one);
   const mod = (await page.locator("html").getAttribute("data-keyboard")) === "apple" ? "Meta" : "Control";
@@ -115,7 +130,7 @@ test("the tabs come back at a reload, and are not remembered by the core", async
   await page.reload();
   await expect(page.locator("#file")).toHaveText(two);
   await expect.poll(() => openTabs(page)).toEqual([one, two]);
-  // the core: the last note, and nothing of the tabs
+  // the core: the last note, and the tabs
   const memory = await page.evaluate(async (url) => {
     const ws = new WebSocket(url);
     const answer = new Promise<Record<string, string>>((resolve) => {
@@ -128,13 +143,25 @@ test("the tabs come back at a reload, and are not remembered by the core", async
     return m;
   }, `${base.replace(/^http/, "ws")}ws`);
   expect(memory["last"]).toBe(two);
-  expect(Object.keys(memory).filter((k) => /tab/i.test(k))).toEqual([]);
+  expect(JSON.parse(memory["tabs"] ?? "null")).toEqual({ paths: [one, two], current: two, temporary: one });
+  // nothing of it in the browser's storage (the core's alone)
+  expect(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.includes("tabs")))).toEqual([]);
   await first.close();
-  // a browser that forgot everything: the last note, alone
+  // a browser that forgot everything: the tabs again, the same one shown
   const next = await bareContext(browser, wide);
   const again = await next.newPage();
   await again.goto(base);
   await expect(again.locator("#file")).toHaveText(two);
-  expect(await openTabs(again)).toEqual([]);
+  await expect.poll(() => openTabs(again)).toEqual([one, two]);
+  // put back, for whoever comes next: one tab
+  await again.locator(".cm-content").click();
+  await again.keyboard.press("F1");
+  await again.getByRole("dialog", { name: "Run a command" }).getByRole("combobox").fill("tab.previous");
+  await again.keyboard.press("Enter");
+  await expect(again.locator("#file")).toHaveText(one);
+  await again.keyboard.press("F1");
+  await again.getByRole("dialog", { name: "Run a command" }).getByRole("combobox").fill("tab.close");
+  await again.keyboard.press("Enter");
+  await expect(again.locator("#file")).toHaveText(two);
   await next.close();
 });

@@ -21,7 +21,9 @@
 # APP_MEASURE=1 the gaps behind the Drafts rule's idle time (e2e/tests/
 # appevent.spec.ts, "by hand: how long the server goes without a page
 # following its notes ..."); CURSORS_MEASURE=1 how many cursors stay
-# usable (e2e/tests/cursors.spec.ts, "by hand: ...").
+# usable (e2e/tests/cursors.spec.ts, "by hand: ..."); RELAUNCH_MEASURE=1 a
+# fresh page restoring a library's tabs (e2e/tests/relaunch.spec.ts, "by
+# hand: ...").
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repo=$(pwd)
@@ -41,6 +43,7 @@ npm_ready() {
 work=$(mktemp -d "${TMPDIR:-/tmp}/panda-e2e.XXXXXX")
 server=""
 trust_servers=()
+relaunch_servers=()
 # the Jupyter server of power mode's tests (below), a child of this script
 jupyter=""
 jupyter_url=""
@@ -70,7 +73,7 @@ cleanup() {
         kill "$jupyter" 2>/dev/null || true
         wait "$jupyter" 2>/dev/null || true
     fi
-    for pid in "$server" "${secret_server:-}" "${first_server:-}" "${trust_servers[@]}"; do
+    for pid in "$server" "${secret_server:-}" "${first_server:-}" "${trust_servers[@]}" "${relaunch_servers[@]}"; do
         [ -n "$pid" ] || continue
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
@@ -152,6 +155,26 @@ for project in webkit chromium firefox iphone; do
         exit 1
     fi
     echo "$turl" >"$d/url"
+done
+
+# A library's tabs back at a fresh page (e2e/tests/relaunch.spec.ts): a
+# server for each engine that runs it, keeping what the page remembers
+# (the tabs are the library's, for every page of its server), each with a
+# library of its own.
+relaunch_servers=()
+for project in webkit chromium firefox; do
+    d="$work/relaunch/$project"
+    mkdir -p "$d/library" "$d/data"
+    "$panda" serve "$d/library" --data "$d/data" --port 0 --ui ui/dist \
+        --settings "$work/config/relaunch-$project-settings.json" >"$d/log" 2>&1 &
+    relaunch_servers+=("$!")
+    lurl=$(address_in "$d/log")
+    if [ -z "$lurl" ]; then
+        echo "the relaunch library's server for $project did not start:" >&2
+        cat "$d/log" >&2
+        exit 1
+    fi
+    echo "$lurl" >"$d/url"
 done
 
 # A first launch on a phone (e2e/tests/small.spec.ts): a library of its
@@ -282,6 +305,7 @@ podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -v "$work/restart:$work/restart" -v "$work/soak:$work/soak" -v "$work/config:$work/config" \
     -v "$work/secret/library:$work/secret/library" -e PANDA_SECRET_URL="$surl" -e PANDA_SECRET_LIBRARY="$work/secret/library" \
     -v "$work/trust:$work/trust" -e PANDA_TRUST="$work/trust" \
+    -v "$work/relaunch:$work/relaunch" -e PANDA_RELAUNCH="$work/relaunch" -e RELAUNCH_MEASURE="${RELAUNCH_MEASURE:-}" -e RELAUNCH_COUNTS="${RELAUNCH_COUNTS:-}" \
     -v "$work/first/library:$work/first/library" -e PANDA_FIRST_URL="$furl" -e PANDA_FIRST_LIBRARY="$work/first/library" \
     -e PANDA_JUPYTER_URL="$jupyter_url" -e PANDA_JUPYTER_TOKEN="$jupyter_token" \
     -e PANDA_URL="$url" -e PANDA_LIBRARY="$work/library" -e CI=1 -e PANDA_SETTINGS="$work/config/settings.json" \

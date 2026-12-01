@@ -219,6 +219,23 @@ const APPLE: Block[] = [
       "ctrl-y": "edit.yank",
     },
   },
+  // the tab of a number: VS Code's keys on a Mac (Ctrl-1 to Ctrl-9, the
+  // ninth tab with 9), which no Apple browser keeps (theirs are Command's).
+  // Elsewhere VS Code's are Alt-1 to Alt-9, Firefox's and Chrome's own tabs
+  // on Linux: none (decision 9), the command list and keymap.json
+  {
+    bindings: {
+      "ctrl-1": "tab.show_1",
+      "ctrl-2": "tab.show_2",
+      "ctrl-3": "tab.show_3",
+      "ctrl-4": "tab.show_4",
+      "ctrl-5": "tab.show_5",
+      "ctrl-6": "tab.show_6",
+      "ctrl-7": "tab.show_7",
+      "ctrl-8": "tab.show_8",
+      "ctrl-9": "tab.show_9",
+    },
+  },
 ];
 
 /** Any other keyboard's. */

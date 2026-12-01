@@ -5,7 +5,7 @@
 //! data folder of this device, never in the library. Two files: the
 //! device's (`DATA/memory.json`, for every library served from that data
 //! folder) and the library's (`DATA/ID/memory.json`, the values that are
-//! the library's own: the last note).
+//! the library's own: the last note, the open tabs).
 //!
 //! The page is not trusted with arbitrary writes: only the keys below are
 //! kept, each value checked against its key, so that what the files can
@@ -27,8 +27,8 @@ use crate::save;
 pub const MEMORY_FILE: &str = "memory.json";
 
 /// A memory file larger than this is not read (its keys and values
-/// cannot add up to it).
-const FILE_MAX: u64 = 64 << 10;
+/// cannot add up to it: `bounded`).
+const FILE_MAX: u64 = 128 << 10;
 
 /// The longest value: a note's path.
 const VALUE_MAX: usize = 4096;
@@ -58,6 +58,49 @@ enum Kind {
     /// user, query or fragment (`@`, `?`, `#`), so that no token pasted
     /// with it is ever kept.
     Address,
+    /// A library's open tabs (DESIGN, "Tabs inside one page", a relaunch):
+    /// `{"paths":[...],"current":"...","temporary":"..."}`, the paths in
+    /// their order (each a path as [`Kind::Path`], not empty, once, at most
+    /// `TABS_MAX` of them), the one shown and the temporary one (each one
+    /// of them, or empty), and nothing else; at most `TABS_BYTES` in all.
+    /// An empty list is the person's: every tab was closed.
+    Tabs,
+}
+
+/// The most tabs remembered (DESIGN, "Tabs inside one page", the
+/// measurement: a fresh page restoring them, each opened behind the one
+/// shown).
+pub const TABS_MAX: usize = 100;
+
+/// The longest list of tabs, in bytes of its JSON: room for `TABS_MAX`
+/// paths of 300 bytes. The page leaves out the tabs after the bound.
+pub const TABS_BYTES: usize = 32 << 10;
+
+/// Whether `value` is a list of tabs ([`Kind::Tabs`]).
+fn tabs_ok(value: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Tabs {
+        paths: Vec<String>,
+        current: String,
+        temporary: String,
+    }
+    if value.len() > TABS_BYTES {
+        return false;
+    }
+    let Ok(t) = serde_json::from_str::<Tabs>(value) else {
+        return false;
+    };
+    let path_ok =
+        |p: &str| !p.is_empty() && p.len() <= VALUE_MAX && !p.chars().any(char::is_control);
+    let mut seen = std::collections::HashSet::new();
+    t.paths.len() <= TABS_MAX
+        && t.paths
+            .iter()
+            .all(|p| path_ok(p) && seen.insert(p.as_str()))
+        && [&t.current, &t.temporary]
+            .iter()
+            .all(|p| p.is_empty() || seen.contains(p.as_str()))
 }
 
 /// The keys kept, whose each is, and what each value may be.
@@ -80,6 +123,8 @@ const KEYS: &[(&str, Scope, Kind)] = &[
     ("record", Scope::Device, Kind::OneOf(&["on", "off"])),
     // the note open last in this library
     ("last", Scope::Library, Kind::Path),
+    // this library's open tabs, for a fresh page (2026-12-01)
+    ("tabs", Scope::Library, Kind::Tabs),
     // the Jupyter server last connected to (power mode; never its token)
     ("jupyter", Scope::Device, Kind::Address),
 ];
@@ -106,6 +151,7 @@ pub fn check(key: &str, value: &str) -> Result<Scope, String> {
                     .bytes()
                     .all(|b| b.is_ascii_graphic() && !matches!(b, b'@' | b'?' | b'#'))
         }
+        Kind::Tabs => tabs_ok(value),
     };
     if ok {
         Ok(*scope)
@@ -255,6 +301,81 @@ mod tests {
             assert!(check("jupyter", bad).is_err(), "{bad}");
         }
         assert!(check("jupyter", &format!("http://{}", "a".repeat(2048))).is_err());
+    }
+
+    fn tabs(paths: &[&str], current: &str, temporary: &str) -> String {
+        serde_json::json!({"paths": paths, "current": current, "temporary": temporary}).to_string()
+    }
+
+    #[test]
+    fn a_librarys_tabs_checked_and_bounded() {
+        for ok in [
+            tabs(&["a.md", "b/c.md"], "b/c.md", "a.md"),
+            tabs(&["a.md"], "a.md", ""),
+            tabs(&["a.md"], "", ""),
+            // every tab closed
+            tabs(&[], "", ""),
+        ] {
+            assert_eq!(check("tabs", &ok), Ok(Scope::Library), "{ok}");
+        }
+        let many: Vec<String> = (0..TABS_MAX).map(|i| format!("n/{i}.md")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert!(check("tabs", &tabs(&many, "n/0.md", "")).is_ok());
+        let more: Vec<String> = (0..=TABS_MAX).map(|i| format!("n/{i}.md")).collect();
+        let more: Vec<&str> = more.iter().map(String::as_str).collect();
+        let long = "a".repeat(VALUE_MAX + 1);
+        let wide = "a".repeat(VALUE_MAX);
+        let wides: Vec<String> = (0..TABS_BYTES / VALUE_MAX + 1)
+            .map(|i| format!("{i}{}", &wide[1..]))
+            .collect();
+        let wides: Vec<&str> = wides.iter().map(String::as_str).collect();
+        for bad in [
+            tabs(&more, "", ""),
+            tabs(&[&long], "", ""),
+            tabs(&wides, "", ""),
+            tabs(&["a.md", "a.md"], "", ""),
+            tabs(&[""], "", ""),
+            tabs(&["a\nb.md"], "", ""),
+            tabs(&["a.md"], "b.md", ""),
+            tabs(&["a.md"], "a.md", "b.md"),
+            r#"{"paths":["a.md"],"current":"a.md"}"#.into(),
+            r#"{"paths":["a.md"],"current":"","temporary":"","library":"x"}"#.into(),
+            r#"{"paths":"a.md","current":"","temporary":""}"#.into(),
+            r#"["a.md"]"#.into(),
+            "a.md".into(),
+            String::new(),
+        ] {
+            assert!(check("tabs", &bad).is_err(), "{bad}");
+        }
+        // the library's, beside `last`
+        let data = tempfile::tempdir().unwrap();
+        let library_dir = data.path().join("abc");
+        fs::create_dir(&library_dir).unwrap();
+        let mut m = Memory::open(Some(data.path()), Some(&library_dir));
+        let list = tabs(&["a.md", "b.md"], "b.md", "b.md");
+        m.remember("tabs", &list).unwrap();
+        assert_eq!(
+            Memory::open(Some(data.path()), Some(&library_dir)).values()["tabs"],
+            list
+        );
+        assert!(
+            !fs::read_to_string(data.path().join(MEMORY_FILE))
+                .unwrap_or_default()
+                .contains("a.md")
+        );
+        // a file holding the longest list of the longest paths is still read
+        let fat: Vec<String> = (0..TABS_BYTES / (2 * VALUE_MAX + 3))
+            .map(|i| format!("{i}{}", "\"".repeat(VALUE_MAX - 4)))
+            .collect();
+        let fat: Vec<&str> = fat.iter().map(String::as_str).collect();
+        let fat = tabs(&fat, "", "");
+        assert!(fat.len() <= TABS_BYTES, "{}", fat.len());
+        m.remember("tabs", &fat).unwrap();
+        m.remember("last", &"\"".repeat(VALUE_MAX)).unwrap();
+        assert_eq!(
+            Memory::open(Some(data.path()), Some(&library_dir)).values()["tabs"],
+            fat
+        );
     }
 
     #[test]
@@ -421,6 +542,9 @@ mod tests {
                         Kind::Panel => 32,
                         Kind::Path => VALUE_MAX * 6, // escaped as \uXXXX at worst
                         Kind::Address => 2048 * 2,   // `"` and `\\` escaped
+                        // (no control character in it: `"` and `\\`
+                        // escaped at worst)
+                        Kind::Tabs => TABS_BYTES * 2,
                     }
             })
             .sum::<usize>();

@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { savedTabsOf, TabGroup, Tabs } from "../src/tabs.ts";
+import { REMEMBERED_BYTES, REMEMBERED_MAX, rememberedTabs, rememberedTabsOf, savedTabsOf, TabGroup, Tabs } from "../src/tabs.ts";
 
 /** A tab as tabs.ts sees it: its path (a rename changes it). */
 const tab = (path) => ({ path });
@@ -216,4 +216,32 @@ test("a group tells who listens of each change of its order or current tab, and 
   g.remove(c);
   g.showNone();
   assert.equal(n, 8);
+});
+
+test("the library's tabs remembered by the core: bounded, the one shown kept, read back checked", () => {
+  const v = rememberedTabs(["a.md", "d/b.md"], "d/b.md", "a.md");
+  assert.deepEqual(JSON.parse(v), { paths: ["a.md", "d/b.md"], current: "d/b.md", temporary: "a.md" });
+  assert.deepEqual(rememberedTabsOf(v, "id"), { library: "id", paths: ["a.md", "d/b.md"], current: "d/b.md", temporary: "a.md" });
+  // every tab closed: an empty list, not nothing
+  assert.deepEqual(rememberedTabsOf(rememberedTabs([], "", ""), "id"), { library: "id", paths: [], current: "", temporary: "" });
+  // too many: the first ones, the one shown kept
+  const many = Array.from({ length: REMEMBERED_MAX + 20 }, (_, i) => `n/${i}.md`);
+  const last = many.at(-1);
+  const kept = JSON.parse(rememberedTabs(many, last, "n/0.md"));
+  assert.equal(kept.paths.length, REMEMBERED_MAX);
+  assert.equal(kept.paths.at(-1), last);
+  assert.equal(kept.current, last);
+  assert.equal(kept.temporary, "n/0.md");
+  // too long: tabs left out from the end, the one shown kept
+  const long = Array.from({ length: 30 }, (_, i) => `${i}/${"x".repeat(2000)}.md`);
+  const fit = rememberedTabs(long, long[29], long[29]);
+  assert.ok(new TextEncoder().encode(fit).length <= REMEMBERED_BYTES);
+  assert.equal(JSON.parse(fit).current, long[29]);
+  assert.ok(JSON.parse(fit).paths.length < 30);
+  // what is not a list is nothing
+  for (const bad of [null, "", "x", "[]", '["a.md"]', '{"paths":"a.md","current":"","temporary":""}', '{"paths":["a\\nb"],"current":"","temporary":""}']) {
+    assert.equal(rememberedTabsOf(bad, "id"), null, String(bad));
+  }
+  // the core's library never comes from the value
+  assert.equal(rememberedTabsOf('{"library":"other","paths":[],"current":"","temporary":""}', "id")?.library, "id");
 });

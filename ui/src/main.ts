@@ -73,7 +73,7 @@ import { onCodeTooLong, PREVIEW_CODE_MAX } from "./codepreview";
 import { StatusLine } from "./status";
 import { Strip } from "./strip";
 import { Tab } from "./tab";
-import { savedTabsOf, Tabs } from "./tabs";
+import { NUMBERS, rememberedTabs, rememberedTabsOf, savedTabsOf, Tabs } from "./tabs";
 import { FileTree } from "./tree";
 
 function element<T extends HTMLElement>(id: string): T {
@@ -573,6 +573,8 @@ const app: AppCommands = {
   "tab.previous": () => step(-1),
   "tab.move_left": () => moveTab(-1),
   "tab.move_right": () => moveTab(1),
+  "tab.reopen": () => reopenClosed(),
+  ...Object.fromEntries(NUMBERS.map((_, i) => [`tab.show_${i + 1}`, () => showNumber(i + 1)])),
   "note.quick_open": () => {
     quickOpen.show("names");
     return true;
@@ -787,6 +789,13 @@ const NOT_DONE: Record<string, () => string> = {
   "tab.previous": () => (tabs.isEmpty ? NO_TAB : ONE_TAB),
   "tab.move_left": () => (tabs.isEmpty ? NO_TAB : tabs.size < 2 ? "There is one tab." : "This tab is the first already."),
   "tab.move_right": () => (tabs.isEmpty ? NO_TAB : tabs.size < 2 ? "There is one tab." : "This tab is the last already."),
+  "tab.reopen": () => "No tab to reopen: none closed in this window is still closed with its file there.",
+  ...Object.fromEntries(
+    NUMBERS.map((nth, i) => [
+      `tab.show_${i + 1}`,
+      () => (tabs.isEmpty ? NO_TAB : `There is no ${nth} tab: ${tabs.size === 1 ? "one tab is" : `${tabs.size} tabs are`} open.`),
+    ]),
+  ),
 };
 
 /** Commands that move the cursor or type (an arrow, Backspace, Enter,
@@ -859,10 +868,12 @@ function keepUnsentTyping(): void {
 }
 // The tabs this browser tab had open (DESIGN, "Tabs inside one page"): a
 // reload brings them back, in their order, the same one shown. Kept where
-// unsent typing is (the tab's own storage, never the core: no restore at a
-// relaunch yet), written when the page is hidden or
-// left and when a tab shows, closes or moves; read once, checked as
-// everything read from storage is (`savedTabsOf`).
+// unsent typing is (the tab's own storage), written when the page is hidden
+// or left and when a tab shows, closes or moves; read once, checked as
+// everything read from storage is (`savedTabsOf`). The same list is the
+// library's in the core (`tabs`, memory.ts), for a fresh page (a relaunch,
+// a new window or browser tab): with nothing in the tab's own storage, the
+// core's list is restored the same way.
 const TABS = "panda:tabs";
 const savedTabs = (() => {
   try {
@@ -874,6 +885,9 @@ const savedTabs = (() => {
 })();
 /** Whether the saved tabs were looked at (at the first `hello`). */
 let restored = false;
+/** The note a fresh page shows first from the core's list: when it is gone
+ * meanwhile, nothing is said (the files gone are left out in silence). */
+let quietStart: string | null = null;
 /** Whether the person closed every tab (and opened none since): the
  * window stays empty, a reload too (no note remembered as last is
  * opened). */
@@ -887,11 +901,16 @@ function saveTabs(): void {
   // kept stays)
   if (paths.length === 0 && !closedAll) return;
   const temporary = temporaryTab()?.path ?? behind.find((b) => b.temporary)?.path ?? "";
+  const shown = groupView.shown?.path ?? "";
   try {
-    sessionStorage.setItem(TABS, JSON.stringify({ library: libraryId, paths, current: groupView.shown?.path ?? "", temporary }));
+    sessionStorage.setItem(TABS, JSON.stringify({ library: libraryId, paths, current: shown, temporary }));
   } catch {
     // not kept: a reload opens the address's note alone
   }
+  // (the library's, for a fresh page: two pages of one library write the
+  // same list, the last to change its tabs wins)
+  const remembered = rememberedTabs(paths, shown, temporary);
+  if (recall("tabs") !== remembered) remember("tabs", remembered);
 }
 
 /** The group's temporary tab, if any (VS Code's preview editor: opened by
@@ -960,9 +979,11 @@ async function openBehind(): Promise<void> {
       } catch (e) {
         // (tried again after the next connection's resumes)
         if (e instanceof ConnectionLost) return;
-        // gone meanwhile: what was kept for it is sent (or kept beside it)
+        // gone meanwhile: what was kept for it is sent (or kept beside it),
+        // and it is left out of the list kept (in silence)
         behind.shift();
         sendKeptElsewhere();
+        saveTabs();
         continue;
       }
       behind.shift();
@@ -1231,7 +1252,8 @@ function closeByPerson(tab: Tab | null): boolean {
     groupView.hide();
   }
   record("note", { closed: alias(tab.path), why: "tab closed" });
-  closeTab(tab);
+  const at = closeTab(tab);
+  closedTabs = [...closedTabs.filter((c) => c.path !== tab.path), { path: tab.path, at }];
   if (shown) {
     const next = tabs.focused.current;
     groupView.show(next);
@@ -1244,6 +1266,37 @@ function closeByPerson(tab: Tab | null): boolean {
   }
   saveTabs();
   showStatus();
+  return true;
+}
+
+/** The tabs the person closed in this window, the last closed last, each
+ * with its place in the order then: `tab.reopen` takes them back, one
+ * after another (VS Code's Reopen Closed Editor). For the page's life (not
+ * kept for a reload); a path once (its latest closing). */
+let closedTabs: { path: string; at: number }[] = [];
+/** A tab being reopened, to go back to its place when it is there. */
+let reopening: { path: string; at: number } | null = null;
+
+/** `tab.reopen`: the tab closed last that is not open again and whose file
+ * is still there, reopened as an ordinary tab in its place (as near as the
+ * order now allows); whether there was one. */
+function reopenClosed(): boolean {
+  while (closedTabs.length > 0) {
+    const c = closedTabs.pop()!;
+    if (tabs.find(c.path) !== null || !fileSet.has(c.path)) continue;
+    reopening = c;
+    openNew(c.path);
+    return true;
+  }
+  return false;
+}
+
+/** `tab.show_N`: the tab of that number in the order shows; whether there
+ * is one (with none, the key goes on). */
+function showNumber(n: number): boolean {
+  const tab = tabs.focused.tabs[n - 1];
+  if (tab === undefined) return false;
+  if (tab !== groupView.shown) switchTo(tab);
   return true;
 }
 
@@ -1614,8 +1667,9 @@ async function openFromHash(again = false): Promise<void> {
     // staying until the new one shows; in the current tab: in the place of
     // the one closed)
     hideShown("another tab shown");
-    const place = inNew ? undefined : vacancy;
+    const place = inNew ? (reopening?.path === path ? reopening.at : undefined) : vacancy;
     vacancy = undefined;
+    reopening = null;
     const kind = opened.kind ?? "markdown";
     // (the kind's layout before its editor is made in it)
     showKind(kind);
@@ -1658,12 +1712,17 @@ async function openFromHash(again = false): Promise<void> {
     newTabNext = null;
     const why = e instanceof ProtocolError ? e.message : String(e);
     status.clear("opening");
-    status.say(`${path} could not be opened: ${why}`);
+    // (a fresh page's note remembered as shown, gone meanwhile: left out
+    // in silence, the next remembered shown, or none)
+    const gone = quietStart === path && e instanceof ProtocolError && e.code === "not-found";
+    if (!gone) status.say(`${path} could not be opened: ${why}`);
+    else if (groupView.shown === null && tabs.isEmpty && behind.length === 0) window.history.replaceState(null, "", location.pathname + location.search);
     if (recall("last") === path) remember("last", "");
     // (the note shown stays: the address names it again)
     const shown = groupView.shown;
     if (shown !== null) label(shown);
   } finally {
+    if (!waits && quietStart === path) quietStart = null;
     opening--;
     // (nothing shown, no other opening on its way, and none to ask for
     // again: the tab beside the place of the one closed, as a close shows)
@@ -1947,25 +2006,34 @@ conn.onReady((hello) => {
   libraryName = hello.library;
   libraryId = hello["library-id"] ?? "";
   lastHello = hello;
-  // the tabs this browser tab had open, brought back by a reload (the
-  // first `hello` only, and of the same library): the address's note
-  // first, as ever, the others behind it, one after another, in their
-  // places (DESIGN, "Tabs inside one page")
-  if (!restored) {
-    restored = true;
-    const here = placeOfHash(location.hash).path;
-    if (savedTabs !== null && savedTabs.library === libraryId) {
-      const rank = new Map(savedTabs.paths.map((p, i) => [p, i]));
-      const before = (p: string) => () => tabs.focused.tabs.filter((t) => (rank.get(t.path) ?? -1) < rank.get(p)!).length;
-      behind = savedTabs.paths.filter((p) => p !== here).map((p) => ({ path: p, at: before(p), temporary: p === savedTabs.temporary }));
-      // (each tab of its kind again: the address's, ordinary, kept open)
-      if (here !== "" && savedTabs.paths.includes(here) && savedTabs.temporary !== here) keepNext = here;
-      // (every tab closed: the window stays empty)
-      if (savedTabs.paths.length === 0 && here === "") closedAll = true;
-    }
-  }
   // what the page remembers: the core's, the first time (memory.ts)
   memoryHello(hello);
+  // the tabs this browser tab had open, brought back by a reload (the
+  // first `hello` only, and of the same library), or, at a fresh page, the
+  // library's remembered by the core: the address's note first, as ever
+  // (with none, the one shown when they were left), the others behind it,
+  // one after another, in their places (DESIGN, "Tabs inside one page")
+  if (!restored) {
+    restored = true;
+    const fresh = savedTabs === null || savedTabs.library !== libraryId;
+    const saved = fresh ? rememberedTabsOf(recall("tabs"), libraryId) : savedTabs;
+    let here = placeOfHash(location.hash).path;
+    if (saved !== null && here === "" && saved.paths.length > 0) {
+      here = saved.current !== "" ? saved.current : saved.paths[0]!;
+      window.history.replaceState(null, "", hrefOf(here));
+      // (gone meanwhile: left out in silence, as those behind are)
+      if (fresh) quietStart = here;
+    }
+    if (saved !== null) {
+      const rank = new Map(saved.paths.map((p, i) => [p, i]));
+      const before = (p: string) => () => tabs.focused.tabs.filter((t) => (rank.get(t.path) ?? -1) < rank.get(p)!).length;
+      behind = saved.paths.filter((p) => p !== here).map((p) => ({ path: p, at: before(p), temporary: p === saved.temporary }));
+      // (each tab of its kind again: the address's, ordinary, kept open)
+      if (here !== "" && saved.paths.includes(here) && saved.temporary !== here) keepNext = here;
+      // (every tab closed: the window stays empty)
+      if (saved.paths.length === 0 && here === "") closedAll = true;
+    }
+  }
   libraryHeading.title = `The library: ${hello.library}`;
   const unknown = applySettings(hello.settings);
   // (a notice of the server's run before is not true of another run)

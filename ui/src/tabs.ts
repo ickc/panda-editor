@@ -171,6 +171,11 @@ export class Tabs<T extends Held> {
   }
 }
 
+/** The ordinal words of the tabs of a number (main.ts's `tab.show_1` to
+ * `tab.show_9`: VS Code's `openEditorAtIndex1` to `9`, Ctrl-1 to Ctrl-9 on
+ * a Mac; 9 is the ninth tab, not the last). */
+export const NUMBERS = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth"] as const;
+
 /** The tabs a browser tab kept for a reload (main.ts): its library, the
  * paths in their order, the one shown, the temporary one ("" for none). An
  * empty list is the person's: they closed every tab, and a reload leaves
@@ -204,4 +209,44 @@ export function savedTabsOf(v: unknown): SavedTabs | null {
     if (!out.includes(p)) out.push(p);
   }
   return { library, paths: out, current: out.includes(current) ? current : "", temporary: out.includes(temporary) ? temporary : "" };
+}
+
+/** The most tabs the core remembers for a fresh page, and the longest
+ * list in bytes of its JSON (`memory.rs`, `TABS_MAX` and `TABS_BYTES`: a
+ * list over them is refused there). */
+export const REMEMBERED_MAX = 100;
+export const REMEMBERED_BYTES = 32 << 10;
+
+/** The library's tabs as the core keeps them (`tabs`, memory.ts): the
+ * list's JSON without its library (the core's is per library). Over the
+ * bounds, the tabs after the first ones are left out, the one shown always
+ * kept (in its place among them). */
+export function rememberedTabs(paths: readonly string[], current: string, temporary: string): string {
+  const bytes = (s: string) => new TextEncoder().encode(s).length;
+  const json = (ps: readonly string[]) =>
+    JSON.stringify({ paths: ps, current: ps.includes(current) ? current : "", temporary: ps.includes(temporary) ? temporary : "" });
+  let kept = paths.slice(0, REMEMBERED_MAX);
+  if (current !== "" && paths.includes(current) && !kept.includes(current)) kept = [...kept.slice(0, REMEMBERED_MAX - 1), current];
+  let out = json(kept);
+  while (bytes(out) > REMEMBERED_BYTES && kept.length > 0) {
+    // (the last one that is not the one shown)
+    let i = kept.length - 1;
+    if (kept[i] === current && i > 0) i--;
+    kept = kept.filter((_, j) => j !== i);
+    out = json(kept);
+  }
+  return out;
+}
+
+/** What the core remembered of `library`'s tabs (`rememberedTabs`),
+ * checked as the browser tab's own list is (`savedTabsOf`); null when none
+ * or not a list. */
+export function rememberedTabsOf(value: string | null, library: string): SavedTabs | null {
+  if (value === null) return null;
+  try {
+    const v = JSON.parse(value) as unknown;
+    return typeof v === "object" && v !== null && !Array.isArray(v) ? savedTabsOf({ ...v, library }) : null;
+  } catch {
+    return null;
+  }
 }

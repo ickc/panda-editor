@@ -232,7 +232,8 @@ fn run(
 /// The tabs' keys, which a browser keeps for its own tabs (decision 9), are
 /// the page's here: Cmd-W `tab.close`, Cmd-T `tab.new`, Ctrl-Tab and
 /// Cmd-Shift-] the next tab, Ctrl-Shift-Tab and Cmd-Shift-[ the one
-/// before. A page command that does nothing leaves its key (`keymap.ts`):
+/// before, Cmd-Shift-T `tab.reopen` (the tab closed last: VS Code's key,
+/// and every browser's for its own closed tabs). A page command that does nothing leaves its key (`keymap.ts`):
 /// Cmd-W closes the last tab too (the window stays, empty),
 /// and with no tab goes on to File > Close Tab, which closes
 /// the window; the others with one tab to the system (macOS's own tabs,
@@ -252,6 +253,7 @@ pub fn keys(lone: bool) -> Vec<KeyBlock> {
             bind("ctrl-shift-tab", Some("tab.previous")),
             bind("secondary-shift-]", Some("tab.next")),
             bind("secondary-shift-[", Some("tab.previous")),
+            bind("secondary-shift-t", Some("tab.reopen")),
         ]
         .into(),
     }]
@@ -1111,8 +1113,10 @@ mod tests {
             bound("secondary-shift-["),
             Some(Some("tab.previous".into()))
         );
-        // (Cmd-N, Cmd-O and Shift-Cmd-W are the menus' alone)
-        assert_eq!(k[0].bindings.len(), 7);
+        assert_eq!(bound("secondary-shift-t"), Some(Some("tab.reopen".into())));
+        // (Cmd-N, Cmd-O and Shift-Cmd-W are the menus' alone; Ctrl-1 to
+        // Ctrl-9 the page's own on an Apple keyboard: keymap.ts)
+        assert_eq!(k[0].bindings.len(), 8);
     }
 
     #[test]

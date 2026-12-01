@@ -922,6 +922,12 @@ test("the last tab closed: the library as just opened; every command acts or say
       await dialog.locator(`[role=option][data-path="${name}"]`).click();
       for (let j = 0; j < 3; j++) await page.keyboard.press("Escape");
       await expect(page.locator("dialog[open]")).toHaveCount(0);
+      // (the tab closed last, reopened: closed again)
+      if (name === "tab.reopen") {
+        await shows(page, a!);
+        await run(page, "tab.close");
+        await expect(page).toHaveTitle("Panda");
+      }
     }
     expect(errors, `after ${name}`).toEqual([]);
   }
@@ -948,4 +954,72 @@ test("the last tab closed: the library as just opened; every command acts or say
   await shows(page, a!);
   await expect(page.locator("#strip")).toBeHidden();
   expect(errors).toEqual([]);
+});
+
+test("the tab closed last reopened, in its place, one after another; the tab of a number; each says why it did nothing", async ({ page }, info) => {
+  const dir = `t/${info.project.name}-tabs-reopen`;
+  const [a, b, c, d] = notes(dir, ["a", "b", "c", "d"]);
+  await openFirst(page, a!);
+  await inNewTab(page, b!);
+  await inNewTab(page, c!);
+  await inNewTab(page, d!);
+  expect(await strip(page)).toEqual([`${a} (temporary)`, b, c, d]);
+  // nothing closed yet
+  await run(page, "tab.reopen");
+  await expect(page.locator('#notice [data-kind="answer"]')).toContainText("No tab to reopen");
+  // b closed (not shown), then d (shown)
+  await page.locator(`#strip [role=tab][data-path="${b}"]`).click({ button: "middle" });
+  await expect.poll(() => strip(page)).toEqual([`${a} (temporary)`, c, d]);
+  await run(page, "tab.close");
+  await shows(page, c!);
+  // reopened, the last closed first, each an ordinary tab in its place
+  await run(page, "tab.reopen");
+  await shows(page, d!);
+  expect(await strip(page)).toEqual([`${a} (temporary)`, c, d]);
+  await run(page, "tab.reopen");
+  await shows(page, b!);
+  expect(await strip(page)).toEqual([`${a} (temporary)`, b, c, d]);
+  await run(page, "tab.reopen");
+  await expect(page.locator('#notice [data-kind="answer"]')).toContainText("No tab to reopen");
+  // a closed tab open again since is not reopened twice; a file removed
+  // meanwhile is passed over
+  await run(page, "tab.close");
+  await shows(page, c!);
+  await inNewTab(page, b!);
+  expect(await strip(page)).toEqual([`${a} (temporary)`, c, b, d]);
+  await run(page, "tab.show_4");
+  await shows(page, d!);
+  await run(page, "tab.close");
+  await shows(page, b!);
+  fs.rmSync(path.join(library, d!));
+  // (the files' list has followed)
+  await page.locator("#filter").fill(dir);
+  await expect(page.locator(`#matches [role=option][data-path="${c}"]`)).toHaveCount(1);
+  await expect(page.locator(`#matches [role=option][data-path="${d}"]`)).toHaveCount(0);
+  await page.locator("#filter").fill("");
+  await run(page, "tab.reopen");
+  await expect(page.locator('#notice [data-kind="answer"]')).toContainText("No tab to reopen");
+  expect(await strip(page)).toEqual([`${a} (temporary)`, c, b]);
+  // the tab of a number: the first to the third; there is no fourth
+  await run(page, "tab.show_1");
+  await shows(page, a!);
+  await run(page, "tab.show_3");
+  await shows(page, b!);
+  await run(page, "tab.show_4");
+  await expect(page.locator('#notice [data-kind="answer"]')).toContainText("There is no fourth tab: 3 tabs are open.");
+  await shows(page, b!);
+  // on an Apple keyboard, VS Code's keys: Ctrl-1 to Ctrl-9
+  if ((await mod(page)) === "Meta") {
+    await page.locator(".cm-content").click();
+    await page.keyboard.press("Control+2");
+    await shows(page, c!);
+    await expect(page.locator(".cm-content")).toBeFocused();
+    await page.keyboard.press("Control+1");
+    await shows(page, a!);
+    const before = await editorText(page);
+    // (no fifth tab: the key goes on, and types nothing)
+    await page.keyboard.press("Control+5");
+    await shows(page, a!);
+    expect(await editorText(page)).toBe(before);
+  }
 });

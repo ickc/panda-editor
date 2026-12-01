@@ -25,6 +25,10 @@ async fn remembered_in_the_data_folder_and_sent_with_hello() {
         ("follow", "off"),
         ("record", "on"),
         ("last", "a/b.md"),
+        (
+            "tabs",
+            r#"{"paths":["a/b.md","c.md"],"current":"a/b.md","temporary":"c.md"}"#,
+        ),
     ] {
         let a = c
             .request(json!({"t": "remember", "key": k, "value": v}))
@@ -36,7 +40,8 @@ async fn remembered_in_the_data_folder_and_sent_with_hello() {
         .await;
     assert_eq!(
         hello["memory"],
-        json!({"left": "hidden", "preview": "hidden", "panel": "closed", "markup": "shown", "follow": "off", "record": "on", "last": "a/b.md"})
+        json!({"left": "hidden", "preview": "hidden", "panel": "closed", "markup": "shown", "follow": "off", "record": "on", "last": "a/b.md",
+            "tabs": r#"{"paths":["a/b.md","c.md"],"current":"a/b.md","temporary":"c.md"}"#})
     );
     // in the data folder, the last note in the library's own folder there;
     // nothing in the library
@@ -44,7 +49,9 @@ async fn remembered_in_the_data_folder_and_sent_with_hello() {
     assert!(data.join("memory.json").is_file());
     let dir = s.state.data_dir.clone().unwrap();
     let own = std::fs::read_to_string(dir.join("memory.json")).unwrap();
-    assert!(own.contains("a/b.md"), "{own}");
+    assert!(own.contains("a/b.md") && own.contains("c.md"), "{own}");
+    let device = std::fs::read_to_string(data.join("memory.json")).unwrap();
+    assert!(!device.contains("c.md"), "{device}");
     assert!(
         files_under(s.library.path())
             .iter()
@@ -64,6 +71,15 @@ async fn the_page_may_write_only_what_is_allowed() {
         ("panel", "../x"),
         ("preview", "closed"),
         ("last", "a\u{0}b"),
+        ("tabs", "a.md"),
+        (
+            "tabs",
+            r#"{"paths":["a.md"],"current":"b.md","temporary":""}"#,
+        ),
+        (
+            "tabs",
+            r#"{"paths":["../a\u0000.md"],"current":"","temporary":""}"#,
+        ),
     ] {
         let a = c
             .request(json!({"t": "remember", "key": k, "value": v}))
