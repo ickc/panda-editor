@@ -412,6 +412,15 @@ test("a hidden tab follows its note: another page's typing, another program's ch
   writeDoc(`${dir}/other.md`, "# Other\n");
   await openFirst(page, long);
   const m = await mod(page);
+  // (the second tab first, so that the tab strip is there before the
+  // place is read: the editor's box is then as tall when the tab is left
+  // as when it is back. A strip that comes meanwhile shortens the box, and
+  // a caret on its last line is then kept in view by moving the text: the
+  // test after this one. Which line the find below leaves the caret on
+  // differed from run to run, and with it this test's outcome.)
+  await inNewTab(page, `${dir}/other.md`);
+  await run(page, "tab.previous");
+  await shows(page, long);
   // the cursor on part 30, in view, the text scrolled there
   await page.locator(".cm-content").click();
   await page.keyboard.press(`${m}+f`);
@@ -423,7 +432,8 @@ test("a hidden tab follows its note: another page's typing, another program's ch
   expect((await editorCursor(page)).inView).toBe(true);
   const scrolled = await topLine(page);
   expect(Number(scrolled)).toBeGreaterThan(20);
-  await inNewTab(page, `${dir}/other.md`);
+  await run(page, "tab.next");
+  await shows(page, `${dir}/other.md`);
   // another page types at its end; another program puts lines at its top
   const cb = await newContext(browser);
   const other = await cb.newPage();
@@ -448,10 +458,64 @@ test("a hidden tab follows its note: another page's typing, another program's ch
   expect(back.inView).toBe(true);
   // (where an editor left shown would be: the same line at its top, the
   // lines put above it pushing nothing out of view)
-  expect(await topLine(page)).toBe(scrolled);
+  await expect.poll(() => topLine(page)).toBe(scrolled);
   await page.keyboard.press("Control+End");
   await expect.poll(async () => (await editorCursor(page)).line).toBe("Typed elsewhere.");
   await cb.close();
+});
+
+test("a tab left with its caret on the editor's last line, the tab strip come meanwhile: the caret is in view when it is back", async ({ page }, info) => {
+  const dir = `t/${info.project.name}-tabs-caret`;
+  const parts = Array.from({ length: 60 }, (_, i) => `## Part ${i + 1}\n\nSome words of part ${i + 1}.\n`).join("\n");
+  const long = `${dir}/long.md`;
+  writeDoc(long, `# Long\n\n${parts}`);
+  writeDoc(`${dir}/other.md`, "# Other\n");
+  await openFirst(page, long);
+  const m = await mod(page);
+  await page.locator(".cm-content").click();
+  await page.keyboard.press(`${m}+f`);
+  await expect(page.locator(".cm-search input[name=search]")).toBeFocused();
+  await page.keyboard.type("of part 30.");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await editorCursor(page)).line).toBe("Some words of part 30.");
+  // one tab, no strip yet; the text scrolled so that the caret's line is
+  // the box's last (about 4 pixels above its end)
+  const place = (): Promise<{ strip: number; fromEnd: number }> =>
+    page.evaluate(() => {
+      type View = { state: { selection: { main: { head: number } } }; coordsAtPos: (p: number) => { bottom: number } | null; scrollDOM: HTMLElement };
+      const content = document.querySelector(".cm-content") as unknown as { cmTile?: { root?: { view?: View } } };
+      const view = content.cmTile!.root!.view!;
+      const caret = view.coordsAtPos(view.state.selection.main.head);
+      return {
+        strip: document.getElementById("strip")?.offsetHeight ?? 0,
+        fromEnd: caret === null ? Number.NaN : view.scrollDOM.getBoundingClientRect().bottom - caret.bottom,
+      };
+    });
+  await page.evaluate(() => {
+    type View = { state: { selection: { main: { head: number } } }; coordsAtPos: (p: number) => { bottom: number } | null; scrollDOM: HTMLElement };
+    const content = document.querySelector(".cm-content") as unknown as { cmTile?: { root?: { view?: View } } };
+    const view = content.cmTile!.root!.view!;
+    const caret = view.coordsAtPos(view.state.selection.main.head)!;
+    view.scrollDOM.scrollTop += caret.bottom - view.scrollDOM.getBoundingClientRect().bottom + 4;
+  });
+  // (an engine rounds the scroll to its own pixels: within the strip's
+  // height of the end is what matters)
+  await expect
+    .poll(async () => {
+      const from = (await place()).fromEnd;
+      return from >= 1 && from <= 8;
+    })
+    .toBe(true);
+  expect((await place()).strip).toBe(0);
+  // the second tab: the strip comes, the box is shorter by it
+  await inNewTab(page, `${dir}/other.md`);
+  const strip = (await place()).strip;
+  expect(strip).toBeGreaterThan(4);
+  await run(page, "tab.previous");
+  await shows(page, long);
+  await expect.poll(async () => (await editorCursor(page)).inView).toBe(true);
+  expect((await editorCursor(page)).line).toBe("Some words of part 30.");
 });
 
 function lines(text: string): string[] {
