@@ -12,10 +12,11 @@
 
 import { closeBrackets, deleteBracketPair } from "@codemirror/autocomplete";
 import * as cm from "@codemirror/commands";
-import { closeSearchPanel, findNext, findPrevious, openSearchPanel } from "@codemirror/search";
-import { countColumn, EditorSelection, EditorState, type Extension, type Line } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import { closeSearchPanel, findNext, findPrevious, gotoLine, openSearchPanel, selectNextOccurrence } from "@codemirror/search";
+import { type ChangeSpec, countColumn, EditorSelection, EditorState, type Extension, Facet, type Line, type SelectionRange } from "@codemirror/state";
+import { EditorView, type MouseSelectionStyle } from "@codemirror/view";
 
+import { allOccurrences, type Column, columnOf, columnSelection, fenceLanguage, lineCommentOf, lineEnds, lineSelection, MAX_CURSORS } from "./cursors";
 import { entered, type Lead, leadOf, shift } from "./lists";
 import { closeFilter, filterByTag, newLine as outlineNewLine, openFilter, outlineOp } from "./outline";
 import type { Kind } from "./protocol";
@@ -73,29 +74,48 @@ function* above(state: EditorState, number: number): Generator<string> {
  * indentation. */
 function newLine(view: EditorView): boolean {
   const { state } = view;
-  const sel = state.selection.main;
-  if (!sel.empty || state.selection.ranges.length > 1) return cm.insertNewlineAndIndent(view);
-  const line = state.doc.lineAt(sel.head);
-  const lead = leadOfLine(state, line);
-  const e = lead === null ? null : entered(line.text, sel.head - line.from);
-  if (lead === null || e === null || e.kind === "plain") return cm.insertNewlineAndIndent(view);
-  if (e.kind === "continue") {
-    view.dispatch({
-      changes: { from: sel.head, insert: e.insert },
-      selection: { anchor: sel.head + e.insert.length },
-      scrollIntoView: true,
-      userEvent: "input",
-    });
+  const ranges = state.selection.ranges;
+  if (ranges.length === 1) {
+    const e = enterAt(state, ranges[0]!);
+    if (e === null) return cm.insertNewlineAndIndent(view);
+    view.dispatch({ changes: e.changes, selection: e.range, scrollIntoView: true, userEvent: e.ends ? "delete" : "input" });
     return true;
+  }
+  // Several cursors: each one's Enter, a list's where it is in one (none
+  // in a list: CodeMirror's line break at every cursor, as before)
+  if (ranges.every((r) => enterAt(state, r) === null)) return cm.insertNewlineAndIndent(view);
+  view.dispatch(
+    state.update(
+      state.changeByRange((r) => {
+        const e = enterAt(state, r);
+        if (e !== null) return { changes: e.changes, range: e.range };
+        // a line break at the line's indentation, as CodeMirror's
+        const line = state.doc.lineAt(r.from);
+        const insert = "\n" + /^[ \t]*/.exec(line.text)![0].slice(0, r.from - line.from);
+        return { changes: { from: r.from, to: r.to, insert }, range: EditorSelection.cursor(r.from + insert.length) };
+      }),
+      { scrollIntoView: true, userEvent: "input" },
+    ),
+  );
+  return true;
+}
+
+/** What Enter does at one cursor in a list item or a quote: the next
+ * item's beginning, or an empty item's beginning taken away (`ends`);
+ * null where it is a plain line break. */
+function enterAt(state: EditorState, r: SelectionRange): { changes: ChangeSpec; range: SelectionRange; ends: boolean } | null {
+  if (!r.empty) return null;
+  const line = state.doc.lineAt(r.head);
+  const lead = leadOfLine(state, line);
+  const e = lead === null ? null : entered(line.text, r.head - line.from);
+  if (lead === null || e === null || e.kind === "plain") return null;
+  if (e.kind === "continue") {
+    return { changes: { from: r.head, insert: e.insert }, range: EditorSelection.cursor(r.head + e.insert.length), ends: false };
   }
   const out = lead.marker === "" ? 0 : shift(lead, above(state, line.number), false);
   const at = line.from + lead.markerAt;
-  view.dispatch({
-    changes: out < 0 ? { from: at + out, to: at } : { from: line.from + e.from, to: line.to },
-    scrollIntoView: true,
-    userEvent: "delete",
-  });
-  return true;
+  const changes = out < 0 ? { from: at + out, to: at } : { from: line.from + e.from, to: line.to };
+  return { changes, range: EditorSelection.cursor(state.changes(changes).mapPos(r.head, -1)), ends: true };
 }
 
 /** Tab and Shift-Tab in a list: the items the selection touches go a
@@ -105,27 +125,35 @@ function newLine(view: EditorView): boolean {
 function shiftItems(inward: boolean): (view: EditorView) => boolean {
   return (view) => {
     const { state } = view;
-    const sel = state.selection.main;
-    const first = state.doc.lineAt(sel.from).number;
-    const last = state.doc.lineAt(sel.to).number;
-    let delta: number | null = null;
-    for (let n = first; n <= last && delta === null; n++) {
-      const line = state.doc.line(n);
-      const lead = leadOfLine(state, line);
-      if (lead !== null && lead.marker !== "") delta = shift(lead, above(state, n), inward);
-    }
-    if (delta === null) return false;
+    // (at several cursors, each one's items, each line once; a cursor in
+    // no list is left alone)
+    let any = false;
+    const done = new Set<number>();
     const changes = [];
-    for (let n = first; n <= last && delta !== 0; n++) {
-      const line = state.doc.line(n);
-      if (line.text.trim() === "") continue;
-      const at = line.from + (leadOf(line.text)?.quote ?? 0);
-      if (delta > 0) changes.push({ from: at, insert: " ".repeat(delta) });
-      else {
-        const have = /^ */.exec(state.sliceDoc(at, line.to))![0].length;
-        if (have > 0) changes.push({ from: at, to: at + Math.min(-delta, have) });
+    for (const sel of state.selection.ranges) {
+      const first = state.doc.lineAt(sel.from).number;
+      const last = state.doc.lineAt(sel.to).number;
+      let delta: number | null = null;
+      for (let n = first; n <= last && delta === null; n++) {
+        const line = state.doc.line(n);
+        const lead = leadOfLine(state, line);
+        if (lead !== null && lead.marker !== "") delta = shift(lead, above(state, n), inward);
+      }
+      if (delta === null) continue;
+      any = true;
+      for (let n = first; n <= last && delta !== 0; n++) {
+        const line = state.doc.line(n);
+        if (line.text.trim() === "" || done.has(n)) continue;
+        done.add(n);
+        const at = line.from + (leadOf(line.text)?.quote ?? 0);
+        if (delta > 0) changes.push({ from: at, insert: " ".repeat(delta) });
+        else {
+          const have = /^ */.exec(state.sliceDoc(at, line.to))![0].length;
+          if (have > 0) changes.push({ from: at, to: at + Math.min(-delta, have) });
+        }
       }
     }
+    if (!any) return false;
     // (nowhere to go: the key is the list's all the same)
     if (changes.length > 0) view.dispatch({ changes, scrollIntoView: true, userEvent: inward ? "input.indent" : "delete.dedent" });
     return true;
@@ -204,7 +232,7 @@ function tabKey(inward: boolean): (view: EditorView) => boolean {
     // in a grid table: the next cell, or the one before (DESIGN, "Tables
     // in the text")
     if (cell(view)) return true;
-    if (view.state.selection.ranges.length === 1 && items(view)) return true;
+    if (items(view)) return true;
     return inward ? insertIndent(view) : outdentLines(view);
   };
 }
@@ -242,7 +270,12 @@ function toggleMark(kind: "strong" | "emphasis"): (view: EditorView) => boolean 
   const width = mark.length;
   return (view) => {
     const { state } = view;
-    if (state.selection.ranges.length > 1) return true;
+    if (state.selection.ranges.length > 1) {
+      // at several cursors the plain rule at each: markers right around
+      // it go, else it is wrapped (no span of the reader's is looked at)
+      view.dispatch(state.update(state.changeByRange((r) => markAt(state, r, mark)), { scrollIntoView: true, userEvent: "input" }));
+      return true;
+    }
     const sel = state.selection.main;
     // spaces at the selection's ends stay outside
     let { from, to } = sel;
@@ -308,23 +341,58 @@ function toggleMark(kind: "strong" | "emphasis"): (view: EditorView) => boolean 
   };
 }
 
+/** Strong's or emphasis's `mark` at one of several cursors: taken off
+ * where the stars right around the selection hold it, else put around it
+ * (inside its spaces), the selection staying on its text. */
+function markAt(state: EditorState, r: SelectionRange, mark: string): { changes?: ChangeSpec; range: SelectionRange } {
+  const width = mark.length;
+  let { from, to } = r;
+  if (!r.empty) {
+    while (from < to && /\s/.test(state.sliceDoc(from, from + 1))) from++;
+    while (to > from && /\s/.test(state.sliceDoc(to - 1, to))) to--;
+    if (from === to) return { range: r };
+  }
+  const forward = r.anchor <= r.head;
+  const range = (a: number, b: number) => (a === b ? EditorSelection.cursor(a) : forward ? EditorSelection.range(a, b) : EditorSelection.range(b, a));
+  const stars = Math.min(count(state, from, "*", false), count(state, to, "*", true));
+  if (width === 2 ? stars >= 2 : stars % 2 === 1) {
+    return {
+      changes: [
+        { from: from - width, to: from },
+        { from: to, to: to + width },
+      ],
+      range: range(from - width, to - width),
+    };
+  }
+  return {
+    changes: [
+      { from, insert: mark },
+      { from: to, insert: mark },
+    ],
+    range: range(from + width, to + width),
+  };
+}
+
 /** A link: around the selection, the cursor where its address goes; a
  * selected address goes where the address goes, the cursor where the
  * text does; with nothing selected, `[]()` with the cursor in the
- * brackets. */
+ * brackets. At several cursors, at each. */
 function link(view: EditorView): boolean {
   const { state } = view;
-  if (state.selection.ranges.length > 1) return true;
-  const sel = state.selection.main;
-  const text = state.sliceDoc(sel.from, sel.to);
-  const address = /^(?:https?:\/\/|mailto:)\S+$/.test(text);
-  const insert = sel.empty ? "[]()" : address ? `[](${text})` : `[${text}]()`;
-  view.dispatch({
-    changes: { from: sel.from, to: sel.to, insert },
-    selection: { anchor: sel.from + (sel.empty || address ? 1 : text.length + 3) },
-    scrollIntoView: true,
-    userEvent: "input",
-  });
+  view.dispatch(
+    state.update(
+      state.changeByRange((sel) => {
+        const text = state.sliceDoc(sel.from, sel.to);
+        const address = /^(?:https?:\/\/|mailto:)\S+$/.test(text);
+        const insert = sel.empty ? "[]()" : address ? `[](${text})` : `[${text}]()`;
+        return {
+          changes: { from: sel.from, to: sel.to, insert },
+          range: EditorSelection.cursor(sel.from + (sel.empty || address ? 1 : text.length + 3)),
+        };
+      }),
+      { scrollIntoView: true, userEvent: "input" },
+    ),
+  );
   return true;
 }
 
@@ -349,15 +417,22 @@ export const wrapSelection: Extension = EditorView.inputHandler.of((view, from, 
   const close = AROUND[text];
   const sel = view.state.selection.main;
   if (close === undefined || from === to || view.composing || view.state.readOnly) return false;
-  if (view.state.selection.ranges.length > 1 || sel.from !== from || sel.to !== to) return false;
-  view.dispatch({
-    changes: [
-      { from, insert: text },
-      { from: to, insert: close },
-    ],
-    selection: sel.anchor <= sel.head ? EditorSelection.range(from + 1, to + 1) : EditorSelection.range(to + 1, from + 1),
-    userEvent: "input.type",
-  });
+  // (at several selections, each is wrapped; with a cursor among them
+  // the character is typed as any other)
+  const { state } = view;
+  if (sel.from !== from || sel.to !== to || state.selection.ranges.some((r) => r.empty)) return false;
+  view.dispatch(
+    state.update(
+      state.changeByRange((r) => ({
+        changes: [
+          { from: r.from, insert: text },
+          { from: r.to, insert: close },
+        ],
+        range: r.anchor <= r.head ? EditorSelection.range(r.from + 1, r.to + 1) : EditorSelection.range(r.to + 1, r.from + 1),
+      })),
+      { userEvent: "input.type" },
+    ),
+  );
   return true;
 });
 
@@ -366,10 +441,13 @@ export const wrapSelection: Extension = EditorView.inputHandler.of((view, from, 
  * last. The system keeps one for every text box, but the editor does
  * these deletions itself, so the system's never sees them: the editor
  * keeps its own, as the system does (kills one after another, with
- * nothing between, make one; a kill backwards goes in front). */
-let killed = "";
-/** While a kill runs: what it has deleted so far. */
-let killing: string | null = null;
+ * nothing between, make one; a kill backwards goes in front). At several
+ * cursors a kill keeps what each one deleted, and a yank at as many
+ * cursors puts each back at its own, as a paste of as many lines does;
+ * at another number of cursors, all of it, a line each, at every one. */
+let killed: string[] = [];
+/** While a kill runs: what it has deleted so far, a piece each change. */
+let killing: string[] | null = null;
 /** The state a kill left: a kill from its text and cursor adds to the last. */
 let afterKill: EditorState | null = null;
 
@@ -377,20 +455,22 @@ let afterKill: EditorState | null = null;
 function kill(del: (view: EditorView) => boolean, backward: boolean): (view: EditorView) => boolean {
   return (view) => {
     const before = view.state;
-    killing = "";
-    let text = "";
+    killing = [];
+    let pieces: string[] = [];
     let done = false;
     try {
       done = del(view);
     } finally {
-      text = killing;
+      pieces = killing;
       killing = null;
     }
-    if (text === "") return done;
+    if (pieces.join("") === "") return done;
+    // (one cursor's kill is one piece, however CodeMirror made it)
+    if (before.selection.ranges.length === 1) pieces = [pieces.join("")];
     // (other transactions come between, the reader's among them: what
     // counts is that the text and the cursor were left alone)
-    const onFromLast = afterKill !== null && before.doc === afterKill.doc && before.selection.eq(afterKill.selection);
-    killed = onFromLast ? (backward ? text + killed : killed + text) : text;
+    const onFromLast = afterKill !== null && before.doc === afterKill.doc && before.selection.eq(afterKill.selection) && killed.length === pieces.length;
+    killed = onFromLast ? pieces.map((p, i) => (backward ? p + killed[i]! : killed[i]! + p)) : pieces;
     afterKill = view.state;
     return done;
   };
@@ -401,7 +481,7 @@ export const killBuffer: Extension = EditorView.updateListener.of((update) => {
   if (killing === null || !update.docChanged) return;
   for (const tr of update.transactions) {
     tr.changes.iterChanges((fromA, toA) => {
-      killing += tr.startState.doc.sliceString(fromA, toA);
+      if (toA > fromA) killing!.push(tr.startState.doc.sliceString(fromA, toA));
     });
   }
 });
@@ -410,8 +490,20 @@ export const killBuffer: Extension = EditorView.updateListener.of((update) => {
  * editor, the key is the system's (its buffer has what other text boxes
  * of the page killed). */
 function yank(view: EditorView): boolean {
-  if (killed === "" || view.state.readOnly) return false;
-  view.dispatch(view.state.replaceSelection(killed), { scrollIntoView: true, userEvent: "input.paste" });
+  const { state } = view;
+  if (killed.length === 0 || state.readOnly) return false;
+  const each = killed.length > 1 && killed.length === state.selection.ranges.length;
+  const all = killed.join("\n");
+  let i = 0;
+  view.dispatch(
+    state.update(
+      state.changeByRange((r) => {
+        const insert = each ? killed[i++]! : all;
+        return { changes: { from: r.from, to: r.to, insert }, range: EditorSelection.cursor(r.from + insert.length) };
+      }),
+      { scrollIntoView: true, userEvent: "input.paste" },
+    ),
+  );
   return true;
 }
 
@@ -421,6 +513,114 @@ function orTable(op: Parameters<typeof tableCommand>[0], other: (view: EditorVie
   const table = tableCommand(op);
   return (view) => table(view) || other(view);
 }
+
+// ---- several cursors and the line keys (DESIGN, "Several cursors")
+
+/** Where a command's answer to the person goes (editor.ts gives the
+ * page's notice). */
+export const sayFacet = Facet.define<(text: string) => void, ((text: string) => void) | null>({ combine: (v) => v[0] ?? null });
+
+/** A selection made by a command, dispatched (the main one in view); one
+ * of more than `MAX_CURSORS` cursors is refused, and said. */
+function select(view: EditorView, selection: EditorSelection | null): boolean {
+  if (selection === null) return false;
+  if (selection.ranges.length > MAX_CURSORS) {
+    const n = selection.ranges.length.toLocaleString("en");
+    view.state.facet(sayFacet)?.(`That would be ${n} cursors: at more than ${MAX_CURSORS.toLocaleString("en")} each key takes a second or more, so nothing was selected.`);
+    return true;
+  }
+  view.dispatch({ selection, scrollIntoView: true, userEvent: "select" });
+  return true;
+}
+
+/** Cmd-Option-F: the find panel with its replacement field in use (it is
+ * always shown, but where the text cannot be changed). */
+function findReplace(view: EditorView): boolean {
+  openSearchPanel(view);
+  const field = view.dom.querySelector<HTMLInputElement>(".cm-search input[name=replace]");
+  if (field !== null) {
+    field.focus();
+    field.select();
+  }
+  return true;
+}
+
+/** The comment of a note's text, for Cmd-/ (`edit.toggle_comment`, which
+ * is CodeMirror's and asks the language's data for it): in a fenced code
+ * block of a language known (cursors.ts), its line comment; on a fence's
+ * own line nothing (a comment there would end the block); elsewhere
+ * HTML's `<!-- -->` around the lines, which Markdown readers keep out of
+ * what they show. A getter, so that only a comment's question pays for
+ * the spans' look (the language's data is asked of every word's edge). */
+export const noteComments: Extension = EditorState.languageData.of((state, pos) => [
+  {
+    get commentTokens() {
+      const html = { block: { open: "<!--", close: "-->" } };
+      const syn = syntaxOf(state);
+      if (syn === null) return html;
+      for (const i of reaching(syn, pos, pos)) {
+        if (named(syn, i) !== "code-block") continue;
+        const first = state.doc.lineAt(syn.startOf(syn.table.start[i]!));
+        const language = fenceLanguage(first.text);
+        // (an indented block has no fence: no language)
+        if (language === null && !/^[ \t>]*(`{3,}|~{3,})/.test(first.text)) return {};
+        const line = state.doc.lineAt(pos);
+        const last = state.doc.lineAt(Math.max(first.from, syn.endOf(syn.table.end[i]!) - 1));
+        if (line.number === first.number || (line.number === last.number && /^[ \t>]*(`{3,}|~{3,})[ \t]*$/.test(line.text))) return {};
+        const token = language === null ? null : lineCommentOf(language);
+        return token === null ? {} : { line: token };
+      }
+      return html;
+    },
+  },
+]);
+
+/** The Shift-Option drag and click (VS Code's column selection): from
+ * the main cursor's place, as VS Code's goes from the cursor, to the
+ * pointer, a selection on every line between. */
+function columnStyle(view: EditorView): MouseSelectionStyle {
+  // (a column made just before, still selected, goes on from its corner)
+  const last = columns.get(view);
+  let start: Column = last !== undefined && last.made.eq(view.state.selection) ? last.start : columnOf(view.state, view.state.selection.main.anchor);
+  const at = (e: MouseEvent): Column => {
+    const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }, false);
+    const c = columnOf(view.state, pos);
+    // (beyond the line's end: the column the pointer is at)
+    const line = view.state.doc.lineAt(pos);
+    const edge = view.coordsAtPos(line.to);
+    if (pos === line.to && edge !== null && e.clientX > edge.right) {
+      c.col += Math.round((e.clientX - edge.right) / view.defaultCharacterWidth);
+    }
+    return c;
+  };
+  return {
+    get: (e) => {
+      const b = at(e);
+      // (no more lines than cursors may be: the column stops growing)
+      if (Math.abs(b.line - start.line) >= MAX_CURSORS) return columns.get(view)?.made ?? view.state.selection;
+      const made = columnSelection(view.state, start, b);
+      columns.set(view, { start, made });
+      return made;
+    },
+    update: (u) => {
+      if (u.docChanged) start = { line: u.state.doc.lineAt(u.changes.mapPos(u.startState.doc.line(start.line).from)).number, col: start.col };
+    },
+  };
+}
+
+/** The corner of the column last made with the mouse, and what it made. */
+const columns = new WeakMap<EditorView, { start: Column; made: EditorSelection }>();
+
+/** What the mouse does with several cursors, as VS Code (Option on an
+ * Apple keyboard, Alt elsewhere): a click with it adds a cursor (on one,
+ * takes it away; a drag with it adds a selection), and with Shift too,
+ * selects a column from the cursor. Command-click (Ctrl-click) stays
+ * the link's (editorlinks.ts). */
+export const severalCursors: Extension = [
+  EditorState.allowMultipleSelections.of(true),
+  EditorView.clickAddsSelectionRange.of((e) => e.altKey && !e.shiftKey && !e.metaKey && !e.ctrlKey),
+  EditorView.mouseSelectionStyle.of((view, e) => (e.button === 0 && e.altKey && e.shiftKey && !e.metaKey && !e.ctrlKey ? columnStyle(view) : null)),
+];
 
 /** The editor's commands by name. */
 export const EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = {
@@ -459,6 +659,13 @@ export const EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = {
   "select.document_start": { run: cm.selectDocStart },
   "select.document_end": { run: cm.selectDocEnd },
   "select.all": { run: cm.selectAll },
+  "select.line": { run: (v) => select(v, lineSelection(v.state)), prevent: true },
+  // several cursors (VS Code's keys)
+  "cursor.add_above": { run: cm.addCursorAbove, prevent: true },
+  "cursor.add_below": { run: cm.addCursorBelow, prevent: true },
+  "cursor.line_ends": { run: (v) => select(v, lineEnds(v.state)), prevent: true },
+  "select.next_occurrence": { run: selectNextOccurrence, prevent: true },
+  "select.all_occurrences": { run: (v) => select(v, allOccurrences(v.state)), prevent: true },
   // deleting
   "delete.left": { run: (v) => deleteBracketPair(v) || cm.deleteCharBackward(v), prevent: true },
   "delete.right": { run: cm.deleteCharForward, prevent: true },
@@ -476,6 +683,7 @@ export const EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = {
   "edit.split_line": { run: cm.splitLine },
   "edit.transpose": { run: cm.transposeChars },
   "edit.yank": { run: yank },
+  "edit.toggle_comment": { run: cm.toggleComment, prevent: true },
   // lines
   "line.new": { run: (v) => lineInCell(v) || newLine(v) },
   "line.new_plain": { run: (v) => lineInCell(v) || cm.insertNewlineAndIndent(v) },
@@ -484,6 +692,7 @@ export const EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = {
   "line.move_down": { run: orTable({ do: "move-row", down: true }, cm.moveLineDown) },
   "line.copy_up": { run: cm.copyLineUp },
   "line.copy_down": { run: cm.copyLineDown },
+  "line.go_to": { run: gotoLine, prevent: true },
   "line.indent": { run: orTable({ do: "move-column", right: true }, indentLines) },
   "line.outdent": { run: orTable({ do: "move-column", right: false }, outdentLines) },
   // Tab and Shift-Tab: never out of the text
@@ -521,6 +730,7 @@ export const EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = {
   "find.open": { run: openSearchPanel, prevent: true, inFind: true },
   "find.next": { run: findNext, prevent: true, inFind: true },
   "find.previous": { run: findPrevious, prevent: true, inFind: true },
+  "find.replace": { run: findReplace, prevent: true, inFind: true },
   // Escape: the find panel closes; else several cursors become one
   "editor.escape": { run: (v) => closeSearchPanel(v) || cm.simplifySelection(v), inFind: true },
   // Tab moves the focus instead of what it is bound to, and back
@@ -570,6 +780,8 @@ export function outlineOnly(name: string): boolean {
  * (and following what is at the cursor for both: a link, a tag). */
 export function availableIn(name: string, kind: Kind): boolean {
   if (outlineOnly(name)) return kind === "taskpaper";
+  // (TaskPaper has no comment: a `<!--` there would be a note's text)
+  if (name === "edit.toggle_comment") return kind !== "taskpaper";
   // a CSV file's: its two views, and the table editor's row and column
   // commands (DESIGN, "CSV files in the table editor")
   if (name.startsWith("csv.")) return kind === "csv";
@@ -662,6 +874,12 @@ export const TITLES: Readonly<Record<string, string>> = {
   "select.document_start": "Select: to the note's start",
   "select.document_end": "Select: to the note's end",
   "select.all": "Select: all",
+  "select.line": "Select: the line (again: the next line too)",
+  "cursor.add_above": "Cursors: add a cursor above",
+  "cursor.add_below": "Cursors: add a cursor below",
+  "cursor.line_ends": "Cursors: a cursor at the end of each selected line",
+  "select.next_occurrence": "Cursors: select the word, or add the next occurrence",
+  "select.all_occurrences": "Cursors: select every occurrence",
   "delete.left": "Delete: the character before",
   "delete.right": "Delete: the character after",
   "delete.word_left": "Delete: the word before",
@@ -672,11 +890,12 @@ export const TITLES: Readonly<Record<string, string>> = {
   "delete.line": "Delete: the line (in a grid table, the row)",
   "edit.undo": "Undo",
   "edit.redo": "Redo",
-  "edit.undo_selection": "Undo the selection's change",
+  "edit.undo_selection": "Undo the selection's change (the last cursor added)",
   "edit.redo_selection": "Redo the selection's change",
   "edit.split_line": "Split the line at the cursor",
   "edit.transpose": "Swap the characters around the cursor",
   "edit.yank": "Put back what was deleted last",
+  "edit.toggle_comment": "Comment the lines out, or in",
   "line.new": "A new line (a list or a quote goes on)",
   "line.new_plain": "A new line",
   "line.new_below": "A new line below (in a grid table, a row)",
@@ -684,6 +903,7 @@ export const TITLES: Readonly<Record<string, string>> = {
   "line.move_down": "Move the line down (in a grid table, the row)",
   "line.copy_up": "Copy the line up",
   "line.copy_down": "Copy the line down",
+  "line.go_to": "Go to a line by its number…",
   "line.indent": "Indent the lines (in a grid table, move the column right)",
   "line.outdent": "Outdent the lines (in a grid table, move the column left)",
   "edit.indent": "Tab: indent (in a grid table, the next cell)",
@@ -724,6 +944,7 @@ export const TITLES: Readonly<Record<string, string>> = {
   "find.open": "Find in the note",
   "find.next": "Find the next",
   "find.previous": "Find the one before",
+  "find.replace": "Replace in the note",
   "editor.escape": "Escape: close the find panel, or one cursor",
   "editor.toggle_tab_focus": "Tab moves the focus (on or off)",
   "note.quick_open": "Open a file by name",

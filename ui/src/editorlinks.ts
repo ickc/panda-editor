@@ -11,7 +11,7 @@
 // resolver for both.
 
 import { acceptCompletion, autocompletion, type CompletionContext, type CompletionResult, pickedCompletion } from "@codemirror/autocomplete";
-import { type EditorState, type Extension, Prec, StateEffect, StateField } from "@codemirror/state";
+import { EditorSelection, type EditorState, type Extension, Prec, StateEffect, StateField } from "@codemirror/state";
 import { EditorView, keymap, showTooltip, type Tooltip, type TooltipView } from "@codemirror/view";
 
 import { rankPaths } from "./match";
@@ -216,22 +216,30 @@ export function noteCompletion(files: () => readonly string[], here: () => strin
         detail: dirOf(path),
         apply: (view, completion) => {
           const state = view.state;
-          const head = state.selection.main.head;
-          const line = state.doc.lineAt(head);
-          const m = OPENED.exec(line.text.slice(0, head - line.from));
-          if (m === null) return;
-          const from = line.from + m.index;
-          // the closers the editor put after `[[` (an `]]` right after
-          // what was typed: closeBrackets adds two, or none)
-          const to = state.sliceDoc(head, head + 2) === "]]" ? head + 2 : head;
+          // `[[` and what was typed after it, before a cursor
+          const typedAt = (head: number) => {
+            const line = state.doc.lineAt(head);
+            const m = OPENED.exec(line.text.slice(0, head - line.from));
+            return m === null ? null : { from: line.from + m.index, text: m[0] };
+          };
+          const main = typedAt(state.selection.main.head);
+          if (main === null) return;
           const insert = markdownLink(shownName(path), here(), path);
-          view.dispatch({
-            changes: { from, to, insert },
-            selection: { anchor: from + insert.length },
-            annotations: pickedCompletion.of(completion),
-            scrollIntoView: true,
-            userEvent: "input.complete",
-          });
+          // (at several cursors, at each where the same was typed; the
+          // others are left as they are)
+          view.dispatch(
+            state.update(
+              state.changeByRange((r) => {
+                const at = r.empty ? typedAt(r.head) : null;
+                if (at === null || at.text !== main.text) return { range: r };
+                // the closers the editor put after `[[` (an `]]` right
+                // after what was typed: closeBrackets adds two, or none)
+                const to = state.sliceDoc(r.head, r.head + 2) === "]]" ? r.head + 2 : r.head;
+                return { changes: { from: at.from, to, insert }, range: EditorSelection.cursor(at.from + insert.length) };
+              }),
+              { annotations: pickedCompletion.of(completion), scrollIntoView: true, userEvent: "input.complete" },
+            ),
+          );
         },
       })),
     };

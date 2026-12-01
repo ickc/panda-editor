@@ -20,7 +20,8 @@
 # contents.spec.ts, "by hand: a key's time in a note of 2,000 headings");
 # APP_MEASURE=1 the gaps behind the Drafts rule's idle time (e2e/tests/
 # appevent.spec.ts, "by hand: how long the server goes without a page
-# following its notes ...").
+# following its notes ..."); CURSORS_MEASURE=1 how many cursors stay
+# usable (e2e/tests/cursors.spec.ts, "by hand: ...").
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repo=$(pwd)
@@ -287,7 +288,7 @@ podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -e PANDA_RESTART_URL="$rurl" -e PANDA_RESTART_LIBRARY="$work/restart/library" -e PANDA_CONTROL="$work/restart/control" \
     -e PANDA_SOAK="$work/soak" -e SOAK_ENGINES="$soak_engines" -e SOAK_SEED="${SOAK_SEED:-}" -e SOAK_SECONDS="${SOAK_SECONDS:-}" -e SOAK_WITHOUT="${SOAK_WITHOUT:-}" -e FIGURES_MEASURE="${FIGURES_MEASURE:-}" -e CSV_MEASURE="${CSV_MEASURE:-}" \
     -e NOTEBOOK_MEASURE="${NOTEBOOK_MEASURE:-}" -e CONTENTS_MEASURE="${CONTENTS_MEASURE:-}" -e LIVE_MEASURE="${LIVE_MEASURE:-}" -e TYPING_MEASURE="${TYPING_MEASURE:-}" \
-    -e APP_MEASURE="${APP_MEASURE:-}" \
+    -e APP_MEASURE="${APP_MEASURE:-}" -e CURSORS_MEASURE="${CURSORS_MEASURE:-}" \
     "$image" npx playwright test "$@" || status=$?
 
 if [ -f e2e/test-results/results.json ]; then

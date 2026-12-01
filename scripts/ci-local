@@ -48,6 +48,8 @@ ui_() {
     node --experimental-strip-types --test ui/tests/code.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/kinds.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/outline.test.mjs >/dev/null
+    # several cursors: what VS Code's keys and the mouse select (cursors.ts)
+    node --experimental-strip-types --test ui/tests/cursors.test.mjs >/dev/null
     # where a word double-clicked in the preview is in the text
     node --experimental-strip-types --test ui/tests/wordplace.test.mjs >/dev/null
     # power mode's Jupyter address, its token moved out, the cells' places

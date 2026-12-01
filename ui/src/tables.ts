@@ -177,6 +177,25 @@ export function inGridTable(state: EditorState): boolean {
   return inGrid(state, syn, state.selection.main.head);
 }
 
+/** Whether there are several cursors and one of them is in a grid table
+ * that the core's model reads: the helpers act at one cursor, so the
+ * table's commands, and typing that reaches such a table, are refused
+ * then (DESIGN, "Several cursors"). */
+export function severalInGrid(state: EditorState): boolean {
+  const syn = syntaxOf(state);
+  if (syn === null || state.selection.ranges.length < 2) return false;
+  return state.selection.ranges.some((r) => inGrid(state, syn, r.from) || inGrid(state, syn, r.to));
+}
+
+/** What is said when several cursors reach a grid table. */
+export const SEVERAL_IN_GRID = "In a grid table, the table's keys and typing act at one cursor: Escape makes one.";
+
+/** Says `text` after the transaction being filtered (no update during one). */
+function sayLater(state: EditorState, text: string): void {
+  const host = state.facet(tableHost);
+  if (host !== null) queueMicrotask(() => host.say(text));
+}
+
 /** A command of the keys: run now, or after the core's answer while the
  * helpers wait for one (so that keys act in the order they were pressed). */
 export function inTurn(view: EditorView, run: (view: EditorView) => boolean): boolean {
@@ -400,6 +419,8 @@ interface Composing {
   changes: ChangeSet;
   /** Nothing but the composition changed the text since it began. */
   clean: boolean;
+  /** It was typed at several cursors: taken back when it ends. */
+  several: boolean;
 }
 
 const composing = new WeakMap<EditorView, Composing>();
@@ -409,6 +430,12 @@ const composing = new WeakMap<EditorView, Composing>();
 function endComposition(view: EditorView): void {
   const c = composing.get(view);
   composing.delete(view);
+  if (c?.several === true && !view.composing && c.changes.newLength === view.state.doc.length) {
+    // (at several cursors: refused, as typing is, once the system is done)
+    view.dispatch({ changes: c.changes.invert(c.start), annotations: [fromCore.of(true), Transaction.addToHistory.of(false)] });
+    sayLater(view.state, SEVERAL_IN_GRID);
+    return;
+  }
   if (c === undefined || !c.clean || c.changes.empty || view.composing) return;
   if (c.changes.length !== c.start.length || c.changes.newLength !== view.state.doc.length) return;
   let from = Infinity;
@@ -450,7 +477,9 @@ const typingInCells = EditorState.transactionFilter.of((tr) => {
     let pos = 0;
     tr.changes.iterChangedRanges((a) => (pos = a));
     if (c !== undefined) c.changes = c.changes.compose(tr.changes);
-    else if (view.composing && inGrid(tr.startState, syn, pos)) composing.set(view, { start: tr.startState.doc, changes: tr.changes, clean: true });
+    else if (view.composing && inGrid(tr.startState, syn, pos)) {
+      composing.set(view, { start: tr.startState.doc, changes: tr.changes, clean: true, several: tr.startState.selection.ranges.length > 1 });
+    }
     // (a composition read only after it ended, as one change: typing)
     else if (!view.composing) event = "input.type";
     if (event === null) {
@@ -463,7 +492,17 @@ const typingInCells = EditorState.transactionFilter.of((tr) => {
   const host = state.facet(tableHost);
   const view = host?.view() ?? null;
   const syn = syntaxOf(state);
-  if (syn === null || view === null || state.selection.ranges.length > 1) return tr;
+  if (syn === null || view === null) return tr;
+  if (state.selection.ranges.length > 1) {
+    // several cursors: refused where it reaches a grid table, said
+    let reaches = false;
+    tr.changes.iterChangedRanges((a, b) => {
+      reaches ||= inGrid(state, syn, a) || inGrid(state, syn, b);
+    });
+    if (!reaches) return tr;
+    sayLater(state, SEVERAL_IN_GRID);
+    return [];
+  }
   // the change as one range of the text before it
   let from = Infinity;
   let to = -Infinity;
@@ -532,6 +571,10 @@ export const tableHelpers: Extension = [unsure, typingInCells, followChanges, co
  * cursor; elsewhere false (the key's other meaning then acts). */
 export function tableCommand(op: TableOp): (view: EditorView) => boolean {
   return (view) => {
+    if (severalInGrid(view.state)) {
+      view.state.facet(tableHost)?.say(SEVERAL_IN_GRID);
+      return true;
+    }
     if (!inGridTable(view.state) || view.state.readOnly) return false;
     void ask(view, view.state.selection.main.head, op);
     return true;
@@ -541,6 +584,10 @@ export function tableCommand(op: TableOp): (view: EditorView) => boolean {
 /** Enter in a grid table: a line in the cell (the row grows on every
  * column), as typing a line break is (on a border's line, a line break). */
 export function lineInCell(view: EditorView): boolean {
+  if (severalInGrid(view.state)) {
+    view.state.facet(tableHost)?.say(SEVERAL_IN_GRID);
+    return true;
+  }
   if (!inGridTable(view.state)) return false;
   const sel = view.state.selection.main;
   view.dispatch({ changes: { from: sel.from, to: sel.to, insert: "\n" }, selection: { anchor: sel.from + 1 }, userEvent: "input" });

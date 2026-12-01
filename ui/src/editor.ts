@@ -23,7 +23,7 @@ import { drawSelection, EditorView, highlightSpecialChars, tooltips, type ViewUp
 
 import { serverAddress } from "./address";
 import { codeColours } from "./codeblocks";
-import { closePairs, killBuffer, wrapSelection } from "./commands";
+import { closePairs, killBuffer, noteComments, sayFacet, severalCursors, wrapSelection } from "./commands";
 import type { Connection } from "./connection";
 import { imageBase } from "./drawing";
 import { isApple } from "./keymap";
@@ -229,6 +229,7 @@ export class Session {
             ]
           : [
               wrapSelection,
+              noteComments,
               tableHelpers,
               tableHost.of(this.tables()),
               this.look.of([styling(this.styles), codeColours()]),
@@ -246,6 +247,9 @@ export class Session {
         highlightSpecialChars(),
         history(),
         drawSelection(),
+        // several cursors, as VS Code (DESIGN, "Several cursors")
+        severalCursors,
+        sayFacet.of((text) => this.notice(text, "answer")),
         search({ top: true }),
         kindOwn,
         closePairs,

@@ -15,6 +15,7 @@ import { indentUnit } from "@codemirror/language";
 import {
   Annotation,
   ChangeSet,
+  EditorSelection,
   EditorState,
   type Extension,
   Facet,
@@ -110,7 +111,14 @@ export async function askOutline(view: EditorView, op: OutlineOp, userEvent = "i
         userEvent,
         annotations: [fromCore.of(true), isolateHistory.of("full")],
       };
-      if (a.selection !== undefined && since.empty) spec.selection = { anchor: a.selection[0], head: a.selection[1] };
+      if (a.selection !== undefined && since.empty) {
+        // (at several cursors it acts at the main one; the others stay,
+        // moved through its edits)
+        const sel = view.state.selection;
+        const main = EditorSelection.range(a.selection[0], a.selection[1]);
+        spec.selection =
+          sel.ranges.length > 1 ? EditorSelection.create([...sel.map(view.state.changes(spec.changes)).ranges.filter((_, i) => i !== sel.mainIndex), main], sel.ranges.length - 1) : main;
+      }
       view.dispatch(spec);
       return a;
     }
@@ -156,20 +164,31 @@ export function lineKindAt(state: EditorState, pos: number): LineKind {
  * empty task ended, a task one level in after a project. */
 export function newLine(view: EditorView): boolean {
   const { state } = view;
-  const sel = state.selection.main;
-  if (!sel.empty || state.selection.ranges.length > 1) return insertNewlineAndIndent(view);
-  const line = state.doc.lineAt(sel.head);
-  const e = entered(line.text, sel.head - line.from, lineKindAt(state, sel.head));
-  if (e.kind === "end") {
-    view.dispatch({ changes: { from: line.from + e.from, to: line.from + e.to }, scrollIntoView: true, userEvent: "delete" });
-    return true;
+  if (state.selection.ranges.some((r) => !r.empty)) return insertNewlineAndIndent(view);
+  if (state.selection.ranges.length === 1) {
+    const sel = state.selection.main;
+    const line = state.doc.lineAt(sel.head);
+    const e = entered(line.text, sel.head - line.from, lineKindAt(state, sel.head));
+    if (e.kind === "end") {
+      view.dispatch({ changes: { from: line.from + e.from, to: line.from + e.to }, scrollIntoView: true, userEvent: "delete" });
+      return true;
+    }
   }
-  view.dispatch({
-    changes: { from: sel.head, insert: e.insert },
-    selection: { anchor: sel.head + e.insert.length },
-    scrollIntoView: true,
-    userEvent: "input",
-  });
+  // (at several cursors, each one's Enter)
+  view.dispatch(
+    state.update(
+      state.changeByRange((r) => {
+        const line = state.doc.lineAt(r.head);
+        const e = entered(line.text, r.head - line.from, lineKindAt(state, r.head));
+        if (e.kind === "end") {
+          const changes = { from: line.from + e.from, to: line.from + e.to };
+          return { changes, range: EditorSelection.cursor(state.changes(changes).mapPos(r.head, -1)) };
+        }
+        return { changes: { from: r.head, insert: e.insert }, range: EditorSelection.cursor(r.head + e.insert.length) };
+      }),
+      { scrollIntoView: true, userEvent: "input" },
+    ),
+  );
   return true;
 }
 

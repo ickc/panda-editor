@@ -13,7 +13,9 @@
 // in the files (in the temporary tab, which a click reuses: the note
 // typed in last is kept open, the typing and the click perhaps close
 // together), and every tab closed (the window empty until a note is
-// opened again: the typist waits). At the end, everything lifted and the page settled, the files on
+// opened again: the typist waits); typing at several cursors at once
+// (DESIGN, "Several cursors"), which makes one change of several ranges,
+// its text no counted word. At the end, everything lifted and the page settled, the files on
 // disk must hold every word typed exactly once, in the note it was typed
 // in (in order, where no merge came between), or a second file (a conflict
 // copy, a note of kept typing) or a notice the person was shown must
@@ -358,6 +360,7 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
       ["tab close", 0.75],
       ["tab click", 1.5],
       ["tab none", 0.25],
+      ["cursors", 1.5],
     ];
     // (SOAK_WITHOUT=reload,swap leaves kinds out: to tell findings apart)
     for (const k of (process.env.SOAK_WITHOUT ?? "").split(",")) {
@@ -465,6 +468,44 @@ for (const engine of ["webkit", "chromium", "firefox"]) {
           // (offline, it opens when the connection is back: typing goes on
           // in the note shown)
           await page.waitForTimeout(300);
+        });
+      } else if (kind === "cursors") {
+        if (hidden) {
+          log("cursors", "not done: the page is hidden");
+          continue;
+        }
+        await withoutTyping(async () => {
+          // cursors at the beginning of the last lines and at the end (no
+          // counted word is cut), then typing at all of them, then one
+          // cursor again
+          const n = await page
+            .evaluate(() => {
+              type View = {
+                dispatch: (spec: unknown) => void;
+                focus: () => void;
+                state: {
+                  doc: { lines: number; length: number; line: (n: number) => { from: number } };
+                  selection: { constructor: { create: (r: unknown[], main: number) => unknown; cursor: (p: number) => unknown } };
+                };
+              };
+              const content = document.querySelector(".cm-content") as unknown as { cmTile?: { root?: { view?: View } } } | null;
+              const view = content?.cmTile?.root?.view;
+              if (view === undefined) return 0;
+              const { doc } = view.state;
+              const S = view.state.selection.constructor;
+              const at = [...new Set([doc.lines - 2, doc.lines - 1].filter((l) => l >= 1).map((l) => doc.line(l).from).concat(doc.length))];
+              view.focus();
+              view.dispatch({ selection: S.create(at.map((p) => S.cursor(p)), at.length - 1), userEvent: "select" });
+              return at.length;
+            })
+            .catch(() => 0);
+          if (n === 0) {
+            log("cursors", "not done: no editor");
+            return;
+          }
+          await page.keyboard.type("mc ", { delay: 20 }).catch(() => {});
+          await page.keyboard.press("Escape").catch(() => {});
+          log("cursors", `"mc " typed at ${n} cursors`);
         });
       } else if (kind.startsWith("tab ")) {
         const what = kind.slice(4);

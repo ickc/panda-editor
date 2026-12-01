@@ -904,8 +904,8 @@ body[data-kind="text"] #editor {
 #editor .cm-content ::selection {
   background: var(--selection);
 }
-/* Finding in the note (CodeMirror's panel, above the text): the page's
-   fields and buttons, smaller. What is found is marked by a ground, with
+/* Finding in the note (CodeMirror's panel, above the text), and going to
+   a line (its dialog, below it): the page's fields and buttons, smaller. What is found is marked by a ground, with
    no hue: a tint, and the other ground for the one the cursor is at. */
 #editor .cm-panels {
   font-family: system-ui, sans-serif;
@@ -916,11 +916,16 @@ body[data-kind="text"] #editor {
 #editor .cm-panels-top {
   border-bottom: 1px solid var(--line);
 }
-#editor .cm-search {
+#editor .cm-panels-bottom {
+  border-top: 1px solid var(--line);
+}
+#editor .cm-search,
+#editor .cm-dialog {
   position: relative;
   padding: 0.4rem 2.75rem 0.4rem var(--pad-left);
 }
-#editor .cm-search .cm-textfield {
+#editor .cm-search .cm-textfield,
+#editor .cm-dialog .cm-textfield {
   width: 11rem;
   max-width: 100%;
   min-height: 2rem;
@@ -932,7 +937,8 @@ body[data-kind="text"] #editor {
   color: var(--text);
   background: var(--ground);
 }
-#editor .cm-search .cm-button {
+#editor .cm-search .cm-button,
+#editor .cm-dialog .cm-button {
   min-height: 2rem;
   margin: 0.15rem 0.35rem 0.15rem 0;
   padding: 0 0.6rem;
@@ -942,10 +948,12 @@ body[data-kind="text"] #editor {
   color: var(--text);
   background: var(--ground);
 }
-#editor .cm-search .cm-button:hover {
+#editor .cm-search .cm-button:hover,
+#editor .cm-dialog .cm-button:hover {
   background: var(--raised);
 }
-#editor .cm-search label {
+#editor .cm-search label,
+#editor .cm-dialog label {
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
@@ -959,7 +967,8 @@ body[data-kind="text"] #editor {
   min-height: 0;
   accent-color: var(--text);
 }
-#editor .cm-search button[name="close"] {
+#editor .cm-search button[name="close"],
+#editor .cm-dialog .cm-dialog-close {
   position: absolute;
   top: 0.3rem;
   right: 0.5rem;

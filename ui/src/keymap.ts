@@ -111,11 +111,17 @@ const COMMON: Block[] = [
       f12: "link.follow",
       "alt-enter": "link.follow",
       escape: "editor.escape",
-      // a TaskPaper outline's (DESIGN, "TaskPaper"): TaskPaper's own key
-      // for done (Command-D), and a filter by a query; elsewhere the keys
-      // are not taken (the browser's)
-      "secondary-d": "outline.toggle_done",
-      "secondary-alt-f": "outline.filter",
+      // several cursors and the line keys: VS Code's (DESIGN, "Several
+      // cursors"); a TaskPaper outline keeps Command-D (below)
+      "secondary-d": "select.next_occurrence",
+      "secondary-shift-l": "select.all_occurrences",
+      "shift-alt-i": "cursor.line_ends",
+      "secondary-l": "select.line",
+      "secondary-/": "edit.toggle_comment",
+      // (VS Code's on a Mac, and on Linux and Windows; on a Mac no text
+      // key of the system's; elsewhere F3 and Enter in the panel still
+      // find the next, and Ctrl-G does where the text has no focus)
+      "ctrl-g": "line.go_to",
     },
   },
   // a notebook's with a kernel connected (DESIGN, "Power mode: a Jupyter
@@ -127,6 +133,20 @@ const COMMON: Block[] = [
     bindings: {
       "shift-enter": "notebook.run_next",
       "secondary-enter": "notebook.run",
+    },
+  },
+];
+
+/** A TaskPaper outline's keys (DESIGN, "TaskPaper"): TaskPaper's own key
+ * for done (Command-D), and a filter by a query. Bound after every other
+ * block: in any other document the key is what it was before them (Cmd-D
+ * the next occurrence, Cmd-Option-F replace: `under`). */
+const OUTLINE: Block[] = [
+  {
+    context: "editor",
+    bindings: {
+      "secondary-d": "outline.toggle_done",
+      "secondary-alt-f": "outline.filter",
     },
   },
 ];
@@ -172,6 +192,10 @@ const APPLE: Block[] = [
       "cmd-shift-z": "edit.redo",
       "cmd-shift-u": "edit.redo_selection",
       "shift-alt-m": "editor.toggle_tab_focus",
+      // several cursors and replace: VS Code's on a Mac
+      "cmd-alt-up": "cursor.add_above",
+      "cmd-alt-down": "cursor.add_below",
+      "cmd-alt-f": "find.replace",
       // the system's text keys
       "ctrl-b": "cursor.left",
       "ctrl-f": "cursor.right",
@@ -212,13 +236,18 @@ const OTHER: Block[] = [
       "ctrl-shift-z": "edit.redo",
       "alt-u": "edit.redo_selection",
       "ctrl-m": "editor.toggle_tab_focus",
+      // several cursors and replace: VS Code's on Windows (on Linux its
+      // Shift-Alt-Up and Down, which copy a line here, as on Windows)
+      "ctrl-alt-up": "cursor.add_above",
+      "ctrl-alt-down": "cursor.add_below",
+      "ctrl-h": "find.replace",
     },
   },
 ];
 
 /** The default keymap of a keyboard. */
 export function defaults(apple: boolean): Block[] {
-  return [...COMMON, ...(apple ? APPLE : OTHER)];
+  return [...COMMON, ...(apple ? APPLE : OTHER), ...OUTLINE];
 }
 
 /** Whether this is an Apple keyboard, as far as a page can tell (a Mac,
@@ -271,7 +300,9 @@ export function resolve(blocks: readonly Block[], apple: boolean, app: AppComman
         const key = canonicalKeys(strokes);
         const was = keys.editor.get(key);
         // (a command that falls through keeps what the key did before)
-        const under = command !== null && FALL_THROUGH.has(command) && was !== undefined ? (was.command !== null && FALL_THROUGH.has(was.command) ? was.under : (was.command ?? undefined)) : undefined;
+        // (and an outline's command, elsewhere: what the key did before)
+        const keepsUnder = command !== null && (FALL_THROUGH.has(command) || outlineOnly(command));
+        const under = keepsUnder && was !== undefined ? (was.command !== null && (FALL_THROUGH.has(was.command) || outlineOnly(was.command)) ? was.under : (was.command ?? undefined)) : undefined;
         keys.editor.set(key, under === undefined ? { strokes, command } : { strokes, command, under });
       }
       else if (strokes.length > 1) {
@@ -336,22 +367,27 @@ export function editorKeys(keys: Keys, app: AppCommands, apple: boolean, kind: K
       bindings.push({ key: toCodeMirror(strokes), run: (view) => around(under, () => inTurn(view, run)), preventDefault: ours === undefined || ours.prevent === true });
       continue;
     }
+    // an outline's command elsewhere: what the key did before it (Cmd-D
+    // the next occurrence), or, with nothing before, the key is not taken
+    const meant = outlineOnly(command) && !availableIn(command, kind) ? under : command;
+    if (meant !== undefined) bind(name, strokes, meant);
+  }
+  function bind(name: string, strokes: Stroke[], command: string): void {
     // a command only a note has, in a file of text: the key does nothing
-    // (no message: the command is not there); an outline's elsewhere: the
-    // key is not taken
+    // (no message: the command is not there)
     const absent = !availableIn(command, kind);
-    if (absent && outlineOnly(command)) continue;
+    if (absent && outlineOnly(command)) return;
     const ours = absent ? { run: () => true, prevent: true } : commands[command];
     const appRun = absent ? undefined : app[command];
     const own = ours?.run ?? (appRun === undefined ? undefined : () => appRun());
-    if (own === undefined) continue;
+    if (own === undefined) return;
     // (while the table's helpers wait for the core, keys wait in order)
     const run = (view: EditorView) => around(command, () => inTurn(view, own));
     const prevent = ours === undefined || ours.prevent === true;
     const s = strokes[0]!;
     if (apple && strokes.length === 1 && s.alt && !s.ctrl && !s.cmd && [...s.key].length === 1) {
       byKey.set(name, { run, prevent });
-      continue;
+      return;
     }
     bindings.push({ key: toCodeMirror(strokes), run, preventDefault: prevent, ...(ours?.inFind ? { scope: "editor search-panel" } : {}) });
   }

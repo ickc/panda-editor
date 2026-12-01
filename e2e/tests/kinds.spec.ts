@@ -111,8 +111,10 @@ test("a file of code: coloured, typed in, saved byte for byte, no preview", asyn
   await expect(page.locator("#quick-summary")).toHaveText("No command’s name holds those words.");
   await input.fill("table:");
   await expect(page.locator("#quick-summary")).toHaveText("No command’s name holds those words.");
+  // (and the text's: finding, and replacing, in the file)
   await input.fill("find in the note");
-  await expect(dialog.locator("[role=option]")).toHaveCount(1);
+  await expect(dialog.locator("[role=option]", { hasText: "Find in the note" })).toHaveCount(1);
+  await expect(dialog.locator("[role=option]", { hasText: "Replace in the note" })).toHaveCount(1);
   await page.keyboard.press("Escape");
   await page.locator("#editor").screenshot({ path: info.outputPath("code-file.png") });
 });

@@ -9,7 +9,7 @@
 // files that are not images are left to CodeMirror (a text file dropped is
 // its text).
 
-import { type Extension, StateEffect, StateField } from "@codemirror/state";
+import { EditorSelection, type Extension, StateEffect, StateField } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 
 import { serverAddress } from "./address";
@@ -125,8 +125,11 @@ async function add(view: EditorView, hooks: ImageHooks, files: File[], pos: numb
       view.dispatch({
         changes: { from: at, insert: text },
         effects: endWait.of(id),
-        // the cursor after the links, if it was where they went
-        ...(sel.empty && sel.head === at ? { selection: { anchor: at + text.length } } : {}),
+        // the cursor after the links, if it was where they went (any
+        // other cursors stay where they were)
+        ...(sel.empty && sel.head === at
+          ? { selection: view.state.selection.map(view.state.changes({ from: at, insert: text })).replaceRange(EditorSelection.cursor(at + text.length)) }
+          : {}),
         userEvent: "input.paste",
         scrollIntoView: true,
       });

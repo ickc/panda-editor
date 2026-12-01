@@ -302,7 +302,9 @@ export function styling(styles: readonly Style[]): Extension {
     const state = view.state;
     const main = state.selection.main;
     const drawn = state.field(blocks);
-    if (!main.empty || drawn.size === 0) return false;
+    // (several cursors move as CodeMirror moves them: one stepping in
+    // would leave the others behind)
+    if (!main.empty || drawn.size === 0 || state.selection.ranges.length > 1) return false;
     const line = state.doc.lineAt(main.head);
     // (within a line that wraps, the keys move within it)
     const target = view.moveVertically(main, forward).head;
