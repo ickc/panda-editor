@@ -14,7 +14,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
-use panda_server::{AppState, Config, Lone, shell};
+use panda_core::coordinated::recording::Recording;
+use panda_server::{AppState, Config, Coordination, Lone, shell};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
@@ -72,6 +73,22 @@ impl Drop for Alone {
 /// A server for `folder/note.md` alone, its folder of mode 300, beside
 /// `folder/other.md`; Panda's own folders in `app/`, made by the server.
 async fn start_alone(debounce: Duration, before: impl FnOnce(&Path)) -> Alone {
+    start_alone_by(debounce, before, None).await
+}
+
+/// [`start_alone`] as the iOS application starts it: its reads and saves
+/// through `rec` (iOS's file coordination: DESIGN, "A file opened alone"),
+/// its saves' temporaries in `app/tmp` as without, its folder for copies
+/// called "Panda".
+async fn start_alone_coordinated(debounce: Duration, rec: Arc<Recording>) -> Alone {
+    start_alone_by(debounce, |_| {}, Some(rec)).await
+}
+
+async fn start_alone_by(
+    debounce: Duration,
+    before: impl FnOnce(&Path),
+    rec: Option<Arc<Recording>>,
+) -> Alone {
     let top = tempfile::tempdir().unwrap();
     let folder = top.path().join("folder");
     std::fs::create_dir(&folder).unwrap();
@@ -94,11 +111,16 @@ async fn start_alone(debounce: Duration, before: impl FnOnce(&Path)) -> Alone {
         lone: Some(Lone {
             temporary: top.path().join("app/tmp"),
             copies: top.path().join("app/Drafts"),
+            // (on iOS the folder for copies is Panda's own, "Panda" in Files)
+            copies_name: rec.is_some().then(|| "Panda".to_string()),
         }),
         own: None,
         trusted: false,
         host: None,
-        coordination: None,
+        coordination: rec.map(|rec| Coordination {
+            coordinator: rec,
+            temporary: top.path().join("app/tmp"),
+        }),
         read_only: false,
     })
     .unwrap();
@@ -383,6 +405,7 @@ fn the_application_starts_a_file_alone_and_stops_it_with_the_typing_saved() {
         Lone {
             temporary: top.path().join("tmp"),
             copies: top.path().join("Drafts"),
+            copies_name: None,
         },
         None,
     )
@@ -429,4 +452,180 @@ fn the_application_starts_a_file_alone_and_stops_it_with_the_typing_saved() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "one two\n");
     let names: Vec<_> = std::fs::read_dir(&folder).unwrap().collect();
     assert_eq!(names.len(), 1);
+}
+
+// ---- on iOS: through the system's file coordination (DESIGN, "A file
+// opened alone", on iOS; "Coordinated reads and saves")
+
+/// The calls the recording coordinator has seen, the file's path written
+/// `F`, and none kept.
+fn calls(s: &Alone, rec: &Recording) -> Vec<String> {
+    let file = s.file().canonicalize().unwrap().display().to_string();
+    rec.take()
+        .into_iter()
+        .map(|c| c.replace(&file, "F"))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_file_alone_on_ios_is_read_and_saved_through_the_coordinator() {
+    let rec = Recording::new();
+    let s = start_alone_coordinated(Duration::from_millis(50), rec.clone()).await;
+    // nothing of a `.panda` asked for: its folder is not Panda's
+    assert_eq!(calls(&s, &rec), Vec::<String>::new());
+    let mut c = Client::connect_to(s.addr).await;
+    // the list: the one file, not coordinated (asked only whether it is
+    // downloaded)
+    let list = c.request(json!({"t": "list"})).await;
+    assert_eq!(list["files"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list["files"][0]["path"], "note.md");
+    assert_eq!(calls(&s, &rec), Vec::<String>::new());
+    assert_eq!(rec.asked.lock().unwrap().len(), 1);
+    // opening: coordinated reads
+    let v = open(&mut c).await;
+    assert_eq!(calls(&s, &rec), ["read F", "read F"]);
+    // a save: the read before it, then the write, inside which the file is
+    // read again and replaced through Panda's own folder
+    let pushed = c
+        .request(json!({"t": "push", "path": "note.md", "version": v,
+            "updates": [{"client": "c", "changes": insert(TEXT.len(), 0, "three ")}]}))
+        .await;
+    assert_eq!(pushed["accepted"], true, "{pushed}");
+    c.saved_after(v).await;
+    assert_eq!(calls(&s, &rec), ["read F", "write F"]);
+    assert_eq!(
+        std::fs::read_to_string(s.file()).unwrap(),
+        format!("three {TEXT}")
+    );
+    assert_eq!(std::fs::read_dir(s.temporary()).unwrap().count(), 0);
+    s.nothing_beside();
+    // not downloaded (iCloud let it go): marked in the list, as a picked
+    // folder's note is
+    rec.remote
+        .lock()
+        .unwrap()
+        .insert(s.file().canonicalize().unwrap());
+    std::fs::write(s.file(), format!("three {TEXT}")).unwrap();
+    let list = c.request(json!({"t": "list"})).await;
+    assert_eq!(list["files"][0]["remote"], true, "{list}");
+    // restricted, and never trusted by itself
+    let hello = c
+        .request(json!({"t": "hello", "protocol": 0, "client": "test"}))
+        .await;
+    assert_eq!(hello["trust"]["trusted"], false, "{hello}");
+    let r = c.request(json!({"t": "trust", "trusted": true})).await;
+    assert_eq!(r["code"], "restricted", "{r}");
+}
+
+#[tokio::test]
+async fn a_change_between_the_read_and_the_write_of_a_file_alone_is_merged() {
+    let rec = Recording::new();
+    let s = start_alone_coordinated(Duration::from_millis(50), rec.clone()).await;
+    let mut c = Client::connect_to(s.addr).await;
+    let v = open(&mut c).await;
+    calls(&s, &rec);
+    // another program's coordinated write (iCloud's sync), served just
+    // before Panda's: it changes the last line
+    let theirs = TEXT.replace("two", "their two");
+    let written = theirs.clone();
+    *rec.before_write.lock().unwrap() = Some(Box::new(move |file: &Path| {
+        std::fs::write(file, &written).unwrap();
+    }));
+    // typed on the first line
+    let pushed = c
+        .request(json!({"t": "push", "path": "note.md", "version": v,
+            "updates": [{"client": "c", "changes": insert(TEXT.len(), 2, "My ")}]}))
+        .await;
+    assert_eq!(pushed["accepted"], true, "{pushed}");
+    c.saved_after(v).await;
+    assert_eq!(
+        std::fs::read_to_string(s.file()).unwrap(),
+        "# My Note\n\none\ntheir two\n"
+    );
+    let calls = calls(&s, &rec);
+    assert_eq!(
+        calls[..4],
+        ["read F", "write F", "read F", "write F"],
+        "{calls:?}"
+    );
+    assert!(calls.iter().all(|c| !c.starts_with("nested")), "{calls:?}");
+    assert_eq!(std::fs::read_dir(s.temporary()).unwrap().count(), 0);
+    s.nothing_beside();
+}
+
+#[tokio::test]
+async fn a_conflict_of_a_file_alone_on_ios_goes_to_pandas_own_folder() {
+    let rec = Recording::new();
+    let s = start_alone_coordinated(Duration::from_millis(50), rec.clone()).await;
+    let mut c = Client::connect_to(s.addr).await;
+    let v = open(&mut c).await;
+    calls(&s, &rec);
+    // the same line changed by both
+    let theirs = TEXT.replace("one", "theirs");
+    let written = theirs.clone();
+    *rec.before_write.lock().unwrap() = Some(Box::new(move |file: &Path| {
+        std::fs::write(file, &written).unwrap();
+    }));
+    let at = TEXT.find("one").unwrap();
+    c.request(json!({"t": "push", "path": "note.md", "version": v,
+        "updates": [{"client": "c", "changes": insert(TEXT.len(), at, "mine ")}]}))
+        .await;
+    let e = c.event("conflict").await;
+    // (named as the application names it: `Lone::copies_name`)
+    assert_eq!(e["folder"], "Panda", "{e}");
+    let copy = e["copy"].as_str().unwrap().to_string();
+    assert_eq!(
+        std::fs::read_to_string(s.copies().join(&copy)).unwrap(),
+        theirs
+    );
+    c.saved_after(v).await;
+    let text = std::fs::read_to_string(s.file()).unwrap();
+    assert!(text.contains("mine one"), "{text}");
+    // the copy written plainly in Panda's own folder (not the file's
+    // coordination's), nothing nested, nothing beside the file
+    let calls = calls(&s, &rec);
+    assert!(calls.iter().all(|c| c.ends_with(" F")), "{calls:?}");
+    s.nothing_beside();
+    assert_eq!(std::fs::read_dir(s.temporary()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn a_file_alone_on_ios_refuses_the_rest_and_comes_back_when_removed() {
+    let rec = Recording::new();
+    let s = start_alone_coordinated(Duration::from_millis(50), rec.clone()).await;
+    let mut c = Client::connect_to(s.addr).await;
+    let v = open(&mut c).await;
+    calls(&s, &rec);
+    for r in [
+        json!({"t": "create", "path": "new.md", "text": "x"}),
+        json!({"t": "rename", "from": "note.md", "to": "renamed.md"}),
+        json!({"t": "remove", "path": "note.md"}),
+    ] {
+        let a = c.request(r.clone()).await;
+        assert_eq!(a["code"], "alone", "{r}: {a}");
+    }
+    // nothing asked of the system for them
+    assert_eq!(calls(&s, &rec), Vec::<String>::new());
+    // removed by another program: made again at the next edit, through a
+    // coordinated write, its folder neither looked at nor made
+    std::fs::remove_file(s.file()).unwrap();
+    c.event("removed").await;
+    let pushed = c
+        .request(json!({"t": "push", "path": "note.md", "version": v,
+            "updates": [{"client": "c", "changes": insert(TEXT.len(), 0, "back ")}]}))
+        .await;
+    assert_eq!(pushed["accepted"], true);
+    c.saved_after(v).await;
+    assert_eq!(
+        std::fs::read_to_string(s.file()).unwrap(),
+        format!("back {TEXT}")
+    );
+    let calls = calls(&s, &rec);
+    assert_eq!(
+        calls.last().map(String::as_str),
+        Some("write F"),
+        "{calls:?}"
+    );
+    s.nothing_beside();
+    assert_eq!(std::fs::read_dir(s.temporary()).unwrap().count(), 0);
 }

@@ -65,6 +65,10 @@ pub struct Lone {
     /// file): in the application, its Drafts folder, an ordinary library.
     /// Made if missing.
     pub copies: PathBuf,
+    /// What the pages call `copies` ("kept whole in NAME, as …"): `None`,
+    /// its folder's own name (the Mac's Drafts); on iOS "Panda", as the
+    /// Files app names the container's `Documents`.
+    pub copies_name: Option<String>,
 }
 
 /// The person's own files a library shows ([`Config::own`]).
@@ -100,6 +104,7 @@ impl Lone {
         Ok(Lone {
             temporary: ready(&self.temporary)?,
             copies: ready(&self.copies)?,
+            copies_name: self.copies_name.clone(),
         })
     }
 }
@@ -167,7 +172,10 @@ pub struct Config {
     /// The system's file coordination (DESIGN, "Coordinated reads and
     /// saves"): on iOS, a folder the person picked. `None` everywhere else
     /// (`panda serve`, `panda open`, the Mac, Panda's own folder on iOS):
-    /// every read and write is plain, as always. Not with `lone` or `own`.
+    /// every read and write is plain, as always. Not with `own`. With
+    /// `lone` (a file opened alone on iOS): the file's reads and saves
+    /// coordinated, the saves' temporaries in this `temporary`, a
+    /// conflict's copy still in `Lone::copies`, plainly (Panda's own).
     pub coordination: Option<Coordination>,
     /// Nothing is written in the library (DESIGN, "The manual"): every
     /// write the page asks for is refused (`read-only`), no `.panda` is
@@ -261,11 +269,10 @@ impl AppState {
             }
         };
         let (library, settings) = if let Some(c) = coordinated.clone() {
-            // (refused with a file alone or the person's own files)
-            if lone.is_some() || config.own.is_some() {
+            // (refused with the person's own files)
+            if config.own.is_some() {
                 return Err(std::io::Error::other(
-                    "a file opened alone, or a library with the person's own files, is not \
-                     coordinated",
+                    "a library with the person's own files is not coordinated",
                 ));
             }
             if config.read_only {
@@ -273,9 +280,19 @@ impl AppState {
                     "a coordinated library is not read only",
                 ));
             }
-            let library = Library::open(&config.library)?.with_coordinated(c)?;
-            let settings = settings::load_coordinated(library.root(), library.coordinated());
-            (library, settings)
+            if lone.is_some() {
+                // a file opened alone on iOS (DESIGN, "A file opened
+                // alone"): its folder's `.panda` neither read nor made, as
+                // on the Mac; the file read and saved through the system's
+                // coordination
+                let library = Library::open_lone(&config.library)?.with_coordinated(c)?;
+                let settings = settings::lone(&library.home());
+                (library, settings)
+            } else {
+                let library = Library::open(&config.library)?.with_coordinated(c)?;
+                let settings = settings::load_coordinated(library.root(), library.coordinated());
+                (library, settings)
+            }
         } else if config.read_only {
             // (its `.panda` is neither read nor made: its history is tied to
             // its path, as a file opened alone's)

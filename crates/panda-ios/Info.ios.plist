@@ -17,5 +17,158 @@
 	<false/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Panda connects to a Jupyter server on your own network when you turn on power mode for a library, to run its notebooks' code there.</string>
+	<!-- A file of the kinds Panda opens alone on the Mac (its Info.plist),
+	     offered to Panda by the Files app's "Open in…" and Share, opened
+	     in place (LSSupportsOpeningDocumentsInPlace): never Panda by
+	     default, an alternate handler for each (DESIGN, "A file opened
+	     alone", on iOS). iOS ignores extensions in a document type, so
+	     the kinds with no content type of the system's own have one
+	     imported below. Panda opens only the names its core knows
+	     (`kind::kind_of`): another file of these types is refused with a
+	     sentence. -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Markdown</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>net.daringfireball.markdown</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Code and plain text</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.plain-text</string>
+				<string>public.source-code</string>
+				<string>public.script</string>
+				<string>public.json</string>
+				<string>public.xml</string>
+				<string>public.yaml</string>
+				<string>public.comma-separated-values-text</string>
+				<string>public.tab-separated-values-text</string>
+				<string>public.log</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Jupyter, Quarto, R Markdown and TaskPaper</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>org.jupyter.ipynb</string>
+				<string>org.quarto.qmd</string>
+				<string>org.rstudio.rmarkdown</string>
+				<string>com.taskpaper.text</string>
+			</array>
+		</dict>
+	</array>
+	<!-- Imported, not exported: Panda does not own these formats. iOS uses
+	     an imported type only while no application on the device declares
+	     the extension otherwise; Markdown's is the name every application
+	     uses. -->
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>net.daringfireball.markdown</string>
+			<key>UTTypeDescription</key>
+			<string>Markdown</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.plain-text</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>md</string>
+					<string>markdown</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>org.jupyter.ipynb</string>
+			<key>UTTypeDescription</key>
+			<string>Jupyter notebook</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.json</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>ipynb</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>org.quarto.qmd</string>
+			<key>UTTypeDescription</key>
+			<string>Quarto document</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.plain-text</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>qmd</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>org.rstudio.rmarkdown</string>
+			<key>UTTypeDescription</key>
+			<string>R Markdown document</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.plain-text</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>rmd</string>
+					<string>Rmd</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.taskpaper.text</string>
+			<key>UTTypeDescription</key>
+			<string>TaskPaper outline</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.plain-text</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>taskpaper</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
 </dict>
 </plist>

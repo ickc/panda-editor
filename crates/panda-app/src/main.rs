@@ -510,6 +510,7 @@ fn server_for(
             let lone = Lone {
                 temporary: shell.temporary.clone(),
                 copies: shell.drafts.clone(),
+                copies_name: None,
             };
             shell::start_lone(&root, data, ui, settings, lone, hosted)?
         }

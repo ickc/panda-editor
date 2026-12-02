@@ -2741,7 +2741,10 @@ impl Doc {
         self.record_save(w, on_disk);
         // (rule 7: confined again, just before)
         self.shared.library.still_inside(file)?;
-        if let Some(dir) = file.parent()
+        // (a file opened alone: its folder is neither looked at nor made,
+        // as in `Doc::write`)
+        if self.shared.lone.is_none()
+            && let Some(dir) = file.parent()
             && !dir.is_dir()
         {
             // (made plainly, inside the file's coordinated write)
@@ -3233,12 +3236,12 @@ impl Doc {
                 let written = save::write_new(&copy, bytes);
                 let kept = copy.file_name().map(|name| Kept {
                     copy: name.to_string_lossy().into_owned(),
-                    folder: Some(
+                    folder: Some(l.copies_name.clone().unwrap_or_else(|| {
                         l.copies
                             .file_name()
                             .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| l.copies.display().to_string()),
-                    ),
+                            .unwrap_or_else(|| l.copies.display().to_string())
+                    })),
                 });
                 (copy, written, kept)
             }

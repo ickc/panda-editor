@@ -190,6 +190,23 @@ pub fn start_lone(
     lone: Lone,
     host: Option<Arc<dyn Host>>,
 ) -> Result<Running, StartError> {
+    start_lone_coordinated(file, data, ui, settings, lone, host, None)
+}
+
+/// [`start_lone`], the file's reads and saves through the system's file
+/// coordination when `coordination` is given (DESIGN, "A file opened
+/// alone", on iOS: a file given by the Files app's "Open in…"); its saves'
+/// temporaries then in `coordination`'s folder; `None` is [`start_lone`]
+/// exactly.
+pub fn start_lone_coordinated(
+    file: &Path,
+    data: PathBuf,
+    ui: PathBuf,
+    settings: Option<PathBuf>,
+    lone: Lone,
+    host: Option<Arc<dyn Host>>,
+    coordination: Option<Coordination>,
+) -> Result<Running, StartError> {
     let file = file.canonicalize().map_err(|e| {
         StartError::Folder(io::Error::new(e.kind(), format!("{}: {e}", file.display())))
     })?;
@@ -208,7 +225,7 @@ pub fn start_lone(
         None,
         None,
         host,
-        None,
+        coordination,
         false,
     )
 }
@@ -950,6 +967,54 @@ pub fn note_in(root: &Path, file: &Path) -> Option<String> {
     (!parts.is_empty() && parts.iter().all(|p| !p.starts_with('.'))).then(|| parts.join("/"))
 }
 
+/// The folder of Panda's own folder (on iOS the container's `Documents`)
+/// where iOS puts a copy of a file it gives Panda not in place (a mail's
+/// attachment, a file of an application that does not share it in place):
+/// Apple lets an application read and remove there, not write.
+pub const IOS_INBOX: &str = "Inbox";
+
+/// A copy iOS put in the `Inbox` of Panda's own folder `own` (canonical, as
+/// `file` is), moved into `own` itself, where it is a note Panda may save:
+/// under its own name, or when that is taken (in any case, as the core's
+/// names go) `NAME 2.EXT`, `NAME 3.EXT`, …, never over a file
+/// (`save::rename_new`). Its new path; `None` when `file` is not directly
+/// in the `Inbox`. (DESIGN, "A file opened alone", on iOS.)
+pub fn out_of_inbox(own: &Path, file: &Path) -> Option<io::Result<PathBuf>> {
+    if file.parent()? != own.join(IOS_INBOX) {
+        return None;
+    }
+    let name = file.file_name()?.to_str()?;
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
+        _ => (name, String::new()),
+    };
+    let taken = |candidate: &str| {
+        std::fs::read_dir(own).is_ok_and(|entries| {
+            entries.flatten().any(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.to_lowercase() == candidate.to_lowercase())
+            })
+        })
+    };
+    for n in 1..=1000 {
+        let candidate = if n == 1 {
+            name.to_string()
+        } else {
+            format!("{stem} {n}{ext}")
+        };
+        if taken(&candidate) {
+            continue;
+        }
+        let to = own.join(&candidate);
+        return Some(panda_core::save::rename_new(file, &to).map(|()| to));
+    }
+    Some(Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "a thousand files of that name are there",
+    )))
+}
+
 /// Whether the file named `name` may be opened alone (the Dock, the
 /// Finder, File > Open…): a document of any kind (`kind::kind_of`), as a
 /// folder's list would show it. Not a hidden name.
@@ -1200,7 +1265,11 @@ pub fn ios_place(path: &Path, on_my: &str) -> String {
 /// iPhone") last when it is not the current one. No dot: every library of
 /// the list is a switch away, none has a window of its own. Any but Panda's
 /// own folder and the current one may be forgotten. A path that is not
-/// UTF-8 is left out.
+/// UTF-8 is left out. A file opened alone ("Open in…" in Files) is in
+/// `recent` too, its kind told by its name (`opens_alone`): the list
+/// resolves no bookmark, and without one iOS may not even let its path be
+/// looked at (a folder picked with such a name, `notes.md`, would show a
+/// file's icon: only the icon).
 pub fn ios_switcher_list(current: &str, recent: &[Recent], on_my: &str) -> Vec<HostLibrary> {
     let own = || HostLibrary {
         key: DRAFTS_KEY.into(),
@@ -1221,7 +1290,16 @@ pub fn ios_switcher_list(current: &str, recent: &[Recent], on_my: &str) -> Vec<H
                 .file_name()
                 .map_or_else(|| key.clone(), |n| n.to_string_lossy().into_owned()),
             place: ios_place(&r.path, on_my),
-            kind: LibraryKind::Folder,
+            kind: if r
+                .path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(opens_alone)
+            {
+                LibraryKind::File
+            } else {
+                LibraryKind::Folder
+            },
             open: false,
             key,
         })
@@ -1783,6 +1861,44 @@ mod tests {
         assert_eq!(ios_place(Path::new("/somewhere/else"), on), "");
     }
 
+    /// A copy iOS gave in the Inbox goes to Panda's own folder, under a free
+    /// name, never over a file; anything else is left where it is.
+    #[test]
+    fn a_copy_in_the_inbox_is_moved_into_pandas_own_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().canonicalize().unwrap();
+        let inbox = own.join(IOS_INBOX);
+        std::fs::create_dir(&inbox).unwrap();
+        std::fs::write(own.join("Letter 2.md"), "there already").unwrap();
+        std::fs::write(own.join("letter.md"), "there already, in another case").unwrap();
+        std::fs::write(inbox.join("Letter.md"), "given").unwrap();
+        // (Letter.md is taken in another case, Letter 2.md as it is)
+        let moved = out_of_inbox(&own, &inbox.join("Letter.md"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(moved, own.join("Letter 3.md"));
+        assert_eq!(std::fs::read_to_string(&moved).unwrap(), "given");
+        assert!(!inbox.join("Letter.md").exists());
+        assert_eq!(
+            std::fs::read_to_string(own.join("Letter 2.md")).unwrap(),
+            "there already"
+        );
+        // a name with no extension
+        std::fs::write(inbox.join("Makefile"), "m").unwrap();
+        assert_eq!(
+            out_of_inbox(&own, &inbox.join("Makefile"))
+                .unwrap()
+                .unwrap(),
+            own.join("Makefile")
+        );
+        // not in the Inbox itself: left
+        std::fs::create_dir(inbox.join("sub")).unwrap();
+        std::fs::write(inbox.join("sub/x.md"), "x").unwrap();
+        assert!(out_of_inbox(&own, &inbox.join("sub/x.md")).is_none());
+        assert!(out_of_inbox(&own, &own.join("Letter 2.md")).is_none());
+        assert!(out_of_inbox(&own, Path::new("/elsewhere/Inbox/a.md")).is_none());
+    }
+
     #[test]
     fn the_phones_switcher_list() {
         let entry = |p: &str| Recent {
@@ -1826,10 +1942,34 @@ mod tests {
         assert_eq!(all[3].kind, LibraryKind::Panda);
         assert!(all.iter().all(|r| !r.open));
         assert_eq!(all[1].key, format!("{cloud}/Work"));
+        assert!(all.iter().all(|r| r.kind != LibraryKind::File));
         // nothing picked yet
         assert_eq!(
             summary(ios_switcher_list(DRAFTS_KEY, &[], "On My iPad")),
             vec![s("Panda", "On My iPad", true, false)]
+        );
+        // a file opened alone ("Open in…"): a file's row, named and placed
+        // as a folder is, by its path alone
+        let with_file = vec![
+            entry(&format!("{cloud}/Notes/Letter.md")),
+            entry(&format!("{cloud}/Work")),
+        ];
+        let rows = ios_switcher_list(
+            &format!("{cloud}/Notes/Letter.md"),
+            &with_file,
+            "On My iPhone",
+        );
+        assert_eq!(
+            summary(rows.clone()),
+            vec![
+                s("Letter.md", "iCloud Drive › Notes", true, false),
+                s("Work", "iCloud Drive", false, true),
+                s("Panda", "On My iPhone", false, false),
+            ]
+        );
+        assert_eq!(
+            rows.iter().map(|r| r.kind).collect::<Vec<_>>(),
+            [LibraryKind::File, LibraryKind::Folder, LibraryKind::Panda]
         );
     }
 

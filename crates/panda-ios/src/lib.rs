@@ -30,6 +30,15 @@
 //! presenters are taken away when the application leaves the screen. What
 //! is plain Rust is `panda_server::shell`, tested on Linux; this is the
 //! thin part.
+//!
+//! **A file opened alone** (DESIGN, "A file opened alone", on iOS):
+//! a file the Files app opens in Panda in place ("Open in…", Share)
+//! is a library of that one file, as on the Mac (`shell::start_lone`):
+//! its access and its bookmark taken from what UIKit gives
+//! (`ios::catch_opened`), its reads and saves coordinated, a conflict's
+//! copy in Panda's own folder, kept in the recent list as a picked folder
+//! is. A file inside a library that runs (or inside Panda's own folder)
+//! opens as a note of that library.
 
 #![deny(unsafe_code)]
 
@@ -88,6 +97,15 @@ mod ios {
     pub fn alert(_: *mut c_void, _: &str) {}
     pub fn on_my() -> &'static str {
         "On My iPhone"
+    }
+    pub fn catch_opened() -> Result<(), String> {
+        Err("no system here".into())
+    }
+    pub fn take_opened() -> Vec<(PathBuf, Result<Granted, String>)> {
+        Vec::new()
+    }
+    pub fn grant_path(_: &Path) -> Result<Granted, String> {
+        Err("no bookmarks here".into())
     }
     #[cfg(feature = "bench")]
     pub fn memory() -> String {
@@ -229,6 +247,12 @@ pub fn run() {
                 file: data.join("bench.log"),
             };
             log.say(&format!("start, pid {}", std::process::id()));
+            // a file "Open in…" gives: its access and bookmark taken from
+            // UIKit's own URL, before the first one comes (after this
+            // launch, when it launched Panda)
+            if let Err(e) = ios::catch_opened() {
+                log.say(&format!("opened files: {e}"));
+            }
             // (the bench's build may be given another folder as Panda's
             // own, to see the window of a server that did not start)
             #[cfg(feature = "bench")]
@@ -251,6 +275,8 @@ pub fn run() {
             launch(app.handle());
             #[cfg(feature = "bench")]
             bench::tour(app.handle());
+            #[cfg(feature = "bench")]
+            bench::opened(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -267,8 +293,16 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("the application could not be built")
-        .run(|app, event| {
-            if let RunEvent::Exit = event {
+        .run(|app, event| match event {
+            // a file the Files app opens in Panda in place ("Open in…",
+            // Share): its access was taken as UIKit gave it (`catch_opened`)
+            #[cfg(target_os = "ios")]
+            RunEvent::Opened { urls } => {
+                let paths: Vec<PathBuf> =
+                    urls.iter().filter_map(|u| u.to_file_path().ok()).collect();
+                open_files(app, paths);
+            }
+            RunEvent::Exit => {
                 // what is not on disk yet goes there before the process ends
                 let shell = app.state::<Shell>();
                 for s in shell.servers.drain() {
@@ -276,6 +310,7 @@ pub fn run() {
                 }
                 shell.log.say("stopped");
             }
+            _ => {}
         });
 }
 
@@ -313,7 +348,7 @@ fn serve(app: &AppHandle, key: &str) -> Result<(String, String), String> {
         // (iOS's own words go to the bench's log, not to the person: the
         // Mac's finding, that they mislead)
         shell.log.say(&format!("{name}'s bookmark: {why}"));
-        unreachable(&name)
+        unreachable(&name, shell::opens_alone(&name))
     })?;
     shell.log.say(&format!(
         "bookmark resolved in {} ms{}",
@@ -330,12 +365,24 @@ fn serve(app: &AppHandle, key: &str) -> Result<(String, String), String> {
 /// A folder granted (by the picker, or its bookmark resolved): kept in the
 /// recent list, first, with its bookmark (a moved folder's entry taken out:
 /// `old`), and served.
-fn opened(app: &AppHandle, old: &Path, granted: ios::Granted) -> Result<(String, String), String> {
+fn opened(
+    app: &AppHandle,
+    old: &Path,
+    mut granted: ios::Granted,
+) -> Result<(String, String), String> {
     let shell = app.state::<Shell>();
+    // (a file opened alone is keyed by its canonical path, as its server
+    // names it: opened again by "Open in…", by whatever spelling iOS gives,
+    // it finds the server that runs)
+    if granted.path.is_file()
+        && let Ok(real) = granted.path.canonicalize()
+    {
+        granted.path = real;
+    }
     let key = granted
         .path
         .to_str()
-        .ok_or("Panda cannot open a folder whose name is not UTF-8.")?
+        .ok_or("Panda cannot open a folder or a file whose name is not UTF-8.")?
         .to_string();
     {
         let mut recent = lock(&shell.recent);
@@ -378,17 +425,39 @@ fn start(
     let coordination = scope
         .as_ref()
         .and_then(|_| coordination_of(&shell.log, path));
-    // (each library is restricted until the person trusts it, as any:
-    // DESIGN, "Trusting a library")
-    let running = shell::start_coordinated(
-        path,
-        shell.data.clone(),
-        shell.ui.clone(),
-        panda_core::user::default_path(),
-        Some(host),
-        coordination.as_ref().map(|(_, c)| c.clone()),
-    )
-    .map_err(|e| {
+    // a file opened alone ("Open in…"): a library of that one file, as on
+    // the Mac (DESIGN, "A file opened alone"), its saves' temporaries in
+    // Panda's own folder for saving, a conflict's copy in Panda's own
+    // folder ("Panda" in Files); never Panda's own folder's key (the
+    // bench's `PANDA_NOTE` names a note of it)
+    let alone = key != OWN && path.is_file();
+    // (each library is restricted until the person trusts it, as any; a
+    // file alone cannot be trusted by itself: DESIGN, "Trusting a library")
+    let started = if alone {
+        shell::start_lone_coordinated(
+            path,
+            shell.data.clone(),
+            shell.ui.clone(),
+            panda_core::user::default_path(),
+            panda_server::Lone {
+                temporary: coordination_temporary(),
+                copies: shell.own.clone(),
+                copies_name: Some("Panda".into()),
+            },
+            Some(host),
+            coordination.as_ref().map(|(_, c)| c.clone()),
+        )
+    } else {
+        shell::start_coordinated(
+            path,
+            shell.data.clone(),
+            shell.ui.clone(),
+            panda_core::user::default_path(),
+            Some(host),
+            coordination.as_ref().map(|(_, c)| c.clone()),
+        )
+    };
+    let running = started.map_err(|e| {
         shell.log.say(&format!("did not start: {e}"));
         format!("{} could not be opened: {}.", name_of(path), why_not(&e))
     })?;
@@ -406,9 +475,13 @@ fn start(
         // its coordinators made with its presenter, which then hears
         // nothing of Panda's own operations
         c.present_as(&watching);
-        shell.log.say("coordinated: a picked folder");
+        shell.log.say(if alone {
+            "coordinated: a file alone"
+        } else {
+            "coordinated: a picked folder"
+        });
         #[cfg(all(target_os = "ios", feature = "bench"))]
-        if std::env::var_os("PANDA_COORD_PROBE").is_some() {
+        if !alone && std::env::var_os("PANDA_COORD_PROBE").is_some() {
             let (log, root, c) = (
                 shell.log.clone(),
                 running.library().to_path_buf(),
@@ -420,7 +493,7 @@ fn start(
             });
         }
         #[cfg(all(target_os = "ios", feature = "bench"))]
-        if std::env::var_os("PANDA_LIST_PROBE").is_some() {
+        if !alone && std::env::var_os("PANDA_LIST_PROBE").is_some() {
             let (log, root, c) = (
                 shell.log.clone(),
                 running.library().to_path_buf(),
@@ -433,7 +506,9 @@ fn start(
             });
         }
         #[cfg(feature = "bench")]
-        bench::rescans(app, key);
+        if !alone {
+            bench::rescans(app, key);
+        }
     }
     shell.servers.insert(
         key.to_string(),
@@ -550,7 +625,15 @@ fn why_not(e: &shell::StartError) -> String {
     }
 }
 
-fn unreachable(name: &str) -> String {
+fn unreachable(name: &str, file: bool) -> String {
+    if file {
+        // (a file is given again by the Files app, not by the folder
+        // picker)
+        return format!(
+            "{name} cannot be reached: it was moved away or removed, or Panda may no longer open \
+             it. Open it again from the Files app (Open in… Panda)."
+        );
+    }
     format!(
         "{name} cannot be reached: it was moved away or removed, or Panda may no longer open it. \
          Pick it again to open it."
@@ -1037,6 +1120,185 @@ fn picked(app: &AppHandle, r: Option<Result<ios::Granted, String>>) {
     });
 }
 
+// ---- a file opened alone ("Open in…" in Files)
+
+/// The files the system opened in Panda (`paths`, Tauri's `Opened`), each
+/// with the access UIKit's URL gave (`ios::take_opened`), shown one after
+/// the other on a thread of their own; a file whose access was taken but
+/// that Tauri did not name (its address spelt otherwise) shown too. On the
+/// main thread.
+#[cfg_attr(not(any(target_os = "ios", feature = "bench")), allow(dead_code))]
+fn open_files(app: &AppHandle, paths: Vec<PathBuf>) {
+    let mut given = ios::take_opened();
+    if paths.is_empty() && given.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for path in paths {
+            let at = given.iter().position(|(p, _)| same_file(p, &path));
+            let grant = at.map(|i| given.remove(i).1);
+            open_file(&app, &path, grant);
+        }
+        for (path, grant) in given {
+            open_file(&app, &path, Some(grant));
+        }
+    });
+}
+
+/// Whether two paths name one file (iOS's `/var` is `/private/var`).
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+}
+
+/// Shows the file the system gave at `path`, with its access (`grant`:
+/// none when UIKit's URL was not caught, and then by its path, where Panda
+/// may read it anyway: the simulator, its own container); what goes wrong
+/// is said in an alert (there is no row for it).
+fn open_file(app: &AppHandle, path: &Path, grant: Option<Result<ios::Granted, String>>) {
+    let shell = app.state::<Shell>();
+    let t = Instant::now();
+    let granted = match grant {
+        Some(Ok(g)) => {
+            shell.log.say("opened: access given with the file");
+            Some(g)
+        }
+        caught => match ios::grant_path(path) {
+            Ok(g) => {
+                shell.log.say(&format!(
+                    "opened: access by its path ({})",
+                    match caught {
+                        Some(Err(why)) => format!("none given with the file: {why}"),
+                        _ => "the file was not caught".into(),
+                    }
+                ));
+                Some(g)
+            }
+            Err(why) => {
+                shell
+                    .log
+                    .say(&format!("opened: no access with the file nor by its path ({why})"));
+                None
+            }
+        },
+    };
+    match show_file(app, path, granted) {
+        Ok(how) => shell.log.say(&format!(
+            "opened: {how}, shown in {} ms",
+            t.elapsed().as_millis()
+        )),
+        Err(why) => tell(app, why),
+    }
+}
+
+/// [`open_file`]'s work: a note of a library that runs (Panda's own folder
+/// always counts) opens there; any other file is a library of its own
+/// (kept in the recent list when it came with a bookmark: without one it
+/// opens for this run only, as on the Mac). How it was shown, or the
+/// sentence for the person.
+fn show_file(
+    app: &AppHandle,
+    path: &Path,
+    granted: Option<ios::Granted>,
+) -> Result<&'static str, String> {
+    let shell = app.state::<Shell>();
+    let name = name_of(path);
+    let file = path
+        .canonicalize()
+        .map_err(|_| format!("{name} could not be opened: Panda may not read it."))?;
+    if !shell::opens_alone(&name) {
+        return Err(format!(
+            "{name} was not opened: {}.",
+            shell::NOT_OPENED_ALONE
+        ));
+    }
+    // a copy iOS gave (not in place: an attachment, a file of an
+    // application that does not share it in place), in Panda's own
+    // folder's Inbox, where Panda may not write: moved into Panda's own
+    // folder, a note of it
+    let own = shell.own.canonicalize().unwrap_or_else(|_| shell.own.clone());
+    let file = match shell::out_of_inbox(&own, &file) {
+        None => file,
+        Some(Ok(moved)) => {
+            shell.log.say("opened: a copy, moved out of the Inbox");
+            moved
+        }
+        Some(Err(e)) => {
+            return Err(format!(
+                "{name} could not be moved into Panda’s own folder: {e}."
+            ));
+        }
+    };
+    if let Some((key, rel)) = holding_library(app, &file) {
+        // (its library's own access covers it)
+        drop(granted);
+        let (key, _) = serve(app, &key)?;
+        open_note(app, &key, &rel)?;
+        return Ok("a note of a library open");
+    }
+    let key = file
+        .to_str()
+        .ok_or("Panda cannot open a file whose name is not UTF-8.")?
+        .to_string();
+    let one = lock(&shell.opening);
+    if let Some(address) = shell.servers.read(&key, |s| s.running.address()) {
+        // (its server runs, with an access of its own: this one let go)
+        drop(one);
+        show(app, &key, &address)?;
+        return Ok("its server was running");
+    }
+    let (key, address) = match granted {
+        Some(granted) => opened(app, Path::new(&key), granted)?,
+        None => start(app, &key, &file, None)?,
+    };
+    drop(one);
+    show(app, &key, &address)?;
+    Ok("its server started")
+}
+
+/// The library that runs (not a file alone) holding `file` (canonical),
+/// or Panda's own folder when it holds it, running or not: its key and the
+/// file's path in it (`shell::note_in`: a hidden one is not a note).
+fn holding_library(app: &AppHandle, file: &Path) -> Option<(String, String)> {
+    let shell = app.state::<Shell>();
+    for (key, s) in shell.servers.all() {
+        if s.running.is_lone() {
+            continue;
+        }
+        if let Some(rel) = shell::note_in(s.running.library(), file) {
+            return Some((key, rel));
+        }
+    }
+    let own = shell.own.canonicalize().ok()?;
+    let own = if own.is_file() {
+        // (the bench's `PANDA_NOTE`: a note of it)
+        own.parent()?.to_path_buf()
+    } else {
+        own
+    };
+    shell::note_in(&own, file).map(|rel| (OWN.to_string(), rel))
+}
+
+/// The note `rel` of the library of `key` (its server running) in the
+/// window: told to the page that shows it (a new tab, or the note's own:
+/// the page's rule, `shell::ToPage::Open`), else that library's page
+/// loaded on the note.
+fn open_note(app: &AppHandle, key: &str, rel: &str) -> Result<(), String> {
+    let shell = app.state::<Shell>();
+    let base = shell
+        .servers
+        .read(key, |s| s.running.base().to_string())
+        .ok_or("That library stopped.")?;
+    let here = *lock(&shell.current) == key;
+    if here && let Some(w) = app.get_webview_window("main") {
+        return w
+            .eval(shell::to_page(shell::ToPage::Open(rel)))
+            .map_err(|e| format!("The page could not be told to open {rel}: {e}"));
+    }
+    show(app, key, &format!("{base}{}", panda_server::open::fragment(rel)))
+}
+
 /// The bench's build only (`--features bench`): folders given by `PANDA_OPEN` (separated by
 /// `:`) opened as if picked, through a bookmark of their path (the
 /// simulator does not confine an application; on a phone only folders of
@@ -1082,6 +1344,20 @@ mod bench {
             }
             app.state::<Shell>().log.say("rescans: ended");
         });
+    }
+
+    /// With `PANDA_OPENED` (paths separated by `:`): those files opened
+    /// after the launch as "Open in…" opens a file in place, after the
+    /// system's URL (`simctl openurl` gives a copy in the Inbox, never a
+    /// file in place; the simulator does not confine an application, so
+    /// the path itself is accessed and bookmarked).
+    pub fn opened(app: &AppHandle) {
+        let Some(list) = std::env::var_os("PANDA_OPENED") else {
+            return;
+        };
+        let paths: Vec<PathBuf> = std::env::split_paths(&list).collect();
+        let to = app.clone();
+        let _ = app.run_on_main_thread(move || open_files(&to, paths));
     }
 
     pub fn tour(app: &AppHandle) {

@@ -352,15 +352,15 @@ impl Library {
 
     /// The library with its reads and writes through the system's file
     /// coordination (DESIGN, "Coordinated reads and saves"; the module
-    /// `coordinated`). Refused for a file opened alone and for a library
-    /// with the person's own files: neither is coordinated yet (a file
-    /// opened alone on iOS is a later task), and a combination no test
-    /// runs is not offered.
+    /// `coordinated`): a folder picked on iOS, or a file opened alone there
+    /// (DESIGN, "A file opened alone", on iOS). Refused for a library with
+    /// the person's own files and a read-only one: neither is coordinated,
+    /// and a combination no test runs is not offered.
     pub fn with_coordinated(mut self, c: Coordinated) -> io::Result<Library> {
-        if self.lone.is_some() || !self.own.is_empty() || self.read_only {
+        if !self.own.is_empty() || self.read_only {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "a file opened alone, or a library with the person's own files, is not coordinated",
+                "a library with the person's own files, or a read-only one, is not coordinated",
             ));
         }
         self.coordinated = Some(c);
@@ -438,10 +438,17 @@ impl Library {
     /// For a file opened alone, why `to` (what the person asked for, as a
     /// verb: "make a note") is refused: nothing but the file is written.
     pub fn alone(&self, to: &str) -> Option<String> {
+        // (where a folder is opened: the Mac's menu, or on iOS the library
+        // switcher's last row)
+        let how = if cfg!(target_os = "ios") {
+            "Open a folder… in the list of libraries"
+        } else {
+            "File > Open Folder…"
+        };
         self.lone.as_ref().map(|name| {
             format!(
                 "{name} is open on its own, with no folder: Panda writes only that file. Open its \
-                 folder (File > Open Folder…) to {to}."
+                 folder ({how}) to {to}."
             )
         })
     }

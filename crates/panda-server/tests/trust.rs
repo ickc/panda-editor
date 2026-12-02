@@ -346,6 +346,7 @@ fn drafts_are_a_library_as_any_other_and_a_file_alone_is_never_trusted() {
         Lone {
             temporary: top.path().join("app/tmp"),
             copies: drafts.clone(),
+            copies_name: None,
         },
         None,
     )
@@ -384,6 +385,7 @@ fn drafts_are_a_library_as_any_other_and_a_file_alone_is_never_trusted() {
         Lone {
             temporary: top.path().join("app/tmp"),
             copies: drafts,
+            copies_name: None,
         },
         None,
     )

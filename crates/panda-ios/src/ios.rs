@@ -5,12 +5,15 @@
 //! library's folder (what other programs' writes there are heard by), and
 //! for the folders the person picks (DESIGN, "Several libraries"): the
 //! system's folder picker, the folder's security scope and its bookmark,
-//! and an alert for what has no row to be said in. The only `unsafe` of
-//! the application is here: reading UIKit's constant for "no task", the
-//! methods objc2 leaves `unsafe` (an options dictionary, a bookmark's
-//! stale flag, the security scope's two calls, a class looked up at run
-//! time), and the two classes declared to the Objective-C runtime (the
-//! presenter, the picker's delegate).
+//! and an alert for what has no row to be said in; for a file the system
+//! opens in Panda ("Open in…": DESIGN, "A file opened alone"), its access
+//! and bookmark taken from the URL object UIKit gives, before tao turns it
+//! into an address. The only `unsafe` of the application is here: reading
+//! UIKit's constant for "no task", the methods objc2 leaves `unsafe` (an
+//! options dictionary, a bookmark's stale flag, the security scope's two
+//! calls, a class looked up at run time), the two classes declared to the
+//! Objective-C runtime (the presenter, the picker's delegate), and Panda's
+//! part put before tao's two methods that receive opened files.
 
 #![allow(unsafe_code)]
 
@@ -21,9 +24,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{
+    AnyClass, AnyObject, Bool, Imp, NSObject, NSObjectProtocol, ProtocolObject, Sel,
+};
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
+    sel,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDictionary, NSError, NSFileCoordinator, NSFilePresenter, NSOperationQueue,
@@ -189,8 +195,12 @@ pub fn present(folder: &Path, heard: Heard) -> Watching {
     let queue = NSOperationQueue::new();
     queue.setMaxConcurrentOperationCount(1);
     queue.setName(Some(&NSString::from_str("Panda's file presenter")));
-    let url =
-        NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&folder.to_string_lossy()), true);
+    // (a file opened alone is presented as a file: its changes come as
+    // `presentedItemDidChange`, "folder" here, which has it looked at again)
+    let url = NSURL::fileURLWithPath_isDirectory(
+        &NSString::from_str(&folder.to_string_lossy()),
+        !folder.is_file(),
+    );
     let presenter = Presenter::alloc().set_ivars(Ivars { url, queue, heard });
     // SAFETY: NSObject's `init` on an object of a subclass whose own
     // part (the ivars) is set
@@ -437,6 +447,160 @@ pub fn on_my() -> &'static str {
 pub fn granted_path(path: &Path) -> Result<Granted, String> {
     let url =
         NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&path.to_string_lossy()), true);
+    grant(&url)
+}
+
+// ---- a file given by the system ("Open in…" in Files: DESIGN, "A file
+// opened alone", on iOS)
+
+/// What the system gave with the files it opened in place, before Tauri
+/// heard of them: each file's path, and its access and bookmark, or why
+/// there are none. Taken by [`take_opened`].
+static OPENED: std::sync::Mutex<Vec<(PathBuf, Result<Granted, String>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+type AppOpen = unsafe extern "C-unwind" fn(
+    *mut AnyObject,
+    Sel,
+    *mut AnyObject,
+    *mut NSURL,
+    *mut AnyObject,
+) -> Bool;
+type SceneOpen = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject);
+
+/// tao's own methods, called after Panda's.
+static APP_OPEN: std::sync::OnceLock<AppOpen> = std::sync::OnceLock::new();
+static SCENE_OPEN: std::sync::OnceLock<SceneOpen> = std::sync::OnceLock::new();
+
+/// A file URL the system gave: accessed, its bookmark made, kept for
+/// [`take_opened`]. (Its access must be started on this very object: it
+/// carries the right, which a URL made again from its path does not.)
+fn keep(url: &NSURL) {
+    if !url.isFileURL() {
+        return;
+    }
+    let path = path_of(url);
+    let granted = grant(url);
+    OPENED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((path, granted));
+}
+
+/// `application:openURL:options:` of tao's application delegate, Panda's
+/// part first (the application's lifecycle without scenes, Panda's today:
+/// a launch by "Open in…" and one while Panda runs both come here).
+unsafe extern "C-unwind" fn app_open(
+    this: *mut AnyObject,
+    cmd: Sel,
+    app: *mut AnyObject,
+    url: *mut NSURL,
+    options: *mut AnyObject,
+) -> Bool {
+    // SAFETY: UIKit gives a URL, or nothing
+    if let Some(url) = unsafe { url.as_ref() } {
+        keep(url);
+    }
+    match APP_OPEN.get() {
+        // SAFETY: tao's own implementation, with the arguments UIKit gave
+        Some(tao) => unsafe { tao(this, cmd, app, url, options) },
+        None => Bool::YES,
+    }
+}
+
+/// `scene:openURLContexts:` of tao's scene delegate, Panda's part first
+/// (should Panda run with scenes: a file opened while it runs).
+unsafe extern "C-unwind" fn scene_open(
+    this: *mut AnyObject,
+    cmd: Sel,
+    scene: *mut AnyObject,
+    contexts: *mut AnyObject,
+) {
+    // SAFETY: UIKit gives a set (`NSSet`) of UIOpenURLContext, or nothing
+    if let Some(set) = unsafe { contexts.as_ref() } {
+        // SAFETY: `-[NSSet allObjects]` gives an array
+        let all: Retained<NSArray<AnyObject>> = unsafe { msg_send![set, allObjects] };
+        for context in all.iter() {
+            // SAFETY: `-[UIOpenURLContext URL]` gives the URL
+            let url: Option<Retained<NSURL>> = unsafe { msg_send![&*context, URL] };
+            if let Some(url) = url {
+                keep(&url);
+            }
+        }
+    }
+    if let Some(tao) = SCENE_OPEN.get() {
+        // SAFETY: tao's own implementation, with the arguments UIKit gave
+        unsafe { tao(this, cmd, scene, contexts) }
+    }
+}
+
+/// Puts `imp` in the place of the method `sel` of the class `class`'s own
+/// (not one it inherits), and gives the one it replaces.
+fn replace(class: &std::ffi::CStr, sel: Sel, imp: Imp) -> Option<Imp> {
+    let cls = AnyClass::get(class)?;
+    if !cls.instance_methods().iter().any(|m| m.name() == sel) {
+        return None;
+    }
+    let method = cls.instance_method(sel)?;
+    // SAFETY: `imp` has the method's own types (`AppOpen`, `SceneOpen`:
+    // UIKit's declarations of the two selectors)
+    Some(unsafe { method.set_implementation(imp) })
+}
+
+/// Has the files the system opens in Panda in place ("Open in…" in Files)
+/// accessed and their bookmarks made as UIKit hands them to tao, which
+/// tells Tauri only their addresses (`RunEvent::Opened`): the right to a
+/// file outside the container is carried by the URL object itself. Puts
+/// Panda's part before tao's two methods that take them; tao's run after,
+/// unchanged. Once; what was not found is said (`Err`): its files then
+/// open only where Panda may read them anyway. On the main thread, before
+/// the system's first file (Tauri's `setup`).
+pub fn catch_opened() -> Result<(), String> {
+    let mut missing = Vec::new();
+    if APP_OPEN.get().is_none() {
+        // SAFETY: a function pointer as the runtime's untyped IMP
+        let imp: Imp = unsafe { std::mem::transmute::<AppOpen, Imp>(app_open) };
+        match replace(c"AppDelegate", sel!(application:openURL:options:), imp) {
+            // SAFETY: the method replaced has the types of `AppOpen`
+            Some(old) => {
+                let _ = APP_OPEN.set(unsafe { std::mem::transmute::<Imp, AppOpen>(old) });
+            }
+            None => missing.push("AppDelegate application:openURL:options:"),
+        }
+    }
+    if SCENE_OPEN.get().is_none() {
+        // SAFETY: as above
+        let imp: Imp = unsafe { std::mem::transmute::<SceneOpen, Imp>(scene_open) };
+        match replace(c"TaoSceneDelegate", sel!(scene:openURLContexts:), imp) {
+            // SAFETY: the method replaced has the types of `SceneOpen`
+            Some(old) => {
+                let _ = SCENE_OPEN.set(unsafe { std::mem::transmute::<Imp, SceneOpen>(old) });
+            }
+            None => missing.push("TaoSceneDelegate scene:openURLContexts:"),
+        }
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("not found: {}", missing.join(", ")))
+    }
+}
+
+/// The files the system gave since the last call, each with its access and
+/// bookmark or why there are none.
+pub fn take_opened() -> Vec<(PathBuf, Result<Granted, String>)> {
+    std::mem::take(&mut *OPENED.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// A file by its path, accessed and its bookmark made, where the process
+/// may reach it without the system's grant (the simulator, which does not
+/// confine an application; a file of Panda's own container): what a file
+/// the system gave is opened with when its grant was not caught.
+pub fn grant_path(path: &Path) -> Result<Granted, String> {
+    let url = NSURL::fileURLWithPath_isDirectory(
+        &NSString::from_str(&path.to_string_lossy()),
+        path.is_dir(),
+    );
     grant(&url)
 }
 
