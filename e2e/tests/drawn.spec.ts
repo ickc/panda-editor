@@ -330,12 +330,15 @@ test("the panes stay together with formulas and images drawn", async ({ page }, 
     await expect.poll(async () => Math.abs(await previewTop(page, `#section-${k}`))).toBeLessThan(3);
   }
 
-  // typing above the screen's formulas moves nothing
+  // typing above the screen's formulas moves nothing (the first key
+  // brings the gap kept above the cursor, the line being near the top:
+  // margin.ts)
   const line = page.locator(".cm-line", { hasText: "Prose of section 27," });
   await line.click();
+  await page.keyboard.type("t");
   await still(page);
   const before = await page.evaluate(() => (document.querySelector(".cm-scroller") as HTMLElement).scrollTop);
-  await page.keyboard.type("typed ");
+  await page.keyboard.type("yped ");
   await still(page);
   const after = await page.evaluate(() => (document.querySelector(".cm-scroller") as HTMLElement).scrollTop);
   expect(Math.abs(after - before)).toBeLessThan(2);

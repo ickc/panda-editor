@@ -1,0 +1,71 @@
+// The gap kept around the cursor (DESIGN, "Typing near the bottom"):
+// when a key moves the cursor (typing, the arrows,
+// a command) the editor scrolls so that its line keeps three lines of text
+// between it and the bottom of the editor, and the top, as Zed's
+// `vertical_scroll_margin` does. Scrolling by the wheel or the trackpad
+// puts any line anywhere; the gap comes back at the next key. In a short
+// editor (a phone's keyboard up) the gap is at most half of what is left
+// beside the cursor's line, so that the cursor never stands still in a
+// band too thin to see. The text has room below its last line for the gap
+// (the content's bottom padding, style.css), so the gap holds at the end
+// of a note too.
+//
+// CodeMirror's `cursorScrollMargin` is the margin of what keys scroll into
+// view (a transaction's `scrollIntoView`); explicit scrolls (a heading
+// chosen in Contents put at the top, a search's match in the middle) keep
+// their own places.
+
+import { type Extension, StateEffect, StateField } from "@codemirror/state";
+import { EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+
+/** The gap's size in lines, where the editor is tall enough. */
+export const GAP_LINES = 3;
+
+/** The gap in pixels for an editor `height` pixels tall whose lines are
+ * `line` pixels: `GAP_LINES` lines, or fewer in a short editor (at most
+ * half the lines beside the cursor's own). */
+export function gapFor(height: number, line: number): number {
+  if (line <= 0) return 0;
+  const lines = Math.floor(height / line);
+  return Math.max(0, Math.min(GAP_LINES, Math.floor((lines - 1) / 2))) * line;
+}
+
+const setGap = StateEffect.define<number>();
+const gapField = StateField.define<number>({
+  create: () => 0,
+  update: (gap, tr) => tr.effects.reduce((g, e) => (e.is(setGap) ? e.value : g), gap),
+  provide: (f) =>
+    EditorView.cursorScrollMargin.from(f, (gap) => ({
+      x: 5,
+      y: Math.max(5, gap),
+    })),
+});
+
+/** The gap kept now (pixels). */
+export function cursorGap(view: EditorView): number {
+  return Math.max(5, view.state.field(gapField, false) ?? 0);
+}
+
+/** Keeps the gap's size to the editor's height and line height. */
+export const keptGap: Extension = [
+  gapField,
+  ViewPlugin.fromClass(
+    class {
+      constructor(readonly view: EditorView) {
+        this.measure();
+      }
+      update(u: ViewUpdate): void {
+        if (u.geometryChanged || u.heightChanged) this.measure();
+      }
+      measure(): void {
+        this.view.requestMeasure({
+          read: (view) => gapFor(view.scrollDOM.clientHeight, view.defaultLineHeight),
+          write: (gap, view) => {
+            // (no update is allowed during a measure: right after it)
+            if (gap !== view.state.field(gapField)) queueMicrotask(() => gap !== view.state.field(gapField) && view.dispatch({ effects: setGap.of(gap) }));
+          },
+        });
+      }
+    },
+  ),
+];

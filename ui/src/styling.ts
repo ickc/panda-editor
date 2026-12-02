@@ -78,9 +78,9 @@ const styled = StateField.define<Styled | null>({
 
 /** Shows `table`, the spans of a text that `since` turned into the
  * editor's. */
-export function showSpans(view: EditorView, table: SpanTable, since: ChangeDesc): void {
+export function showSpans(view: EditorView, table: SpanTable, since: ChangeDesc, also: readonly StateEffect<unknown>[] = []): void {
   if (since.newLength !== view.state.doc.length) return;
-  view.dispatch({ effects: setStyled.of({ table, since }) });
+  view.dispatch({ effects: [setStyled.of({ table, since }), ...also] });
 }
 
 /** The names of the core's styles (`styling` gives them), for what reads

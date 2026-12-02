@@ -27,6 +27,7 @@ import { closePairs, killBuffer, linkOnPaste, noteComments, sayFacet, severalCur
 import type { Connection } from "./connection";
 import { imageBase } from "./drawing";
 import { isApple } from "./keymap";
+import { cursorGap, keptGap } from "./margin";
 import { kernelConnected, notebookOutputs, outputsArrived } from "./notebook";
 import { type OutlineHost, outlineMode } from "./outline";
 import {
@@ -43,6 +44,11 @@ import type { SpanTable } from "./spans";
 import { hideMarkup, showSpans, styling } from "./styling";
 import { type TableHost, tableHelpers, tableHost } from "./tables";
 import { TextMode, whitespaceShown } from "./textmode";
+
+/** How long after a key the spans that come keep the cursor in view
+ * (`show`): the core answers a key in a few milliseconds here and in
+ * tens over a network; a second covers a slow one. */
+const TYPING_MS = 1000;
 
 /** What a page could not send, kept for the page loaded after it (the
  * tab's storage: main.ts): the version it had reached, the text at that
@@ -158,6 +164,8 @@ export class Session {
   private unsettled = false;
   /** Whether showing the spans is asked of the next measure. */
   private showing = false;
+  /** When the person last typed here (`show`). */
+  private typedAt = -Infinity;
   /** The text's styling, which another server may number otherwise. */
   private readonly look = new Compartment();
   /** Whether markup is hidden away from the cursor (a switch). */
@@ -292,6 +300,8 @@ export class Session {
         // button at a link) stays in the text's pane: not under the bar
         tooltips({ tooltipSpace: (view) => view.scrollDOM.getBoundingClientRect() }),
         EditorView.lineWrapping,
+        // the gap kept around the cursor (margin.ts)
+        keptGap,
         this.label.of(this.named(this.path)),
         collab({ startVersion: version, clientID: this.conn.client }),
         EditorView.updateListener.of((u) => {
@@ -301,6 +311,7 @@ export class Session {
           }
           if (u.docChanged) this.push();
           if (u.transactions.some((tr) => tr.docChanged && tr.annotation(Transaction.remote) !== true)) this.edited();
+          if (u.transactions.some((tr) => tr.isUserEvent("input") || tr.isUserEvent("delete"))) this.typedAt = performance.now();
           if (this.syncWaiters.length > 0 && sendableUpdates(u.state).length === 0) {
             const waiting = this.syncWaiters;
             this.syncWaiters = [];
@@ -493,11 +504,11 @@ export class Session {
     this.view.dispatch({ effects: this.keys.reconfigure(keymap) });
   }
 
-  /** Scrolls the cursor into view (the visible area changed: the
-   * on-screen keyboard came). */
+  /** Scrolls the cursor into view, with the gap a key keeps (margin.ts:
+   * the visible area changed, the on-screen keyboard came). */
   keepCursorInView(): void {
     const head = this.view.state.selection.main.head;
-    this.view.dispatch({ effects: EditorView.scrollIntoView(head, { y: "nearest", yMargin: 24 }) });
+    this.view.dispatch({ effects: EditorView.scrollIntoView(head, { y: "nearest", yMargin: cursorGap(this.view) }) });
   }
 
   /** Selects `len` characters at `col` of line `line` (from 1; both kept
@@ -662,7 +673,23 @@ export class Session {
     const since = this.since(spans.version);
     // (of a version not reached yet: they wait for its updates)
     if (spans.version <= getSyncedVersion(this.view.state)) this.unshown = null;
-    if (since !== null) showSpans(this.view, spans.table, since);
+    if (since === null) return;
+    // The spans come a moment after the key, and may change the height of
+    // the cursor's line (a row more or less, markup hidden or shown): while
+    // the person types, the cursor is kept in view in the same update, as
+    // the key kept it, so that the text never moves twice for one key
+    // (DESIGN, "Typing near the bottom"); not when
+    // the person scrolled the cursor out of view meanwhile.
+    const head = this.view.state.selection.main.head;
+    const typing = this.view.hasFocus && performance.now() - this.typedAt < TYPING_MS && this.inView(head);
+    showSpans(this.view, spans.table, since, typing ? [EditorView.scrollIntoView(head, { y: "nearest", yMargin: cursorGap(this.view) })] : []);
+  }
+
+  /** Whether the place `pos` is on screen in the editor. */
+  private inView(pos: number): boolean {
+    const at = this.view.coordsAtPos(pos);
+    const box = this.view.scrollDOM.getBoundingClientRect();
+    return at !== null && at.bottom > box.top && at.top < box.top + this.view.scrollDOM.clientHeight;
   }
 
   /** Shows the newest spans after CodeMirror's next measure, not now.
