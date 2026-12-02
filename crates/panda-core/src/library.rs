@@ -1,9 +1,11 @@
 //! A library: a folder of Markdown files. Every path a client gives is
 //! relative to its root and confined to it (integrity rule 7).
 
+use std::collections::VecDeque;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read as _};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Condvar, Mutex, MutexGuard, mpsc};
 use std::time::UNIX_EPOCH;
 
 use crate::coordinated::{Coordinated, Seen};
@@ -740,33 +742,164 @@ impl Library {
     /// A file opened alone: that file, if it is there (its folder is never
     /// listed).
     pub fn list(&self) -> io::Result<Listing> {
-        let mut l = Listing::default();
-        let mut found = Vec::new();
+        self.list_in_parts(LISTING_THREADS, &mut |_| {})
+    }
+
+    /// [`Library::list`], told as it comes: `part` is given each folder's
+    /// reading as it is read (the folder itself in `folders`, the root's
+    /// part with none, and the files directly in it), by `threads` threads
+    /// reading folders at once, breadth first (a folder's sub-folders are
+    /// read after the folders found before them), so that the top of the
+    /// tree comes first. A folder's part always comes before its
+    /// sub-folders' parts. A folder swapped for a link since its name was
+    /// read gives no part (nothing of it is listed, rule 7, "Listed"); one
+    /// that cannot be read gives its name with nothing in it. The whole is
+    /// returned at the end, sorted by path, the same as `list`'s. With 0
+    /// threads, one.
+    pub fn list_in_parts(
+        &self,
+        threads: usize,
+        part: &mut dyn FnMut(Listing),
+    ) -> io::Result<Listing> {
+        let mut whole = Listing::default();
         if let Some(name) = &self.lone {
-            found.extend(self.found(name, false));
-            l.files = self.entries(found);
-            return Ok(l);
+            whole.files = self.entries(self.found(name, false).into_iter().collect());
+            part(whole.clone());
+            return Ok(whole);
         }
-        if !self.walk(&self.root, "", false, &mut l, &mut found)? {
-            return Err(io::Error::other(
-                "the library's folder is no longer where it was (a symbolic link put in its \
-                 place?): nothing is listed",
-            ));
-        }
-        // the person's own files, in the place of the root's of their names
-        found.retain(|f| !self.is_own(&f.rel));
-        let own: Vec<String> = self.own.iter().map(|(n, _)| n.clone()).collect();
-        for name in own {
-            found.extend(self.found(&name, false));
+        let queue = Queue {
+            state: Mutex::new(Waiting {
+                folders: VecDeque::from([Folder {
+                    dir: self.root.clone(),
+                    rel: String::new(),
+                    deps: false,
+                }]),
+                busy: 0,
+                failed: None,
+            }),
+            changed: Condvar::new(),
+        };
+        let mut paths: Vec<PathBuf> = Vec::new();
+        std::thread::scope(|s| {
+            let (tx, rx) = mpsc::channel();
+            // (each named as the thread that asked: the re-scan's, a
+            // page's listing; what the system answers there is theirs)
+            let name = std::thread::current()
+                .name()
+                .unwrap_or("listing")
+                .to_string();
+            let mut spawned = 0;
+            for _ in 0..threads.max(1) {
+                let (tx, queue) = (tx.clone(), &queue);
+                spawned += usize::from(
+                    std::thread::Builder::new()
+                        .name(name.clone())
+                        .spawn_scoped(s, move || self.read_folders(queue, &tx))
+                        .is_ok(),
+                );
+            }
+            if spawned == 0 {
+                // (no thread to be had: read here, the parts all at the end)
+                self.read_folders(&queue, &tx);
+            }
+            drop(tx);
+            for (l, found) in rx {
+                paths.extend(found);
+                whole.files.extend(l.files.iter().cloned());
+                whole.folders.extend(l.folders.iter().cloned());
+                part(l);
+            }
+        });
+        if let Some(e) = lock(&queue.state).failed.take() {
+            return Err(e);
         }
         if let Some(c) = &self.coordinated {
             // (the answers of files that went let go)
-            c.keep_answers(&found.iter().map(|f| f.path.as_path()).collect());
+            c.keep_answers(&paths.iter().map(PathBuf::as_path).collect());
         }
-        l.files = self.entries(found);
-        l.files.sort_by(|a, b| a.path.cmp(&b.path));
-        l.folders.sort();
-        Ok(l)
+        whole.files.sort_by(|a, b| a.path.cmp(&b.path));
+        whole.folders.sort();
+        Ok(whole)
+    }
+
+    /// One thread of [`Library::list_in_parts`]: takes the next folder to
+    /// read until none is left and no other thread is reading one (which
+    /// could find more), and sends each folder's part (with the paths of
+    /// its files) before its sub-folders are queued.
+    fn read_folders(&self, queue: &Queue, tx: &mpsc::Sender<(Listing, Vec<PathBuf>)>) {
+        loop {
+            let folder = {
+                let mut q = lock(&queue.state);
+                loop {
+                    if let Some(f) = q.folders.pop_front() {
+                        q.busy += 1;
+                        break Some(f);
+                    }
+                    if q.busy == 0 {
+                        break None;
+                    }
+                    q = queue
+                        .changed
+                        .wait(q)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+            };
+            let Some(folder) = folder else {
+                queue.changed.notify_all();
+                return;
+            };
+            let root = folder.rel.is_empty();
+            let prefix = if root {
+                String::new()
+            } else {
+                format!("{}/", folder.rel)
+            };
+            let mut l = Listing::default();
+            let mut next = Vec::new();
+            let mut paths = Vec::new();
+            let mut failed = None;
+            match self.read_folder(&folder.dir, &prefix, folder.deps) {
+                Ok(Some(read)) => {
+                    let mut found = read.found;
+                    if root {
+                        // the person's own files, in the place of the
+                        // root's of their names
+                        found.retain(|f| !self.is_own(&f.rel));
+                        let own: Vec<String> = self.own.iter().map(|(n, _)| n.clone()).collect();
+                        for name in own {
+                            found.extend(self.found(&name, false));
+                        }
+                    } else {
+                        l.folders.push(folder.rel);
+                    }
+                    paths = found.iter().map(|f| f.path.clone()).collect();
+                    l.files = self.entries(found);
+                    next = read.folders;
+                }
+                // (swapped for a link since its name was read: nothing)
+                Ok(None) if !root => {}
+                Ok(None) => {
+                    failed = Some(io::Error::other(
+                        "the library's folder is no longer where it was (a symbolic link put in \
+                         its place?): nothing is listed",
+                    ));
+                }
+                Err(e) if root => failed = Some(e),
+                // (unreadable: listed, with nothing in it)
+                Err(_) => l.folders.push(folder.rel),
+            }
+            if failed.is_none() && (root || !l.folders.is_empty()) {
+                let _ = tx.send((l, paths));
+            }
+            let mut q = lock(&queue.state);
+            q.busy -= 1;
+            if failed.is_some() {
+                q.failed = failed;
+            }
+            q.folders.extend(next);
+            drop(q);
+            queue.changed.notify_all();
+        }
     }
 
     /// The files and the folders at or under `rel` (a file or a
@@ -868,7 +1001,9 @@ impl Library {
     /// The root's folder must be readable; below it, a folder or an entry
     /// that cannot be read is skipped (a folder of mode 000, one removed
     /// meanwhile), so that one does not empty the whole list. The files
-    /// go to `found`, the folders to `l`.
+    /// go to `found`, the folders to `l`. (`list_under`'s walk, one folder
+    /// after another; [`Library::list_in_parts`] reads the same folders
+    /// by [`Library::read_folder`] too, a few at once.)
     fn walk(
         &self,
         dir: &Path,
@@ -877,12 +1012,40 @@ impl Library {
         l: &mut Listing,
         found: &mut Vec<Found>,
     ) -> io::Result<bool> {
+        let Some(read) = self.read_folder(dir, prefix, deps)? else {
+            return Ok(false);
+        };
+        found.extend(read.found);
+        for f in read.folders {
+            // (unreadable: listed, with nothing in it)
+            if !matches!(
+                self.walk(&f.dir, &format!("{}/", f.rel), f.deps, l, found),
+                Ok(false)
+            ) {
+                l.folders.push(f.rel);
+            }
+        }
+        Ok(true)
+    }
+
+    /// One folder of [`Library::walk`] (its rules, rule 7 checked once):
+    /// its files, and its sub-folders to read next; `None` if it is no
+    /// longer at its real path (nothing of it is listed).
+    fn read_folder(&self, dir: &Path, prefix: &str, deps: bool) -> io::Result<Option<Read>> {
+        if let Some(c) = &self.coordinated {
+            c.reading_folder(dir);
+        }
         let entries: Vec<fs::DirEntry> = fs::read_dir(dir)?.flatten().collect();
         // (after the names are read: a swap for a link while they were
         // read is caught too)
         if dir.canonicalize()? != dir {
-            return Ok(false);
+            return Ok(None);
         }
+        let mut read = Read {
+            found: Vec::new(),
+            folders: Vec::new(),
+        };
+        let found = &mut read.found;
         for entry in entries {
             let Ok(name) = entry.file_name().into_string() else {
                 continue; // not UTF-8: no path of protocol 0 can name it
@@ -895,14 +1058,11 @@ impl Library {
                 continue;
             };
             if kind.is_dir() {
-                // (unreadable: listed, with nothing in it)
-                let deps = deps || is_dependencies(&name);
-                if !matches!(
-                    self.walk(&entry.path(), &format!("{rel}/"), deps, l, found),
-                    Ok(false)
-                ) {
-                    l.folders.push(rel);
-                }
+                read.folders.push(Folder {
+                    dir: entry.path(),
+                    rel,
+                    deps: deps || is_dependencies(&name),
+                });
             } else if kind.is_file() {
                 let Some(kind) = kind_of(&name) else {
                     continue;
@@ -925,9 +1085,21 @@ impl Library {
                 found.extend(self.found(&rel, deps));
             }
         }
-        Ok(true)
+        Ok(Some(read))
     }
 }
+
+/// How many folders [`Library::list`] reads at once (DESIGN, "The first
+/// opening of a library, shown as it happens"). In a library in iCloud
+/// Drive the one measurement there is, on a
+/// phone: 221 folders never listed by the device, the tree whole in 29 s
+/// read one folder at a time, in 17 s eight at a time (iOS fetches a
+/// folder's list as it is read, 70 to 750 ms a folder, and sets the pace).
+/// On a local disk, measured (`examples/list_scale.rs --threads`): 100,000
+/// notes in 170 to 190 ms by one thread, about 40 ms by eight, no
+/// faster by sixteen; the simulator's walk on the Mac's disk the same
+/// (past eight no faster).
+pub const LISTING_THREADS: usize = 8;
 
 /// A file of a listing, before whether it is downloaded is known.
 struct Found {
@@ -935,6 +1107,39 @@ struct Found {
     path: PathBuf,
     kind: Kind,
     meta: fs::Metadata,
+}
+
+/// A folder to read: its real path, its path in the library (`""` for the
+/// root), and whether it is, or is under, a folder of dependencies.
+struct Folder {
+    dir: PathBuf,
+    rel: String,
+    deps: bool,
+}
+
+/// What one folder's reading found ([`Library::read_folder`]).
+struct Read {
+    found: Vec<Found>,
+    folders: Vec<Folder>,
+}
+
+/// The folders a listing has still to read, shared by its threads
+/// ([`Library::list_in_parts`]).
+struct Queue {
+    state: Mutex<Waiting>,
+    changed: Condvar,
+}
+
+struct Waiting {
+    folders: VecDeque<Folder>,
+    /// The threads reading a folder now (each may queue more).
+    busy: usize,
+    /// The root could not be read, or is no longer where it was.
+    failed: Option<io::Error>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]
@@ -1313,6 +1518,167 @@ mod tests {
         symlink(&out, &root).unwrap();
         assert!(lib.list().is_err());
         assert!(lib.list_under("deep").files.is_empty());
+    }
+
+    /// A made-up library: `width` folders a level, `depth` levels, three
+    /// notes and a file of code in each folder, an empty folder, a hidden
+    /// one and a folder of dependencies.
+    fn tree(width: usize, depth: usize) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        let mut level = vec![d.path().to_path_buf()];
+        for _ in 0..depth {
+            let mut next = Vec::new();
+            for dir in &level {
+                for i in 0..width {
+                    let sub = dir.join(format!("f{i}"));
+                    fs::create_dir(&sub).unwrap();
+                    for n in 0..3 {
+                        fs::write(sub.join(format!("n{n}.md")), "x").unwrap();
+                    }
+                    fs::write(sub.join("c.py"), "x").unwrap();
+                    next.push(sub);
+                }
+            }
+            level = next;
+        }
+        fs::write(d.path().join("top.md"), "x").unwrap();
+        fs::create_dir(d.path().join("empty")).unwrap();
+        fs::create_dir_all(d.path().join(".hidden/in")).unwrap();
+        fs::write(d.path().join(".hidden/in/h.md"), "x").unwrap();
+        fs::create_dir_all(d.path().join("node_modules/p")).unwrap();
+        fs::write(d.path().join("node_modules/p/a.js"), "x").unwrap();
+        fs::write(d.path().join("node_modules/p/R.md"), "x").unwrap();
+        d
+    }
+
+    /// The listing one folder after another, as `list` was before it read
+    /// folders at once: the walk from the root, sorted.
+    fn walked(lib: &Library) -> Listing {
+        let mut l = Listing::default();
+        let mut found = Vec::new();
+        assert!(lib.walk(lib.root(), "", false, &mut l, &mut found).unwrap());
+        l.files = lib.entries(found);
+        l.files.sort_by(|a, b| a.path.cmp(&b.path));
+        l.folders.sort();
+        l
+    }
+
+    /// The listing in parts: whatever the
+    /// count of threads, the whole is the walk's, and the parts together
+    /// are the whole, each file and folder once; each folder's part comes
+    /// after its parent's; one thread reads breadth first exactly (the
+    /// depth of the parts' folders never falls).
+    #[test]
+    fn a_listing_in_parts_is_the_whole_breadth_first() {
+        let d = tree(3, 3);
+        let lib = Library::open(d.path()).unwrap();
+        let reference = walked(&lib);
+        assert_eq!(reference.files.len(), 1 + 39 * 4 + 1);
+        assert!(reference.folders.contains(&"empty".to_string()));
+        assert!(
+            reference
+                .files
+                .iter()
+                .any(|f| f.path == "node_modules/p/R.md")
+        );
+        assert!(!reference.files.iter().any(|f| f.path.ends_with(".js")));
+        assert_eq!(lib.list().unwrap(), reference);
+        for threads in [0, 1, 2, 8, 64] {
+            let mut parts = Vec::new();
+            let whole = lib.list_in_parts(threads, &mut |p| parts.push(p)).unwrap();
+            assert_eq!(whole, reference, "{threads} threads");
+            // the parts together: the whole, each once
+            let mut files: Vec<String> = parts
+                .iter()
+                .flat_map(|p| p.files.iter().map(|f| f.path.clone()))
+                .collect();
+            let mut folders: Vec<String> = parts.iter().flat_map(|p| p.folders.clone()).collect();
+            files.sort();
+            folders.sort();
+            assert_eq!(
+                files,
+                reference
+                    .files
+                    .iter()
+                    .map(|f| f.path.clone())
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(folders, reference.folders);
+            // the root's first, with no folder; one folder a part after it;
+            // a folder's after its parent's; each file in its folder's part
+            assert!(parts[0].folders.is_empty());
+            assert!(parts[0].files.iter().all(|f| !f.path.contains('/')));
+            let mut seen = std::collections::HashSet::from([String::new()]);
+            for p in &parts[1..] {
+                assert_eq!(p.folders.len(), 1);
+                let folder = &p.folders[0];
+                let parent = folder.rsplit_once('/').map_or("", |(a, _)| a);
+                assert!(seen.contains(parent), "{folder} before {parent}");
+                assert!(
+                    p.files
+                        .iter()
+                        .all(|f| f.path.rsplit_once('/').unwrap().0 == folder)
+                );
+                seen.insert(folder.clone());
+            }
+            if threads <= 1 {
+                let depths: Vec<usize> = parts[1..]
+                    .iter()
+                    .map(|p| p.folders[0].matches('/').count())
+                    .collect();
+                assert!(depths.is_sorted(), "{depths:?}");
+            }
+        }
+    }
+
+    /// The hostile cases of `a_listing_never_follows_a_link_out` by parts,
+    /// eight threads: no part has anything from outside, and the library's
+    /// own folder replaced by a link is an error with no part.
+    #[cfg(unix)]
+    #[test]
+    fn a_listing_in_parts_never_follows_a_link_out() {
+        use std::os::unix::fs::symlink;
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("out");
+        fs::create_dir_all(out.join("deep")).unwrap();
+        fs::write(out.join("secret.md"), "s").unwrap();
+        fs::write(out.join("deep/deeper.md"), "s").unwrap();
+        let root = d.path().join("lib");
+        fs::create_dir_all(root.join("sub/inner")).unwrap();
+        fs::write(root.join("a.md"), "a").unwrap();
+        fs::write(root.join("sub/inner/c.md"), "c").unwrap();
+        symlink(out.join("secret.md"), root.join("out.md")).unwrap();
+        symlink(&out, root.join("outdir")).unwrap();
+        symlink(&out, root.join("sub/inner/outdir")).unwrap();
+        symlink(root.join("a.md"), root.join("sub/in.md")).unwrap();
+        let lib = Library::open(&root).unwrap();
+        let mut parts = Vec::new();
+        let whole = lib.list_in_parts(8, &mut |p| parts.push(p)).unwrap();
+        let paths: Vec<String> = whole.files.iter().map(|f| f.path.clone()).collect();
+        assert_eq!(paths, ["a.md", "sub/in.md", "sub/inner/c.md"]);
+        assert_eq!(whole.folders, ["sub", "sub/inner"]);
+        for p in &parts {
+            for f in &p.files {
+                assert!(paths.contains(&f.path), "{}", f.path);
+            }
+            for f in &p.folders {
+                assert!(whole.folders.contains(f), "{f}");
+            }
+        }
+        // the folder of a part swapped for a link out: nothing of it
+        fs::rename(root.join("sub"), d.path().join("sub-moved")).unwrap();
+        symlink(&out, root.join("sub")).unwrap();
+        let mut parts = Vec::new();
+        let whole = lib.list_in_parts(8, &mut |p| parts.push(p)).unwrap();
+        assert_eq!(whole.files.len(), 1);
+        assert!(whole.folders.is_empty());
+        assert_eq!(parts.len(), 1);
+        // the library's own folder: an error, no part
+        fs::rename(&root, d.path().join("lib-moved")).unwrap();
+        symlink(&out, &root).unwrap();
+        let mut parts = Vec::new();
+        assert!(lib.list_in_parts(8, &mut |p| parts.push(p)).is_err());
+        assert!(parts.is_empty());
     }
 
     /// The person's own files in a listing walked once a folder: listed

@@ -114,12 +114,23 @@ class Combobox {
     });
   }
 
+  /** The files' list is still arriving (a library's first opening):
+   * "no file matches" is said to be so far only. */
+  arriving = false;
+
+  /** What is said when no file matches. */
+  private none(): string {
+    return this.arriving ? "No file matches so far: the library’s list is still arriving." : "No file matches.";
+  }
+
   /** Shows `offer` as the list's one entry (no file matches). */
   showOffer(offer: Offer, query: string): void {
     // (files made elsewhere redraw the list: the same offer stays as it
     // is, with what was said about it)
     if (this.offer !== null && query === this.query) {
       this.offer = offer;
+      // (the list whole now: "so far" goes)
+      if (this.said === null) this.summary.textContent = this.none();
       return;
     }
     this.choices = [];
@@ -127,7 +138,7 @@ class Combobox {
     this.query = query;
     this.drawn = "";
     this.said = null;
-    this.summary.textContent = "No file matches.";
+    this.summary.textContent = this.none();
     const li = document.createElement("li");
     li.id = `${this.prefix}offer`;
     li.setAttribute("role", "option");
@@ -151,7 +162,11 @@ class Combobox {
   show(paths: string[], total: number, query: string, open: ReadonlySet<string> = new Set(), temporary = ""): void {
     this.showChoices(
       paths.slice(0, SHOWN).map((path) => (open.has(path) ? { path, open: true, ...(path === temporary ? { temporary: true } : {}) } : { path })),
-      query === "" ? "" : paths.length === 0 ? "No file matches." : `${paths.length} of ${total} files${paths.length > SHOWN ? ` (the first ${SHOWN} shown)` : ""}.`,
+      query === ""
+        ? ""
+        : paths.length === 0
+          ? this.none()
+          : `${paths.length} of ${total} files${this.arriving ? " listed so far" : ""}${paths.length > SHOWN ? ` (the first ${SHOWN} shown)` : ""}.`,
       query,
     );
   }
@@ -356,8 +371,10 @@ export class Filter {
     });
   }
 
-  setFiles(files: string[]): void {
+  /** `arriving`: the list is still arriving (`Combobox.arriving`). */
+  setFiles(files: string[], arriving = false): void {
     this.files = files;
+    this.box.arriving = arriving;
     this.update();
   }
 
@@ -428,6 +445,8 @@ export class QuickOpen {
   private fetching: string | null = null;
   /** Whether what is chosen opens in a new tab (`tab.new`). */
   private newTab = false;
+  /** The files' list is still arriving. */
+  private arriving = false;
 
   constructor(
     private readonly dialog: HTMLDialogElement,
@@ -460,8 +479,11 @@ export class QuickOpen {
     });
   }
 
-  setFiles(files: string[]): void {
+  /** `arriving`: the list is still arriving (`Combobox.arriving`). */
+  setFiles(files: string[], arriving = false): void {
     this.files = files;
+    this.arriving = arriving;
+    this.box.arriving = arriving;
     if (this.dialog.open) this.update();
   }
 
@@ -626,7 +648,9 @@ export class QuickOpen {
     for (const hit of found?.hits ?? []) choices.push({ path: hit.path, hit });
     const files =
       names.length === 0
-        ? "No file’s name holds it"
+        ? this.arriving
+          ? "No file’s name holds it so far (the library’s list is still arriving)"
+          : "No file’s name holds it"
         : `${names.length} file${names.length === 1 ? "" : "s"} by name${names.length > NAMES_WITH_TEXT ? ` (the first ${NAMES_WITH_TEXT} shown)` : ""}`;
     let lines = this.fetching === q ? "fetching the notes not downloaded, then searching…" : "searching the text…";
     if (found !== null) {

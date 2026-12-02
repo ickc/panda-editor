@@ -20,7 +20,7 @@
 import { iconButton } from "./icons";
 import { record } from "./record";
 
-export type State = "connecting" | "idle" | "saved" | "saving" | "reconnecting" | "offline" | "failed" | "readonly";
+export type State = "connecting" | "idle" | "saved" | "saving" | "reconnecting" | "offline" | "failed" | "readonly" | "listing";
 
 /** The kinds of message. */
 export type Kind = "answer" | "state" | "event";
@@ -34,6 +34,8 @@ const WORDS: Record<State, string> = {
   offline: "Offline",
   failed: "Not saved",
   readonly: "Read only",
+  // (with its count: "Reading folders: 120 so far…")
+  listing: "Reading folders:",
 };
 
 const TITLES: Record<State, string> = {
@@ -45,6 +47,8 @@ const TITLES: Record<State, string> = {
   offline: "This device is offline. What you type is kept and sent when the server is back.",
   failed: "The server could not write the file; it tries again. Keep this page open.",
   readonly: "Panda’s manual comes with the application: it can be read, searched and copied from, not changed. What is typed here is not taken.",
+  listing:
+    "The library’s list is still arriving, folder by folder (a library in iCloud Drive opened for the first time on this device: the system fetches each folder’s list as it is read). Notes open meanwhile; what is not listed yet is not said to be missing.",
 };
 
 /** How long an answer shows: long enough to read it (about 15 characters

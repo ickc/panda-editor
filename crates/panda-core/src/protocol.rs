@@ -494,6 +494,18 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         folders: Vec<String>,
     },
+    /// The next part of a listing under way (added 2026-12-02; DESIGN,
+    /// "The first opening of a library, shown as it happens"), to a
+    /// connection whose `list` was answered `arriving`: files and folders
+    /// listed since (each folder read; an empty one too). `whole`: the
+    /// last part, the list is whole now.
+    Listing {
+        files: Vec<FileEntry>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        folders: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        whole: bool,
+    },
     /// A page renamed or moved an open document's file (or a folder above
     /// it): the document is now `to`, with its text, its versions and its
     /// typing not yet saved; messages about it use `to`.
@@ -743,6 +755,13 @@ pub enum Answer {
         /// that one with no note is shown too.
         #[serde(default)]
         folders: Vec<String>,
+        /// The listing is still under way (added 2026-12-02; DESIGN, "The
+        /// first opening of a library, shown as it happens"): `files` and
+        /// `folders` are what is listed so far (every folder in `folders`
+        /// read), and the rest comes in `listing` messages, the last
+        /// `whole`. Absent when false: the list is whole.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        arriving: bool,
     },
     Open {
         path: String,
@@ -1420,6 +1439,16 @@ mod tests {
                 present: vec![],
                 gone: vec!["a".into()],
                 folders: vec!["b".into()],
+            },
+            Message::Listing {
+                files: vec![],
+                folders: vec!["b".into()],
+                whole: false,
+            },
+            Message::Listing {
+                files: vec![],
+                folders: vec![],
+                whole: true,
             },
             Message::Renamed {
                 path: "a.md".into(),

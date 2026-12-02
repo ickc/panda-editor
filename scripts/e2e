@@ -33,6 +33,9 @@
 # libraries (names only: it names no folder) that writes what it is asked
 # to a file the tests read.
 #
+# A library's first opening (e2e/tests/arriving.spec.ts) runs against the
+# same, its listing held folder by folder (`--hold`).
+#
 # A coordinated library (e2e/tests/cloud.spec.ts) runs against another
 # made-up application, the example `cloud_host`: a server whose reads and
 # writes go through a made-up file coordinator that plays iCloud Drive's
@@ -64,6 +67,7 @@ trust_servers=()
 relaunch_servers=()
 switcher_servers=()
 cloud_servers=()
+arriving_servers=()
 # the Jupyter server of power mode's tests (below), a child of this script
 jupyter=""
 jupyter_url=""
@@ -93,7 +97,7 @@ cleanup() {
         kill "$jupyter" 2>/dev/null || true
         wait "$jupyter" 2>/dev/null || true
     fi
-    for pid in "$server" "${secret_server:-}" "${first_server:-}" "${readonly_server:-}" "${trust_servers[@]}" "${relaunch_servers[@]}" "${switcher_servers[@]}" "${cloud_servers[@]}"; do
+    for pid in "$server" "${secret_server:-}" "${first_server:-}" "${readonly_server:-}" "${trust_servers[@]}" "${relaunch_servers[@]}" "${switcher_servers[@]}" "${cloud_servers[@]}" "${arriving_servers[@]}"; do
         [ -n "$pid" ] || continue
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
@@ -254,6 +258,29 @@ for project in webkit chromium firefox; do
     echo "$curl_" >"$d/url"
 done
 
+# A library's first opening shown as it happens (e2e/tests/arriving.spec.ts):
+# for each engine, a server of a library named Slow with the made-up
+# coordinator, whose listing of a folder named in DIR/hold waits until its
+# line is taken away (`cloud_host --hold`).
+for project in webkit chromium firefox; do
+    d="$work/arriving/$project"
+    mkdir -p "$d/Slow" "$d/data" "$d/tmp"
+    : >"$d/record"
+    : >"$d/remote"
+    : >"$d/hold"
+    "$cloud_host" "$d/Slow" --data "$d/data" --ui ui/dist --temporary "$d/tmp/panda-saves" \
+        --settings "$work/config/arriving-$project-settings.json" --remote "$d/remote" --record "$d/record" \
+        --hold "$d/hold" >"$d/log" 2>&1 &
+    arriving_servers+=("$!")
+    aurl=$(address_in "$d/log")
+    if [ -z "$aurl" ]; then
+        echo "the slow library's server for $project did not start:" >&2
+        cat "$d/log" >&2
+        exit 1
+    fi
+    echo "$aurl" >"$d/url"
+done
+
 # A first launch on a phone (e2e/tests/small.spec.ts): a library of its
 # own, empty until that test writes one note in it, not trusted (as the
 # iOS application's own folder is at first).
@@ -385,6 +412,7 @@ podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -v "$work/readonly:$work/readonly" -e PANDA_READONLY_URL="$rourl" -e PANDA_READONLY="$work/readonly/library" \
     -v "$work/switcher:$work/switcher" -e PANDA_SWITCHER="$work/switcher" \
     -v "$work/cloud:$work/cloud" -e PANDA_CLOUD="$work/cloud" \
+    -v "$work/arriving:$work/arriving" -e PANDA_ARRIVING="$work/arriving" \
     -v "$work/relaunch:$work/relaunch" -e PANDA_RELAUNCH="$work/relaunch" -e RELAUNCH_MEASURE="${RELAUNCH_MEASURE:-}" -e RELAUNCH_COUNTS="${RELAUNCH_COUNTS:-}" \
     -v "$work/first/library:$work/first/library" -e PANDA_FIRST_URL="$furl" -e PANDA_FIRST_LIBRARY="$work/first/library" \
     -e PANDA_JUPYTER_URL="$jupyter_url" -e PANDA_JUPYTER_TOKEN="$jupyter_token" \

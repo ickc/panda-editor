@@ -506,3 +506,78 @@ async fn a_rescan_asks_only_about_what_changed_and_tells_the_marks_that_changed(
     assert_eq!(f["present"][0]["path"], "a.md", "{f}");
     assert!(f["present"][0].get("remote").is_none(), "{f}");
 }
+
+/// The listing told as it comes (DESIGN, "The first opening of a library,
+/// shown as it happens"): a folder whose part is held (its files' question
+/// "downloaded?" not answered, as iOS's fetching of a folder holds it)
+/// makes `list` answer within a moment with what is listed so far,
+/// `arriving`; a page that asks meanwhile gets the same, and an `open`
+/// does not wait for the listing; when the folder comes, both are sent it
+/// and that the list is whole; a page that asks after gets the whole.
+#[tokio::test]
+async fn a_slow_listing_is_told_as_it_comes() {
+    let t = start(false).await;
+    // (the made-up library's notes taken away: the root has no file Panda
+    // lists, so the first question is the folder `slow`'s)
+    for e in std::fs::read_dir(t.root()).unwrap() {
+        let e = e.unwrap();
+        if e.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        if e.file_type().unwrap().is_dir() {
+            std::fs::remove_dir_all(e.path()).unwrap();
+        } else {
+            std::fs::remove_file(e.path()).unwrap();
+        }
+    }
+    std::fs::create_dir(t.root().join("empty")).unwrap();
+    std::fs::create_dir(t.root().join("slow")).unwrap();
+    std::fs::write(t.root().join("slow/a.md"), A).unwrap();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    *t.rec.before_remote.lock().unwrap() = Some(Box::new(move || {
+        let _ = held.recv();
+    }));
+    let mut c1 = Client::connect(&t.s).await;
+    let asked = std::time::Instant::now();
+    let a1 = c1.request(json!({"t": "list"})).await;
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        asked.elapsed()
+    );
+    assert_eq!(a1["arriving"], true, "{a1}");
+    assert_eq!(a1["folders"], json!(["empty"]), "{a1}");
+    assert_eq!(a1["files"], json!([]), "{a1}");
+    let mut c2 = Client::connect(&t.s).await;
+    let a2 = c2.request(json!({"t": "list"})).await;
+    assert_eq!(a2["arriving"], true, "{a2}");
+    assert_eq!(a2["folders"], json!(["empty"]), "{a2}");
+    // the connection's other requests go on
+    open(&mut c1, "slow/a.md").await;
+    release.send(()).unwrap();
+    for c in [&mut c1, &mut c2] {
+        let (mut files, mut folders) = (Vec::new(), Vec::new());
+        loop {
+            let m = c.event("listing").await;
+            files.extend(
+                m["files"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|f| f["path"].clone()),
+            );
+            folders.extend(m["folders"].as_array().cloned().unwrap_or_default());
+            if m["whole"] == true {
+                break;
+            }
+        }
+        assert_eq!(files, [json!("slow/a.md")]);
+        assert_eq!(folders, [json!("slow")]);
+    }
+    // after: the whole at once
+    let mut c3 = Client::connect(&t.s).await;
+    let a3 = c3.request(json!({"t": "list"})).await;
+    assert!(a3.get("arriving").is_none(), "{a3}");
+    assert_eq!(a3["files"][0]["path"], "slow/a.md", "{a3}");
+    assert_eq!(a3["folders"], json!(["empty", "slow"]), "{a3}");
+}

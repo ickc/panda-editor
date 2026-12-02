@@ -6,7 +6,9 @@
 //! `cargo run --release -p panda-core --example list_scale -- FOLDER [COUNTS]`
 //!
 //! FOLDER must not exist (it is made, and removed at the end); COUNTS are
-//! separated by commas (2000,20000,100000 if not given). With `--keep`
+//! separated by commas (2000,20000,100000 if not given). `--threads
+//! 1,2,4,8` lists each library by each count of threads in turn
+//! (`Library::list_in_parts`), with the time to the first part. With `--keep`
 //! after them, the libraries are left in FOLDER/N and not listed (for
 //! `strace` of a listing alone: `--list` then lists FOLDER/N once).
 
@@ -77,6 +79,15 @@ fn main() {
             a.split(',').map(|s| s.trim().parse().unwrap()).collect()
         });
     let keep = args.iter().any(|a| a == "--keep");
+    // `--threads 1,2,4,8`: each count of threads in turn (by default the
+    // library's own, `library::LISTING_THREADS`)
+    let threads: Vec<usize> = args
+        .iter()
+        .position(|a| a == "--threads")
+        .and_then(|i| args.get(i + 1))
+        .map_or(vec![panda_core::library::LISTING_THREADS], |a| {
+            a.split(',').map(|s| s.trim().parse().unwrap()).collect()
+        });
     for n in counts {
         let at = dir.join(n.to_string());
         let folders = made_up(&at, n);
@@ -85,22 +96,35 @@ fn main() {
             continue;
         }
         let library = Library::open(&at).unwrap();
-        let mut times = Vec::new();
-        for _ in 0..3 {
-            let t = Instant::now();
-            let l = library.list().unwrap();
-            times.push(t.elapsed().as_secs_f64() * 1000.0);
-            assert_eq!(l.files.len(), n);
+        for &t in &threads {
+            let mut times = Vec::new();
+            let mut firsts = Vec::new();
+            for _ in 0..3 {
+                let start = Instant::now();
+                let mut first = None;
+                let l = library
+                    .list_in_parts(t, &mut |_| {
+                        first.get_or_insert_with(|| start.elapsed().as_secs_f64() * 1000.0);
+                    })
+                    .unwrap();
+                times.push(start.elapsed().as_secs_f64() * 1000.0);
+                firsts.push(first.unwrap_or_default());
+                assert_eq!(l.files.len(), n);
+            }
+            let ms = |v: &[f64], d: usize| {
+                v.iter()
+                    .map(|t| format!("{t:.d$}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            println!(
+                "{n} notes in {folders} folders, {t} thread{}: {} ms ({:.2} µs a note); the first part at {} ms",
+                if t == 1 { "" } else { "s" },
+                ms(&times, 0),
+                times.iter().copied().fold(f64::INFINITY, f64::min) * 1000.0 / n as f64,
+                ms(&firsts, 2)
+            );
         }
-        println!(
-            "{n} notes in {folders} folders: {} ms ({:.2} µs a note)",
-            times
-                .iter()
-                .map(|t| format!("{t:.0}"))
-                .collect::<Vec<_>>()
-                .join(", "),
-            times.iter().copied().fold(f64::INFINITY, f64::min) * 1000.0 / n as f64
-        );
         std::fs::remove_dir_all(&at).unwrap();
     }
     if !keep {

@@ -88,6 +88,12 @@ pub trait Coordinator: Send + Sync + 'static {
     fn remote_files(&self, files: &[PathBuf]) -> Vec<bool> {
         files.iter().map(|f| self.remote(f)).collect()
     }
+    /// Called just before a listing reads the folder `dir` (a listing is
+    /// never coordinated: the table above): where iOS fetches a folder's
+    /// list it does not have yet, as the folder is read ("The second
+    /// look"). By default, nothing; the end-to-end tests' made-up
+    /// coordinator holds a folder's reading here (`cloud_host --hold`).
+    fn reading_folder(&self, _dir: &Path) {}
     /// Asks the system to fetch `files` (see [`Coordinator::remote`]), all
     /// at once, without waiting: a search of them reads them next. By
     /// default, nothing.
@@ -315,6 +321,11 @@ impl Coordinated {
         } else {
             crate::save::write_atomic_via(file, bytes, &self.temporary)
         }
+    }
+
+    /// [`Coordinator::reading_folder`].
+    pub fn reading_folder(&self, dir: &Path) {
+        self.coordinator.reading_folder(dir);
     }
 
     /// Whether each of `files` (with its metadata as the listing read it)

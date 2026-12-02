@@ -987,11 +987,12 @@ function saveTabs(): void {
   if (libraryId === "") return;
   const paths = tabs.focused.tabs.map((t) => t.path);
   // (those still to open behind: in their places)
-  for (const b of behind) if (!paths.includes(b.path)) paths.splice(Math.min(b.at(), paths.length), 0, b.path);
+  // (and those waiting for the list)
+  for (const b of [...behind, ...awaiting]) if (!paths.includes(b.path)) paths.splice(Math.min(b.at(), paths.length), 0, b.path);
   // (no tab and not the person's doing, a page still on its way: what was
   // kept stays)
   if (paths.length === 0 && !closedAll) return;
-  const temporary = temporaryTab()?.path ?? behind.find((b) => b.temporary)?.path ?? "";
+  const temporary = temporaryTab()?.path ?? [...behind, ...awaiting].find((b) => b.temporary)?.path ?? "";
   const shown = groupView.shown?.path ?? "";
   // (shown as text: for a reload only, not the core's list)
   const text = [...tabs.focused.tabs.filter((t) => t.session.shownAsText && t.kind !== "text" && t.kind !== "csv").map((t) => t.path), ...textOnReload];
@@ -1079,9 +1080,16 @@ async function openBehind(): Promise<void> {
       } catch (e) {
         // (tried again after the next connection's resumes)
         if (e instanceof ConnectionLost) return;
+        behind.shift();
+        // not there, while the list is still arriving: kept, and opened
+        // when its note is listed (iCloud Drive may not have its folder on
+        // this device yet)
+        if (!listWhole && e instanceof ProtocolError && e.code === "not-found" && !fileSet.has(next.path)) {
+          awaiting.push(next);
+          continue;
+        }
         // gone meanwhile: what was kept for it is sent (or kept beside it),
         // and it is left out of the list kept (in silence)
-        behind.shift();
         sendKeptElsewhere();
         saveTabs();
         continue;
@@ -1127,7 +1135,8 @@ function sendKeptElsewhere(): void {
       `This tab holds typing that never reached its server, in ${where}: another folder than the one served here now. Keep this tab: it is sent when that folder is served here again.`,
     );
   } else status.clear("elsewhere");
-  for (const k of kept.filter((x) => x.library === libraryId && x.path !== here && tabs.find(x.path) === null && !behind.some((b) => b.path === x.path))) {
+  const waits = (p: string) => behind.some((b) => b.path === p) || awaiting.some((b) => b.path === p);
+  for (const k of kept.filter((x) => x.library === libraryId && x.path !== here && tabs.find(x.path) === null && !waits(x.path))) {
     kept = kept.filter((x) => x !== k);
     sending.add(k);
     sendKept(conn, k, () => tabs.find(k.path) !== null)
@@ -1207,6 +1216,34 @@ const remoteFiles = new Set<string>();
 const FETCH_SAY_MS = 250;
 let notes: string[] = [];
 let folders = new Set<string>();
+/** Whether the library's list is whole (DESIGN, "The first opening of a
+ * library, shown as it happens"): false from each connection's `list`
+ * until its answer says so, or the last part of a listing under way
+ * (`listing`'s `whole`). Meanwhile what needs the whole list says it is
+ * still arriving instead of answering from a part: quick open's "no file
+ * matches", a link's "no such file", a remembered tab not found. */
+let listWhole = false;
+/** When the list now arriving was asked for (0: none arriving): the
+ * status line says "Reading folders: N so far…" once it has taken
+ * [`LISTING_SAY_MS`]. */
+let arrivingSince = 0;
+/** How long a list may take before the status line says it is still
+ * arriving: VS Code's Explorer's delay before it shows its progress (800
+ * ms, `explorerView.ts`; DESIGN, "The first opening of a library, shown
+ * as it happens"). */
+const LISTING_SAY_MS = 800;
+/** Whether the status line says the list is still arriving. */
+function listingSaid(): boolean {
+  return !listWhole && arrivingSince > 0 && Date.now() - arrivingSince >= LISTING_SAY_MS;
+}
+/** Remembered tabs whose note was not found while the list was not whole:
+ * kept (in the tabs remembered too), and opened behind when the note is
+ * listed; dropped in silence, as a note gone is, when the list is whole
+ * without it (`listFollowed`). */
+let awaiting: { path: string; at: () => number; temporary?: boolean }[] = [];
+/** The place of the note a fresh page shows first (`quietStart`) among
+ * the remembered tabs, for when it waits for the list. */
+let quietPlace: { at: () => number; temporary: boolean } | null = null;
 /** Each file's kind, as the core said it (the list, `files`). */
 const kindOf = new Map<string, Kind>();
 /** A note just made, to give the editor the focus when it opens. */
@@ -1236,14 +1273,16 @@ function showStatus(): void {
     if (!connected) status.set("connecting");
     else status.set(navigator.onLine === false ? "offline" : "reconnecting");
   } else if (status.failed) status.set("failed");
-  else if (readOnly) status.set("readonly");
-  else if (tabs.isEmpty) status.set("idle");
   else {
     // (Saving… while any open note holds typing not yet on disk, shown
-    // or not; its tooltip names them)
-    const unsaved = tabs.all().filter((t) => !t.session.isSaved());
-    if (unsaved.length === 0) status.set("saved");
-    else status.set("saving", "", `What was typed in ${unsaved.map((t) => t.path).join(", ")} is on its way to disk`);
+    // or not; its tooltip names them; the list still arriving after
+    // that, its count the folders read)
+    const unsaved = readOnly ? [] : tabs.all().filter((t) => !t.session.isSaved());
+    if (unsaved.length > 0) status.set("saving", "", `What was typed in ${unsaved.map((t) => t.path).join(", ")} is on its way to disk`);
+    else if (listingSaid()) status.set("listing", `${folders.size.toLocaleString("en")} so far…`);
+    else if (readOnly) status.set("readonly");
+    else if (tabs.isEmpty) status.set("idle");
+    else status.set("saved");
   }
 }
 
@@ -1500,12 +1539,18 @@ function setFiles(paths: string[]): void {
   notes = files.filter((p) => (kindOf.get(p) ?? "markdown") === "markdown");
   for (const p of [...remoteFiles]) if (!fileSet.has(p)) remoteFiles.delete(p);
   tree.setFiles(files, [...folders], new Set(remoteFiles));
-  filter.setFiles(files);
-  quickOpen.setFiles(files);
+  filter.setFiles(files, !listWhole);
+  quickOpen.setFiles(files, !listWhole);
 }
 
 async function refreshList(): Promise<void> {
+  listWhole = false;
+  const asked = Date.now();
   const list = await conn.request({ t: "list" });
+  listWhole = list.arriving !== true;
+  arrivingSince = listWhole ? 0 : asked;
+  // (the status line says it is still arriving once it has taken long)
+  if (!listWhole) setTimeout(showStatus, Math.max(0, asked + LISTING_SAY_MS - Date.now()));
   folders = new Set(list.folders);
   kindOf.clear();
   remoteFiles.clear();
@@ -1514,7 +1559,42 @@ async function refreshList(): Promise<void> {
     if (f.remote === true) remoteFiles.add(f.path);
   }
   setFiles(list.files.map((f) => f.path));
+  listFollowed();
   openNearest();
+  showStatus();
+}
+
+/** The next part of a listing under way (`listing`): the lists follow;
+ * the last, the list is whole. */
+function listingCame(e: { files: FileEntry[]; folders?: string[]; whole?: boolean }): void {
+  if (e.whole === true) {
+    listWhole = true;
+    arrivingSince = 0;
+  }
+  const before = fileSet.size + folders.size;
+  filesChanged(e.files, [], e.folders ?? []);
+  // (whole, nothing new: what said "so far" says it no more)
+  if (e.whole === true && fileSet.size + folders.size === before) setFiles(files);
+  listFollowed();
+  openNearest();
+  showStatus();
+}
+
+/** The remembered tabs that wait for the list (`awaiting`): those listed
+ * now open behind, in their places; once the list is whole, those still
+ * not in it are left out in silence, as a note gone is. */
+function listFollowed(): void {
+  if (awaiting.length === 0) return;
+  const listed = awaiting.filter((a) => fileSet.has(a.path));
+  const gone = listWhole ? awaiting.filter((a) => !fileSet.has(a.path)) : [];
+  if (listed.length === 0 && gone.length === 0) return;
+  awaiting = awaiting.filter((a) => !listed.includes(a) && !gone.includes(a));
+  behind.push(...listed);
+  if (gone.length > 0) {
+    sendKeptElsewhere();
+    saveTabs();
+  }
+  void openBehind();
 }
 
 /** Files made, changed, removed or renamed (by a page or another
@@ -1894,6 +1974,10 @@ async function openFromHash(again = false): Promise<void> {
     // (a fresh page's note remembered as shown, gone meanwhile: left out
     // in silence, the next remembered shown, or none)
     const gone = quietStart === path && e instanceof ProtocolError && e.code === "not-found";
+    // (not listed yet, while the list arrives: it waits for it, as the
+    // tabs behind do, and opens behind when it is listed)
+    const waitsForList = gone && !listWhole && !fileSet.has(path);
+    if (waitsForList) awaiting.unshift({ path, at: quietPlace?.at ?? (() => 0), temporary: quietPlace?.temporary === true });
     if (!gone) status.say(`${path} could not be opened: ${why}`);
     // (the address still its own: a note chosen while this one was asked
     // for keeps the address, or its answer would find another note named
@@ -1901,7 +1985,7 @@ async function openFromHash(again = false): Promise<void> {
     // followed just after the server's start)
     else if (groupView.shown === null && tabs.isEmpty && behind.length === 0 && placeOfHash(location.hash).path === path)
       window.history.replaceState(null, "", location.pathname + location.search);
-    if (recall("last") === path) remember("last", "");
+    if (recall("last") === path && !waitsForList) remember("last", "");
     // (the note shown stays: the address names it again)
     const shown = groupView.shown;
     if (shown !== null) label(shown);
@@ -2038,7 +2122,9 @@ function follow(link: LinkClick | EditorLink, newTab = false): void {
       openTab(target.url);
       break;
     case "none":
-      status.say(`Not followed: ${target.why}.`);
+      // (not listed yet, while the list arrives: not said to be missing)
+      if (target.missing !== undefined && !listWhole) status.say(`Not followed: ${target.missing} is not listed yet, the library’s list is still arriving.`);
+      else status.say(`Not followed: ${target.why}.`);
       break;
   }
 }
@@ -2218,6 +2304,7 @@ conn.onReady((hello) => {
     if (saved !== null) {
       const rank = new Map(saved.paths.map((p, i) => [p, i]));
       const before = (p: string) => () => tabs.focused.tabs.filter((t) => (rank.get(t.path) ?? -1) < rank.get(p)!).length;
+      if (quietStart !== null && rank.has(quietStart)) quietPlace = { at: before(quietStart), temporary: saved.temporary === quietStart };
       behind = saved.paths.filter((p) => p !== here).map((p) => ({ path: p, at: before(p), temporary: p === saved.temporary }));
       // (each tab of its kind again: the address's, ordinary, kept open)
       if (here !== "" && saved.paths.includes(here) && saved.temporary !== here) keepNext = here;
@@ -2375,7 +2462,12 @@ conn.onEvent((e) => {
   if (e.t === "files") {
     filesChanged(e.present, e.gone, e.folders ?? []);
     for (const t of tabs.all()) if (e.present.some((f) => f.path === t.path)) markRemoved(t, false);
+    listFollowed();
     openNearest();
+    return;
+  }
+  if (e.t === "listing") {
+    listingCame(e);
     return;
   }
   if (e.t === "notice") {

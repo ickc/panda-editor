@@ -53,8 +53,9 @@ export type LinkTarget =
   | { kind: "asset"; path: string }
   /** a page elsewhere, in a new tab */
   | { kind: "external"; url: string }
-  /** nothing, and why */
-  | { kind: "none"; why: string };
+  /** nothing, and why; `missing`: the file named is not in the list (a
+   * list still arriving may not have it yet) */
+  | { kind: "none"; why: string; missing?: string };
 
 const EXTERNAL = new Set(["http:", "https:", "mailto:"]);
 
@@ -96,7 +97,7 @@ export function resolveLink(href: string, from: string, files: ReadonlySet<strin
   if (path === from) return fragment ? { kind: "fragment", fragment } : { kind: "file", path, fragment };
   // a file the list has opens in the editor, whatever its kind
   if (files.has(path)) return { kind: "file", path, fragment };
-  if (isMarkdown(path)) return { kind: "none", why: `no such file: ${path}` };
+  if (isMarkdown(path)) return { kind: "none", why: `no such file: ${path}`, missing: path };
   return { kind: "asset", path };
 }
 
@@ -134,7 +135,7 @@ export function resolveWikilink(href: string, files: Iterable<string>): LinkTarg
   let found = matches(true);
   if (found.length === 0) found = matches(false);
   if (found.length === 1) return { kind: "file", path: found[0]!, fragment };
-  if (found.length === 0) return { kind: "none", why: `no file named ${want} in the library` };
+  if (found.length === 0) return { kind: "none", why: `no file named ${want} in the library`, missing: want };
   const shown = found.slice(0, 3).join(", ") + (found.length > 3 ? ", …" : "");
   return { kind: "none", why: `${found.length} files are named ${want}: ${shown}` };
 }

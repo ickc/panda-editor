@@ -412,6 +412,10 @@ export interface ListAnswer {
   files: FileEntry[];
   /** Every folder, an empty one too. */
   folders: string[];
+  /** The listing is still under way (added 2026-12-02): `files` and
+   * `folders` are what is listed so far, the rest comes in `listing`
+   * events, the last `whole`. */
+  arriving?: boolean;
 }
 export interface OpenAnswer {
   path: string;
@@ -620,6 +624,10 @@ export type ServerEvent =
   /** Files made, changed, removed or renamed (`gone`: with everything
    * under them; `folders`: folders there now, an empty one too). */
   | { t: "files"; present: FileEntry[]; gone: string[]; folders?: string[] }
+  /** The next part of a listing under way, to a page whose `list` was
+   * answered `arriving` (added 2026-12-02): files and folders listed
+   * since; `whole`, the last. */
+  | { t: "listing"; files: FileEntry[]; folders?: string[]; whole?: boolean }
   /** A page renamed or moved an open document's file: it is now `to`. */
   | { t: "renamed"; path: string; to: string; kind?: Kind }
   /** A page removed an open document's file: it went to `trash`, and the

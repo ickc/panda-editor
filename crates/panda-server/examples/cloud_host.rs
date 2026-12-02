@@ -14,7 +14,15 @@
 //! to RECORD, one line each (`read PATH`, `write PATH`, `move FROM -> TO`,
 //! `fetch N`), for the tests to read.
 //!
-//!     cloud_host LIBRARY --data DIR --ui DIR --settings FILE --temporary DIR --remote FILE --record FILE
+//! With `--hold FILE`, a listing is made slow as iOS makes a library's
+//! first one (DESIGN, "The first opening of a library, shown as it
+//! happens"): a page's listing (its threads,
+//! `panda_server::docs::LISTING_THREAD`) does not read a folder named in
+//! FILE (a path of the library, one a line, read again every 50 ms) while
+//! it is named there (`Coordinator::reading_folder`). Nothing else waits:
+//! a file the watcher reports there is listed at once.
+//!
+//!     cloud_host LIBRARY --data DIR --ui DIR --settings FILE --temporary DIR --remote FILE --record FILE [--hold FILE]
 
 use std::collections::HashSet;
 use std::io::{self, Write};
@@ -35,6 +43,8 @@ struct MadeUp {
     root: PathBuf,
     remote: PathBuf,
     record: PathBuf,
+    /// The folders whose listing is held (`--hold`).
+    hold: Option<PathBuf>,
     /// Read since (or fetched): on the device now.
     downloaded: Mutex<HashSet<PathBuf>>,
 }
@@ -76,6 +86,18 @@ impl MadeUp {
         if let Ok(m) = std::fs::metadata(file) {
             let _ = std::fs::set_permissions(file, m.permissions());
         }
+    }
+
+    /// Whether the folder `dir` is named in the hold file.
+    fn held(&self, dir: &Path) -> bool {
+        let Some(hold) = &self.hold else {
+            return false;
+        };
+        let dir = self.rel(dir);
+        std::fs::read_to_string(hold)
+            .unwrap_or_default()
+            .lines()
+            .any(|l| !l.trim().is_empty() && l.trim() == dir)
     }
 
     fn is_remote(&self, file: &Path) -> bool {
@@ -120,6 +142,13 @@ impl Coordinator for MadeUp {
         self.is_remote(file)
     }
 
+    fn reading_folder(&self, dir: &Path) {
+        let listing = std::thread::current().name() == Some(panda_server::docs::LISTING_THREAD);
+        while listing && self.held(dir) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     fn fetch(&self, files: &[PathBuf]) {
         self.said(&format!("fetch {}", files.len()));
         for f in files {
@@ -142,7 +171,7 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let (mut library, mut data, mut ui, mut settings) = (None, None, None, None);
-    let (mut temporary, mut remote, mut record) = (None, None, None);
+    let (mut temporary, mut remote, mut record, mut hold) = (None, None, None, None);
     while let Some(arg) = args.next() {
         let mut value = || {
             args.next()
@@ -156,6 +185,7 @@ async fn run() -> Result<(), String> {
             "--temporary" => temporary = Some(value()?),
             "--remote" => remote = Some(value()?),
             "--record" => record = Some(value()?),
+            "--hold" => hold = Some(value()?),
             a if a.starts_with('-') => return Err(format!("unknown option {a}")),
             _ => library = Some(PathBuf::from(arg)),
         }
@@ -165,7 +195,7 @@ async fn run() -> Result<(), String> {
     else {
         return Err(
             "usage: cloud_host LIBRARY --data DIR --ui DIR [--settings FILE] \
-                    --temporary DIR --remote FILE --record FILE"
+                    --temporary DIR --remote FILE --record FILE [--hold FILE]"
                 .into(),
         );
     };
@@ -174,6 +204,7 @@ async fn run() -> Result<(), String> {
         root: root.clone(),
         remote,
         record,
+        hold,
         downloaded: Mutex::new(HashSet::new()),
     });
     let state = AppState::new(Config {

@@ -31,12 +31,12 @@
 //! only by an operation, in the order of their paths), its `state` (the
 //! same), then the database. A document's `place` is taken alone.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use panda_core::coordinated::Coordinated;
@@ -461,7 +461,97 @@ pub struct Docs {
     /// answer, then each `files` message), so that the check on return
     /// ([`Docs::recheck`]) can say what went while nothing watched. `None`
     /// until a page asks for the list.
-    told: Mutex<Option<Told>>,
+    told: Arc<Mutex<Option<Told>>>,
+    /// The listing for the pages under way, if one is ([`Docs::list`]).
+    walking: Arc<Walking>,
+}
+
+/// How long a page's `list` waits for the listing before it is answered
+/// with what is listed so far, the rest following in parts (DESIGN, "The
+/// first opening of a library, shown as it happens"): a tenth of a
+/// second, what a person takes as at once; a local library of tens of
+/// thousands of notes is listed whole within it (100,000 in about 40 ms),
+/// so its pages get one answer, as before.
+pub const ANSWER_WITHIN: Duration = Duration::from_millis(100);
+
+/// How often the pages waiting for a listing under way are sent what was
+/// listed since (DESIGN, "The first opening of a library, shown as it
+/// happens": each part makes the page draw its list again, measured
+/// there).
+pub const PART_EVERY: Duration = Duration::from_millis(250);
+
+/// The name of the thread of a page's listing, and of its folders'
+/// readers.
+pub const LISTING_THREAD: &str = "listing";
+
+/// A listing for the pages under way, shared with the thread that walks.
+#[derive(Default)]
+struct Walking {
+    walk: Mutex<Option<Walk>>,
+    /// The walk ended.
+    ended: Condvar,
+}
+
+/// What a listing under way has found, and whom it tells.
+#[derive(Default)]
+struct Walk {
+    /// Everything listed so far (followed by what the watcher tells:
+    /// [`Docs::tell_files`]), for a page that asks now.
+    files: BTreeMap<String, FileEntry>,
+    folders: BTreeSet<String>,
+    /// Listed since the waiting pages were last told.
+    fresh: Vec<FileEntry>,
+    fresh_folders: Vec<String>,
+    /// The `list` requests to answer when the walk ends or at
+    /// [`ANSWER_WITHIN`], whichever is first.
+    asked: Vec<(u64, Outbox)>,
+    /// Answered `arriving` already: a later `list` is answered at once.
+    answered: bool,
+    /// The connections answered `arriving`, told each part.
+    waiting: Vec<Outbox>,
+    /// The walk's end: the whole listing, or why there is none.
+    done: Option<io::Result<library::Listing>>,
+}
+
+impl Walk {
+    fn add(&mut self, part: library::Listing) {
+        for f in &part.files {
+            self.files.insert(f.path.clone(), f.clone());
+        }
+        self.folders.extend(part.folders.iter().cloned());
+        self.fresh.extend(part.files);
+        self.fresh_folders.extend(part.folders);
+    }
+
+    /// What is listed so far, as the answer to `list` `id`; the connection
+    /// is told the rest as it comes.
+    fn answer_arriving(&mut self, id: u64, tx: Outbox) {
+        tx.send(&Message::ok(
+            id,
+            Answer::List {
+                files: self.files.values().cloned().collect(),
+                folders: self.folders.iter().cloned().collect(),
+                arriving: true,
+            },
+        ));
+        self.waiting.push(tx);
+    }
+
+    /// The waiting connections told what was listed since (`whole`: and
+    /// that the list is whole).
+    fn tell_fresh(&mut self, whole: bool) {
+        if self.fresh.is_empty() && self.fresh_folders.is_empty() && !whole {
+            return;
+        }
+        let m = Message::Listing {
+            files: std::mem::take(&mut self.fresh),
+            folders: std::mem::take(&mut self.fresh_folders),
+            whole,
+        };
+        for tx in &self.waiting {
+            tx.send(&m);
+        }
+    }
 }
 
 /// What the pages were told is in the library: paths relative to its
@@ -590,6 +680,93 @@ impl Gate {
 impl Drop for Doc {
     fn drop(&mut self) {
         self.shared.alive.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// [`Docs::list`]'s walk, on a thread of its own: the library listed in
+/// parts on another, while this one answers the `list` requests at
+/// [`ANSWER_WITHIN`] and tells the waiting connections what came every
+/// [`PART_EVERY`]; at the end, the whole (or why there is none) to those
+/// not answered yet, the last part to the others, and the whole kept as
+/// what the pages know.
+fn walk(shared: &Shared, walking: &Walking, told: &Mutex<Option<Told>>) {
+    let start = Instant::now();
+    std::thread::scope(|s| {
+        // (this thread lists, its readers named after it; the pages are
+        // told on another)
+        s.spawn(|| tell_walk(start, walking, told));
+        // (a panic is an error: the walk ends, and the next `list` walks)
+        let whole = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            shared
+                .library
+                .list_in_parts(library::LISTING_THREADS, &mut |part| {
+                    if let Some(walk) = lock(&walking.walk).as_mut() {
+                        walk.add(part);
+                    }
+                })
+        }))
+        .unwrap_or_else(|_| Err(io::Error::other("the listing stopped (a fault of Panda's)")));
+        if let Some(walk) = lock(&walking.walk).as_mut() {
+            walk.done = Some(whole);
+        }
+        walking.ended.notify_all();
+    });
+}
+
+/// [`walk`]'s telling: the answers, the parts, the end.
+fn tell_walk(start: Instant, walking: &Walking, told: &Mutex<Option<Told>>) {
+    let mut last = start;
+    let mut w = lock(&walking.walk);
+    loop {
+        let Some(walk) = w.as_mut() else { return };
+        let now = Instant::now();
+        if let Some(done) = walk.done.take() {
+            match done {
+                Ok(whole) => {
+                    *lock(told) = Some(Told::of(&whole));
+                    for (id, tx) in walk.asked.drain(..) {
+                        tx.send(&Message::ok(
+                            id,
+                            Answer::List {
+                                files: whole.files.clone(),
+                                folders: whole.folders.clone(),
+                                arriving: false,
+                            },
+                        ));
+                    }
+                }
+                Err(e) => {
+                    for (id, tx) in walk.asked.drain(..) {
+                        tx.send(&Message::error(Some(id), ErrorCode::Io, e.to_string()));
+                    }
+                }
+            }
+            walk.tell_fresh(true);
+            *w = None;
+            return;
+        }
+        if !walk.answered && now >= start + ANSWER_WITHIN {
+            walk.answered = true;
+            walk.fresh.clear();
+            walk.fresh_folders.clear();
+            for (id, tx) in std::mem::take(&mut walk.asked) {
+                walk.answer_arriving(id, tx);
+            }
+            last = now;
+        } else if walk.answered && now >= last + PART_EVERY {
+            walk.tell_fresh(false);
+            last = now;
+        }
+        let next = if walk.answered {
+            last + PART_EVERY
+        } else {
+            start + ANSWER_WITHIN
+        };
+        w = walking
+            .ended
+            .wait_timeout(w, next.saturating_duration_since(now))
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
     }
 }
 
@@ -750,7 +927,8 @@ impl Docs {
             open: Mutex::new(HashMap::new()),
             loading: Mutex::new(()),
             searches: Gate::new(SEARCHES_AT_ONCE),
-            told: Mutex::new(None),
+            told: Arc::default(),
+            walking: Arc::default(),
         }
     }
 
@@ -1028,13 +1206,47 @@ impl Docs {
         self.tell_files(present, gone, folders);
     }
 
-    /// The library's files and folders (a page's `list`), remembered as
-    /// what the pages know, for [`Docs::recheck`]. Call it off the async
-    /// threads.
-    pub fn list(&self) -> io::Result<library::Listing> {
-        let l = self.library().list()?;
-        *lock(&self.told) = Some(Told::of(&l));
-        Ok(l)
+    /// A page's `list` `id`, answered on `tx` (DESIGN, "The first opening
+    /// of a library, shown as it happens"): the library is walked in parts
+    /// ([`Library::list_in_parts`]) on a thread of its own, one walk for
+    /// every page that asks while it is under way. Whole within
+    /// [`ANSWER_WITHIN`], the answer is the whole list, as always; else
+    /// it is what is listed so far, `arriving`, and that connection is
+    /// sent the rest every [`PART_EVERY`] (`listing`), the last part
+    /// `whole`. A page that asks while the walk is under way gets what is
+    /// listed so far and the rest the same way. The whole is remembered
+    /// as what the pages know, for [`Docs::recheck`]. It does not wait for
+    /// the walk: the connection's other requests (an `open`) go on.
+    pub fn list(&self, id: u64, tx: &Outbox) {
+        let mut w = lock(&self.walking.walk);
+        if let Some(walk) = w.as_mut() {
+            if walk.answered {
+                walk.answer_arriving(id, tx.clone());
+            } else {
+                walk.asked.push((id, tx.clone()));
+            }
+            return;
+        }
+        *w = Some(Walk {
+            asked: vec![(id, tx.clone())],
+            ..Walk::default()
+        });
+        drop(w);
+        let (shared, walking, told) =
+            (self.shared.clone(), self.walking.clone(), self.told.clone());
+        // (named: its folders' readers take its name, `list_in_parts`)
+        let spawned = std::thread::Builder::new()
+            .name(LISTING_THREAD.into())
+            .spawn(move || walk(&shared, &walking, &told));
+        if let Err(e) = spawned {
+            // (no thread to be had: those who asked are told, and the
+            // next `list` tries again)
+            if let Some(walk) = lock(&self.walking.walk).take() {
+                for (id, tx) in walk.asked {
+                    tx.send(&Message::error(Some(id), ErrorCode::Io, e.to_string()));
+                }
+            }
+        }
     }
 
     /// The check on return (DESIGN, "The iOS application": the application
@@ -1109,6 +1321,19 @@ impl Docs {
     fn tell_files(&self, present: Vec<FileEntry>, gone: Vec<String>, folders: Vec<String>) {
         if let Some(told) = lock(&self.told).as_mut() {
             told.follow(&present, &gone, &folders);
+        }
+        // (and a listing under way, for the pages that ask meanwhile)
+        if let Some(walk) = lock(&self.walking.walk).as_mut() {
+            let under =
+                |p: &str, g: &str| p == g || p.strip_prefix(g).is_some_and(|r| r.starts_with('/'));
+            for g in &gone {
+                walk.files.retain(|p, _| !under(p, g));
+                walk.folders.retain(|p| !under(p, g));
+            }
+            for f in &present {
+                walk.files.insert(f.path.clone(), f.clone());
+            }
+            walk.folders.extend(folders.iter().cloned());
         }
         self.send_files(present, gone, folders);
     }

@@ -176,20 +176,9 @@ impl Conn {
                 };
                 self.send(Message::ok(id, answer));
             }
-            Request::List { id } => {
-                let state = self.state.clone();
-                let listed = blocking(move || {
-                    state
-                        .docs
-                        .list()
-                        .map_err(|e| (ErrorCode::Io, e.to_string()))
-                })
-                .await;
-                self.answer(id, listed, |l| Answer::List {
-                    files: l.files,
-                    folders: l.folders,
-                });
-            }
+            // (answered by the listing's own thread, at once or in parts:
+            // the connection's next requests do not wait for it)
+            Request::List { id } => self.state.docs.list(id, &self.tx),
             Request::Open { id, path } => {
                 let (state, tx, conn) = (self.state.clone(), self.tx.clone(), self.id);
                 let p = path.clone();

@@ -67,6 +67,11 @@ export class FileTree {
   private current = "";
   /** Whether a list was shown already. */
   private listed = false;
+  /** Whether the open file's item has been shown (its folders opened, it
+   * scrolled into view) since it became the open file: until it is, each
+   * list shows it if it has it (a list still arriving may have it only in
+   * a later part, and the list may come after the file opened). */
+  private shownCurrent = false;
   /** The list that is shown, as text, to tell an unchanged one. */
   private shown = "";
   /** The edit under way: its field's row, and how it ends. */
@@ -184,14 +189,17 @@ export class FileTree {
     const anchor = stop ?? this.current;
     const top = this.itemOf(anchor)?.getBoundingClientRect().top;
     this.tree.replaceChildren(...this.items(this.root, 1));
-    // The first list shows the open file. Later ones keep the folders as
-    // the person left them: one they closed stays closed.
-    this.reveal(this.current, false, !this.listed);
+    // The first list that has the open file shows it. Later ones keep the
+    // folders as the person left them: one they closed stays closed.
+    const show = this.current !== "" && !this.shownCurrent;
+    this.reveal(this.current, show, show || !this.listed);
+    if (show) this.shownCurrent = this.itemOf(this.current) !== null;
     this.listed = true;
     const kept = stop === undefined ? null : this.itemOf(stop);
     if (kept !== null) this.makeTabStop(kept);
     const now = this.itemOf(anchor)?.getBoundingClientRect().top;
-    if (top !== undefined && now !== undefined) this.tree.scrollTop += now - top;
+    // (not when the open file was just shown: that scroll is the one wanted)
+    if (!(show && this.shownCurrent) && top !== undefined && now !== undefined) this.tree.scrollTop += now - top;
     if (focused !== undefined) this.itemOf(focused)?.focus({ preventScroll: true });
     this.targetChanged(this.target());
   }
@@ -354,6 +362,7 @@ export class FileTree {
   setCurrent(path: string): void {
     this.current = path;
     this.reveal(path, true);
+    this.shownCurrent = this.itemOf(path) !== null;
   }
 
   private reveal(path: string, scroll: boolean, expand = true): void {

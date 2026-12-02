@@ -13,7 +13,7 @@ import { languages } from "@codemirror/language-data";
 
 import { fileLanguage } from "../src/code.ts";
 import { besideName, extensionOf, kindOfName, madeName, setKindNames } from "../src/kinds.ts";
-import { resolveLink } from "../src/paths.ts";
+import { resolveLink, resolveWikilink } from "../src/paths.ts";
 
 /** The core's list (crates/panda-core/src/text-files.txt), read as
  * kind.rs reads it. */
@@ -94,7 +94,10 @@ test("a link to a file the list has opens it in the editor, whatever its kind", 
   const files = new Set(["a.md", "code/run.py", "plan.qmd"]);
   assert.deepEqual(resolveLink("code/run.py", "a.md", files), { kind: "file", path: "code/run.py", fragment: "" });
   assert.deepEqual(resolveLink("plan.qmd", "a.md", files), { kind: "file", path: "plan.qmd", fragment: "" });
-  assert.deepEqual(resolveLink("missing.qmd", "a.md", files), { kind: "none", why: "no such file: missing.qmd" });
+  assert.deepEqual(resolveLink("missing.qmd", "a.md", files), { kind: "none", why: "no such file: missing.qmd", missing: "missing.qmd" });
   assert.deepEqual(resolveLink("img.png", "a.md", files), { kind: "asset", path: "img.png" });
   assert.deepEqual(resolveLink("other.py", "a.md", files), { kind: "asset", path: "other.py" });
+  // (what is not listed is named: a list still arriving says so)
+  assert.equal(resolveWikilink("Nowhere", files).missing, "Nowhere.md");
+  assert.equal(resolveWikilink("a", files).missing, undefined);
 });
