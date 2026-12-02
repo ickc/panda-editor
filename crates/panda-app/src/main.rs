@@ -60,7 +60,7 @@ use tauri::{
     AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     WindowEvent, Wry,
 };
-use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tauri_plugin_dialog::DialogExt;
 
 /// Every library's window is a tab of macOS's own among the others (they
 /// share this tabbing identifier, and each is made "preferred":
@@ -375,12 +375,30 @@ fn open_last(app: &AppHandle) {
     }
 }
 
+/// Says `text` to the person, in an alert of Panda's own (`macos::alert`:
+/// a sheet on its window in front, or the application's own alert when it
+/// has no window), and on standard error. From any thread, and nothing
+/// waits for it here: the alert is asked of the main thread from another
+/// one, so that it comes after what the main thread is doing now. At a
+/// launch that could not open what it was given, that is after the new
+/// draft's window is made (`launch`), and the alert is a sheet on it, not
+/// an alert that holds the whole application.
 fn tell(app: &AppHandle, text: String) {
     eprintln!("panda: {text}");
+    #[cfg(target_os = "macos")]
+    {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let _ = app.run_on_main_thread(move || {
+                macos::alert(&text);
+            });
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
     app.dialog()
         .message(text)
         .title("Panda")
-        .kind(MessageDialogKind::Warning)
+        .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
         .show(|_| {});
 }
 

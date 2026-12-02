@@ -22,8 +22,8 @@ use objc2::runtime::AnyObject;
 use objc2::runtime::Bool;
 use objc2::{MainThreadMarker, sel};
 use objc2_app_kit::{
-    NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem,
-    NSWindow, NSWindowTabbingMode, NSWorkspace,
+    NSAlert, NSAlertStyle, NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
+    NSMenu, NSMenuItem, NSWindow, NSWindowTabbingMode, NSWorkspace,
 };
 use objc2_foundation::{
     NSData, NSDictionary, NSNumber, NSString, NSURL, NSURLBookmarkCreationOptions,
@@ -143,6 +143,65 @@ pub fn reveal(path: &Path) -> bool {
         Some(&NSString::from_str(&path.to_string_lossy())),
         &NSString::from_str(""),
     )
+}
+
+/// How [`alert`] showed its message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// As a sheet on one of Panda's windows.
+    Sheet,
+    /// As the application's own alert: no window to put it on.
+    Alone,
+}
+
+/// Shows `text` as an alert of Panda's own (DESIGN, "Alerts on the Mac"):
+/// a sheet on the window in front when Panda has
+/// one on the screen, the application's own alert when it has none. Either
+/// way it belongs to Panda: it takes Return and Esc, it comes with Panda
+/// at Cmd-Tab, it floats over no other application, and it is gone when
+/// Panda quits. (Never through `CFUserNotificationDisplayAlert`, where the
+/// dialog plug-in sends a message that has no parent window: that alert is
+/// macOS's, over everything, and outlives Panda.) On the main thread; the
+/// sheet returns at once, the application's own alert when it is dismissed.
+pub fn alert(text: &str) -> Option<Shown> {
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(NSAlertStyle::Warning);
+    alert.setMessageText(&NSString::from_str("Panda"));
+    alert.setInformativeText(&NSString::from_str(text));
+    let usable = |w: &NSWindow| w.isVisible() && !w.isMiniaturized() && w.canBecomeMainWindow();
+    let front = [app.keyWindow(), app.mainWindow()]
+        .into_iter()
+        .flatten()
+        // (a sheet's parent, not the sheet: a second message waits its turn
+        // on the same window)
+        .map(|w| w.sheetParent().unwrap_or(w))
+        .find(|w| usable(w))
+        .or_else(|| app.windows().iter().find(|w| usable(w)));
+    let shown = match front {
+        Some(_) => Shown::Sheet,
+        None => Shown::Alone,
+    };
+    // (said before it is shown: the application's own alert returns only
+    // when it is answered)
+    if cfg!(feature = "bench") {
+        eprintln!("bench: alert {shown:?}");
+    }
+    match front {
+        Some(window) => {
+            alert.beginSheetModalForWindow_completionHandler(&window, None);
+            Some(Shown::Sheet)
+        }
+        None => {
+            // (in front, so that Return reaches it; `activate` is macOS
+            // 14's, Panda runs on 13)
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(true);
+            alert.runModal();
+            Some(Shown::Alone)
+        }
+    }
 }
 
 /// The `NSWindow` of Tauri's `ns_window` pointer, if any.
