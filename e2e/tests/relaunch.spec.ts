@@ -204,6 +204,51 @@ test("files gone meanwhile are left out in silence, the one shown among them", a
   await last.context().close();
 });
 
+test("a note chosen while the remembered one, gone, is still asked for is the one shown", async ({ browser }, info) => {
+  const { url, library } = own(info.project.name);
+  const [a, b] = ["late-a.md", "late-b.md"];
+  notes(info.project.name, [a, b]);
+  await forget(browser, url);
+  const page = await fresh(browser);
+  await page.goto(url + "/" + href(a));
+  await shows(page, a);
+  await expect.poll(() => remembered(page, url)).toEqual(list([a], a, a));
+  await page.context().close();
+  fs.rmSync(path.join(library, a));
+  // A server slow to say that the remembered note is gone (its first
+  // opening after a start): its answer is held until the page has asked
+  // for another note, so that it comes while that one is asked for.
+  const again = await fresh(browser);
+  let asked = false;
+  await again.routeWebSocket(/\/ws$/, (ws) => {
+    const server = ws.connectToServer();
+    const held: (string | Buffer)[] = [];
+    ws.onMessage((m) => {
+      const req = typeof m === "string" ? (JSON.parse(m) as { t?: string; path?: string }) : {};
+      if (req.t === "open" && req.path === b) {
+        asked = true;
+        for (const h of held.splice(0)) ws.send(h);
+      }
+      server.send(m);
+    });
+    server.onMessage((m) => {
+      const answer = typeof m === "string" ? (JSON.parse(m) as { t?: string; code?: string }) : {};
+      if (!asked && (held.length > 0 || (answer.t === "error" && answer.code === "not-found"))) held.push(m);
+      else ws.send(m);
+    });
+  });
+  await again.goto(url + "/");
+  await expect.poll(() => again.evaluate(() => location.hash)).toBe(href(a));
+  await again.evaluate((h) => {
+    location.hash = h;
+  }, href(b));
+  await shows(again, b);
+  expect(asked).toBe(true);
+  expect(await again.evaluate(() => location.hash)).toBe(href(b));
+  await expect(again.locator("#notice", { hasText: "could not be opened" })).toHaveCount(0);
+  await again.context().close();
+});
+
 test("every tab closed: a fresh page opens the window empty, with one rule for the list and the last note", async ({ browser }, info) => {
   const { url } = own(info.project.name);
   const [a, b] = ["empty-a.md", "empty-b.md"];

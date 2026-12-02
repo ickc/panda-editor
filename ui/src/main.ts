@@ -1858,7 +1858,12 @@ async function openFromHash(again = false): Promise<void> {
     // in silence, the next remembered shown, or none)
     const gone = quietStart === path && e instanceof ProtocolError && e.code === "not-found";
     if (!gone) status.say(`${path} could not be opened: ${why}`);
-    else if (groupView.shown === null && tabs.isEmpty && behind.length === 0) window.history.replaceState(null, "", location.pathname + location.search);
+    // (the address still its own: a note chosen while this one was asked
+    // for keeps the address, or its answer would find another note named
+    // and be dropped: the window stayed empty, seen 2026-12-02 on a link
+    // followed just after the server's start)
+    else if (groupView.shown === null && tabs.isEmpty && behind.length === 0 && placeOfHash(location.hash).path === path)
+      window.history.replaceState(null, "", location.pathname + location.search);
     if (recall("last") === path) remember("last", "");
     // (the note shown stays: the address names it again)
     const shown = groupView.shown;
