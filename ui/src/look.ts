@@ -30,7 +30,7 @@ export interface LookSettings {
    * preview, files of code, the text view, code spans and blocks in the
    * editor): a CSS font list, "" for Panda's own. */
   code: { font: string };
-  /** The formulas' font, one of the core's `MATH_FONTS` (mathfont.ts). */
+  /** The formulas' font, one of the core's `MATH_FONTS` (mathfonts.ts). */
   math: { font: string };
 }
 

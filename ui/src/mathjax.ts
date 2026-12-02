@@ -1,5 +1,7 @@
-// The renderer of TeX: MathJax 4 with its TeX input, its SVG output and the
-// font MathJax 3 used (DESIGN, decision 8). It runs here, in the trusted
+// The renderer of TeX: MathJax 4 with its TeX input and its SVG output,
+// drawn in the font the person's settings name (the font MathJax 3 used by
+// default; DESIGN, decision 8), which this module does not carry: each font
+// is a file of its own (mathfonts.ts), given to the renderer. It runs here, in the trusted
 // page, never in the preview's frame (which runs no script); what it makes
 // is imported into the frame's document.
 //
@@ -173,7 +175,7 @@ function registered(): ReturnType<typeof browserAdaptor> {
 }
 
 /** Every glyph file of the font given to its instance at once, the files
- * themselves imported with the font (mathfont-schola.ts): MathJax would
+ * themselves imported with the font (mathfont-NAME.ts): MathJax would
  * otherwise load one when a formula first needs it, which Panda does not
  * do (DESIGN, decision 8). */
 function wholeFont(font: { CLASS: unknown }): void {
@@ -193,7 +195,7 @@ export class MathJaxRenderer implements MathRenderer {
    * one, the editor another: each walks the document at its own pace).
    * Not `numbered`: equations get no numbers, which are the whole
    * document's to give (the editor draws a formula from its own text). */
-  constructor(numbered = true, fontData?: MathFontData) {
+  constructor(numbered: boolean, fontData: MathFontData) {
     const adaptor = registered();
     this.tex = new TeX({
       packages: PACKAGES,
@@ -216,10 +218,10 @@ export class MathJaxRenderer implements MathRenderer {
       // the preview's policy refuses (fonts from this server only); an
       // inline formula stays whole, as in MathJax 3
       linebreaks: { inline: false },
-      // another font than the TeX font (mathfont-schola.ts), whole
-      ...(fontData === undefined ? {} : { fontData }),
+      // the font (mathfont-NAME.ts), whole
+      fontData,
     });
-    if (fontData !== undefined) wholeFont(svg.font);
+    wholeFont(svg.font);
     this.doc = mathjax.document(document, {
       InputJax: this.tex,
       OutputJax: svg,

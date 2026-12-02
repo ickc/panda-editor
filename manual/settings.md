@@ -70,7 +70,8 @@ Each of the two has three keys:
   The same rule as the other fonts; `""` is Panda's own.
 
 **`math.font`**
-: The font of formulas: `"tex"` (the default, the font of TeX) or `"schola"` (TeX Gyre Schola Math).
+: The font of formulas, one of the eleven fonts of MathJax 4, by its short name: `"tex"` (the default, the font of TeX), `"asana"` (Asana Math), `"bonum"` (TeX Gyre Bonum Math), `"dejavu"` (TeX Gyre DejaVu Math), `"fira"` (Fira Math), `"modern"` (Latin Modern Math), `"newcm"` (New Computer Modern Math), `"pagella"` (TeX Gyre Pagella Math), `"schola"` (TeX Gyre Schola Math), `"stix2"` (STIX Two Math) or `"termes"` (TeX Gyre Termes Math).
+  Panda carries them all; a font is fetched from Panda the first time it is named, so the first formula drawn in it may take a moment longer (a few megabytes for the largest, `"newcm"`).
 
 A font must be installed on the device that shows Panda.
 Safari offers a web page only the fonts that come with the system, so in Safari a font you installed yourself may not show.

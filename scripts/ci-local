@@ -77,6 +77,11 @@ ui_() {
     # the manual's page of keys and menus is what Panda's own tables make
     # (DESIGN, "The manual"): it cannot fall behind the program
     node scripts/manual-keys.mjs --check
+    # the math fonts' modules import every file of glyphs their packages
+    # have, and the core's MATH_FONTS names the same fonts (DESIGN, "The
+    # person's settings file"): a new version of a font cannot leave a
+    # range out
+    node scripts/math-fonts.mjs --check
     npm_ready e2e
     (cd e2e && npm run --silent check)
 }

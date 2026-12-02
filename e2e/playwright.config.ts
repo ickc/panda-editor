@@ -10,7 +10,7 @@ if (!process.env.PANDA_URL || !process.env.PANDA_LIBRARY) {
 }
 
 /** The tests of the projects that run last (below). */
-const LAST = ["settings.spec.ts", "memory.spec.ts", "shots.spec.ts"];
+const LAST = ["settings.spec.ts", "memory.spec.ts", "mathfonts.spec.ts", "shots.spec.ts"];
 
 /** Safari's focus rule (tests/focusrule.ts) in every WebKit project:
  * the shells are macOS's and iOS's WebKit, and Linux's focuses a clicked
@@ -56,7 +56,12 @@ export default defineConfig<{ focusRule: FocusRule }>({
       testMatch: ["settings.spec.ts", "memory.spec.ts"],
       dependencies: ["webkit", "chromium", "firefox", "iphone", "ipad"],
     },
-    // and after it, when the settings file is gone again
-    { name: "shots", use: { ...devices["Desktop Safari"], ...apple }, testMatch: "shots.spec.ts", dependencies: ["settings"] },
+    // The formulas' fonts, each named in the settings file: after it, in
+    // the three engines one after another (tests/mathfonts.spec.ts)
+    { name: "math-fonts", use: { ...devices["Desktop Safari"], ...apple }, testMatch: "mathfonts.spec.ts", dependencies: ["settings"] },
+    { name: "math-fonts-chromium", use: { ...devices["Desktop Chrome"] }, testMatch: "mathfonts.spec.ts", dependencies: ["math-fonts"] },
+    { name: "math-fonts-firefox", use: { ...devices["Desktop Firefox"] }, testMatch: "mathfonts.spec.ts", dependencies: ["math-fonts-chromium"] },
+    // and after them, when the settings file is gone again
+    { name: "shots", use: { ...devices["Desktop Safari"], ...apple }, testMatch: "shots.spec.ts", dependencies: ["math-fonts-firefox"] },
   ],
 });

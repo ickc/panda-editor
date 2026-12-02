@@ -14,6 +14,22 @@ const GENERATED: Record<string, string> = {
 /** Packages that ship outside the page's chunks (the sealed frame's). */
 const SHIPPED_ELSEWHERE = new Set<string>();
 
+/** The fonts MathJax's font packages are made from (math-font-licences.json),
+ * by package: their glyphs ship under the font's licence, whose text the
+ * packages do not carry. */
+interface FontLicence {
+  font: string;
+  licence: "OFL-1.1" | "GFL";
+  notice: string;
+  also?: string;
+}
+
+/** The texts of those licences, in licences/. */
+const FONT_LICENCE_TEXTS: Record<FontLicence["licence"], string[]> = {
+  "OFL-1.1": ["OFL-1.1.txt"],
+  GFL: ["GUST-FONT-LICENSE.txt", "LPPL-1.3c.txt"],
+};
+
 /** What plotly's bundle holds (scripts/plotly-bundled.mjs). */
 interface Bundled {
   bundle: string;
@@ -160,13 +176,29 @@ function shippedPackages(): Plugin {
       for (const f of SHIPPED_ELSEWHERE) folders.add(f);
       const sorted = [...folders].sort();
       this.emitFile({ type: "asset", fileName: "shipped.json", source: JSON.stringify(sorted, null, 1) });
+      const fonts = JSON.parse(readFileSync(join(import.meta.dirname, "math-font-licences.json"), "utf8")) as Record<string, FontLicence>;
+      const fontTexts = new Set<string>();
       const texts = sorted.map((folder) => {
         const dir = join(import.meta.dirname, folder);
-        const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { name: string; version: string };
+        const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { name: string; version: string; license?: string };
         const file = readdirSync(dir).find((f) => /^(licen[cs]e|copying)(\.(md|txt))?$/i.test(f));
-        const text = file ? readFileSync(join(dir, file), "utf8").trim() : `(no licence file; package.json: ${folder})`;
+        let text = file ? readFileSync(join(dir, file), "utf8").trim() : `(no licence file; package.json: ${folder})`;
+        // a font of MathJax's: the font it is made from, under its own licence
+        const font = fonts[pkg.name];
+        if (font !== undefined) {
+          const texts = [...FONT_LICENCE_TEXTS[font.licence], ...(font.also === undefined ? [] : [font.also])];
+          for (const t of texts) fontTexts.add(t);
+          text =
+            `(no licence file in the package; it declares ${pkg.license}, for MathJax's packaging)\n\n` +
+            `Its glyphs come from ${font.font}:\n${font.notice}\n` +
+            `Under the ${font.licence === "GFL" ? "GUST Font License (an instance of the LaTeX Project Public License 1.3c)" : "SIL Open Font License 1.1"}: ` +
+            `its text is at the end of this file${font.also === undefined ? "" : `, with ${font.also}`}.`;
+        }
         return `${pkg.name} ${pkg.version}\n\n${text}\n`;
       });
+      for (const t of [...fontTexts].sort()) {
+        texts.push(`${t} (licences/, for the fonts above)\n\n${readFileSync(join(import.meta.dirname, "licences", t), "utf8").trim()}\n`);
+      }
       // what plotly's bundle holds, as its own list says
       if (folders.has(`node_modules/${JSON.parse(readFileSync(join(import.meta.dirname, "figure-bundle.json"), "utf8")).package}`)) {
         const held = JSON.parse(readFileSync(join(import.meta.dirname, "plotly-bundled.json"), "utf8")) as Bundled;
@@ -195,10 +227,12 @@ export default defineConfig({
   plugins: [figureFrame(), liveFrame(), shippedPackages()],
   resolve: {
     alias: [
-      // MathJax's SVG output imports its default font through this name;
-      // the font of MathJax 3 (mathjax-tex) is used instead, whole, so that
-      // nothing is loaded on demand (DESIGN, decision 8)
-      { find: /^#default-font\/(.*)$/, replacement: "@mathjax/mathjax-tex-font/js/$1" },
+      // MathJax's SVG output imports its default font through this name:
+      // none, MathJax's own module for that, so that the code carries no
+      // font; every renderer is given the person's (src/mathfonts.ts, the
+      // TeX font of MathJax 3 by default), a file of its own, whole, so
+      // that nothing is loaded on demand (DESIGN, decision 8)
+      { find: /^#default-font\/.*$/, replacement: "@mathjax/mathjax-tex-font/js/nofont.js" },
     ],
   },
   build: {

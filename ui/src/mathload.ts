@@ -1,7 +1,8 @@
 // The formulas' code (MathJax, mathjax.ts: the largest part of the page's
 // code), fetched once a note has a formula, for the preview and the editor
-// both, and the formulas' font when it is not MathJax's TeX font, which
-// the code carries (the person's `math.font`: mathfont-schola.ts). A phone
+// both, and the formulas' font (the person's `math.font`: each font a file
+// of its own, mathfonts.ts, fetched only when the setting names it; the
+// code carries none). A phone
 // whose network comes and goes (a VPN waking) can lose such a request: it
 // is then tried again, a few times with growing waits, and again whenever
 // the browser says it is online, the page is shown again, or the
@@ -10,14 +11,15 @@
 // all fetch a module again when the same `import()` is repeated after a
 // failure (tried by the tests, 2026-11-25), so no other address is needed.
 
+import type { SvgFontData } from "@mathjax/src/js/output/svg/FontData.js";
+
 import type * as MathJaxModule from "./mathjax";
-import type { fontData as ScholaFont } from "./mathfont-schola";
+import { MATH_FONT_MODULES } from "./mathfonts";
 
 export type MathModule = typeof MathJaxModule;
 
-/** A font's class, as MathJax's SVG output takes it; `undefined`: its
- * TeX font. */
-export type MathFontData = typeof ScholaFont | undefined;
+/** A font's class, as MathJax's SVG output takes it. */
+export type MathFontData = typeof SvgFontData;
 
 /** The waits between the tries by themselves, in milliseconds. */
 const WAITS = [1000, 4000, 15000];
@@ -77,16 +79,16 @@ class Loader<T> {
 }
 
 const code = new Loader(() => import("./mathjax"));
-/** The fonts other than the TeX font, by the setting's name (the core's
- * `user::MATH_FONTS`). */
-const FONTS: Readonly<Record<string, Loader<MathFontData>>> = {
-  schola: new Loader(() => import("./mathfont-schola").then((m) => m.fontData)),
-};
+/** The fonts, by the setting's name (the core's `user::MATH_FONTS`;
+ * mathfonts.ts, made by scripts/math-fonts.mjs). */
+const FONTS: Readonly<Record<string, Loader<MathFontData>>> = Object.fromEntries(
+  Object.entries(MATH_FONT_MODULES).map(([name, fetch]) => [name, new Loader<MathFontData>(fetch)]),
+);
 
 let fontName = "tex";
 const fontListeners = new Set<() => void>();
 
-/** The formulas' font the person's settings name ("tex", "schola"); a
+/** The formulas' font the person's settings name ("tex", "fira", ...); a
  * change is told to every renderer's owner (`onMathFont`), which makes its
  * renderer again and draws its formulas again. */
 export function setMathFont(name: string): void {
@@ -107,7 +109,7 @@ export function onMathFont(f: () => void): () => void {
  * meanwhile. */
 export function loadMath(): Promise<{ m: MathModule; fontData: MathFontData; font: string }> {
   const font = fontName;
-  return Promise.all([code.load(), FONTS[font]?.load()]).then(([m, fontData]) => ({ m, fontData, font }));
+  return Promise.all([code.load(), FONTS[font]!.load()]).then(([m, fontData]) => ({ m, fontData, font }));
 }
 
 /** The font in force now. */

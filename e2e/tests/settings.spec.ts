@@ -145,7 +145,7 @@ test("the math font: schola draws the formulas; an unknown name is named", async
   expect(schola).not.toBe(tex);
   // an unknown name: said, naming the known ones; the font stays
   settings(JSON.stringify({ math: { font: "cm" } }));
-  await expect(page.locator("#notice")).toContainText('"tex" or "schola"');
+  await expect(page.locator("#notice")).toContainText('"pagella", "schola", "stix2" or "termes"');
   expect(await firstGlyph(page)).toBe(schola);
   // left out: the TeX font again
   settings("{}");
@@ -157,7 +157,7 @@ test("by hand: the time to the first formula with each math font", async ({ brow
   const name = docName(info, "settings-math-time");
   writeDoc(name, "# Math\n\nA formula $x^2 + \\int_0^1 f(t)\\,dt$ here.\n");
   const said: string[] = [];
-  for (const font of ["tex", "schola", "tex", "schola", "tex", "schola", "tex", "schola", "tex", "schola"]) {
+  for (const font of Array.from({ length: 5 }, () => ["tex", "schola", "fira", "newcm"]).flat()) {
     settings(JSON.stringify({ math: { font } }));
     // a new browser each time: nothing of the page's code cached
     const context = await newContext(browser);

@@ -82,9 +82,27 @@ pub struct Math {
     pub font: String,
 }
 
-/// The formulas' fonts Panda carries: MathJax 4's TeX font (its default),
-/// and TeX Gyre Schola Math (`@mathjax/mathjax-schola-font`).
-pub const MATH_FONTS: [&str; 2] = ["tex", "schola"];
+/// The formulas' fonts Panda carries: MathJax 4's TeX font (Panda's
+/// default), then every other font of MathJax 4 by its short name
+/// (`@mathjax/mathjax-NAME-font`): Asana Math, TeX Gyre Bonum Math, TeX Gyre
+/// DejaVu Math, Fira Math, Latin Modern Math, New Computer Modern Math (the
+/// default of MathJax 4 itself), TeX Gyre Pagella Math, TeX Gyre Schola
+/// Math, STIX Two Math, TeX Gyre Termes Math. `scripts/math-fonts.mjs
+/// --check` fails when the page's fonts are not these.
+pub const MATH_FONTS: [&str; 11] = [
+    "tex", "asana", "bonum", "dejavu", "fira", "modern", "newcm", "pagella", "schola", "stix2",
+    "termes",
+];
+
+/// The fonts named as a sentence says them: `"a", "b" or "c"`.
+fn font_names() -> String {
+    let quoted: Vec<String> = MATH_FONTS.iter().map(|f| format!("\"{f}\"")).collect();
+    match quoted.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
 
 impl Default for Math {
     fn default() -> Self {
@@ -297,7 +315,7 @@ fn math(value: &Value, last: &Math, notes: &mut Vec<String>) -> Math {
                 notes.push(format!(
                     "\"math.font\" is {v}; it takes one of the fonts Panda carries, {}, so it \
                      stays \"{}\"",
-                    MATH_FONTS.map(|f| format!("\"{f}\"")).join(" or "),
+                    font_names(),
                     last.font
                 ));
                 last.clone()
@@ -545,10 +563,20 @@ mod tests {
             l.notes[0]
         );
         assert!(
-            l.notes[1].contains("\"tex\" or \"schola\""),
+            l.notes[1].contains("Panda carries, \"tex\", \"asana\", \"bonum\", \"dejavu\", \"fira\", \"modern\", \"newcm\", \"pagella\", \"schola\", \"stix2\" or \"termes\", so it stays \"schola\""),
             "{}",
             l.notes[1]
         );
+        // each of the eleven is taken as it is written, and only so
+        for font in MATH_FONTS {
+            let s = ok(&format!(r#"{{"math": {{"font": "{font}"}}}}"#));
+            assert_eq!(s.math.font, font);
+        }
+        for font in ["Fira", "fira ", "mathjax-fira", "stix", "newcm-font", ""] {
+            let l = parse(&format!(r#"{{"math": {{"font": "{font}"}}}}"#), &last);
+            assert_eq!(l.settings.math.font, "schola", "{font:?}");
+            assert_eq!(l.notes.len(), 1, "{font:?}: {:?}", l.notes);
+        }
         // not an object, another key
         let l = parse(
             r#"{"code": "Menlo", "math": {"font": "tex", "size": 3}}"#,

@@ -1,0 +1,54 @@
+{
+  "_": "The fonts that MathJax's font packages are made from, their notices and licences (DESIGN, \"The person's settings file\", the math font). Each package declares Apache-2.0 for MathJax's packaging and carries no licence file; the glyphs are the upstream font's. vite.config.ts appends each to dist/third-party-licences.txt with the licence texts in licences/. Read 2026-12-02 from each font's upstream README or licence file (CTAN, the font's repository).",
+  "@mathjax/mathjax-asana-font": {
+    "font": "Asana Math",
+    "licence": "OFL-1.1",
+    "notice": "Copyright (c) 2007-2025, Apostolos Syropoulos, with Reserved Font Name Asana Math.\nCopyright (c) 2000 Young Ryu, with Reserved Font Name pxfonts.\nCopyright (c) 1997, 1999 Claudio Beccari, with Reserved Font Name gsmn1000."
+  },
+  "@mathjax/mathjax-bonum-font": {
+    "font": "TeX Gyre Bonum Math",
+    "licence": "GFL",
+    "notice": "Copyright 2014 for the TeX Gyre math extensions by B. Jackowski, P. Strzelczyk and P. Pianowski (on behalf of TeX Users Groups)."
+  },
+  "@mathjax/mathjax-dejavu-font": {
+    "font": "TeX Gyre DejaVu Math",
+    "licence": "GFL",
+    "notice": "Copyright 2016 for TeX Gyre math extensions by B. Jackowski, P. Strzelczyk and P. Pianowski (on behalf of TeX Users Groups).\nCopyright (c) 2003 by Bitstream, Inc. All Rights Reserved. DejaVu changes are in public domain (the DejaVu licence below).",
+    "also": "DejaVu.txt"
+  },
+  "@mathjax/mathjax-fira-font": {
+    "font": "Fira Math and Fira Sans",
+    "licence": "OFL-1.1",
+    "notice": "Fira Math: Copyright (C) 2018--2023 by Xiangdong Zeng.\nFira Sans: Copyright (c) 2012-2015, The Mozilla Foundation and Telefonica S.A., with Reserved Font Name Fira."
+  },
+  "@mathjax/mathjax-modern-font": {
+    "font": "Latin Modern Math",
+    "licence": "GFL",
+    "notice": "Copyright 2012--2014 for the Latin Modern math extensions by B. Jackowski, P. Strzelczyk and P. Pianowski (on behalf of TeX Users Groups)."
+  },
+  "@mathjax/mathjax-newcm-font": {
+    "font": "New Computer Modern Math (and the New Computer Modern fonts' other scripts, as released before NewCM 8.0.0)",
+    "licence": "GFL",
+    "notice": "New Computer Modern, by Antonis Tsolomitis, Samos, Greece, 2019 onwards; from Donald Knuth's Computer Modern. Its fonts were all under the GUST Font License until version 8.0.0 (2026-04-23), which moved NewCM10-Regular, NewCMUncial and NewCM*Devanagari to GPL-3.0 with exceptions; MathJax's glyphs are unchanged since its 4.1.0 (2025-12-15), made from the earlier release."
+  },
+  "@mathjax/mathjax-pagella-font": {
+    "font": "TeX Gyre Pagella Math",
+    "licence": "GFL",
+    "notice": "Copyright 2012--2014 for the TeX Gyre math extensions by B. Jackowski, P. Strzelczyk and P. Pianowski (on behalf of TeX Users Groups)."
+  },
+  "@mathjax/mathjax-schola-font": {
+    "font": "TeX Gyre Schola Math",
+    "licence": "GFL",
+    "notice": "Copyright 2014 for the TeX Gyre math extensions by B. Jackowski, P. Strzelczyk and P. Pianowski (on behalf of TeX Users Groups)."
+  },
+  "@mathjax/mathjax-stix2-font": {
+    "font": "STIX Two Math",
+    "licence": "OFL-1.1",
+    "notice": "Copyright 2001-2021 The STIX Fonts Project Authors (https://github.com/stipub/stixfonts), with Reserved Font Name \"TM Math\". STIX Fonts(TM) is a trademark of The Institute of Electrical and Electronics Engineers, Inc."
+  },
+  "@mathjax/mathjax-termes-font": {
+    "font": "TeX Gyre Termes Math",
+    "licence": "GFL",
+    "notice": "Copyright 2012--2014 for the TeX Gyre math extensions by B. Jackowski, P. Strzelczyk and P. Pianowski (on behalf of TeX Users Groups)."
+  }
+}
