@@ -57,7 +57,7 @@ test("a task's box ticked, every one when some are not, else unticked", () => {
   assert.equal(tick("- a\nplain"), null);
 });
 
-test("a block quote on and off: in an item it is the item's", () => {
+test("a block quote on and off: around an item, at one column for the run", () => {
   const q = (text) => {
     const lines = text.split("\n");
     return toggleQuote(lines, itemsOf(lines)).join("\n");
@@ -65,8 +65,25 @@ test("a block quote on and off: in an item it is the item's", () => {
   assert.equal(q("one\ntwo"), "> one\n> two");
   assert.equal(q("one\n\ntwo"), "> one\n>\n> two");
   assert.equal(q("> one\n>\n> two"), "one\n\ntwo");
-  assert.equal(q("- item\n  more"), "- > item\n  > more");
+  // an item: the quote around it, the item's later lines with it
+  assert.equal(q("- item\n  more"), "> - item\n>   more");
+  assert.equal(q("> - item\n>   more"), "- item\n  more");
+  assert.equal(q("- a\n  1. b\n  2. c"), "> - a\n>   1. b\n>   2. c");
+  assert.equal(q("- a\n- b"), "> - a\n> - b");
+  assert.equal(q("1. [ ] a"), "> 1. [ ] a");
+  // an item in an item whose beginning is not among the lines: inside it
+  assert.equal(q("  - inner\n    more"), "  > - inner\n  >   more");
+  assert.equal(q("  > - inner\n  >   more"), "  - inner\n    more");
+  // a later paragraph of an item, and the blank line between two: at the
+  // quote's column (at the line's start it would end the item)
+  assert.equal(q("  words"), "  > words");
+  assert.equal(q("  one\n\n  two"), "  > one\n  >\n  > two");
+  assert.equal(q("  > one\n  >\n  > two"), "  one\n\n  two");
+  // a quote typed inside an item is taken off; one inside is kept when
+  // the item is quoted around
   assert.equal(q("- > item\n  > more"), "- item\n  more");
+  assert.equal(q("- a\n  > b"), "> - a\n>   > b");
+  assert.equal(q("> - > a"), "- > a");
   assert.equal(q("> one\ntwo"), "> one\n> two");
   assert.equal(q("> > deep"), "> deep");
   assert.equal(q(""), "> ");

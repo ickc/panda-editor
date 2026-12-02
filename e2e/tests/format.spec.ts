@@ -62,7 +62,7 @@ async function read(page: Page, name: string, text: string): Promise<void> {
   await page.waitForTimeout(150);
 }
 
-test("Toggle block quote: the selected lines, the cursor's paragraph, an item's own quote; undo is one step", async ({ page }, info) => {
+test("Toggle block quote: the selected lines, the cursor's paragraph, an item quoted around; undo is one step", async ({ page }, info) => {
   const name = docName(info, "format-quote");
   const text = "one\ntwo\n\nthree\n\n- item\n  more";
   writeDoc(name, text);
@@ -85,10 +85,10 @@ test("Toggle block quote: the selected lines, the cursor's paragraph, an item's 
   await page.keyboard.press(`${mod}+z`);
   await expectOnDisk(name, text);
   await read(page, name, text);
-  // in a list item: the quote is the item's, which stays an item
+  // in a list item: the quote goes around the item
   await select(page, [[text.indexOf("item") + 1, text.indexOf("item") + 1]]);
   await run(page, "toggle block quote");
-  await expectOnDisk(name, "one\ntwo\n\nthree\n\n- > item\n  > more");
+  await expectOnDisk(name, "one\ntwo\n\nthree\n\n> - item\n>   more");
 });
 
 test("headings: a level set, changed, again plain; a setext heading made ATX; at several cursors", async ({ page }, info) => {

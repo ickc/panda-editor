@@ -226,11 +226,12 @@ export function tickTasks(lines: readonly string[], items: readonly boolean[]): 
   });
 }
 
-/** The column where a block quote's `>` is, or would go, on a line: at a
- * quote's line, its first `>`; at an item's beginning, after its marker
- * (and box): the quote is in the item, which stays an item; elsewhere
- * after the line's indentation, so a later line of an item stays in it. */
-function quoteColumn(text: string, item: boolean): { at: number; quoted: boolean } {
+/** Where a quote typed inside an item has its `>` on a line (`- > words`,
+ * and `  > more` on the item's later lines): at a quote's line, its first
+ * `>`; at an item's beginning, after its marker (and box); elsewhere after
+ * the line's indentation. Only for taking such a quote off: the command
+ * makes a quote around the item (below). */
+function quoteInside(text: string, item: boolean): { at: number; quoted: boolean } {
   const lead = leadOf(text);
   if (lead !== null && lead.quote > 0) return { at: text.indexOf(">"), quoted: true };
   if (item && lead !== null && lead.marker !== "") return { at: lead.end, quoted: text[lead.end] === ">" };
@@ -238,25 +239,36 @@ function quoteColumn(text: string, item: boolean): { at: number; quoted: boolean
   return { at, quoted: text[at] === ">" };
 }
 
-/** `lines` made a block quote (`> ` before each, and `>` on the blank
- * lines between), or, when every line is quoted already, a level of
- * quote taken off. */
+/** `text` with the `>` at column `at` taken off, and the one space after
+ * it; a line left blank is made empty. */
+function unquoted(text: string, at: number): string {
+  const width = text[at + 1] === " " ? 2 : 1;
+  const after = text.slice(0, at) + text.slice(at + width);
+  return blank(after) ? "" : after;
+}
+
+/** `lines` made a block quote, or, when every line is quoted already, a
+ * level of quote taken off. The `> ` goes at one column for the whole
+ * run, the least indentation among its lines: before an item's marker,
+ * so the quote is around the item (`> - words`),
+ * and inside whatever the run itself is inside (an item in an item whose
+ * beginning is not among the lines: `  > - words`). A blank line between
+ * two quoted lines takes `>` at that column (one quote, not two). A quote
+ * typed inside an item (`- > words`) is taken off too, when the lines are
+ * not quoted around. */
 export function toggleQuote(lines: readonly string[], items: readonly boolean[]): string[] {
-  const cols = lines.map((t, i) => quoteColumn(t, items[i] ?? false));
   const first = lines.findIndex((t) => !blank(t));
   const last = lines.length - 1 - [...lines].reverse().findIndex((t) => !blank(t));
   if (first < 0) return lines.map(() => "> ");
-  const off = lines.every((t, i) => blank(t) || cols[i]!.quoted);
+  const shallowest = lines.filter((t) => !blank(t)).reduce((a, t) => (spacesAt(t, 0) < spacesAt(a, 0) ? t : a));
+  const at = spacesAt(shallowest, 0);
+  if (lines.every((t) => blank(t) || t[at] === ">")) return lines.map((t) => (blank(t) ? t : unquoted(t, at)));
+  const inside = lines.map((t, i) => quoteInside(t, items[i] ?? false));
+  if (lines.every((t, i) => blank(t) || inside[i]!.quoted)) return lines.map((t, i) => (blank(t) ? t : unquoted(t, inside[i]!.at)));
+  const indent = shallowest.slice(0, at);
   return lines.map((t, i) => {
-    const { at, quoted } = cols[i]!;
-    if (off) {
-      if (!quoted) return t;
-      const width = t[at + 1] === " " ? 2 : 1;
-      const after = t.slice(0, at) + t.slice(at + width);
-      return blank(after) ? "" : after;
-    }
-    if (blank(t)) return i > first && i < last ? ">" : t;
-    return quoted ? t : t.slice(0, at) + "> " + t.slice(at);
+    if (blank(t)) return i > first && i < last ? indent + ">" : t;
+    return t[at] === ">" ? t : t.slice(0, at) + "> " + t.slice(at);
   });
 }
 
