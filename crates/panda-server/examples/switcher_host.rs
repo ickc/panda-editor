@@ -11,9 +11,12 @@
 //! does nothing but write what was asked to RECORD, one line each, for the
 //! tests to read: `switch NAME`, `open-folder` or `open-folder NAME`,
 //! `forget NAME`. One library cannot be reached ("Old notes"), one is
-//! Panda's own folder (never forgotten).
+//! Panda's own folder (never forgotten). With `--menus FILE` it has menus
+//! that follow the page (DESIGN, "Menus that say their state"), and
+//! writes each state it is told there, a line each: `off NAME… | on
+//! NAME…`.
 //!
-//!     switcher_host LIBRARY --data DIR --ui DIR --settings FILE --record FILE
+//!     switcher_host LIBRARY --data DIR --ui DIR --settings FILE --record FILE [--menus FILE]
 
 use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -31,6 +34,8 @@ struct MadeUp {
     current: String,
     list: Mutex<Vec<HostLibrary>>,
     record: PathBuf,
+    /// Where the menus' states go, when it has menus.
+    menus: Option<PathBuf>,
 }
 
 /// The library that cannot be reached, and its sentence.
@@ -38,7 +43,7 @@ const UNREACHABLE: &str = "Old notes";
 const WHY: &str = "Old notes cannot be reached: its folder was moved or removed.";
 
 impl MadeUp {
-    fn new(current: String, record: PathBuf) -> MadeUp {
+    fn new(current: String, record: PathBuf, menus: Option<PathBuf>) -> MadeUp {
         let row = |key: &str, place: &str, kind, open, forgettable| HostLibrary {
             key: key.into(),
             name: key.into(),
@@ -84,19 +89,13 @@ impl MadeUp {
             ]),
             current,
             record,
+            menus,
         }
     }
 
     /// One line of what was asked, for the tests.
     fn said(&self, line: &str) {
-        let written = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.record)
-            .and_then(|mut f| writeln!(f, "{line}"));
-        if let Err(e) = written {
-            eprintln!("switcher_host: {}: {e}", self.record.display());
-        }
+        write_line(&self.record, line);
     }
 
     fn known(&self, key: &str) -> Result<(), String> {
@@ -110,7 +109,32 @@ impl MadeUp {
     }
 }
 
+/// `line` added to the file `to`.
+fn write_line(to: &std::path::Path, line: &str) {
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(to)
+        .and_then(|mut f| writeln!(f, "{line}"));
+    if let Err(e) = written {
+        eprintln!("switcher_host: {}: {e}", to.display());
+    }
+}
+
 impl Host for MadeUp {
+    fn wants_menus(&self) -> bool {
+        self.menus.is_some()
+    }
+
+    fn menus(&self, state: panda_server::menubar::MenuState) {
+        if let Some(file) = &self.menus {
+            write_line(
+                file,
+                &format!("off {} | on {}", state.off.join(" "), state.on.join(" ")),
+            );
+        }
+    }
+
     fn libraries(&self) -> Vec<HostLibrary> {
         self.list.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -162,7 +186,8 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
-    let (mut library, mut data, mut ui, mut settings, mut record) = (None, None, None, None, None);
+    let (mut library, mut data, mut ui, mut settings, mut record, mut menus) =
+        (None, None, None, None, None, None);
     while let Some(arg) = args.next() {
         let mut value = || {
             args.next()
@@ -174,13 +199,14 @@ async fn run() -> Result<(), String> {
             "--ui" => ui = Some(value()?),
             "--settings" => settings = Some(value()?),
             "--record" => record = Some(value()?),
+            "--menus" => menus = Some(value()?),
             a if a.starts_with('-') => return Err(format!("unknown option {a}")),
             _ => library = Some(PathBuf::from(arg)),
         }
     }
     let (Some(library), Some(data), Some(ui), Some(record)) = (library, data, ui, record) else {
         return Err(
-            "usage: switcher_host LIBRARY --data DIR --ui DIR [--settings FILE] --record FILE"
+            "usage: switcher_host LIBRARY --data DIR --ui DIR [--settings FILE] --record FILE [--menus FILE]"
                 .into(),
         );
     };
@@ -189,7 +215,7 @@ async fn run() -> Result<(), String> {
         .ok()
         .and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
         .ok_or("which folder?")?;
-    let host = Arc::new(MadeUp::new(name, record));
+    let host = Arc::new(MadeUp::new(name, record, menus));
     let state = AppState::new(Config {
         library,
         data,

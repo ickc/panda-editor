@@ -4,7 +4,8 @@
 //! opens it again at a later launch; a web address goes to the default
 //! browser; a folder is shown in the Finder; a library's window made one
 //! of macOS's own tabs, labelled by the library; the menus' keys, hidden
-//! items and the Window menu's tab items. The only `unsafe` of the
+//! items and the Window menu's tab items, and what their items say now
+//! (greyed, ticked, their words). The only `unsafe` of the
 //! application is here: the methods that objc2 leaves `unsafe` (a pointer
 //! argument; a balance of start and stop calls, which `HELD` keeps) and a
 //! window's pointer given by Tauri.
@@ -42,6 +43,19 @@ thread_local! {
     /// Whether the monitor of Esc and Cmd-. is there (made at the first
     /// alert, for the process's life).
     static ALERT_KEYS: Cell<bool> = const { Cell::new(false) };
+    /// The menu bar's items that say their state (`set_menu_items`), by
+    /// their key (`menubar::ItemNow::key`), with their two words (a
+    /// switch's `on` words beside its title).
+    static STATEFUL: RefCell<HashMap<String, Stateful>> = RefCell::new(HashMap::new());
+}
+
+/// An item of the menu bar that says its state, and its words (read by
+/// the bench, which finds a switch by either).
+#[cfg_attr(not(feature = "bench"), allow(dead_code))]
+struct Stateful {
+    item: Retained<NSMenuItem>,
+    title: &'static str,
+    on: Option<&'static str>,
 }
 
 /// A bookmark of `path` (a folder or a file), which the process may use
@@ -400,6 +414,18 @@ pub fn finish_menus(items: &[super::Finish]) {
         if f.hidden {
             item.setHidden(true);
         }
+        if let Some((key, on)) = &f.state {
+            STATEFUL.with_borrow_mut(|s| {
+                s.insert(
+                    key.clone(),
+                    Stateful {
+                        item: item.clone(),
+                        title: f.title,
+                        on: *on,
+                    },
+                )
+            });
+        }
         let action = match f.action {
             Some("next_tab") => Some(sel!(selectNextTab:)),
             Some("previous_tab") => Some(sel!(selectPreviousTab:)),
@@ -416,6 +442,32 @@ pub fn finish_menus(items: &[super::Finish]) {
             }
         }
     }
+}
+
+/// Each item of the menu bar that says its state, as it is to be now
+/// (DESIGN, "Menus that say their state"; `menubar::items_now`): enabled
+/// or greyed, ticked or not (AppKit's `NSControlStateValueOn`, 1), its
+/// words. Tauri's menus leave AppKit's own enabling off
+/// (`autoenablesItems` false), so what is set here holds. On the main
+/// thread.
+pub fn set_menu_items(items: &[panda_server::menubar::ItemNow]) {
+    STATEFUL.with_borrow(|s| {
+        for now in items {
+            let Some(it) = s.get(&now.key) else {
+                continue;
+            };
+            if it.item.isEnabled() != now.enabled {
+                it.item.setEnabled(now.enabled);
+            }
+            let state = isize::from(now.ticked);
+            if it.item.state() != state {
+                it.item.setState(state);
+            }
+            if it.item.title().to_string() != now.title {
+                it.item.setTitle(&NSString::from_str(&now.title));
+            }
+        }
+    });
 }
 
 /// What WebKit's text checker does in the application's web views, said
@@ -744,21 +796,40 @@ pub mod bench {
     /// Chooses the item `title` of the menu `path` (its titles from the
     /// menu bar down: `Edit/Find`), as a click does
     /// (`performActionForItemAtIndex:`). Whether there was one.
-    pub fn choose(path: &[&str], title: &str) -> bool {
+    /// The item chosen as a click chooses it: `Err` says why nothing was
+    /// done (no such item, or greyed: a click on a greyed item does
+    /// nothing).
+    pub fn choose(path: &[&str], title: &str) -> Result<(), &'static str> {
         let Some(sub) = menu_at(path) else {
-            return false;
+            return Err("no menu item");
         };
-        let i = sub.indexOfItemWithTitle(&NSString::from_str(title));
+        let mut i = sub.indexOfItemWithTitle(&NSString::from_str(title));
         if i < 0 {
-            return false;
+            // (a switch's words now its others: `Show Sidebar` is `Hide
+            // Sidebar` while the sidebar shows)
+            i = STATEFUL.with_borrow(|s| {
+                s.values()
+                    .find(|it| {
+                        (it.title == title || it.on == Some(title))
+                            && sub.indexOfItem(&it.item) >= 0
+                    })
+                    .map_or(-1, |it| sub.indexOfItem(&it.item))
+            });
+        }
+        if i < 0 {
+            return Err("no menu item");
+        }
+        if sub.itemAtIndex(i).is_some_and(|it| !it.isEnabled()) {
+            return Err("greyed menu item");
         }
         sub.performActionForItemAtIndex(i);
-        true
+        Ok(())
     }
 
     /// Every item of the menu bar, a line each: its menu's path, its
     /// title, its key equivalent (its characters' code points) and
-    /// modifiers, whether it is hidden or enabled, its action; then which
+    /// modifiers, whether it is hidden or enabled, its tick (`state=on`),
+    /// its action; then which
     /// menus AppKit holds as the Window and the Help menu.
     pub fn menus() -> Vec<String> {
         fn walk(menu: &NSMenu, path: &str, out: &mut Vec<String>) {
@@ -788,11 +859,12 @@ pub mod bench {
                     .map(|s| s.name().to_string_lossy().into_owned())
                     .unwrap_or_default();
                 out.push(format!(
-                    "{path}|{}|{}|{mods}|hidden={}|enabled={}|{action}",
+                    "{path}|{}|{}|{mods}|hidden={}|enabled={}|state={}|{action}",
                     item.title(),
                     key.join(","),
                     item.isHidden(),
-                    item.isEnabled()
+                    item.isEnabled(),
+                    if item.state() == 1 { "on" } else { "off" }
                 ));
                 if let Some(sub) = item.submenu() {
                     walk(&sub, &format!("{path}/{}", sub.title()), out);

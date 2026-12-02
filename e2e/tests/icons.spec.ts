@@ -189,6 +189,9 @@ test("every button of the main views has an accessible name", async ({ page }, i
   // still)
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator("#sidebar")).toBeHidden();
+  // (the right sidebar, open on the wide screen, closes on a narrow one:
+  // its drawer slides away in the same 150 ms, its buttons shown meanwhile)
+  await expect(page.locator("#right-sidebar")).toBeHidden();
   n += await named(page, "a phone");
   await page.locator("#files-toggle").click();
   await expect(page.locator("#files-toggle")).toHaveAttribute("aria-expanded", "true");

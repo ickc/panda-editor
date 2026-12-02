@@ -40,6 +40,7 @@ mod macos {
         false
     }
     pub fn finish_menus(_: &[super::Finish]) {}
+    pub fn set_menu_items(_: &[panda_server::menubar::ItemNow]) {}
 }
 
 use std::collections::HashMap;
@@ -145,6 +146,10 @@ struct Shell {
     /// What each item of the menus does, by its id (the menu bar's table:
     /// `menubar::menus`).
     menu_actions: Mutex<HashMap<String, Action>>,
+    /// What each library's page said of its menus last (DESIGN, "Menus
+    /// that say their state"), by its server's folder: the menu bar says
+    /// the state of the one in front.
+    menu_states: Mutex<HashMap<PathBuf, menubar::MenuState>>,
     /// The windows' zoom (View > Zoom In, Zoom Out, Actual Size): every
     /// window's, kept in the data folder (`menubar::zoom`).
     zoom: Mutex<f64>,
@@ -217,6 +222,7 @@ fn main() {
         count: AtomicU32::new(0),
         downloads: Arc::new(Mutex::new(HashMap::new())),
         menu_actions: Mutex::new(HashMap::new()),
+        menu_states: Mutex::new(HashMap::new()),
         zoom: Mutex::new(zoom),
         order: Mutex::new(Vec::new()),
         home: shell::person_home(&home),
@@ -234,6 +240,8 @@ fn main() {
         .manage(state)
         .setup(move |app| {
             build_menu(app.handle())?;
+            // (no window yet: what needs one greyed)
+            set_menus(app.handle());
             // SIGTERM, SIGHUP, Ctrl-C: quit as Cmd-Q does, saving first
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -1096,8 +1104,13 @@ fn open_window(app: &AppHandle, root: &Path, note: Option<&str>) -> Option<Webvi
 }
 
 /// A window came to the front, or was opened: what it shows is what the
-/// next launch opens, and what the menus act on.
+/// next launch opens, and what the menus act on and say.
 fn focused(app: &AppHandle, label: &str) {
+    came_to_front(app, label);
+    set_menus(app);
+}
+
+fn came_to_front(app: &AppHandle, label: &str) {
     let shell = app.state::<Shell>();
     if lock(&shell.windows).contains_key(label) {
         *lock(&shell.front) = Some(label.to_string());
@@ -1140,8 +1153,51 @@ fn closed(app: &AppHandle, label: &str) {
         .values()
         .any(|w| w.server == win.server);
     if !still {
+        lock(&shell.menu_states).remove(&win.server);
         stop(app, &win.server);
     }
+    // (the window in front now, or none: what cannot act without one is
+    // greyed)
+    set_menus(app);
+}
+
+/// What the page of the library of `root` said of its menus: kept, and
+/// the menu bar set when its window is the one in front. On the main
+/// thread.
+pub fn menus_said(app: &AppHandle, root: PathBuf, state: menubar::MenuState) {
+    lock(&app.state::<Shell>().menu_states).insert(root, state);
+    set_menus(app);
+}
+
+/// The menu bar says the state of the window in front (DESIGN, "Menus
+/// that say their state"): each page's command greyed when its page said
+/// it cannot act, ticked or in its `on` words when it is on; with no
+/// window, what needs one greyed (`menubar::items_now`). On the main
+/// thread.
+fn set_menus(app: &AppHandle) {
+    let shell = app.state::<Shell>();
+    let label = front(app);
+    let (root, note) = label
+        .as_ref()
+        .and_then(|l| {
+            lock(&shell.windows)
+                .get(l)
+                .map(|w| (w.server.clone(), lock(&w.note).is_some()))
+        })
+        .unzip();
+    let state = root.and_then(|r| lock(&shell.menu_states).get(&r).cloned());
+    // (a library's file on its own in front: Close Tab and Close Window
+    // close it)
+    let window = label.is_some() || key_file_window(app).is_some();
+    let items = menubar::items_now(window, note.unwrap_or(false), state.as_ref());
+    #[cfg(feature = "bench")]
+    eprintln!(
+        "bench: menus-set {} off={} on={}",
+        label.as_deref().unwrap_or("-"),
+        items.iter().filter(|i| !i.enabled).count(),
+        items.iter().filter(|i| i.ticked).count()
+    );
+    macos::set_menu_items(&items);
 }
 
 /// Stops the server of `root`, saving first; its files' windows close and
@@ -1581,6 +1637,9 @@ pub struct Finish {
     pub key: Option<menubar::Key>,
     pub hidden: bool,
     pub action: Option<&'static str>,
+    /// Its key among the items that say their state
+    /// (`menubar::ItemNow::key`), and its other words (a switch's `on`).
+    pub state: Option<(String, Option<&'static str>)>,
 }
 
 /// A menu of the table, `above` the titles of the menus it is in.
@@ -1602,7 +1661,8 @@ fn submenu(
                          title: &'static str,
                          key: &Option<menubar::Key>,
                          hidden: bool,
-                         action: Option<&'static str>|
+                         action: Option<&'static str>,
+                         state: Option<(String, Option<&'static str>)>|
          -> tauri::Result<String> {
             made.count += 1;
             let id = format!("menu-{}", made.count);
@@ -1615,6 +1675,7 @@ fn submenu(
                 key: key.clone(),
                 hidden,
                 action,
+                state,
             });
             *nth += 1;
             Ok(id)
@@ -1630,11 +1691,21 @@ fn submenu(
                 key,
                 hidden,
             } => {
-                let id = plain(made, title, key, *hidden, None)?;
+                let state = (!*hidden).then(|| (format!("app:{name}"), None));
+                let id = plain(made, title, key, *hidden, None, state)?;
                 made.actions.insert(id, Action::App(name));
             }
-            Item::Command { name, title, key } => {
-                let id = plain(made, title, key, false, None)?;
+            Item::Command {
+                name,
+                title,
+                key,
+                switch,
+            } => {
+                let words = match switch {
+                    Some(menubar::Switch::Words(w)) => Some(w.as_str()),
+                    _ => None,
+                };
+                let id = plain(made, title, key, false, None, Some((name.clone(), words)))?;
                 made.actions.insert(id, Action::Page(name));
             }
             Item::System { name, title, key } => {
@@ -1663,7 +1734,7 @@ fn submenu(
                     // a window, given afterwards (no id of the menus')
                     tab => {
                         if let Some(title) = title.as_deref() {
-                            plain(made, title, key, false, Some(tab))?;
+                            plain(made, title, key, false, Some(tab), None)?;
                         }
                         continue;
                     }
@@ -1849,6 +1920,10 @@ fn guard(
             // window left empty; Save and Save As then have no note to act
             // on, and a note asked for is opened, not taken as shown)
             *lock(&note) = committed.as_ref().and_then(|u| shell::note_of(u.as_str()));
+            // (Save and Save As… greyed or not with it)
+            let app = window.app_handle().clone();
+            let main = app.clone();
+            let _ = main.run_on_main_thread(move || set_menus(&app));
             if let Some(title) = title.filter(|t| !t.is_empty()) {
                 let _ = window.set_title(&title);
             }
@@ -1924,8 +1999,8 @@ mod bench {
                 // a click does)
                 let (menu, item) = arg.rsplit_once('/').unwrap_or(("File", arg));
                 let path: Vec<&str> = menu.split('/').collect();
-                if !macos::bench::choose(&path, item) {
-                    eprintln!("bench: no menu item {arg}");
+                if let Err(why) = macos::bench::choose(&path, item) {
+                    eprintln!("bench: {why} {arg}");
                 }
             }
             "size" => {

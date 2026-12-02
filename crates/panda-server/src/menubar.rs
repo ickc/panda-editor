@@ -47,11 +47,25 @@ pub enum Item {
         name: String,
         title: String,
         key: Option<Key>,
+        /// How it says that it is on, if it is a switch (DESIGN, "Menus
+        /// that say their state").
+        switch: Option<Switch>,
     },
     Submenu {
         title: String,
         items: Vec<Item>,
     },
+}
+
+/// How a switch of the menus says it is on (DESIGN, "Menus that say
+/// their state"): one or the other, never both.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Switch {
+    /// A tick beside it (an attribute in effect, one choice of several).
+    Tick,
+    /// Its words when on (`Hide Preview` for `Show Preview`: Apple's
+    /// Show/Hide for what is shown and hidden).
+    Words(String),
 }
 
 /// The application's own actions, which `crates/panda-app` does.
@@ -207,6 +221,131 @@ pub fn is_command(name: &str) -> bool {
     commands().contains(&name)
 }
 
+/// The switch of the page's command `name`, if it is one.
+pub fn switch_of(name: &str) -> Option<&'static Switch> {
+    fn find<'a>(items: &'a [Item], name: &str) -> Option<&'a Switch> {
+        items.iter().find_map(|item| match item {
+            Item::Command {
+                name: n, switch, ..
+            } if n == name => switch.as_ref(),
+            Item::Submenu { items, .. } => find(items, name),
+            _ => None,
+        })
+    }
+    menus().iter().find_map(|m| find(&m.items, name))
+}
+
+/// What the page says of the menus now (DESIGN, "Menus that say their
+/// state"; the request `menus`): its commands that cannot act (greyed),
+/// and its switches that are on. Read by [`menu_state`] only.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MenuState {
+    pub off: Vec<String>,
+    pub on: Vec<String>,
+}
+
+/// The page's word on its menus, if it names only what the table has:
+/// `off` commands of the menus, `on` switches of them, each once. Why
+/// not, in words.
+pub fn menu_state(off: Vec<String>, on: Vec<String>) -> Result<MenuState, String> {
+    let once = |names: &[String]| {
+        let mut seen = std::collections::HashSet::new();
+        names.iter().all(|n| seen.insert(n.as_str()))
+    };
+    if !once(&off) || !once(&on) {
+        return Err("a command named twice".into());
+    }
+    if let Some(n) = off.iter().find(|n| !is_command(n)) {
+        return Err(format!("{n:?} is no command of the menus"));
+    }
+    if let Some(n) = on.iter().find(|n| switch_of(n).is_none()) {
+        return Err(format!("{n:?} is no switch of the menus"));
+    }
+    Ok(MenuState { off, on })
+}
+
+/// An item of the menu bar as it is to be now (DESIGN, "Menus that say
+/// their state"): the page's commands and the application's own actions,
+/// each by its key in [`items_now`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemNow {
+    /// The page's command (`view.preview`), or `app:` and the
+    /// application's action (`app:close-tab`).
+    pub key: String,
+    pub enabled: bool,
+    /// A tick beside it (a switch on whose convention is the tick).
+    pub ticked: bool,
+    /// Its words now (a switch's `on` words when it is on).
+    pub title: String,
+}
+
+/// The application's actions that need a window of a library in front
+/// (Close Tab, Close Window), and those that need a note in it (Save, Save
+/// As…); every other one acts without (New Note makes one, the zoom is the
+/// device's).
+const NEED_WINDOW: &[&str] = &["close-tab", "close-window"];
+const NEED_NOTE: &[&str] = &["save", "save-as"];
+
+/// Every item of the menus that says its state, as it is to be now: with
+/// `window`, a window of Panda's in front; `note`, its library's window
+/// shows a note; `state`, what its page said of its menus last (none yet:
+/// a page still loading, every command left as it was, enabled and
+/// unticked). With no window, every page's command is greyed: there is no
+/// page to act. macOS's own items are AppKit's (not here).
+pub fn items_now(window: bool, note: bool, state: Option<&MenuState>) -> Vec<ItemNow> {
+    fn walk(
+        items: &[Item],
+        window: bool,
+        note: bool,
+        state: Option<&MenuState>,
+        out: &mut Vec<ItemNow>,
+    ) {
+        for item in items {
+            match item {
+                Item::Submenu { items, .. } => walk(items, window, note, state, out),
+                Item::App {
+                    name,
+                    title,
+                    hidden: false,
+                    ..
+                } => out.push(ItemNow {
+                    key: format!("app:{name}"),
+                    enabled: if NEED_NOTE.contains(&name.as_str()) {
+                        window && note
+                    } else {
+                        window || !NEED_WINDOW.contains(&name.as_str())
+                    },
+                    ticked: false,
+                    title: title.clone(),
+                }),
+                Item::Command {
+                    name,
+                    title,
+                    switch,
+                    ..
+                } => {
+                    let on = window && state.is_some_and(|s| s.on.contains(name));
+                    out.push(ItemNow {
+                        key: name.clone(),
+                        enabled: window && !state.is_some_and(|s| s.off.contains(name)),
+                        ticked: on && switch == &Some(Switch::Tick),
+                        title: match switch {
+                            Some(Switch::Words(words)) if on => words.clone(),
+                            _ => title.clone(),
+                        },
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for menu in menus() {
+        walk(&menu.items, window, note, state, &mut out);
+    }
+    out
+}
+
 /// Reads a table: what is wrong with it, if anything.
 fn read(text: &str) -> Result<Vec<Menu>, String> {
     let value: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
@@ -292,11 +431,47 @@ fn read_item(menu: &str, v: &Value) -> Result<Item, String> {
         });
     }
     if let Some(name) = string(v, "command")? {
-        allowed(&["command", "title", "key"])?;
+        allowed(&["command", "title", "key", "when", "tick", "on"])?;
+        // (`when` is the page's to read: a list of words)
+        match v.get("when") {
+            None => {}
+            Some(Value::Array(w))
+                if !w.is_empty() && w.iter().all(|n| n.as_str().is_some_and(|s| !s.is_empty())) => {
+            }
+            Some(other) => return Err(format!("{menu}: {name}'s when: {other}")),
+        }
+        let tick = match v.get("tick") {
+            None => false,
+            Some(Value::Bool(b)) => *b,
+            Some(other) => return Err(format!("{menu}: {name}'s tick: {other}")),
+        };
+        let title = titled(title)?;
+        let switch = match (string(v, "on")?, tick) {
+            (Some(_), true) => {
+                return Err(format!(
+                    "{menu}: {name} has a tick and words: one or the other"
+                ));
+            }
+            (Some(on), false) => {
+                // (Apple's pair: the same words after Show and Hide)
+                match (title.strip_prefix("Show "), on.strip_prefix("Hide ")) {
+                    (Some(a), Some(b)) if a == b => {}
+                    _ => {
+                        return Err(format!(
+                            "{menu}: {name}: {title:?} and {on:?} are not Show and Hide of one thing"
+                        ));
+                    }
+                }
+                Some(Switch::Words(on))
+            }
+            (None, true) => Some(Switch::Tick),
+            (None, false) => None,
+        };
         return Ok(Item::Command {
             name,
-            title: titled(title)?,
+            title,
             key,
+            switch,
         });
     }
     if let Some(title) = string(v, "submenu")? {
@@ -451,7 +626,18 @@ mod tests {
                         }
                         (title.as_str(), key.as_ref())
                     }
-                    Item::Command { title, key, .. } => (title.as_str(), key.as_ref()),
+                    Item::Command {
+                        title, key, switch, ..
+                    } => {
+                        if let Some(Switch::Words(on)) = switch {
+                            assert!(
+                                on.split(' ')
+                                    .all(|w| w.chars().next().unwrap().is_uppercase()),
+                                "{on}"
+                            );
+                        }
+                        (title.as_str(), key.as_ref())
+                    }
                 };
                 // title case, an ellipsis character (not three periods)
                 assert!(!title.contains("..."), "{title}");
@@ -596,6 +782,146 @@ mod tests {
         assert!(bad(r#"[{"command": "format.strong", "title": "Strong", "extra": 1}]"#).is_err());
         assert!(bad(r#"["--"]"#).is_err());
         assert!(bad(r#"[{"submenu": "S"}]"#).is_err());
+        // a switch: a tick or Show/Hide words, never both
+        let ok = r#"[{"command": "v.p", "title": "Show Preview", "on": "Hide Preview", "when": ["preview"]}]"#;
+        assert_eq!(
+            bad(ok).unwrap()[0].items[0],
+            Item::Command {
+                name: "v.p".into(),
+                title: "Show Preview".into(),
+                key: None,
+                switch: Some(Switch::Words("Hide Preview".into())),
+            }
+        );
+        assert!(bad(r#"[{"command": "v.w", "title": "Show Whitespace", "tick": true}]"#).is_ok());
+        assert!(
+            bad(r#"[{"command": "v.p", "title": "Show Preview", "on": "Hide Preview", "tick": true}]"#)
+                .is_err()
+        );
+        assert!(bad(r#"[{"command": "v.p", "title": "Preview", "on": "No Preview"}]"#).is_err());
+        assert!(
+            bad(r#"[{"command": "v.p", "title": "Show Preview", "on": "Hide Files"}]"#).is_err()
+        );
+        assert!(bad(r#"[{"command": "v.w", "title": "W", "tick": 1}]"#).is_err());
+        assert!(bad(r#"[{"command": "v.w", "title": "W", "when": "note"}]"#).is_err());
+        assert!(bad(r#"[{"command": "v.w", "title": "W", "when": []}]"#).is_err());
+        assert!(bad(r#"[{"app": "save", "title": "Save", "tick": true}]"#).is_err());
+    }
+
+    #[test]
+    fn the_switches_say_their_state_by_a_tick_or_by_their_words() {
+        // (DESIGN, "Menus that say their state": the table there)
+        let words = |n: &str| match switch_of(n) {
+            Some(Switch::Words(w)) => Some(w.clone()),
+            _ => None,
+        };
+        assert_eq!(words("view.files").as_deref(), Some("Hide Sidebar"));
+        assert_eq!(words("view.preview").as_deref(), Some("Hide Preview"));
+        assert_eq!(words("view.right").as_deref(), Some("Hide Right Sidebar"));
+        for tick in [
+            "view.whitespace",
+            "view.spelling",
+            "view.hide_markup",
+            "view.follow",
+            "view.contents",
+            "view.history",
+            "view.show_text",
+            "view.show_document",
+        ] {
+            assert_eq!(switch_of(tick), Some(&Switch::Tick), "{tick}");
+        }
+        assert_eq!(switch_of("format.strong"), None);
+        assert_eq!(switch_of("nothing"), None);
+    }
+
+    #[test]
+    fn the_menu_bar_follows_the_window_in_front() {
+        let v = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let item =
+            |items: &[ItemNow], key: &str| items.iter().find(|i| i.key == key).cloned().unwrap();
+        // the document view, spelling on, the files shown: Show Whitespace
+        // greyed, Check Spelling ticked, the sidebar's words Hide
+        let state = MenuState {
+            off: v(&["view.whitespace"]),
+            on: v(&["view.spelling", "view.files"]),
+        };
+        let now = items_now(true, true, Some(&state));
+        let w = item(&now, "view.whitespace");
+        assert!(!w.enabled && !w.ticked && w.title == "Show Whitespace");
+        let s = item(&now, "view.spelling");
+        assert!(s.enabled && s.ticked && s.title == "Check Spelling While Typing");
+        let f = item(&now, "view.files");
+        assert!(f.enabled && !f.ticked && f.title == "Hide Sidebar");
+        assert_eq!(item(&now, "view.preview").title, "Show Preview");
+        assert!(item(&now, "format.strong").enabled);
+        assert!(item(&now, "app:save").enabled && item(&now, "app:close-tab").enabled);
+        // the text view, whitespace on: ticked, and nothing else changed
+        let text = MenuState {
+            off: v(&["view.hide_markup"]),
+            on: v(&["view.whitespace"]),
+        };
+        let now = items_now(true, true, Some(&text));
+        assert!(item(&now, "view.whitespace").enabled && item(&now, "view.whitespace").ticked);
+        assert!(!item(&now, "view.hide_markup").enabled);
+        // a window with no note: Save and Save As… greyed, Close Tab not
+        let now = items_now(true, false, Some(&text));
+        assert!(!item(&now, "app:save").enabled && !item(&now, "app:save-as").enabled);
+        assert!(item(&now, "app:close-tab").enabled);
+        // a page that said nothing yet: as before, all enabled, no tick
+        let now = items_now(true, true, None);
+        assert!(now.iter().all(|i| i.enabled && !i.ticked));
+        // no window: every page's command greyed, and what needs a window;
+        // New Note, Open…, Settings…, the zoom still act
+        let now = items_now(false, false, Some(&state));
+        for c in commands() {
+            let i = item(&now, c);
+            assert!(!i.enabled && !i.ticked, "{c}");
+        }
+        for a in ["close-tab", "close-window", "save", "save-as"] {
+            assert!(!item(&now, &format!("app:{a}")).enabled, "{a}");
+        }
+        for a in [
+            "new-note",
+            "new-tab",
+            "open",
+            "open-folder",
+            "settings",
+            "zoom-in",
+            "help",
+        ] {
+            assert!(item(&now, &format!("app:{a}")).enabled, "{a}");
+        }
+        assert_eq!(item(&now, "view.files").title, "Show Sidebar");
+        // each item once (the hidden Cmd-= not among them)
+        let keys: std::collections::HashSet<&str> = now.iter().map(|i| i.key.as_str()).collect();
+        assert_eq!(keys.len(), now.len());
+    }
+
+    #[test]
+    fn the_pages_word_on_its_menus_names_only_what_the_table_has() {
+        let v = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let state = menu_state(
+            v(&["view.whitespace", "format.strong"]),
+            v(&["view.spelling"]),
+        )
+        .unwrap();
+        assert_eq!(state.off, v(&["view.whitespace", "format.strong"]));
+        assert_eq!(state.on, v(&["view.spelling"]));
+        assert!(menu_state(vec![], vec![]).is_ok());
+        // not a command of the menus, not a switch, twice
+        assert!(menu_state(v(&["cursor.left"]), vec![]).is_err());
+        assert!(menu_state(v(&["save"]), vec![]).is_err());
+        assert!(menu_state(vec![], v(&["format.strong"])).is_err());
+        assert!(menu_state(v(&["format.strong", "format.strong"]), vec![]).is_err());
+        assert!(menu_state(vec![], v(&["view.spelling", "view.spelling"])).is_err());
+        // every command at once, every switch on: the most a page says
+        let all: Vec<String> = commands().iter().map(|c| c.to_string()).collect();
+        let switches: Vec<String> = all
+            .iter()
+            .filter(|c| switch_of(c).is_some())
+            .cloned()
+            .collect();
+        assert!(menu_state(all, switches).is_ok());
     }
 
     #[test]

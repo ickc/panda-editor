@@ -88,7 +88,11 @@ const CONTROLS: Record<string, (page: Page) => Promise<void>> = {
     await expect(page.locator(".pd-menu")).toHaveCount(0);
   },
   "Panda's menu: Right sidebar closed": async (page) => fromMenu(page, "Right sidebar closed"),
-  "Panda's menu: Preview": async (page) => fromMenu(page, "Preview"),
+  "Panda's menu: Hide preview": async (page) => {
+    await fromMenu(page, "Hide preview");
+    // (and shown again, for what follows)
+    await fromMenu(page, "Show preview");
+  },
   "Panda's menu: Hide markup": async (page) => {
     await fromMenu(page, "Hide markup");
     // (and shown again, for the text's comparison)

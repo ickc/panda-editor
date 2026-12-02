@@ -50,6 +50,24 @@ async function run(page: Page, name: string): Promise<void> {
   await expect(dialog).toBeHidden();
 }
 
+/** Whether the command list offers `name` (F1, closed again). */
+async function offered(page: Page, name: string): Promise<boolean> {
+  await page.keyboard.press("F1");
+  const dialog = page.getByRole("dialog", { name: "Run a command" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("combobox").fill(name);
+  const n = await dialog.locator(`[role=option][data-path="${name}"]`).count();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  return n > 0;
+}
+
+/** Reopen Closed Tab asked as the Mac's File menu asks it, whatever the
+ * list offers. */
+async function reopenAnyway(page: Page): Promise<void> {
+  await page.evaluate(() => dispatchEvent(new CustomEvent("panda-app", { detail: { command: "tab.reopen" }, cancelable: true })));
+}
+
 /** Opens `name` in a new tab from quick open (Command-Enter, Ctrl-Enter). */
 async function inNewTab(page: Page, name: string): Promise<void> {
   const m = await mod(page);
@@ -800,7 +818,10 @@ test("the temporary tab: a plain click reuses it, an ordinary tab is never repla
   expect(await strip(page)).toEqual([b, e, f, `${g} (temporary)`]);
   await run(page, "tab.keep");
   expect(await strip(page)).toEqual([b, e, f, g]);
-  await run(page, "tab.keep");
+  // kept: not in the list any more (DESIGN, "Menus that say their
+  // state"); asked all the same (the Mac's menu, a key), it says why
+  expect(await offered(page, "tab.keep")).toBe(false);
+  await page.evaluate(() => dispatchEvent(new CustomEvent("panda-app", { detail: { command: "tab.keep" }, cancelable: true })));
   await expect(page.locator('#notice [data-kind="answer"]')).toContainText("kept open already");
   // moved: kept
   await row(page, h!).click();
@@ -1000,7 +1021,11 @@ test("the last tab closed: the library as just opened; every command acts or say
   // what a command with nothing to act on says
   await run(page, "tab.next");
   await expect(page.locator('#notice [data-kind="answer"]')).toContainText("There is no tab");
-  await run(page, "format.strong");
+  // (a note's command is not in the list with no note, as a Mac's menu
+  // greys it: DESIGN, "Menus that say their state"; asked by its key or
+  // the application's menu all the same, it says why)
+  expect(names).not.toContain("format.strong");
+  await page.evaluate(() => dispatchEvent(new CustomEvent("panda-app", { detail: { command: "format.strong" }, cancelable: true })));
   await expect(page.locator('#notice [data-kind="answer"]')).toContainText("open one first");
   // a reload: still empty
   await page.reload();
@@ -1028,8 +1053,10 @@ test("the tab closed last reopened, in its place, one after another; the tab of 
   await inNewTab(page, c!);
   await inNewTab(page, d!);
   expect(await strip(page)).toEqual([`${a} (temporary)`, b, c, d]);
-  // nothing closed yet
-  await run(page, "tab.reopen");
+  // nothing closed yet: not in the list (DESIGN, "Menus that say their
+  // state"); asked all the same (its key), it says why
+  expect(await offered(page, "tab.reopen")).toBe(false);
+  await reopenAnyway(page);
   await expect(page.locator('#notice [data-kind="answer"]')).toContainText("No tab to reopen");
   // b closed (not shown), then d (shown)
   await page.locator(`#strip [role=tab][data-path="${b}"]`).click({ button: "middle" });
@@ -1043,7 +1070,8 @@ test("the tab closed last reopened, in its place, one after another; the tab of 
   await run(page, "tab.reopen");
   await shows(page, b!);
   expect(await strip(page)).toEqual([`${a} (temporary)`, b, c, d]);
-  await run(page, "tab.reopen");
+  expect(await offered(page, "tab.reopen")).toBe(false);
+  await reopenAnyway(page);
   await expect(page.locator('#notice [data-kind="answer"]')).toContainText("No tab to reopen");
   // a closed tab open again since is not reopened twice; a file removed
   // meanwhile is passed over
@@ -1061,7 +1089,8 @@ test("the tab closed last reopened, in its place, one after another; the tab of 
   await expect(page.locator(`#matches [role=option][data-path="${c}"]`)).toHaveCount(1);
   await expect(page.locator(`#matches [role=option][data-path="${d}"]`)).toHaveCount(0);
   await page.locator("#filter").fill("");
-  await run(page, "tab.reopen");
+  expect(await offered(page, "tab.reopen")).toBe(false);
+  await reopenAnyway(page);
   await expect(page.locator('#notice [data-kind="answer"]')).toContainText("No tab to reopen");
   expect(await strip(page)).toEqual([`${a} (temporary)`, c, b]);
   // the tab of a number: the first to the third; there is no fourth

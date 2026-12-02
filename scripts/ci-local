@@ -78,6 +78,8 @@ ui_() {
     node --experimental-strip-types --test ui/tests/tabnames.test.mjs >/dev/null
     # what the macOS application tells the page (appevent.ts)
     node --experimental-strip-types --test ui/tests/appevent.test.mjs >/dev/null
+    # what the menus say of each item now (menustate.ts)
+    node --experimental-strip-types --test ui/tests/menustate.test.mjs >/dev/null
     # what the page shows of a tab and keeps for it: its notices, Contents'
     # folds, the one place that shows it (groupview.ts)
     node --experimental-strip-types --test ui/tests/groupview.test.mjs >/dev/null

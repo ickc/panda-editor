@@ -54,6 +54,7 @@ import { connect as connectMemory, hello as memoryHello, recall, remember, watch
 import { type Panel, PreviewSwitch, RightSidebar } from "./panels";
 import { hrefOf, type LinkTarget, placeOfHash, resolveLink, resolveWikilink } from "./paths";
 import { closeMenu, type MenuItems, menuOpen, showMenu } from "./menu";
+import { canAct, menuState, type MenuState, sentence, type Situation, titleNow } from "./menustate";
 import { type LinkClick, Preview } from "./preview";
 import {
   ConnectionLost,
@@ -70,6 +71,7 @@ import { besideName, setKindNames } from "./kinds";
 import { alias, record, recording, report, setRecording, whenRecording } from "./record";
 import { ReportDialog } from "./report";
 import { tableOf } from "./spans";
+import { tableAt } from "./tables";
 import { onCodeTooLong, PREVIEW_CODE_MAX } from "./codepreview";
 import { StatusLine } from "./status";
 import { Strip } from "./strip";
@@ -180,11 +182,29 @@ const look = new Look(layout, preview, {
 });
 /** The person's settings file, for Panda's menu's last line. */
 let settingsPath = "";
+/** The menus' state (menustate.ts; DESIGN, "Menus that say their state"):
+ * whether the application around the server has menus that follow it
+ * (`hello`'s `menus`), what it was told last, and the moment it is looked
+ * at again. */
+let menusHosted = false;
+let menusTold = "";
+let menusTimer = 0;
+/** How long after a change the menus are looked at again: once for a
+ * burst of keys, and still before a person's hand reaches the menu bar. */
+const MENUS_AFTER = 100;
+/** Something may have changed what the menus say: looked at again a
+ * moment later (once for a burst of keys: `MENUS_AFTER`), and told to
+ * the application when it differs from what it was told last. */
+function menusChanged(): void {
+  if (menusTimer !== 0) return;
+  menusTimer = window.setTimeout(tellMenus, MENUS_AFTER);
+}
 /** Whether markup is hidden away from the cursor: a switch, on until the
  * person turns it off (remembered: memory.ts). */
 let hidesMarkup = recall("markup") !== "shown";
 function setMarkup(hide: boolean): void {
   hidesMarkup = hide;
+  menusChanged();
   // (on the page, as the sides are: `data-sidebar`, `data-preview`,
   // `data-right`)
   document.body.dataset["markup"] = hide ? "hidden" : "shown";
@@ -202,6 +222,7 @@ watch("markup", (v) => setMarkup(v !== "shown"));
 let showsSpaces = recall("whitespace") === "shown";
 function setSpaces(on: boolean): void {
   showsSpaces = on;
+  menusChanged();
   for (const t of tabs.all()) t.session.showWhitespace(on);
 }
 watch("whitespace", (v) => setSpaces(v === "shown"));
@@ -211,6 +232,7 @@ watch("whitespace", (v) => setSpaces(v === "shown"));
 let checksSpelling = recall("spelling") !== "off";
 function setSpelling(on: boolean): void {
   checksSpelling = on;
+  menusChanged();
   document.body.dataset["spelling"] = on ? "on" : "off";
   for (const t of tabs.all()) t.session.checkSpelling(on);
 }
@@ -360,12 +382,18 @@ function pandaMenu(): MenuItems {
   const narrow = layout.narrow;
   // (restricted: the shield's choice, the only place for it on a phone)
   const trust = library.menuItem();
+  // what cannot act now greyed, as in the Mac's menus (menustate.ts);
+  // what the open file has none of (a preview, contents) left out, as its
+  // own buttons are
+  const s = situation();
+  const off = (name: string) => !canAct(name, s);
   return [
     ...(trust === null ? [] : [{ ...trust, keys: "" }, null]),
-    // (a phone's Write / Read is its preview's switch)
+    // (a phone's Write / Read is its preview's switch; its words say what
+    // it does, Show or Hide, as the Mac's View menu)
     ...(narrow || previewSwitch.isAbsent
       ? []
-      : [{ label: "Preview", keys: keyOf("view.preview"), checked: previewSwitch.isOn, toggle: true, run: () => previewSwitch.toggle() }]),
+      : [{ label: sentence(titleNow("view.preview", previewSwitch.shown)), keys: keyOf("view.preview"), run: () => previewSwitch.toggle() }]),
     // chosen again, each closes the sidebar;
     // on a phone each opens its drawer
     ...rightSidebar.panels
@@ -380,9 +408,9 @@ function pandaMenu(): MenuItems {
     // panel)
     ...(narrow ? [] : [{ label: "Right sidebar closed", keys: "", checked: open === "closed", run: () => rightSidebar.toggle() }]),
     null,
-    { label: "Hide markup", keys: keyOf("view.hide_markup"), checked: hidesMarkup, toggle: true, run: switchMarkup },
-    { label: "Reading follows writing", keys: keyOf("view.follow"), checked: following.isOn, toggle: true, run: () => following.switch() },
-    { label: "Check spelling", keys: keyOf("view.spelling"), checked: checksSpelling, toggle: true, run: switchSpelling },
+    { label: "Hide markup", keys: keyOf("view.hide_markup"), checked: hidesMarkup, toggle: true, disabled: off("view.hide_markup"), run: switchMarkup },
+    { label: "Reading follows writing", keys: keyOf("view.follow"), checked: following.isOn, toggle: true, disabled: off("view.follow"), run: () => following.switch() },
+    { label: "Check spelling", keys: keyOf("view.spelling"), checked: checksSpelling, toggle: true, disabled: off("view.spelling"), run: switchSpelling },
     null,
     { label: "Every command…", keys: keyOf("commands.show"), run: () => runCommand("commands.show") },
     ...(settingsPath === "" ? [] : [null, { label: `Settings: ${settingsPath}`, keys: "", disabled: true, run: () => {} }]),
@@ -415,6 +443,7 @@ function showRight(): void {
   panes.hidden = previewSwitch.isAbsent;
   if (previewSwitch.isAbsent && layout.narrow && layout.pane === "preview") layout.show("editor");
   layout.rightChanged();
+  menusChanged();
 }
 rightSidebar.onChange = showRight;
 previewSwitch.onChange = () => {
@@ -562,7 +591,10 @@ const groupView = new GroupView(tabs.focused, {
   line: status,
   kind: (k) => showKind(k),
   label: (t) => label(t),
-  updated: (u) => tableEditor.editorUpdated(u),
+  updated: (u) => {
+    tableEditor.editorUpdated(u);
+    if (u.selectionSet || u.docChanged || u.focusChanged || u.transactions.some((t) => t.reconfigured)) menusChanged();
+  },
 });
 // (its commands are there only while they can act: keymap.ts lets
 // Jupyter's keys fall through to the text's otherwise)
@@ -791,22 +823,94 @@ async function saveCopy(path: string, text: string, ext: string, what: string): 
   status.say(`No free name for a copy of ${path} as ${what} beside it.`);
 }
 
+/** Whether the page has the command `name` here at all: a kind of
+ * file's, a build's (power mode), the library's trust, the application's
+ * (the switcher, the manual); a CSV file's table commands while its grid
+ * is open, its view's switch the other view. */
+function offeredNow(): (name: string) => boolean {
+  const kind = current()?.kind ?? "markdown";
+  const csvNow = (n: string) =>
+    kind !== "csv" || n === "table.open_editor" || (n === "csv.show_text" ? tableEditor.isOpen() : n === "csv.show_table" ? !tableEditor.isOpen() : !n.startsWith("table.") || tableEditor.isOpen());
+  return (n) => availableIn(n, kind) && power.offers(n) && library.offers(n) && switcher.offers(n) && csvNow(n);
+}
+
+/** The page's now, as the menus' table asks it (menustate.ts, `NEEDS`):
+ * cheap enough for every move of the cursor (the table under the cursor
+ * is the spans' lookup, `tableAt`). */
+function situation(): Situation {
+  const tab = current();
+  const state = tab?.view.state;
+  const asText = tab?.session.shownAsText ?? false;
+  const markdown = tab !== null && (tab.kind === "markdown" || tab.kind === "notebook");
+  return {
+    note: tab !== null,
+    editable: state !== undefined && !state.readOnly,
+    "writable-library": !readOnly,
+    "outside-table": !(markdown && state !== undefined && tableAt(state, state.selection.main.head) !== null),
+    "document-view": tab !== null && !asText,
+    "text-view": tab !== null && asText,
+    preview: !previewSwitch.isAbsent,
+    contents: !rightSidebar.isAbsent("contents"),
+    history: !rightSidebar.isAbsent("history"),
+    "temporary-tab": tab?.temporary === true,
+    "closed-tab": closedTabs.some((c) => tabs.find(c.path) === null && fileSet.has(c.path)),
+    "file-chosen": actions?.chosen ?? false,
+  };
+}
+
+/** Whether each switch of the menus is on (menus.json's `tick` and `on`). */
+const SWITCHES: Readonly<Record<string, () => boolean>> = {
+  "view.files": () => layout.menuShown,
+  "view.preview": () => (layout.narrow ? layout.pane === "preview" : previewSwitch.shown),
+  "view.right": () => rightSidebar.current !== null,
+  "view.contents": () => rightSidebar.current?.name === "contents",
+  "view.history": () => rightSidebar.current?.name === "history",
+  "view.hide_markup": () => hidesMarkup,
+  "view.follow": () => following.isOn,
+  "view.show_text": () => current()?.session.shownAsText === true,
+  "view.show_document": () => current() !== null && current()?.session.shownAsText === false,
+  "view.whitespace": () => showsSpaces,
+  "view.spelling": () => checksSpelling,
+};
+
+/** What the menus say now: the Mac's menu bar's state. */
+function menusNow(): MenuState {
+  return menuState(situation(), offeredNow(), (n) => SWITCHES[n]?.() ?? false);
+}
+
+/** The menus looked at again (`menusChanged`): told to the application
+ * when it has menus and they say something else now. */
+function tellMenus(): void {
+  menusTimer = 0;
+  if (!menusHosted || conn.status !== "open") return;
+  const now = menusNow();
+  const said = JSON.stringify(now);
+  if (said === menusTold) return;
+  menusTold = said;
+  // (not heard: told again at the next change, or the next connection)
+  conn.request({ t: "menus", off: now.off, on: now.on }).catch(() => {
+    if (menusTold === said) menusTold = "";
+  });
+}
+// what a person does may change them: a key, a click, the focus moved,
+// the page's sides and views (the body's attributes say them)
+for (const e of ["keydown", "click", "focusin"]) document.addEventListener(e, menusChanged, { capture: true, passive: true });
+new MutationObserver(menusChanged).observe(document.body, { attributes: true });
+
 /** Every command for the command list: the text's, then the page's, each
- * by its name for people with its keys beside it. */
+ * by its name for people with its keys beside it. One that cannot act now
+ * is not listed (VS Code's command palette lists only what is enabled),
+ * by the menus' rule (menustate.ts): what a Mac's menu greys, the list
+ * leaves out; and a view of a note not when it shows already. */
 function listedCommands(): { name: string; title: string; keys: string }[] {
   const bound = keysOf(keys);
   // (a file of text: without the commands only a note has)
   const kind = current()?.kind ?? "markdown";
-  // (a CSV file's table commands while its grid is open; its view's
-  // switch, the other view)
-  const csvNow = (n: string) =>
-    kind !== "csv" || n === "table.open_editor" || (n === "csv.show_text" ? tableEditor.isOpen() : n === "csv.show_table" ? !tableEditor.isOpen() : !n.startsWith("table.") || tableEditor.isOpen());
-  // (a note's view: the other one; whitespace in the text view only)
+  const offered = offeredNow();
+  const s = situation();
   const asText = current()?.session.shownAsText ?? false;
-  const viewNow = (n: string) => (n === "view.show_text" ? !asText : n === "view.show_document" || n === "view.whitespace" ? asText : true);
-  const names = [...new Set([...Object.keys(commandsOf(kind)), ...Object.keys(app)])].filter(
-    (n) => availableIn(n, kind) && power.offers(n) && library.offers(n) && switcher.offers(n) && csvNow(n) && viewNow(n),
-  );
+  const held = (n: string) => (n === "view.show_text" ? asText : n === "view.show_document" ? !asText : false);
+  const names = [...new Set([...Object.keys(commandsOf(kind)), ...Object.keys(app)])].filter((n) => offered(n) && canAct(n, s) && !held(n));
   return names.map((name) => ({
     name,
     title: TITLES[name] ?? name,
@@ -897,6 +1001,8 @@ aroundCommands((name, run) => {
   status.commandStarts();
   const done = run();
   record("command", { name, done });
+  // (what the menus say may have changed: a view, a switch)
+  menusChanged();
   return done;
 });
 
@@ -2320,6 +2426,11 @@ conn.onReady((hello) => {
   // the status line says so where it says Saved)
   readOnly = hello["read-only"] === true;
   setLibraryReadOnly(readOnly);
+  // (the menus told again on every connection: the application may have
+  // started this server anew)
+  menusHosted = hello.menus === true;
+  menusTold = "";
+  menusChanged();
   // (a notice of the server's run before is not true of another run)
   if (hello.instance !== instance) status.clear("server");
   instance = hello.instance;

@@ -173,7 +173,11 @@ test("the menus' commands: each one the page has, taken when the application ask
   // (Show as Document and Show Whitespace are the list's only while the
   // note is shown as text, where Show as Text is not: "Kinds and views")
   const inTextView = new Set(["view.show_document", "view.whitespace"]);
-  for (const { command } of items) if (!inTextView.has(command) && !hosted.has(command)) expect(listed.has(command), `${command} is no command of the page's`).toBe(true);
+  // (and Reopen Closed Tab, with no tab closed yet: what cannot act is not
+  // listed, as a Mac's menu greys it: DESIGN, "Menus that say their
+  // state"; menustate.spec.ts)
+  const cannotActYet = new Set(["tab.reopen"]);
+  for (const { command } of items) if (!inTextView.has(command) && !hosted.has(command) && !cannotActYet.has(command)) expect(listed.has(command), `${command} is no command of the page's`).toBe(true);
   expect(await tell(page, { command: "view.show_text" })).toBe(false);
   const ofTheView = async () => [...(await commandList()).keys()].filter((c) => c === "view.show_text" || inTextView.has(c)).sort();
   await expect.poll(ofTheView).toEqual(["view.show_document", "view.whitespace"]);

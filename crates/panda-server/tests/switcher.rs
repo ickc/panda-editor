@@ -230,3 +230,81 @@ async fn only_the_servers_own_page_after_hello() {
     }
     assert!(app.asked.lock().unwrap().is_empty());
 }
+
+/// An application whose menus follow the page (DESIGN, "Menus that say
+/// their state"): what it is told.
+#[derive(Default)]
+struct Menus {
+    told: Mutex<Vec<String>>,
+}
+
+impl Host for Menus {
+    fn libraries(&self) -> Vec<HostLibrary> {
+        vec![]
+    }
+    fn switch(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn open_folder(&self, _: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+    fn forget(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn wants_menus(&self) -> bool {
+        true
+    }
+    fn menus(&self, state: panda_server::menubar::MenuState) {
+        self.told.lock().unwrap().push(format!(
+            "off {} | on {}",
+            state.off.join(" "),
+            state.on.join(" ")
+        ));
+    }
+}
+
+#[tokio::test]
+async fn the_menus_state_reaches_an_application_with_menus_names_of_the_table_only() {
+    // without an application, or one without menus: not offered, refused
+    let s = start().await;
+    let mut c = Client::connect(&s).await;
+    let hello = c
+        .request(json!({"t": "hello", "protocol": 0, "client": "again"}))
+        .await;
+    assert!(hello.get("menus").is_none(), "{hello}");
+    let a = c.request(json!({"t": "menus", "off": [], "on": []})).await;
+    assert_eq!(a["code"], "no-libraries", "{a}");
+    let s = start_hosted(Arc::new(App::default())).await;
+    let mut c = Client::connect(&s).await;
+    let hello = c
+        .request(json!({"t": "hello", "protocol": 0, "client": "again"}))
+        .await;
+    assert!(hello.get("menus").is_none(), "{hello}");
+    let a = c.request(json!({"t": "menus", "off": [], "on": []})).await;
+    assert_eq!(a["code"], "no-libraries", "{a}");
+    // with menus: offered, told what the page says
+    let app = Arc::new(Menus::default());
+    let s = start_hosted(app.clone()).await;
+    let mut c = Client::connect(&s).await;
+    let hello = c
+        .request(json!({"t": "hello", "protocol": 0, "client": "again"}))
+        .await;
+    assert_eq!(hello["menus"], true, "{hello}");
+    let a = c
+        .request(json!({"t": "menus", "off": ["view.whitespace", "format.strong"], "on": ["view.spelling"]}))
+        .await;
+    assert_eq!(a["t"], "ok", "{a}");
+    // anything else: refused, the application told nothing
+    for bad in [
+        json!({"t": "menus", "off": ["/Users/me/Notes"], "on": []}),
+        json!({"t": "menus", "off": [], "on": ["format.strong"]}),
+        json!({"t": "menus", "off": ["view.files", "view.files"], "on": []}),
+    ] {
+        let a = c.request(bad.clone()).await;
+        assert_eq!(a["code"], "bad-request", "{bad}: {a}");
+    }
+    assert_eq!(
+        *app.told.lock().unwrap(),
+        vec!["off view.whitespace format.strong | on view.spelling"]
+    );
+}

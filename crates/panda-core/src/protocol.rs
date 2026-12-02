@@ -297,6 +297,19 @@ pub enum Request {
     Manual {
         id: u64,
     },
+    /// What the page's menus say now (added 2026-12-02; DESIGN, "Menus
+    /// that say their state"): its commands of the menu bar's table that
+    /// cannot act (`off`) and its switches that are on (`on`), by name,
+    /// sent when they change; the application greys and ticks its menu
+    /// bar's items. Only where `hello` says `menus`; `bad-request` for a
+    /// name the table does not have there.
+    Menus {
+        id: u64,
+        #[serde(default)]
+        off: Vec<String>,
+        #[serde(default)]
+        on: Vec<String>,
+    },
 }
 
 /// A secret a page sends (a Jupyter server's token): never written by
@@ -369,7 +382,8 @@ impl Request {
             | Request::Switch { id, .. }
             | Request::OpenFolder { id, .. }
             | Request::Forget { id, .. }
-            | Request::Manual { id } => *id,
+            | Request::Manual { id }
+            | Request::Menus { id, .. } => *id,
         }
     }
 }
@@ -739,6 +753,11 @@ pub enum Answer {
         /// 2026-12-02): the page offers its command.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         manual: bool,
+        /// The application around the server has menus that say the page's
+        /// state (`menus`; added 2026-12-02, DESIGN, "Menus that say their
+        /// state"): the page tells it when it changes.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        menus: bool,
         /// Nothing in this library can be changed (added 2026-12-02;
         /// DESIGN, "The manual"): the server refuses every write
         /// (`read-only`), and the page's text takes no typing.
@@ -1294,6 +1313,7 @@ mod tests {
             r#"{"t":"open-folder","id":34}"#,
             r#"{"t":"open-folder","id":35,"library":"0a1b"}"#,
             r#"{"t":"forget","id":36,"library":"0a1b"}"#,
+            r#"{"t":"menus","id":37,"off":["view.whitespace"],"on":["view.spelling"]}"#,
         ];
         for (i, c) in cases.iter().enumerate() {
             let r = parse_request(c).unwrap();
@@ -1320,6 +1340,7 @@ mod tests {
                 trust: None,
                 libraries: false,
                 manual: false,
+                menus: false,
                 read_only: false,
             },
         );
@@ -1671,6 +1692,7 @@ mod tests {
                     }),
                     libraries: true,
                     manual: true,
+                    menus: true,
                     read_only: true,
                 },
             ),

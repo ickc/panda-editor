@@ -28,6 +28,8 @@ You can change any key in your own keymap file, `keymap.json`, beside your [sett
 ## The menus of the Mac application
 
 macOS adds a few items of its own (in Edit and in Window) that are not listed here.
+An item that cannot act where you are is greyed: Show Whitespace in a note drawn as a document, a note's commands with no note open, Insert Table in a table.
+A switch that is on has a tick beside it, or its words say what choosing it does: Show Sidebar / Hide Sidebar.
 
 ### Panda
 
@@ -104,9 +106,9 @@ macOS adds a few items of its own (in Edit and in Window) that are not listed he
 
 ### View
 
-- Files
-- Preview (Shift-Cmd-V)
-- Right Sidebar (Option-Cmd-B)
+- Show Sidebar / Hide Sidebar
+- Show Preview / Hide Preview (Shift-Cmd-V)
+- Show Right Sidebar / Hide Right Sidebar (Option-Cmd-B)
 - Contents
 - History
 - Hide Markup

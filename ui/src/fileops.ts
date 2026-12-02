@@ -160,6 +160,12 @@ export class FileActions {
     this.more.title = more;
   }
 
+  /** Whether a note or a folder is chosen in the files (what Rename…,
+   * Move… and Remove… act on). */
+  get chosen(): boolean {
+    return this.target !== null;
+  }
+
   /** Says why something was refused, or nothing (""). */
   private say(text: string): void {
     this.error.textContent = text;

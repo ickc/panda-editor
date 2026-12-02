@@ -23,7 +23,8 @@ use panda_server::shell;
 use tauri::{AppHandle, Manager};
 
 use crate::{
-    Shell, choose_folder_at, forget_library, lock, open_libraries, open_manual, switch_to, tell,
+    Shell, choose_folder_at, forget_library, lock, menus_said, open_libraries, open_manual,
+    switch_to, tell,
 };
 
 /// How long a call waits for the main thread's answer.
@@ -112,5 +113,21 @@ impl Host for MacHost {
 
     fn manual(&self) -> Result<(), String> {
         self.on_main(open_manual)
+    }
+
+    fn wants_menus(&self) -> bool {
+        true
+    }
+
+    fn menus(&self, state: panda_server::menubar::MenuState) {
+        // (kept for the window of this library; the menu bar set when it
+        // is the one in front: nothing waits for it)
+        let Some(root) = self.root.get().cloned() else {
+            return;
+        };
+        let app = self.app.clone();
+        let _ = self
+            .app
+            .run_on_main_thread(move || menus_said(&app, root, state));
     }
 }

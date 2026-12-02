@@ -38,8 +38,8 @@ This page says where it follows the Mac's ways and where it does not.
   Cmd-T asks for a note to open in a new tab, so a new tab is never empty.
 - **Nothing rewrites what you type**: no curly quotes, no long dashes, no text replacements and no corrections, whatever your system's settings.
   What you type is what is saved.
-- **A menu item that cannot act is not greyed out.**
-  Choose it, and Panda says why it cannot act there.
+- **A menu item that cannot act is greyed out**, as in any Mac application, and a switch that is on is ticked, or its words say what it does (View > Hide Sidebar).
+  A few are left as they were and say why when they cannot act: Tick or Untick Task, and macOS's Undo, Redo, Cut, Copy, Paste and Select All.
 - **Fonts and sizes are set in your settings file**, not in a Font panel: see [Settings](settings.md).
 
 ## What is not there

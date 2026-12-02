@@ -300,7 +300,8 @@ test("a file of text offers no contents; the sidebar showing them closes, Histor
   await page.locator("#mark").click();
   await expect(menuItem(page, "History")).toBeVisible();
   await expect(menuItem(page, "Contents")).toHaveCount(0);
-  await expect(menuItem(page, "Preview")).toHaveCount(0);
+  await expect(menuItem(page, "Show preview")).toHaveCount(0);
+  await expect(menuItem(page, "Hide preview")).toHaveCount(0);
   await page.keyboard.press("Escape");
   // the note again: the sidebar as the page remembers it (on Contents)
   await page.goto(hrefOf(`${dir}/note.md`));

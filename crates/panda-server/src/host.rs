@@ -2,7 +2,9 @@
 //! one way a page asks something of the application around its server.
 //! The application gives the server a [`Host`] when it starts it
 //! (`Config::host`; `shell::start` and its kin); `panda serve` and `panda
-//! open` give none, and the four requests are then refused.
+//! open` give none, and the requests are then refused. Since 2026-12-02
+//! it also carries what the page's menus say now (`menus`: DESIGN, "Menus
+//! that say their state"), names of the menu bar's table only.
 //!
 //! The rules, kept here whatever the host does:
 //!
@@ -11,8 +13,9 @@
 //!   gets a random token for it instead, made for this run, and the server
 //!   gives the host back only keys it listed itself. A token is good while
 //!   its library is in the list the host gave last.
-//! - **Nothing the page sends reaches the host but a token's key.** No
-//!   address, path or name from the page is passed on.
+//! - **Nothing the page sends reaches the host but a token's key**, and
+//!   for the menus, names the menu bar's table has (`menubar::menu_state`).
+//!   No address, path or free text from the page is passed on.
 //! - **Only what the host allows.** A library is forgotten only when the
 //!   host said it can be, and never the current one; a switch to the
 //!   current library asks nothing of the host.
@@ -81,7 +84,21 @@ pub trait Host: Send + Sync + 'static {
     fn manual(&self) -> Result<(), String> {
         Err(NO_MANUAL.to_string())
     }
+    /// Whether the application has menus that say the page's state
+    /// (DESIGN, "Menus that say their state"): the page then tells it
+    /// ([`Host::menus`]). None by default.
+    fn wants_menus(&self) -> bool {
+        false
+    }
+    /// What the page's menus say now: its commands of the menu bar's table
+    /// that cannot act, and its switches that are on (every name checked
+    /// against the table by the server first: `menubar::menu_state`). Sent
+    /// when it changes; nothing to answer.
+    fn menus(&self, _state: crate::menubar::MenuState) {}
 }
+
+/// Why the menus' state is not taken where the application has no menus.
+pub const NO_MENUS: &str = "No menus here follow the page.";
 
 /// Why the manual is not opened where the application has none.
 pub const NO_MANUAL: &str = "Panda’s manual opens from the Mac application’s Help menu.";
@@ -203,6 +220,23 @@ impl Switcher {
             return Err((ErrorCode::NoLibraries, NO_MANUAL.to_string()));
         }
         self.host.manual().map_err(|why| (ErrorCode::Io, why))
+    }
+
+    /// Whether the application's menus follow the page's state.
+    pub(crate) fn wants_menus(&self) -> bool {
+        self.host.wants_menus()
+    }
+
+    /// What the page's menus say now, told to the application when it has
+    /// such menus and every name is one of the table's.
+    pub(crate) fn menus(&self, off: Vec<String>, on: Vec<String>) -> Result<(), Refusal> {
+        if !self.host.wants_menus() {
+            return Err((ErrorCode::NoLibraries, NO_MENUS.to_string()));
+        }
+        let state =
+            crate::menubar::menu_state(off, on).map_err(|why| (ErrorCode::BadRequest, why))?;
+        self.host.menus(state);
+        Ok(())
     }
 
     /// Forgets the library of `token`, when it may be; the list after it.
@@ -396,5 +430,62 @@ mod tests {
         assert_eq!(*host.asked.lock().unwrap(), vec!["forget /home/me/Work"]);
         // the other tokens stay
         assert_eq!(after[0].token, rows[0].token);
+    }
+
+    /// A host with menus, which records what they are told.
+    #[derive(Default)]
+    struct Menus {
+        told: Mutex<Vec<crate::menubar::MenuState>>,
+    }
+
+    impl Host for Menus {
+        fn libraries(&self) -> Vec<HostLibrary> {
+            vec![]
+        }
+        fn switch(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn open_folder(&self, _: Option<&str>) -> Result<(), String> {
+            Ok(())
+        }
+        fn forget(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn wants_menus(&self) -> bool {
+            true
+        }
+        fn menus(&self, state: crate::menubar::MenuState) {
+            self.told.lock().unwrap().push(state);
+        }
+    }
+
+    #[test]
+    fn the_menus_state_reaches_a_host_with_menus_names_of_the_table_only() {
+        let v = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        // a host without menus: refused, as the manual is
+        let (_, s) = switcher();
+        assert!(!s.wants_menus());
+        assert_eq!(
+            s.menus(vec![], vec![]).unwrap_err().0,
+            ErrorCode::NoLibraries
+        );
+        let host = Arc::new(Menus::default());
+        let s = Switcher::new(host.clone());
+        assert!(s.wants_menus());
+        s.menus(v(&["view.whitespace"]), v(&["view.spelling"]))
+            .unwrap();
+        // a name the table has not, or not as a switch: refused, untold
+        assert_eq!(
+            s.menus(v(&["/home/me/Notes"]), vec![]).unwrap_err().0,
+            ErrorCode::BadRequest
+        );
+        assert_eq!(
+            s.menus(vec![], v(&["format.strong"])).unwrap_err().0,
+            ErrorCode::BadRequest
+        );
+        let told = host.told.lock().unwrap();
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].off, v(&["view.whitespace"]));
+        assert_eq!(told[0].on, v(&["view.spelling"]));
     }
 }

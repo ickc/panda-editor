@@ -1,5 +1,5 @@
 {
-  "about": "The macOS application's menu bar, written once (DESIGN, \"The menu bar\"): crates/panda-server/src/menubar.rs reads it at build time and the application builds its menus from it; ui/src/appevent.ts reads it for the page's commands the application may ask for. An item is \"-\" (a separator), {\"system\": NAME} (macOS's own item), {\"app\": NAME, \"title\": ...} (the application's own action), {\"command\": NAME, \"title\": ...} (the page's command, told to the page by the one fixed line), or {\"submenu\": TITLE, \"items\": [...]}. A key is written as in keymap.json; a command's is its default key on a Mac (tests: ui/tests/appevent.test.mjs, e2e/tests/appevent.spec.ts, menubar.rs's).",
+  "about": "The macOS application's menu bar, written once (DESIGN, \"The menu bar\"): crates/panda-server/src/menubar.rs reads it at build time and the application builds its menus from it; ui/src/appevent.ts reads it for the page's commands the application may ask for. An item is \"-\" (a separator), {\"system\": NAME} (macOS's own item), {\"app\": NAME, \"title\": ...} (the application's own action), {\"command\": NAME, \"title\": ...} (the page's command, told to the page by the one fixed line), or {\"submenu\": TITLE, \"items\": [...]}. A key is written as in keymap.json; a command's is its default key on a Mac. A command's state (DESIGN, \"Menus that say their state\"; ui/src/menustate.ts): \"when\", what it needs to act (else greyed in the menus, absent from the command list); a switch says it is on by a tick (\"tick\": true) or by its words, \"on\" being its title when on (Show/Hide), never both (tests: ui/tests/appevent.test.mjs, ui/tests/menustate.test.mjs, e2e/tests/appevent.spec.ts, e2e/tests/menustate.spec.ts, menubar.rs's).",
   "menus": [
     {
       "title": "Panda",
@@ -29,19 +29,19 @@
         { "command": "note.quick_open", "title": "Open Quickly…", "key": "secondary-p" },
         { "system": "open_recent" },
         { "command": "library.switch", "title": "Switch Library…", "key": "ctrl-r" },
-        { "command": "tab.reopen", "title": "Reopen Closed Tab", "key": "secondary-shift-t" },
+        { "command": "tab.reopen", "title": "Reopen Closed Tab", "key": "secondary-shift-t", "when": ["closed-tab"] },
         "-",
         { "app": "close-tab", "title": "Close Tab", "key": "secondary-w" },
         { "app": "close-window", "title": "Close Window", "key": "secondary-shift-w" },
-        { "command": "tab.keep", "title": "Keep Tab Open" },
+        { "command": "tab.keep", "title": "Keep Tab Open", "when": ["temporary-tab"] },
         { "app": "save", "title": "Save", "key": "secondary-s" },
         { "app": "save-as", "title": "Save As…", "key": "secondary-shift-s" },
         "-",
-        { "command": "files.new_note", "title": "New Note Here…" },
-        { "command": "files.new_folder", "title": "New Folder…" },
-        { "command": "files.rename", "title": "Rename…" },
-        { "command": "files.move", "title": "Move To…" },
-        { "command": "files.remove", "title": "Remove…" },
+        { "command": "files.new_note", "title": "New Note Here…", "when": ["writable-library"] },
+        { "command": "files.new_folder", "title": "New Folder…", "when": ["writable-library"] },
+        { "command": "files.rename", "title": "Rename…", "when": ["writable-library", "file-chosen"] },
+        { "command": "files.move", "title": "Move To…", "when": ["writable-library", "file-chosen"] },
+        { "command": "files.remove", "title": "Remove…", "when": ["writable-library", "file-chosen"] },
         "-",
         { "app": "show-drafts", "title": "Show Drafts in Finder" }
       ]
@@ -60,66 +60,66 @@
         {
           "submenu": "Find",
           "items": [
-            { "command": "find.open", "title": "Find…", "key": "secondary-f" },
-            { "command": "find.replace", "title": "Find and Replace…", "key": "secondary-alt-f" },
-            { "command": "find.next", "title": "Find Next", "key": "secondary-g" },
-            { "command": "find.previous", "title": "Find Previous", "key": "secondary-shift-g" },
+            { "command": "find.open", "title": "Find…", "key": "secondary-f", "when": ["note"] },
+            { "command": "find.replace", "title": "Find and Replace…", "key": "secondary-alt-f", "when": ["note"] },
+            { "command": "find.next", "title": "Find Next", "key": "secondary-g", "when": ["note"] },
+            { "command": "find.previous", "title": "Find Previous", "key": "secondary-shift-g", "when": ["note"] },
             "-",
             { "command": "note.search", "title": "Search All Notes…", "key": "secondary-shift-f" }
           ]
         },
-        { "command": "view.spelling", "title": "Check Spelling While Typing" }
+        { "command": "view.spelling", "title": "Check Spelling While Typing", "tick": true, "when": ["document-view"] }
       ]
     },
     {
       "title": "Format",
       "items": [
-        { "command": "format.strong", "title": "Strong", "key": "secondary-b" },
-        { "command": "format.emphasis", "title": "Emphasis", "key": "secondary-i" },
-        { "command": "format.code", "title": "Inline Code" },
-        { "command": "format.strikeout", "title": "Strikeout" },
-        { "command": "format.link", "title": "Link", "key": "secondary-k" },
+        { "command": "format.strong", "title": "Strong", "key": "secondary-b", "when": ["editable"] },
+        { "command": "format.emphasis", "title": "Emphasis", "key": "secondary-i", "when": ["editable"] },
+        { "command": "format.code", "title": "Inline Code", "when": ["editable"] },
+        { "command": "format.strikeout", "title": "Strikeout", "when": ["editable"] },
+        { "command": "format.link", "title": "Link", "key": "secondary-k", "when": ["editable"] },
         "-",
         {
           "submenu": "Heading",
           "items": [
-            { "command": "format.heading_1", "title": "Heading 1" },
-            { "command": "format.heading_2", "title": "Heading 2" },
-            { "command": "format.heading_3", "title": "Heading 3" },
-            { "command": "format.heading_4", "title": "Heading 4" },
-            { "command": "format.heading_5", "title": "Heading 5" },
-            { "command": "format.heading_6", "title": "Heading 6" },
+            { "command": "format.heading_1", "title": "Heading 1", "when": ["editable"] },
+            { "command": "format.heading_2", "title": "Heading 2", "when": ["editable"] },
+            { "command": "format.heading_3", "title": "Heading 3", "when": ["editable"] },
+            { "command": "format.heading_4", "title": "Heading 4", "when": ["editable"] },
+            { "command": "format.heading_5", "title": "Heading 5", "when": ["editable"] },
+            { "command": "format.heading_6", "title": "Heading 6", "when": ["editable"] },
             "-",
-            { "command": "format.plain", "title": "Plain Text" }
+            { "command": "format.plain", "title": "Plain Text", "when": ["editable"] }
           ]
         },
-        { "command": "format.quote", "title": "Block Quote" },
-        { "command": "format.code_block", "title": "Code Block" },
+        { "command": "format.quote", "title": "Block Quote", "when": ["editable"] },
+        { "command": "format.code_block", "title": "Code Block", "when": ["editable"] },
         "-",
-        { "command": "list.bullets", "title": "Bullet List" },
-        { "command": "list.numbers", "title": "Numbered List" },
-        { "command": "list.tasks", "title": "Task List" },
-        { "command": "list.toggle_task", "title": "Tick or Untick Task" },
+        { "command": "list.bullets", "title": "Bullet List", "when": ["editable"] },
+        { "command": "list.numbers", "title": "Numbered List", "when": ["editable"] },
+        { "command": "list.tasks", "title": "Task List", "when": ["editable"] },
+        { "command": "list.toggle_task", "title": "Tick or Untick Task", "when": ["editable"] },
         "-",
-        { "command": "table.insert", "title": "Insert Table" },
-        { "command": "table.open_editor", "title": "Open Table Editor", "key": "secondary-alt-enter" }
+        { "command": "table.insert", "title": "Insert Table", "when": ["editable", "outside-table"] },
+        { "command": "table.open_editor", "title": "Open Table Editor", "key": "secondary-alt-enter", "when": ["note"] }
       ]
     },
     {
       "title": "View",
       "items": [
-        { "command": "view.files", "title": "Files" },
-        { "command": "view.preview", "title": "Preview", "key": "secondary-shift-v" },
-        { "command": "view.right", "title": "Right Sidebar", "key": "secondary-alt-b" },
-        { "command": "view.contents", "title": "Contents" },
-        { "command": "view.history", "title": "History" },
+        { "command": "view.files", "title": "Show Sidebar", "on": "Hide Sidebar" },
+        { "command": "view.preview", "title": "Show Preview", "key": "secondary-shift-v", "on": "Hide Preview", "when": ["preview"] },
+        { "command": "view.right", "title": "Show Right Sidebar", "key": "secondary-alt-b", "on": "Hide Right Sidebar" },
+        { "command": "view.contents", "title": "Contents", "tick": true, "when": ["contents"] },
+        { "command": "view.history", "title": "History", "tick": true, "when": ["history"] },
         "-",
-        { "command": "view.hide_markup", "title": "Hide Markup" },
-        { "command": "view.follow", "title": "Reading Follows Writing" },
+        { "command": "view.hide_markup", "title": "Hide Markup", "tick": true, "when": ["document-view"] },
+        { "command": "view.follow", "title": "Reading Follows Writing", "tick": true, "when": ["preview"] },
         "-",
-        { "command": "view.show_text", "title": "Show as Text" },
-        { "command": "view.show_document", "title": "Show as Document" },
-        { "command": "view.whitespace", "title": "Show Whitespace" },
+        { "command": "view.show_text", "title": "Show as Text", "tick": true, "when": ["note"] },
+        { "command": "view.show_document", "title": "Show as Document", "tick": true, "when": ["note"] },
+        { "command": "view.whitespace", "title": "Show Whitespace", "tick": true, "when": ["text-view"] },
         "-",
         { "app": "zoom-in", "title": "Zoom In", "key": "secondary-+" },
         { "app": "zoom-in", "title": "Zoom In", "key": "secondary-=", "hidden": true },

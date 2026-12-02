@@ -173,7 +173,10 @@ function menuLines(items, depth) {
     }
     if (title === undefined) throw new Error(`menus.json: an item without a title: ${JSON.stringify(item)}`);
     const key = item.key === undefined ? "" : ` (${macKey(item.key)})`;
-    out.push(`${pad}- ${title}${key}`);
+    // a switch whose words say its state: both words (DESIGN, "Menus that
+    // say their state")
+    const words = item.on === undefined ? title : `${title} / ${item.on}`;
+    out.push(`${pad}- ${words}${key}`);
   }
   return out;
 }
@@ -220,7 +223,11 @@ lines.push(
 lines.push("");
 lines.push("## The menus of the Mac application");
 lines.push("");
-lines.push("macOS adds a few items of its own (in Edit and in Window) that are not listed here.");
+lines.push(
+  "macOS adds a few items of its own (in Edit and in Window) that are not listed here.",
+  "An item that cannot act where you are is greyed: Show Whitespace in a note drawn as a document, a note's commands with no note open, Insert Table in a table.",
+  "A switch that is on has a tick beside it, or its words say what choosing it does: Show Sidebar / Hide Sidebar.",
+);
 lines.push("");
 for (const menu of menus) {
   lines.push(`### ${menu.title}`);

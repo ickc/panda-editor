@@ -66,6 +66,7 @@ server=""
 trust_servers=()
 relaunch_servers=()
 switcher_servers=()
+menus_servers=()
 cloud_servers=()
 arriving_servers=()
 # the Jupyter server of power mode's tests (below), a child of this script
@@ -97,7 +98,7 @@ cleanup() {
         kill "$jupyter" 2>/dev/null || true
         wait "$jupyter" 2>/dev/null || true
     fi
-    for pid in "$server" "${secret_server:-}" "${first_server:-}" "${readonly_server:-}" "${trust_servers[@]}" "${relaunch_servers[@]}" "${switcher_servers[@]}" "${cloud_servers[@]}" "${arriving_servers[@]}"; do
+    for pid in "$server" "${secret_server:-}" "${first_server:-}" "${readonly_server:-}" "${trust_servers[@]}" "${relaunch_servers[@]}" "${switcher_servers[@]}" "${menus_servers[@]}" "${cloud_servers[@]}" "${arriving_servers[@]}"; do
         [ -n "$pid" ] || continue
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
@@ -235,6 +236,27 @@ for project in webkit chromium firefox iphone ipad; do
         exit 1
     fi
     echo "$wurl" >"$d/url"
+done
+
+# The menus' state (e2e/tests/menustate.spec.ts; DESIGN, "Menus that say
+# their state"): for each engine, a server of a library named Notes with
+# the same made-up application, with menus this time: it writes each state
+# the page tells it to DIR/menus.
+for project in webkit chromium firefox; do
+    d="$work/menus/$project"
+    mkdir -p "$d/Notes" "$d/data"
+    : >"$d/record"
+    : >"$d/menus"
+    "$switcher_host" "$d/Notes" --data "$d/data" --ui ui/dist \
+        --settings "$work/config/menus-$project-settings.json" --record "$d/record" --menus "$d/menus" >"$d/log" 2>&1 &
+    menus_servers+=("$!")
+    murl=$(address_in "$d/log")
+    if [ -z "$murl" ]; then
+        echo "the menus' server for $project did not start:" >&2
+        cat "$d/log" >&2
+        exit 1
+    fi
+    echo "$murl" >"$d/url"
 done
 
 # A coordinated library (e2e/tests/cloud.spec.ts): for each engine, a
@@ -411,6 +433,7 @@ podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -v "$work/trust:$work/trust" -e PANDA_TRUST="$work/trust" \
     -v "$work/readonly:$work/readonly" -e PANDA_READONLY_URL="$rourl" -e PANDA_READONLY="$work/readonly/library" \
     -v "$work/switcher:$work/switcher" -e PANDA_SWITCHER="$work/switcher" \
+    -v "$work/menus:$work/menus" -e PANDA_MENUS="$work/menus" \
     -v "$work/cloud:$work/cloud" -e PANDA_CLOUD="$work/cloud" \
     -v "$work/arriving:$work/arriving" -e PANDA_ARRIVING="$work/arriving" \
     -v "$work/relaunch:$work/relaunch" -e PANDA_RELAUNCH="$work/relaunch" -e RELAUNCH_MEASURE="${RELAUNCH_MEASURE:-}" -e RELAUNCH_COUNTS="${RELAUNCH_COUNTS:-}" \

@@ -207,7 +207,12 @@ export type Request =
   | { t: "forget"; library: string }
   /** Panda's manual, shown by the application (added 2026-12-02; DESIGN,
    * "The manual"): offered when `hello` says `manual`. */
-  | { t: "manual" };
+  | { t: "manual" }
+  /** What the menus say now (added 2026-12-02; DESIGN, "Menus that say
+   * their state"; menustate.ts): the menu bar's commands that cannot act
+   * and its switches that are on, sent when it changes, where `hello` says
+   * `menus`. */
+  | { t: "menus"; off: string[]; on: string[] };
 
 /** A library of the switcher's list (`libraries`): never its address or
  * path, only what the person reads and the token it is asked by. */
@@ -380,6 +385,9 @@ export interface HelloAnswer {
   /** The application opens Panda's manual (added 2026-12-02): the page
    * offers its command. */
   manual?: boolean;
+  /** The application has menus that say the page's state (added
+   * 2026-12-02): the page tells it (`menus`) when it changes. */
+  menus?: boolean;
   /** Nothing in this library can be changed (added 2026-12-02; DESIGN,
    * "The manual"): the server refuses every write (`read-only`), and the
    * text takes no typing. */
@@ -570,6 +578,7 @@ export interface Answers {
   "open-folder": Record<string, never>;
   forget: { libraries: LibraryRow[] };
   manual: Record<string, never>;
+  menus: Record<string, never>;
 }
 
 export type LineEnding = "lf" | "crlf" | "cr";

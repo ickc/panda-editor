@@ -165,7 +165,7 @@ export function menuItem(page: Page, words: string): Locator {
 }
 
 /** Chooses `words` in Panda's menu, which the mark opens: the preview
- * ("Preview"), the right sidebar's panels ("Contents", "History", "Right
+ * ("Hide preview", "Show preview"), the right sidebar's panels ("Contents", "History", "Right
  * sidebar closed"), the view's switches
  * ("Hide markup", "Reading follows writing"), "Every command…". */
 export async function fromMenu(page: Page, words: string): Promise<void> {

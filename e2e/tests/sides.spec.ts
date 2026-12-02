@@ -163,10 +163,11 @@ test("Panda's menu: Right sidebar closed, chosen again, opens the sidebar", asyn
   await expect(page.locator("body")).toHaveAttribute("data-right", "contents");
   await fromMenu(page, "Right sidebar closed");
   await expect(page.locator("body")).toHaveAttribute("data-right", "closed");
-  // Preview, a switch: off, and on again
-  await fromMenu(page, "Preview");
+  // the preview, a switch whose words say what it does (the Mac's View
+  // menu's: DESIGN, "Menus that say their state"): hidden, and shown again
+  await fromMenu(page, "Hide preview");
   await expect(page.locator("#preview-pane")).toBeHidden();
-  await fromMenu(page, "Preview");
+  await fromMenu(page, "Show preview");
   await expect(page.locator("#preview-pane")).toBeVisible();
 });
 
@@ -177,11 +178,11 @@ test("Panda's menu: the preview, the right sidebar's panels and the view's switc
   await mark.click();
   await expect(menu).toBeVisible();
   await expect(mark).toHaveAttribute("aria-expanded", "true");
-  // the focus on its first item, the preview's switch, checked; a click
-  // on the mark again closes it
-  await expect(menuItem(page, "Preview")).toBeFocused();
-  await expect(menuItem(page, "Preview")).toHaveAttribute("role", "menuitemcheckbox");
-  await expect(menuItem(page, "Preview")).toHaveAttribute("aria-checked", "true");
+  // the focus on its first item, the preview's switch, its words saying
+  // what it does (no tick: one or the other); a click on the mark again
+  // closes it
+  await expect(menuItem(page, "Hide preview")).toBeFocused();
+  await expect(menuItem(page, "Hide preview")).toHaveAttribute("role", "menuitem");
   await expect(menuItem(page, "Right sidebar closed")).toHaveAttribute("aria-checked", "true");
   await expect(menuItem(page, "Hide markup")).toHaveAttribute("role", "menuitemcheckbox");
   await mark.click();
@@ -190,7 +191,7 @@ test("Panda's menu: the preview, the right sidebar's panels and the view's switc
   // by keyboard: Enter on the mark, down, Escape gives the focus back
   await mark.focus();
   await page.keyboard.press("Enter");
-  await expect(menuItem(page, "Preview")).toBeFocused();
+  await expect(menuItem(page, "Hide preview")).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(menuItem(page, "Contents")).toBeFocused();
   await page.keyboard.press("ArrowDown");
@@ -200,7 +201,7 @@ test("Panda's menu: the preview, the right sidebar's panels and the view's switc
   await expect(mark).toBeFocused();
   // History chosen by Enter: the right sidebar shows it
   await page.keyboard.press("Enter");
-  await expect(menuItem(page, "Preview")).toBeFocused();
+  await expect(menuItem(page, "Hide preview")).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
