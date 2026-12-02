@@ -59,11 +59,11 @@ test("the file says where it is, and a ground it forces applies at once", async 
   await page.locator("#mark").click();
   await expect(page.getByRole("menu", { name: "Panda" })).toContainText(`Settings: ${file}`);
   await page.keyboard.press("Escape");
-  await expect.poll(() => background(page, "#editor")).toBe("rgb(14, 14, 14)");
+  await expect.poll(() => background(page, "#editor")).toBe("rgb(28, 28, 28)");
   settings(JSON.stringify({ write: { ground: "paper" }, read: { ground: "ink" } }));
   await expect.poll(() => background(page, "#editor")).toBe("rgb(255, 255, 255)");
-  await expect.poll(() => previewBody(page, "backgroundColor")).toBe("rgb(14, 14, 14)");
-  await expect.poll(() => background(page, "#preview-pane")).toBe("rgb(14, 14, 14)");
+  await expect.poll(() => previewBody(page, "backgroundColor")).toBe("rgb(28, 28, 28)");
+  await expect.poll(() => background(page, "#preview-pane")).toBe("rgb(28, 28, 28)");
   // a page opened now has them from the start
   const other = await page.context().newPage();
   await openNote(other, docName(info, "settings-ground"));

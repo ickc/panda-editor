@@ -14,7 +14,9 @@
    - seal: trouble only, always with words (a failed save, offline, an
      error)
 
-   A softer set (lower contrast) would be a third and fourth block here.
+   Ink is a dark grey under a light grey, not black under white (light text on a dark ground glares at a contrast
+   that dark text on white does not, so the two grounds are tuned apart:
+   text on ground 11.3 to 1 on ink, 18.9 on paper).
 
    Code has a palette of its own (DESIGN, "Code coloured"): five muted
    hues, each at least 4.5:1 on the raised ground code sits on, told apart
@@ -30,16 +32,16 @@
    - code-name: a name where it is defined (a function's, a variable's) */
 [data-ground="ink"] {
   color-scheme: dark;
-  --ground: #0e0e0e;
-  --raised: #1b1b1b;
-  --line: #2f2f2f;
-  --muted: #8f8f8f;
-  --text: #ededed;
-  --seal: #e5533d;
+  --ground: #1c1c1c;
+  --raised: #272727;
+  --line: #3a3a3a;
+  --muted: #989898;
+  --text: #d2d2d2;
+  --seal: #e85f4a;
   --code-keyword: #b096dc;
   --code-string: #b6d68e;
   --code-literal: #d6a95e;
-  --code-type: #4ccfc2;
+  --code-type: #69cdae;
   --code-name: #5cc6fc;
 }
 [data-ground="paper"] {

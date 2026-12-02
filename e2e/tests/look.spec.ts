@@ -8,8 +8,8 @@ import { expect, type Page } from "@playwright/test";
 
 import { docName, editorText, hrefOf, preview, test, writeDoc } from "./helpers";
 
-const INK = "rgb(14, 14, 14)";
-const INK_RAISED = "rgb(27, 27, 27)";
+const INK = "rgb(28, 28, 28)";
+const INK_RAISED = "rgb(39, 39, 39)";
 const PAPER = "rgb(255, 255, 255)";
 
 const background = (page: Page, selector: string) =>
