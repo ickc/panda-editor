@@ -42,6 +42,7 @@ fn library(library: &Path, data: &Path) -> Arc<AppState> {
         trusted: false,
         host: None,
         coordination: None,
+        read_only: false,
     })
     .unwrap()
 }

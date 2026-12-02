@@ -130,6 +130,7 @@ macOS adds a few items of its own (in Edit and in Window) that are not listed he
 
 ### Help
 
+- Panda Help
 - Show Every Command (Shift-Cmd-P)
 
 ## Every command
@@ -379,6 +380,7 @@ macOS adds a few items of its own (in Edit and in Window) that are not listed he
 | Trust this library |  |  | `library.trust` |
 | Restrict this library |  |  | `library.restrict` |
 | Switch library… | Ctrl-R (app) |  | `library.switch` |
+| Open Panda’s manual (Panda Help) |  |  | `library.manual` |
 
 ### The command list
 

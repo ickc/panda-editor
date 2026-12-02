@@ -204,7 +204,10 @@ export type Request =
   | { t: "libraries" }
   | { t: "switch"; library: string }
   | { t: "open-folder"; library?: string }
-  | { t: "forget"; library: string };
+  | { t: "forget"; library: string }
+  /** Panda's manual, shown by the application (added 2026-12-02; DESIGN,
+   * "The manual"): offered when `hello` says `manual`. */
+  | { t: "manual" };
 
 /** A library of the switcher's list (`libraries`): never its address or
  * path, only what the person reads and the token it is asked by. */
@@ -374,6 +377,13 @@ export interface HelloAnswer {
   /** An application around the server switches libraries (added
    * 2026-12-01; switcher.ts); absent, the page shows the name only. */
   libraries?: boolean;
+  /** The application opens Panda's manual (added 2026-12-02): the page
+   * offers its command. */
+  manual?: boolean;
+  /** Nothing in this library can be changed (added 2026-12-02; DESIGN,
+   * "The manual"): the server refuses every write (`read-only`), and the
+   * text takes no typing. */
+  "read-only"?: boolean;
 }
 
 /** Whether the library is trusted on this device (DESIGN, "Trusting a
@@ -555,6 +565,7 @@ export interface Answers {
   switch: Record<string, never>;
   "open-folder": Record<string, never>;
   forget: { libraries: LibraryRow[] };
+  manual: Record<string, never>;
 }
 
 export type LineEnding = "lf" | "crlf" | "cr";

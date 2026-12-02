@@ -78,6 +78,9 @@ enum Kind {
     /// A Markdown file opened alone (no folder granted around it: DESIGN,
     /// "A file opened alone").
     Lone,
+    /// Panda's manual, laid out from the program in Panda's own folder and
+    /// served read only (DESIGN, "The manual").
+    Manual,
 }
 
 struct Server {
@@ -104,6 +107,10 @@ struct Shell {
     /// New notes go here: an ordinary library in the container, outside the
     /// data folder (which refuses a library inside it).
     drafts: PathBuf,
+    /// Where Panda's manual is laid out (Help > Panda Help): a folder of the
+    /// container beside the data folder (which refuses a library inside
+    /// it), never a library of the person's.
+    manual: PathBuf,
     /// Where a file opened alone has its save's temporary file made: a
     /// folder of the container, on the same disk as the person's files.
     temporary: PathBuf,
@@ -194,6 +201,7 @@ fn main() {
         // (in the sandbox HOME is the container: its own Documents folder,
         // not the person's)
         drafts: home.join("Documents/Drafts"),
+        manual: home.join("Library/Application Support/Panda Manual"),
         temporary: home.join("tmp/panda-saves"),
         servers: Mutex::new(HashMap::new()),
         windows: Mutex::new(HashMap::new()),
@@ -501,6 +509,7 @@ fn server_for(
             hosted,
         )?,
         Kind::Folder => shell::start(&root, data, ui, settings, hosted)?,
+        Kind::Manual => shell::start_manual(&root, data, ui, settings, hosted)?,
     };
     host.serves(running.library());
     // (the address holds the secret: said only by a build with the `bench`
@@ -724,6 +733,26 @@ fn drafts_server(app: &AppHandle) -> Option<PathBuf> {
     }
 }
 
+/// Help > Panda Help, and the page's command `library.manual`: Panda's
+/// manual (DESIGN, "The manual"), laid out again from the program in its
+/// folder of the container (`Shell::manual`: each note written again when
+/// it differs, anything else there removed), its server started read only
+/// unless it runs, its window brought to the front on the first page. Why
+/// not, in a sentence. On the main thread.
+fn open_manual(app: &AppHandle) -> Result<(), String> {
+    let folder = app.state::<Shell>().manual.clone();
+    panda_server::manual::lay_out(&folder).map_err(|e| {
+        format!(
+            "Panda’s manual could not be laid out in {}: {e}.",
+            folder.display()
+        )
+    })?;
+    let (root, _) =
+        server_for(app, &folder, Kind::Manual).map_err(|e| start_failure(&folder, &e))?;
+    show(app, &root, Some(panda_server::manual::FIRST));
+    Ok(())
+}
+
 /// File > New Note (Cmd-N): `Untitled.md` (numbered when taken) in the
 /// Drafts folder, a tab of the Drafts window (a new window when there is
 /// none) with the cursor in it. A file from its first character: saved,
@@ -787,6 +816,7 @@ fn open_libraries(app: &AppHandle) -> Vec<(PathBuf, LibraryKind)> {
                 Kind::Folder => LibraryKind::Folder,
                 Kind::Drafts => LibraryKind::Panda,
                 Kind::Lone => LibraryKind::File,
+                Kind::Manual => LibraryKind::Folder,
             };
             (root.clone(), kind)
         })
@@ -1176,6 +1206,11 @@ fn app_action(app: &AppHandle, name: &str) {
         "save-as" => {
             if let Some(label) = front(app) {
                 save_as(app, &label);
+            }
+        }
+        "help" => {
+            if let Err(why) = open_manual(app) {
+                tell(app, why);
             }
         }
         "show-drafts" => {

@@ -555,3 +555,50 @@ test("the size of rendered for a 110 KB document", async ({ page }, info) => {
     }),
   });
 });
+
+test("a header's title block: shown first as pandoc's template has it, followed, and not in Contents", async ({ page }, info) => {
+  // (DESIGN, "The title block": a made-up note with a header, then
+  // sections long enough to scroll)
+  const lines = ["---", "title: A *made-up* note", "subtitle: Its subtitle", "author:", "- Ann", "- Bo", "date: 2 December 2026", "---", ""];
+  for (let k = 1; k <= 12; k++) lines.push(`## Section ${k}`, "", ...Array.from({ length: 6 }, (_, i) => `Line ${i} of section ${k}, long enough to wrap a little in a narrow pane.`), "");
+  const name = docName(info, "follow-title");
+  writeDoc(name, lines.join("\n"));
+  await page.goto(hrefOf(name));
+  const f = preview(page);
+  const header = f.locator("body > header#title-block-header");
+  await expect(header.locator("h1.title")).toHaveText("A made-up note");
+  await expect(header.locator("h1.title em")).toHaveText("made-up");
+  await expect(header.locator("p.subtitle")).toHaveText("Its subtitle");
+  await expect(header.locator("p.author")).toHaveText(["Ann", "Bo"]);
+  await expect(header.locator("p.date")).toHaveText("2 December 2026");
+  // first in the preview, the sections after it; the title in the
+  // heading's style (the same size as a note's first-level heading)
+  expect(await f.locator("body > *").first().evaluate((e) => e.id)).toBe("title-block-header");
+  await expect(f.locator("h2")).toHaveCount(12);
+  // the preview follows: the end, then a line of the header, the top
+  await settled(page);
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("Control+End");
+  await expect.poll(() => previewScrollY(page)).toBeGreaterThan(0);
+  // (the header's third line: Ctrl-Home, then down twice)
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect.poll(() => previewScrollY(page)).toBe(0);
+  await expect(header).toHaveClass(/panda-here/);
+  // Contents: the note's own headings, the title not among them; an
+  // entry goes to its heading, and the preview follows there
+  await fromMenu(page, "Contents");
+  const entries = page.locator("#contents-pane [role=treeitem]");
+  await expect(entries).toHaveCount(12);
+  await expect(entries.first()).toContainText("Section 1");
+  await entries.nth(6).locator(".words").click();
+  await expect
+    .poll(() =>
+      f.locator("h2", { hasText: "Section 7" }).evaluate((h) => {
+        const r = h.getBoundingClientRect();
+        return r.top < h.ownerDocument.defaultView!.innerHeight && r.bottom > 0;
+      }),
+    )
+    .toBe(true);
+});

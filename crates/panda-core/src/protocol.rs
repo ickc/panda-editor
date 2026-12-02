@@ -291,6 +291,12 @@ pub enum Request {
         id: u64,
         library: String,
     },
+    /// Opens Panda's manual (added 2026-12-02; DESIGN, "The manual"): the
+    /// application's business, as `switch`; refused (`no-libraries`) where
+    /// the application has none to open (`hello`'s `manual`).
+    Manual {
+        id: u64,
+    },
 }
 
 /// A secret a page sends (a Jupyter server's token): never written by
@@ -362,7 +368,8 @@ impl Request {
             | Request::Libraries { id }
             | Request::Switch { id, .. }
             | Request::OpenFolder { id, .. }
-            | Request::Forget { id, .. } => *id,
+            | Request::Forget { id, .. }
+            | Request::Manual { id } => *id,
         }
     }
 }
@@ -716,6 +723,19 @@ pub enum Answer {
         /// library switcher"): the page then offers the switcher.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         libraries: bool,
+        /// The application opens Panda's manual (`manual`; added
+        /// 2026-12-02): the page offers its command.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        manual: bool,
+        /// Nothing in this library can be changed (added 2026-12-02;
+        /// DESIGN, "The manual"): the server refuses every write
+        /// (`read-only`), and the page's text takes no typing.
+        #[serde(
+            rename = "read-only",
+            default,
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        read_only: bool,
     },
     List {
         files: Vec<FileEntry>,
@@ -1153,6 +1173,10 @@ pub enum ErrorCode {
     /// A library the application cannot reach (moved, removed, its access
     /// taken back; added 2026-12-01): the application's sentence.
     Unreachable,
+    /// A write of any kind (an edit, a note or folder made, a rename, a
+    /// move, a removal, an image, a restore) in a read-only library
+    /// (added 2026-12-02; DESIGN, "The manual"): the message says so.
+    ReadOnly,
 }
 
 /// A file's line ending (integrity rule 4).
@@ -1276,6 +1300,8 @@ mod tests {
                 power: false,
                 trust: None,
                 libraries: false,
+                manual: false,
+                read_only: false,
             },
         );
         assert_eq!(
@@ -1615,6 +1641,8 @@ mod tests {
                         fixed: "alone".into(),
                     }),
                     libraries: true,
+                    manual: true,
+                    read_only: true,
                 },
             ),
             Message::Trust {
@@ -1757,6 +1785,7 @@ mod tests {
         for (code, text) in [
             (ErrorCode::NoLibraries, "no-libraries"),
             (ErrorCode::Unreachable, "unreachable"),
+            (ErrorCode::ReadOnly, "read-only"),
         ] {
             assert_eq!(
                 Message::error(Some(1), code, "x").to_json(),

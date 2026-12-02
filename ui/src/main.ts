@@ -12,7 +12,7 @@ import "./drawn.css";
 import { ALL_EDITOR_COMMANDS, availableIn, commandsOf, notebookOnly, outlineOnly, TITLES } from "./commands";
 import { Connection } from "./connection";
 import { Contents } from "./contents";
-import { type Kept, keptIn, keptText, Session, sendKept } from "./editor";
+import { type Kept, keptIn, keptText, Session, sendKept, setLibraryReadOnly } from "./editor";
 import { type EditorLink, followLinks, linkAtPos, noteCompletion } from "./editorlinks";
 import { askOutline } from "./outline";
 import { markdownNames } from "./outlinetext";
@@ -836,7 +836,7 @@ function runCommand(name: string): boolean {
       return false;
     }
     if (!switcher.offers(name)) {
-      status.say("This page serves one library: there is no other to switch to here.");
+      status.say(name === "library.manual" ? "Panda’s manual opens from the Mac application’s Help menu." : "This page serves one library: there is no other to switch to here.");
       return false;
     }
     if (!power.offers(name)) {
@@ -1208,6 +1208,9 @@ let openingNearest = false;
 /** Whether the connection has been open once (else it is connecting, not
  * reconnecting). */
 let connected = false;
+/** Whether nothing in this library can be changed (`hello`'s `read-only`:
+ * Panda's manual). */
+let readOnly = false;
 
 function showStatus(): void {
   // (and the strip's dots and names: a tab's typing on disk or not, a
@@ -1217,6 +1220,7 @@ function showStatus(): void {
     if (!connected) status.set("connecting");
     else status.set(navigator.onLine === false ? "offline" : "reconnecting");
   } else if (status.failed) status.set("failed");
+  else if (readOnly) status.set("readonly");
   else if (tabs.isEmpty) status.set("idle");
   else {
     // (Saving… while any open note holds typing not yet on disk, shown
@@ -2180,7 +2184,11 @@ conn.onReady((hello) => {
   libraryHeading.title = `The library: ${hello.library}`;
   const unknown = applySettings(hello.settings);
   // (after the settings: the switcher's key is the application's block's)
-  switcher.hello(hello.library, hello.libraries === true);
+  switcher.hello(hello.library, hello.libraries === true, hello.manual === true);
+  // (a read-only library, Panda's manual: the text takes no typing, and
+  // the status line says so where it says Saved)
+  readOnly = hello["read-only"] === true;
+  setLibraryReadOnly(readOnly);
   // (a notice of the server's run before is not true of another run)
   if (hello.instance !== instance) status.clear("server");
   instance = hello.instance;

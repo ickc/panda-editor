@@ -37,7 +37,15 @@ pub struct Library {
     /// ([`Library::with_coordinated`]: a folder picked on iOS). `None`:
     /// every read and write is plain, as always.
     coordinated: Option<Coordinated>,
+    /// Nothing is written in it ([`Library::read_only`]: the manual the
+    /// macOS application carries).
+    read_only: bool,
 }
+
+/// Why a write is refused in a read-only library ([`Library::read_only`]),
+/// in words for the person.
+pub const READ_ONLY: &str = "This library is read only: Panda's manual, which comes with the \
+     application and is laid out again from it. Nothing in it can be changed here.";
 
 /// Why a path was refused.
 #[derive(Debug)]
@@ -247,6 +255,7 @@ impl Library {
             lone: None,
             own: Vec::new(),
             coordinated: None,
+            read_only: false,
         })
     }
 
@@ -285,6 +294,7 @@ impl Library {
             lone: Some(name.to_string()),
             own: Vec::new(),
             coordinated: None,
+            read_only: false,
         })
     }
 
@@ -347,7 +357,7 @@ impl Library {
     /// opened alone on iOS is a later task), and a combination no test
     /// runs is not offered.
     pub fn with_coordinated(mut self, c: Coordinated) -> io::Result<Library> {
-        if self.lone.is_some() || !self.own.is_empty() {
+        if self.lone.is_some() || !self.own.is_empty() || self.read_only {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "a file opened alone, or a library with the person's own files, is not coordinated",
@@ -355,6 +365,28 @@ impl Library {
         }
         self.coordinated = Some(c);
         Ok(self)
+    }
+
+    /// The library read only (DESIGN, "The manual"): nothing is written in
+    /// it, by any request; its server refuses each with [`READ_ONLY`]
+    /// (`ErrorCode::ReadOnly`), and the lowest writes (a note's save, a
+    /// folder made again) refuse too. Refused with the person's own files
+    /// and with coordination: no library has both.
+    pub fn read_only(mut self) -> io::Result<Library> {
+        if self.lone.is_some() || !self.own.is_empty() || self.coordinated.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a file opened alone, a library with the person's own files or a coordinated one \
+                 is not read only",
+            ));
+        }
+        self.read_only = true;
+        Ok(self)
+    }
+
+    /// Whether nothing is written in this library ([`Library::read_only`]).
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     /// The system's file coordination, when the library has it.
@@ -674,6 +706,9 @@ impl Library {
     /// checking that the part of it that exists is inside the library.
     /// Refused for a file opened alone (its folder is not Panda's).
     pub fn make_folder(&self, dir: &Path) -> io::Result<()> {
+        if self.read_only {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, READ_ONLY));
+        }
         if let Some(why) = self.alone("write anywhere else") {
             return Err(io::Error::other(why));
         }

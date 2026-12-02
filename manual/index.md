@@ -7,6 +7,8 @@ You type in the editor, and the preview beside it shows the note as pandoc rende
 Everything you type is saved as you type it: there is no Save to forget.
 Panda also keeps the earlier versions of every note, so you can go back to one even after the note was closed.
 
+In the Mac application, Help > Panda Help opens this manual in Panda itself, as a library of its own: you can read it, search it and copy from it, but not change it.
+
 ## A library is a folder you open
 
 Your notes are ordinary files in a folder on your disk.

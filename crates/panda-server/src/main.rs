@@ -1,6 +1,6 @@
 //! `panda open PATH [--tailnet PORT] [--data DIR] [--port N] [--ui DIR] [--settings FILE]`
 //! `panda serve FOLDER [--data DIR] [--port 7263] [--ui DIR] [--allow-login NAME --tailnet-name HOST]
-//!     [--secret-file FILE] [--settings FILE] [--no-memory] [--trusted]`
+//!     [--secret-file FILE] [--settings FILE] [--no-memory] [--trusted] [--read-only]`
 //! `panda export-git FOLDER [--data DIR] [-o FILE] [--author "Name <address>"]`
 
 #![forbid(unsafe_code)]
@@ -18,7 +18,7 @@ const USAGE: &str =
     "usage: panda open PATH [--tailnet PORT] [--data DIR] [--port N] [--ui DIR] [--settings FILE]
        panda serve FOLDER [--data DIR] [--port 7263] [--ui DIR]
                    [--allow-login NAME --tailnet-name HOST] [--secret-file FILE]
-                   [--settings FILE] [--no-memory] [--trusted]
+                   [--settings FILE] [--no-memory] [--trusted] [--read-only]
        panda export-git FOLDER [--data DIR] [-o FILE] [--author \"Name <address>\"]
 
 open: opens a folder of Markdown files, or one note, for editing in a
@@ -53,7 +53,9 @@ each browser keeps its own where it can (for a server many test pages share
 at once). --trusted: FOLDER is trusted for this run, its notebooks' cells
 may run (power mode), whatever this device's list of trusted libraries
 says; without it a folder is restricted until it is trusted from its page,
-once, on this device.
+once, on this device. --read-only: nothing in FOLDER is written (no edit, no
+note made, renamed, moved or removed, no .panda), as the Mac application's
+manual.
 
 export-git: writes the library's whole history as a `git fast-import` stream,
 one commit for each version, oldest first, on the branch main, to standard
@@ -77,6 +79,8 @@ struct ServeArgs {
     memory: bool,
     /// The folder trusted for this run, by the person's command.
     trusted: bool,
+    /// Nothing written in the folder (`Config::read_only`).
+    read_only: bool,
 }
 
 struct OpenArgs {
@@ -136,6 +140,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut settings = None;
     let mut memory = true;
     let mut trusted = false;
+    let mut read_only = false;
     let mut output = None;
     let mut author = git_export::DEFAULT_IDENTITY.to_string();
     while let Some(arg) = args.next() {
@@ -151,6 +156,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--secret-file" if serve => secret_file = Some(PathBuf::from(value()?)),
             "--no-memory" if serve => memory = false,
             "--trusted" if serve => trusted = true,
+            "--read-only" if serve => read_only = true,
             "--tailnet" if open => {
                 let port: u16 = value()?
                     .parse()
@@ -209,6 +215,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             settings,
             memory,
             trusted,
+            read_only,
         })
     })
 }
@@ -269,6 +276,7 @@ async fn serve(args: ServeArgs) -> std::io::Result<()> {
         trusted: args.trusted,
         host: None,
         coordination: None,
+        read_only: args.read_only,
     })?;
     // the loopback address only (DESIGN, "Security rules")
     let listener =
@@ -321,6 +329,7 @@ async fn open_path(args: OpenArgs) -> std::io::Result<()> {
         trusted: false,
         host: None,
         coordination: None,
+        read_only: false,
     })?;
     // the loopback address only (DESIGN, "Security rules")
     let listener =

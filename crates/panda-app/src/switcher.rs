@@ -22,7 +22,9 @@ use panda_server::host::{Host, HostLibrary};
 use panda_server::shell;
 use tauri::{AppHandle, Manager};
 
-use crate::{Shell, choose_folder_at, forget_library, lock, open_libraries, switch_to, tell};
+use crate::{
+    Shell, choose_folder_at, forget_library, lock, open_libraries, open_manual, switch_to, tell,
+};
 
 /// How long a call waits for the main thread's answer.
 const WAIT: Duration = Duration::from_millis(1500);
@@ -102,5 +104,13 @@ impl Host for MacHost {
     fn forget(&self, key: &str) -> Result<(), String> {
         let key = key.to_string();
         self.on_main(move |app| forget_library(app, &key))
+    }
+
+    fn has_manual(&self) -> bool {
+        true
+    }
+
+    fn manual(&self) -> Result<(), String> {
+        self.on_main(open_manual)
     }
 }

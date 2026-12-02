@@ -124,6 +124,109 @@ pub fn render(text: &str, extensions: Extensions) -> Rendered {
     ))
 }
 
+/// A note's preview (DESIGN, "The title block"): [`render`], with the
+/// header's title block first when the header has a `title`, as pandoc's
+/// own HTML template writes it (`pandoc -s -t html5`): a `header` of id
+/// `title-block-header` holding the `title` (an `h1` of class `title`),
+/// the `subtitle`, each `author` and the `date` (paragraphs of those
+/// classes). It is a piece of its own with the header's lines, so that
+/// the preview follows the text there too. Only the header is read a
+/// second time (the lines before the first block): a long note costs no
+/// more than before.
+pub fn render_note(text: &str, extensions: Extensions) -> Rendered {
+    let opts = Options::new(extensions);
+    let mut pieces = pandadown::markdown_to_html_blocks(text, &opts);
+    if let Some(header) = title_block(text, &pieces, &opts) {
+        // (a piece begins with the line ending that separates it from the
+        // one before: the first had none)
+        if let Some(first) = pieces.first_mut()
+            && !first.html.starts_with('\n')
+        {
+            first.html.insert(0, '\n');
+        }
+        pieces.insert(0, header);
+    }
+    of_pieces(&pieces)
+}
+
+/// The title block of `text`'s header, as a piece of its own over the
+/// header's lines; `None` when there is no `title`.
+fn title_block(
+    text: &str,
+    pieces: &[pandadown::HtmlBlock],
+    opts: &Options,
+) -> Option<pandadown::HtmlBlock> {
+    use pandadown::panir::MetaValue;
+    // the lines before the first block's: the header, if any (a metadata
+    // or title block is read only at the very start)
+    let first = pieces.iter().find_map(|p| p.lines).map_or(0, |(a, _)| a);
+    let head = match first {
+        0 => text,
+        // (`n` is 1: no line before it, no header)
+        n => {
+            let end = text
+                .match_indices('\n')
+                .nth(n.checked_sub(2)?)
+                .map_or(text.len(), |(i, _)| i + 1);
+            &text[..end]
+        }
+    };
+    if head.trim().is_empty() {
+        return None;
+    }
+    let meta = pandadown::parse_with(head, opts).meta;
+    let field = |name: &str| meta.get(name).and_then(value_html);
+    let title = field("title")?;
+    let mut html =
+        format!("<header id=\"title-block-header\">\n<h1 class=\"title\">{title}</h1>\n");
+    if let Some(subtitle) = field("subtitle") {
+        html.push_str(&format!("<p class=\"subtitle\">{subtitle}</p>\n"));
+    }
+    let authors: Vec<String> = match meta.get("author") {
+        Some(MetaValue::MetaList(list)) => list.iter().filter_map(value_html).collect(),
+        Some(one) => value_html(one).into_iter().collect(),
+        None => Vec::new(),
+    };
+    for author in authors {
+        html.push_str(&format!("<p class=\"author\">{author}</p>\n"));
+    }
+    if let Some(date) = field("date") {
+        html.push_str(&format!("<p class=\"date\">{date}</p>\n"));
+    }
+    html.push_str("</header>");
+    // its lines: from the first to the last that is not blank
+    let last = head
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+        .last()
+        .map_or(1, |(i, _)| i + 1);
+    Some(pandadown::HtmlBlock {
+        html,
+        lines: Some((1, last)),
+    })
+}
+
+/// A metadata value's HTML, as pandoc's template shows it: its text, read
+/// as Markdown (a value of one paragraph as its inlines); `None` for one
+/// that is empty or that a template does not show as text (a map, a list,
+/// a switch).
+fn value_html(v: &pandadown::panir::MetaValue) -> Option<String> {
+    use pandadown::panir::{Block, Inline, MetaValue, Pandoc};
+    let blocks = match v {
+        MetaValue::MetaInlines(i) => vec![Block::Plain(i.clone())],
+        MetaValue::MetaString(s) => vec![Block::Plain(vec![Inline::Str(s.clone())])],
+        MetaValue::MetaBlocks(b) => match b.as_slice() {
+            [Block::Para(i)] | [Block::Plain(i)] => vec![Block::Plain(i.clone())],
+            _ => b.clone(),
+        },
+        MetaValue::MetaMap(_) | MetaValue::MetaList(_) | MetaValue::MetaBool(_) => return None,
+    };
+    let html = pandadown::to_html(&Pandoc::new(blocks));
+    let html = html.trim();
+    (!html.is_empty()).then(|| html.to_string())
+}
+
 /// A TaskPaper outline's preview (DESIGN, "TaskPaper"): pandadown's
 /// `taskpaper::to_html_blocks`, a piece for each top-level project and
 /// note (with all under it) and for each run of top-level tasks, with
@@ -320,6 +423,63 @@ fn pieces(blocks: &[u32]) -> Vec<(u32, Option<(u32, u32)>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The header's title block, as pandoc's template writes it, first, a
+    /// piece over the header's lines; the body as before.
+    #[test]
+    fn title_block_first() {
+        let text = "---\ntitle: The *words*\nsubtitle: what they mean\nauthor:\n- Ann\n- Bo & Co\ndate: 2026-12-02\n---\n\n# One\n\nText.\n";
+        let r = render_note(text, default_extensions());
+        assert_eq!(
+            r.piece(0).0,
+            "<header id=\"title-block-header\">\n<h1 class=\"title\">The <em>words</em></h1>\n<p class=\"subtitle\">what they mean</p>\n<p class=\"author\">Ann</p>\n<p class=\"author\">Bo &amp; Co</p>\n<p class=\"date\">2026-12-02</p>\n</header>"
+        );
+        // lines 1 to 8 (1 past none), then the heading at 10 (2 past the 8th)
+        assert_eq!(
+            &r.blocks[..6],
+            &[r.piece(0).0.encode_utf16().count() as u32, 1, 7, 22, 2, 0]
+        );
+        assert_eq!(r.piece(1).0, "\n<h1 id=\"one\">One</h1>");
+        let plain = render(text, default_extensions());
+        assert_eq!(r.html, format!("{}\n{}", r.piece(0).0, plain.html));
+        // one author, no subtitle; pfm's `%` title block too
+        let r = render_note("---\ntitle: T\nauthor: Ann\n---\nx\n", default_extensions());
+        assert!(r.html.starts_with("<header id=\"title-block-header\">\n<h1 class=\"title\">T</h1>\n<p class=\"author\">Ann</p>\n</header>\n<p>x</p>"), "{}", r.html);
+        assert_eq!(
+            &r.blocks[..6],
+            &[r.piece(0).0.encode_utf16().count() as u32, 1, 3, 9, 1, 0]
+        );
+        let r = render_note("% T\n% Ann\n\nx\n", default_extensions());
+        assert!(
+            r.html
+                .starts_with("<header id=\"title-block-header\">\n<h1 class=\"title\">T</h1>"),
+            "{}",
+            r.html
+        );
+        // a header with only its title, and nothing after it
+        let r = render_note("---\ntitle: T\n---\n", default_extensions());
+        assert!(r.html.starts_with("<header"), "{}", r.html);
+    }
+
+    /// No title, no title block: a header without one, an empty title, a
+    /// note without a header, an empty note; and raw HTML in a title is
+    /// the reader's, as in the body.
+    #[test]
+    fn no_title_no_block() {
+        for text in [
+            "---\nauthor: Ann\n---\n\nx\n",
+            "---\ntitle: \"\"\n---\n\nx\n",
+            "# x\n\ny\n",
+            "",
+            "\n\nx\n",
+        ] {
+            assert_eq!(
+                render_note(text, default_extensions()),
+                render(text, default_extensions()),
+                "{text:?}"
+            );
+        }
+    }
 
     #[test]
     fn pandoc_html() {

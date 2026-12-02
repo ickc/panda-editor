@@ -69,6 +69,7 @@ pub const APP: &[&str] = &[
     "zoom-in",
     "zoom-out",
     "actual-size",
+    "help",
 ];
 
 /// macOS's own items: Tauri's ready ones, Open Recent, and the Window

@@ -406,7 +406,11 @@ for (const [label, size] of [
 ] as const) {
   test(`typing on a note's last lines (${label}): the cursor keeps a gap under it, and the text never moves back`, async ({ browser }, info) => {
     test.setTimeout(90_000);
-    const page = await openNote(browser, docName(info, "bounce-end"), { markup: "hidden", preview: "shown" }, size);
+    // (a note of its own for each size: the two tests run at once, and in
+    // one note each would see the other's keys arrive as another page's,
+    // a row added under its cursor a frame before the styling's scroll:
+    // counted as a bounce, 6 runs of 13, by timing alone)
+    const page = await openNote(browser, docName(info, `bounce-end-${size.width}`), { markup: "hidden", preview: "shown" }, size);
     await placeCursor(page, "end");
     const { client, line } = await where(page);
     const gap = gapFor(client, line);

@@ -71,7 +71,20 @@ pub trait Host: Send + Sync + 'static {
     /// Takes the library of `key` off the list (its history stays in the
     /// data folder). `Err`: one sentence.
     fn forget(&self, key: &str) -> Result<(), String>;
+    /// Whether the application opens Panda's manual ([`Host::manual`]):
+    /// the page offers its command then. None by default.
+    fn has_manual(&self) -> bool {
+        false
+    }
+    /// Shows Panda's manual (DESIGN, "The manual"), as Help > Panda Help
+    /// does. `Err`: one sentence.
+    fn manual(&self) -> Result<(), String> {
+        Err(NO_MANUAL.to_string())
+    }
 }
+
+/// Why the manual is not opened where the application has none.
+pub const NO_MANUAL: &str = "Panda’s manual opens from the Mac application’s Help menu.";
 
 /// A row of the list the page was given last.
 #[derive(Clone, Debug)]
@@ -177,6 +190,19 @@ impl Switcher {
         self.host
             .open_folder(key.as_deref())
             .map_err(|why| (ErrorCode::Unreachable, why))
+    }
+
+    /// Whether the application opens the manual.
+    pub(crate) fn has_manual(&self) -> bool {
+        self.host.has_manual()
+    }
+
+    /// The manual, shown by the application.
+    pub(crate) fn manual(&self) -> Result<(), Refusal> {
+        if !self.host.has_manual() {
+            return Err((ErrorCode::NoLibraries, NO_MANUAL.to_string()));
+        }
+        self.host.manual().map_err(|why| (ErrorCode::Io, why))
     }
 
     /// Forgets the library of `token`, when it may be; the list after it.

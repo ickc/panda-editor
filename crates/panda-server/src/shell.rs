@@ -118,6 +118,7 @@ pub fn start_coordinated(
         None,
         host,
         coordination,
+        false,
     )
 }
 
@@ -171,6 +172,7 @@ pub fn start_drafts(
         own,
         host,
         None,
+        false,
     )
 }
 
@@ -207,6 +209,38 @@ pub fn start_lone(
         None,
         host,
         None,
+        false,
+    )
+}
+
+/// Starts the server of Panda's manual, laid out in `folder` (DESIGN, "The
+/// manual": `manual::lay_out`), as [`start`] starts one for any folder,
+/// read only: every write is refused, nothing is made in it.
+pub fn start_manual(
+    folder: &Path,
+    data: PathBuf,
+    ui: PathBuf,
+    settings: Option<PathBuf>,
+    host: Option<Arc<dyn Host>>,
+) -> Result<Running, StartError> {
+    let library = folder.canonicalize().map_err(|e| {
+        StartError::Folder(io::Error::new(
+            e.kind(),
+            format!("{}: {e}", folder.display()),
+        ))
+    })?;
+    run(
+        library,
+        String::new(),
+        data,
+        ui,
+        settings,
+        None,
+        None,
+        None,
+        host,
+        None,
+        true,
     )
 }
 
@@ -233,6 +267,7 @@ fn run(
     own: Option<Own>,
     host: Option<Arc<dyn Host>>,
     coordination: Option<Coordination>,
+    read_only: bool,
 ) -> Result<Running, StartError> {
     let is_lone = lone.is_some();
     let secret = settings::random_id().map_err(StartError::Server)?;
@@ -271,6 +306,7 @@ fn run(
                 trusted: false,
                 host,
                 coordination,
+                read_only,
             })
         })
         .map_err(StartError::Folder)?;

@@ -1359,6 +1359,7 @@ export const TITLES: Readonly<Record<string, string>> = {
   "library.trust": "Trust this library",
   "library.restrict": "Restrict this library",
   "library.switch": "Switch library…",
+  "library.manual": "Open Panda’s manual (Panda Help)",
   "commands.show": "Show every command",
   "tab.new": "Tab: open a file in a new tab…",
   "tab.close": "Tab: close this tab",

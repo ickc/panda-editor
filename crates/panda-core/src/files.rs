@@ -172,8 +172,13 @@ impl Library {
     /// inside the library, symbolic links followed), every part of it the
     /// name on disk exactly (`library::lists`).
     ///
-    /// Refused for a file opened alone: nothing of its folder is changed.
+    /// Refused for a file opened alone: nothing of its folder is changed;
+    /// and in a read-only library (`Library::read_only`): every renaming,
+    /// moving, removal and image goes through here.
     pub fn item(&self, rel: &str) -> Result<Item, OpError> {
+        if self.is_read_only() {
+            return Err(OpError::new(ErrorCode::ReadOnly, crate::library::READ_ONLY));
+        }
         if let Some(why) = self.alone("change it there") {
             return Err(OpError::new(ErrorCode::Alone, why));
         }
@@ -213,8 +218,13 @@ impl Library {
     /// it is not counted as a sibling, so that a rename that changes only
     /// the case of a name is allowed.
     ///
-    /// Refused for a file opened alone: nothing is made in its folder.
+    /// Refused for a file opened alone: nothing is made in its folder; and
+    /// in a read-only library (`Library::read_only`): every file or folder
+    /// made goes through here.
     pub fn target(&self, rel: &str, moving: Option<&Item>) -> Result<Target, OpError> {
+        if self.is_read_only() {
+            return Err(OpError::new(ErrorCode::ReadOnly, crate::library::READ_ONLY));
+        }
         if let Some(why) = self.alone("make files there") {
             return Err(OpError::new(ErrorCode::Alone, why));
         }

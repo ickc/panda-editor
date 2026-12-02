@@ -171,6 +171,8 @@ impl Conn {
                     power: crate::kernel::POWER,
                     trust: Some(trust),
                     libraries: self.state.switcher.is_some(),
+                    manual: self.state.switcher.as_ref().is_some_and(|s| s.has_manual()),
+                    read_only: self.state.docs.library().is_read_only(),
                 };
                 self.send(Message::ok(id, answer));
             }
@@ -428,7 +430,23 @@ impl Conn {
             | Request::KernelInterrupt { .. }
             | Request::KernelRestart { .. }
             | Request::KernelDisconnect { .. }
-            | Request::KernelShutdown { .. } => self.kernel(request).await,
+            | Request::KernelShutdown { .. } => {
+                // (a kernel's outputs are written into the notebook: none in
+                // a read-only library)
+                if self.state.docs.library().is_read_only()
+                    && matches!(
+                        request,
+                        Request::KernelConnect { .. } | Request::KernelRun { .. }
+                    )
+                {
+                    return self.refuse(
+                        Some(request.id()),
+                        ErrorCode::ReadOnly,
+                        panda_core::library::READ_ONLY,
+                    );
+                }
+                self.kernel(request).await
+            }
             Request::Removals { id } => {
                 self.run(
                     id,
@@ -467,6 +485,10 @@ impl Conn {
                     |libraries| Answer::Libraries { libraries },
                 )
                 .await;
+            }
+            Request::Manual { id } => {
+                self.hosted(id, move |s| s.manual(), |()| Answer::Done {})
+                    .await;
             }
         }
     }

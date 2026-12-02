@@ -7,6 +7,7 @@
 pub mod docs;
 pub mod host;
 pub mod kernel;
+pub mod manual;
 pub mod menubar;
 pub mod open;
 pub mod shell;
@@ -168,6 +169,12 @@ pub struct Config {
     /// (`panda serve`, `panda open`, the Mac, Panda's own folder on iOS):
     /// every read and write is plain, as always. Not with `lone` or `own`.
     pub coordination: Option<Coordination>,
+    /// Nothing is written in the library (DESIGN, "The manual"): every
+    /// write the page asks for is refused (`read-only`), no `.panda` is
+    /// made in it (its identifier is its path's), and the page's text
+    /// takes no typing. The macOS application's manual; `panda serve
+    /// --read-only`. Not with `lone`, `own` or `coordination`.
+    pub read_only: bool,
 }
 
 pub struct AppState {
@@ -261,8 +268,25 @@ impl AppState {
                      coordinated",
                 ));
             }
+            if config.read_only {
+                return Err(std::io::Error::other(
+                    "a coordinated library is not read only",
+                ));
+            }
             let library = Library::open(&config.library)?.with_coordinated(c)?;
             let settings = settings::load_coordinated(library.root(), library.coordinated());
+            (library, settings)
+        } else if config.read_only {
+            // (its `.panda` is neither read nor made: its history is tied to
+            // its path, as a file opened alone's)
+            if lone.is_some() || config.own.is_some() {
+                return Err(std::io::Error::other(
+                    "a file opened alone, or a library with the person's own files, is not read \
+                     only",
+                ));
+            }
+            let library = Library::open(&config.library)?.read_only()?;
+            let settings = settings::lone(&library.home());
             (library, settings)
         } else if lone.is_some() {
             // (its folder's `.panda` is neither read nor made)
@@ -328,7 +352,12 @@ impl AppState {
             (Some(l), None) => &l.temporary,
             (None, None) => library.root(),
         };
-        for (path, to) in save::remove_stale_temporaries(temporaries) {
+        // (a read-only library: nothing removed or renamed in it either)
+        let stale = match library.is_read_only() {
+            true => Vec::new(),
+            false => save::remove_stale_temporaries(temporaries),
+        };
+        for (path, to) in stale {
             match to {
                 None => eprintln!(
                     "panda: removed {}, left by a save that was stopped",
@@ -800,7 +829,9 @@ fn attach_answer(result: Result<String, (ErrorCode, String)>) -> Response {
             let status = match code {
                 ErrorCode::NotFound => StatusCode::NOT_FOUND,
                 ErrorCode::Exists => StatusCode::CONFLICT,
-                ErrorCode::OutsideLibrary | ErrorCode::Alone => StatusCode::FORBIDDEN,
+                ErrorCode::OutsideLibrary | ErrorCode::Alone | ErrorCode::ReadOnly => {
+                    StatusCode::FORBIDDEN
+                }
                 ErrorCode::Io => StatusCode::INTERNAL_SERVER_ERROR,
                 _ => StatusCode::BAD_REQUEST,
             };

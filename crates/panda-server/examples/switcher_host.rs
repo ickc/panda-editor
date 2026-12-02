@@ -209,6 +209,7 @@ async fn run() -> Result<(), String> {
         trusted: false,
         host: Some(host),
         coordination: None,
+        read_only: false,
     })
     .map_err(|e| e.to_string())?;
     let listener = tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))

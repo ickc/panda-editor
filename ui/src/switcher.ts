@@ -38,6 +38,9 @@ export interface SwitcherHost {
 
 /** The command. */
 export const SWITCH_COMMAND = "library.switch";
+/** The command that opens Panda's manual (DESIGN, "The manual"), as Help >
+ * Panda Help does: asked of the application, offered when it has one. */
+export const MANUAL_COMMAND = "library.manual";
 
 /** What a switch says when typing has not reached the server:
  * nothing else happens. */
@@ -52,6 +55,8 @@ const ICONS = { folder: "folder", panda: "mark", file: "file-text" } as const;
 export class LibrarySwitcher {
   /** Whether an application around the server switches libraries. */
   private hosted = false;
+  /** Whether it opens Panda's manual. */
+  private manual = false;
   private name = "";
   /** The list asked for last: what a row's failure is drawn into. */
   private rows: LibraryRow[] = [];
@@ -82,21 +87,24 @@ export class LibrarySwitcher {
     });
   }
 
-  /** A `hello`: the library's name, and whether the switcher is there. */
-  hello(name: string, hosted: boolean): void {
+  /** A `hello`: the library's name, whether the switcher is there, and
+   * whether the application opens the manual. */
+  hello(name: string, hosted: boolean, manual = false): void {
     this.name = name;
     this.hosted = hosted;
+    this.manual = manual;
     this.show();
   }
 
   /** Whether `name` is offered now (the switcher's command only with an
    * application around the server). */
   offers(name: string): boolean {
+    if (name === MANUAL_COMMAND) return this.manual;
     return name !== SWITCH_COMMAND || this.hosted;
   }
 
   static owns(name: string): boolean {
-    return name === SWITCH_COMMAND;
+    return name === SWITCH_COMMAND || name === MANUAL_COMMAND;
   }
 
   /** The command, by name (the command list, keymap.ts). */
@@ -105,6 +113,13 @@ export class LibrarySwitcher {
       [SWITCH_COMMAND]: () => {
         if (!this.hosted) return false;
         void this.open();
+        return true;
+      },
+      [MANUAL_COMMAND]: () => {
+        if (!this.manual) return false;
+        this.host.conn.request({ t: "manual" }).catch((e: unknown) => {
+          this.host.say(e instanceof ProtocolError ? e.message : "Panda’s manual cannot be opened: Panda’s server is not reachable.");
+        });
         return true;
       },
     };

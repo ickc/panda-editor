@@ -293,6 +293,20 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// Refuses every write in a read-only library (`Library::read_only`;
+    /// DESIGN, "The manual"): what the page asks (an edit, a note, a
+    /// rename, a move, a removal, an image, a restore, a merge, a kernel's
+    /// outputs) and, below it, every save of a note.
+    pub fn writable(&self) -> Result<(), Refusal> {
+        if self.library.is_read_only() {
+            return Err((
+                ErrorCode::ReadOnly,
+                panda_core::library::READ_ONLY.to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Runs `f` on the database. When it fails, the run goes on with a
     /// database in memory (the documents are in memory and the files are
     /// the truth: nothing waits on the database), and every page is told
@@ -385,6 +399,12 @@ impl Shared {
     /// written in); in a coordinated library, inside a coordinated write,
     /// through Panda's own folder too.
     fn replace(&self, file: &Path, bytes: &[u8], new: bool) -> io::Result<()> {
+        if self.library.is_read_only() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                panda_core::library::READ_ONLY,
+            ));
+        }
         if let Some(key) = self.library.key(file)
             && self.library.is_own(&key)
         {
@@ -759,8 +779,10 @@ impl Docs {
     }
 
     /// Refuses `to` (what was asked, as a verb) for a file opened alone:
-    /// nothing but that file is written.
+    /// nothing but that file is written; and anything in a read-only
+    /// library (DESIGN, "The manual").
     fn alone(&self, to: &str) -> Result<(), Refusal> {
+        self.shared.writable()?;
         match self.library().alone(to) {
             Some(why) => Err((ErrorCode::Alone, why)),
             None => Ok(()),
@@ -2179,6 +2201,9 @@ impl Doc {
 
     /// `push` (call it off the async threads: it waits for the disk).
     pub fn push(&self, id: u64, version: u64, updates: Vec<Update>, tx: &Outbox) {
+        if let Err((code, why)) = self.shared.writable() {
+            return tx.send(&Message::error(Some(id), code, why));
+        }
         let mut s = lock(&self.state);
         match self.change(&mut s, version, updates, Some((tx, id))) {
             Ok(true) => {}
@@ -2318,6 +2343,7 @@ impl Doc {
     /// an update from `restore` that every follower receives, and is
     /// recorded as restored.
     pub fn restore(&self, n: i64) -> Result<(), Refusal> {
+        self.shared.writable()?;
         // (held from here: a rename waits, so the key stays the file's)
         let _io = lock(&self.io);
         let key = self.key();
@@ -2415,6 +2441,7 @@ impl Doc {
     /// second file. Returns whether it merged with no conflict, and where
     /// that file went.
     pub fn merge(&self, base: &str, text: &str) -> Result<(bool, Option<Kept>), Refusal> {
+        self.shared.writable()?;
         if base.contains('\r') || text.contains('\r') {
             return Err((
                 ErrorCode::BadRequest,
@@ -3184,6 +3211,11 @@ impl Doc {
     /// [`Doc::keep_beside`], the copy named with the extension `ext` (a
     /// notebook's text that could not be put into a notebook: `md`).
     fn keep_beside_as(&self, s: &State, bytes: &[u8], ext: Option<&str>) -> Option<Kept> {
+        // (a read-only library takes no typing: nothing to keep, and
+        // nothing is written in it)
+        if self.shared.library.is_read_only() {
+            return None;
+        }
         // (the person's own file's copy goes to the library's root, never
         // into its folder)
         let here = self.file();
@@ -3481,7 +3513,7 @@ impl Doc {
                     )
                 }
                 _ if outline => render::render_taskpaper(&text),
-                _ => render::render(&text, extensions),
+                _ => render::render_note(&text, extensions),
             })
             .await
             {

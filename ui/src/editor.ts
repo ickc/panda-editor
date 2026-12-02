@@ -119,6 +119,25 @@ export async function sendKept(
 }
 
 
+/** Whether the library takes no typing (`hello`'s `read-only`: Panda's
+ * manual; DESIGN, "The manual"): set before any note opens. */
+let libraryReadOnly = false;
+
+/** The library takes no typing, or does (`hello`). */
+export function setLibraryReadOnly(on: boolean): void {
+  libraryReadOnly = on;
+}
+
+/** A read-only library's text: CodeMirror's read-only state (typing,
+ * pasting, dropping and the commands that ask it change nothing; the
+ * cursor, the selection, Find and copying still work), and no change of
+ * the text at all but the server's (a command that does not ask). The
+ * server refuses every write too: this is the page's half. */
+const readOnlyText: Extension = [
+  EditorState.readOnly.of(true),
+  EditorState.transactionFilter.of((tr) => (tr.docChanged && tr.annotation(Transaction.remote) !== true ? [] : tr)),
+];
+
 /** For a frame, every character of the text inside one mark: CodeMirror
  * takes the lines' text nodes out and puts them into it, and back, and
  * the spelling's marks WebKit kept on them go (`checkSpelling`). */
@@ -296,6 +315,7 @@ export class Session {
         this.spelling.of(this.spellAttributes()),
         freshTextField,
         this.extra,
+        libraryReadOnly ? readOnlyText : [],
         // a tooltip (a formula being typed, the notes `[[` offers, the
         // button at a link) stays in the text's pane: not under the bar
         tooltips({ tooltipSpace: (view) => view.scrollDOM.getBoundingClientRect() }),

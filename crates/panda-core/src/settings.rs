@@ -92,7 +92,8 @@ pub fn path_id(root: &Path) -> String {
 /// The settings of a file opened alone (`Library::open_lone`): its folder's
 /// `.panda` is neither read nor made (in macOS's sandbox it cannot even be
 /// read), so the identifier comes from the file's path and the format is
-/// the default.
+/// the default. So too for a read-only library (`Library::read_only`: the
+/// manual), given its folder: nothing is made in it.
 pub fn lone(file: &Path) -> Settings {
     Settings {
         id: path_id(file),

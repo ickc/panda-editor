@@ -93,7 +93,7 @@ cleanup() {
         kill "$jupyter" 2>/dev/null || true
         wait "$jupyter" 2>/dev/null || true
     fi
-    for pid in "$server" "${secret_server:-}" "${first_server:-}" "${trust_servers[@]}" "${relaunch_servers[@]}" "${switcher_servers[@]}" "${cloud_servers[@]}"; do
+    for pid in "$server" "${secret_server:-}" "${first_server:-}" "${readonly_server:-}" "${trust_servers[@]}" "${relaunch_servers[@]}" "${switcher_servers[@]}" "${cloud_servers[@]}"; do
         [ -n "$pid" ] || continue
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
@@ -196,6 +196,21 @@ for project in webkit chromium firefox; do
     fi
     echo "$lurl" >"$d/url"
 done
+
+# Panda's manual served read only, as the Mac application serves it
+# (e2e/tests/readonly.spec.ts): its notes only, in a folder of their own;
+# one server for every engine (nothing in it can change).
+mkdir -p "$work/readonly/library" "$work/readonly/data"
+cp manual/*.md "$work/readonly/library/"
+"$panda" serve "$work/readonly/library" --data "$work/readonly/data" --port 0 --ui ui/dist --no-memory \
+    --read-only --settings "$work/config/readonly-settings.json" >"$work/readonly/log" 2>&1 &
+readonly_server=$!
+rourl=$(address_in "$work/readonly/log")
+if [ -z "$rourl" ]; then
+    echo "the read-only library's server did not start:" >&2
+    cat "$work/readonly/log" >&2
+    exit 1
+fi
 
 # The library switcher (e2e/tests/switcher.spec.ts): for each project that
 # runs it, a server of a library named Notes with a made-up application
@@ -367,6 +382,7 @@ podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -v "$work/restart:$work/restart" -v "$work/soak:$work/soak" -v "$work/config:$work/config" \
     -v "$work/secret/library:$work/secret/library" -e PANDA_SECRET_URL="$surl" -e PANDA_SECRET_LIBRARY="$work/secret/library" \
     -v "$work/trust:$work/trust" -e PANDA_TRUST="$work/trust" \
+    -v "$work/readonly:$work/readonly" -e PANDA_READONLY_URL="$rourl" -e PANDA_READONLY="$work/readonly/library" \
     -v "$work/switcher:$work/switcher" -e PANDA_SWITCHER="$work/switcher" \
     -v "$work/cloud:$work/cloud" -e PANDA_CLOUD="$work/cloud" \
     -v "$work/relaunch:$work/relaunch" -e PANDA_RELAUNCH="$work/relaunch" -e RELAUNCH_MEASURE="${RELAUNCH_MEASURE:-}" -e RELAUNCH_COUNTS="${RELAUNCH_COUNTS:-}" \
