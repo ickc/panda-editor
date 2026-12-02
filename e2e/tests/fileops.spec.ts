@@ -437,3 +437,49 @@ test("typing that never reached the server when the note was removed is kept in 
   await expectOnDisk(copy, "# Note\nnever sent");
   await Promise.all([ca.close(), cb.close()]);
 });
+
+test("a library listed in parts: the files' actions take nothing until the open note is listed, then the open note, never the first row", async ({ page }, info) => {
+  const dir = `t/${info.project.name}-listed-late`;
+  writeDoc(`${dir}/note.md`, "# Note\n");
+  // the list's answer has none of `dir`'s files yet (a big library's first
+  // part); they come in a `listing` sent when the test says
+  let listId = -1;
+  const late: unknown[] = [];
+  const link: { send?: (m: string) => void } = {};
+  await page.routeWebSocket(/\/ws$/, (ws: WebSocketRoute) => {
+    const server = ws.connectToServer();
+    link.send = (m) => ws.send(m);
+    ws.onMessage((m) => {
+      const r = JSON.parse(m.toString()) as { t?: string; id?: number };
+      if (r.t === "list" && r.id !== undefined) listId = r.id;
+      server.send(m);
+    });
+    server.onMessage((m) => {
+      const a = JSON.parse(m.toString()) as { id?: number; files?: { path: string }[]; arriving?: boolean };
+      if (a.id === listId && a.files !== undefined) {
+        late.push(...a.files.filter((f) => f.path.startsWith(`${dir}/`)));
+        a.files = a.files.filter((f) => !f.path.startsWith(`${dir}/`));
+        a.arriving = true;
+        ws.send(JSON.stringify(a));
+        return;
+      }
+      ws.send(m);
+    });
+  });
+  await open(page, `${dir}/note.md`, "# Note\n");
+  await expect(page.locator('#tree [role="treeitem"]').first()).toBeAttached();
+  expect(late.length).toBeGreaterThan(0);
+  // nothing chosen: the open note is not in the tree, and the first row,
+  // there only for Tab, is no choice
+  await expect(page.locator("#file-more")).toHaveAttribute("aria-label", "More actions in the library");
+  // the rest of the list: the open note shown, and it is what actions take
+  link.send?.(JSON.stringify({ t: "listing", files: late, whole: true }));
+  await expect(item(page, `${dir}/note.md`)).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("#file-more")).toHaveAttribute("aria-label", `More actions on ${dir}/note.md`);
+  await action(page, "rename").click();
+  await field(page).fill("renamed");
+  await field(page).press("Enter");
+  await expect(item(page, `${dir}/renamed.md`)).toBeAttached();
+  expect(exists(`${dir}/renamed.md`)).toBe(true);
+  expect(exists("t")).toBe(true);
+});

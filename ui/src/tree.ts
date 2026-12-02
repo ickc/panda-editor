@@ -72,6 +72,12 @@ export class FileTree {
    * list shows it if it has it (a list still arriving may have it only in
    * a later part, and the list may come after the file opened). */
   private shownCurrent = false;
+  /** The tab stop is the first item only so that Tab reaches the tree
+   * (the open file not listed yet, or none): no one chose it, so actions
+   * have nothing to act on until the person moves to an item or the open
+   * file is listed (a library listed in parts renamed its first folder,
+   * 2026-12-02). */
+  private fallback = false;
   /** The list that is shown, as text, to tell an unchanged one. */
   private shown = "";
   /** The edit under way: its field's row, and how it ends. */
@@ -148,7 +154,7 @@ export class FileTree {
     // the item with the focus is the one actions apply to
     tree.addEventListener("focusin", (e) => {
       const item = (e.target as Element).closest<HTMLElement>('[role="treeitem"][data-path]');
-      if (item !== null && item.tabIndex !== 0) this.makeTabStop(item);
+      if (item !== null && (item.tabIndex !== 0 || this.fallback)) this.makeTabStop(item);
     });
   }
 
@@ -241,6 +247,7 @@ export class FileTree {
 
   /** The item actions apply to. */
   target(): Target | null {
+    if (this.fallback) return null;
     const item = this.tree.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]');
     if (item === null) return null;
     return { path: item.dataset["path"] ?? "", kind: item.dataset["kind"] === "folder" ? "folder" : "file" };
@@ -378,7 +385,7 @@ export class FileTree {
       if (scroll) item.scrollIntoView({ block: "nearest" });
     } else {
       const first = this.tree.querySelector<HTMLElement>('[role="treeitem"]');
-      if (first !== null && this.tree.querySelector('[tabindex="0"]') === null) this.makeTabStop(first);
+      if (first !== null && (this.fallback || this.tree.querySelector('[tabindex="0"]') === null)) this.makeTabStop(first, true);
     }
   }
 
@@ -490,7 +497,8 @@ export class FileTree {
     );
   }
 
-  private makeTabStop(item: HTMLElement): void {
+  private makeTabStop(item: HTMLElement, fallback = false): void {
+    this.fallback = fallback;
     for (const old of this.tree.querySelectorAll<HTMLElement>('[role="treeitem"][tabindex="0"]')) old.tabIndex = -1;
     item.tabIndex = 0;
     this.targetChanged(this.target());
