@@ -11,13 +11,13 @@
 
 #![allow(unsafe_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 
 use block2::RcBlock;
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak};
 use objc2::runtime::AnyObject;
 use objc2::runtime::Bool;
 use objc2::{MainThreadMarker, sel};
@@ -35,6 +35,12 @@ thread_local! {
     /// its server runs, let go when it stops. (The main thread's: every
     /// opening and stopping is done there.)
     static HELD: RefCell<HashMap<PathBuf, Retained<NSURL>>> = RefCell::new(HashMap::new());
+    /// The alerts shown (`alert`), for Esc and Cmd-. (`watch_alert_keys`):
+    /// weak, so that an alert answered goes as AppKit lets it go.
+    static ALERTS: RefCell<Vec<Weak<NSAlert>>> = const { RefCell::new(Vec::new()) };
+    /// Whether the monitor of Esc and Cmd-. is there (made at the first
+    /// alert, for the process's life).
+    static ALERT_KEYS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// A bookmark of `path` (a folder or a file), which the process may use
@@ -163,6 +169,8 @@ pub enum Shown {
 /// dialog plug-in sends a message that has no parent window: that alert is
 /// macOS's, over everything, and outlives Panda.) On the main thread; the
 /// sheet returns at once, the application's own alert when it is dismissed.
+/// Its one button, OK, takes Return; Esc and Cmd-. end it as OK does
+/// (`watch_alert_keys`: macOS gives them only to a button titled Cancel).
 pub fn alert(text: &str) -> Option<Shown> {
     let mtm = MainThreadMarker::new()?;
     let app = NSApplication::sharedApplication(mtm);
@@ -170,6 +178,12 @@ pub fn alert(text: &str) -> Option<Shown> {
     alert.setAlertStyle(NSAlertStyle::Warning);
     alert.setMessageText(&NSString::from_str("Panda"));
     alert.setInformativeText(&NSString::from_str(text));
+    watch_alert_keys();
+    ALERTS.with(|a| {
+        let mut a = a.borrow_mut();
+        a.retain(|w| w.load().is_some());
+        a.push(Weak::from_retained(&alert));
+    });
     let usable = |w: &NSWindow| w.isVisible() && !w.isMiniaturized() && w.canBecomeMainWindow();
     let front = [app.keyWindow(), app.mainWindow()]
         .into_iter()
@@ -202,6 +216,68 @@ pub fn alert(text: &str) -> Option<Shown> {
             Some(Shown::Alone)
         }
     }
+}
+
+/// Esc and Cmd-. on an alert of [`alert`]'s, a sheet or alone: its OK
+/// clicked, as Return does. An alert with one
+/// button takes neither key (AppKit gives Esc only to a button titled
+/// Cancel, and a button holds one key: Return is OK's), so a local monitor
+/// of AppKit's key events, made once, sees them first: a key of an alert's
+/// own window (the key window while it is up) is taken there; any other
+/// goes on.
+fn watch_alert_keys() {
+    if ALERT_KEYS.with(|w| w.replace(true)) {
+        return;
+    }
+    let block = RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
+        // SAFETY: AppKit gives the monitor a live event for the call.
+        let e = unsafe { event.as_ref() };
+        if e.r#type() != NSEventType::KeyDown {
+            return event.as_ptr();
+        }
+        let flags = e.modifierFlags() & NSEventModifierFlags::DeviceIndependentFlagsMask;
+        let held = NSEventModifierFlags::Command
+            | NSEventModifierFlags::Control
+            | NSEventModifierFlags::Option
+            | NSEventModifierFlags::Shift;
+        // Esc alone (its key code: the same on every layout), or Cmd-. (by
+        // the character: where the layout has it)
+        let cancel = (e.keyCode() == 53 && !flags.intersects(held))
+            || ((flags & held) == NSEventModifierFlags::Command
+                && e.charactersIgnoringModifiers()
+                    .is_some_and(|c| c.to_string() == "."));
+        if !cancel {
+            return event.as_ptr();
+        }
+        // (AppKit calls the monitor on the main thread)
+        let Some(window) = MainThreadMarker::new().and_then(|mtm| e.window(mtm)) else {
+            return event.as_ptr();
+        };
+        // (the borrow ends before the click, which may show the next alert)
+        let ok = ALERTS.with(|a| {
+            a.borrow()
+                .iter()
+                .filter_map(Weak::load)
+                .find(|al| Retained::as_ptr(&al.window()) == Retained::as_ptr(&window))
+                .and_then(|al| al.buttons().firstObject())
+        });
+        match ok {
+            Some(ok) => {
+                // SAFETY: no sender (the argument objc2 cannot check), on
+                // the main thread, the button alive (held here).
+                unsafe { ok.performClick(None) };
+                std::ptr::null_mut()
+            }
+            None => event.as_ptr(),
+        }
+    });
+    // SAFETY: the block returns the event it was given, or null (dropped),
+    // as the method asks.
+    let monitor = unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block)
+    };
+    // (kept for the process's life: never removed)
+    std::mem::forget(monitor);
 }
 
 /// The `NSWindow` of Tauri's `ns_window` pointer, if any.
@@ -587,6 +663,8 @@ pub mod bench {
         pub group: Vec<isize>,
         pub selected: isize,
         pub bar: bool,
+        /// Whether a sheet is on it (an alert of Panda's).
+        pub sheet: bool,
         pub tab: String,
         pub title: String,
     }
@@ -606,6 +684,7 @@ pub mod bench {
                 .and_then(|g| g.selectedWindow())
                 .map_or(-1, |x| x.windowNumber()),
             bar: group.as_ref().is_some_and(|g| g.isTabBarVisible()),
+            sheet: w.attachedSheet().is_some(),
             tab: w.tab().title().to_string(),
             title: w.title().to_string(),
         })
@@ -702,8 +781,10 @@ pub mod bench {
 
     /// A key pressed (down, then up), synthesized and given to `NSApp`'s
     /// `sendEvent:`, the ordinary path of a key: the key window's views
-    /// (the web view, the page), then the menus. `spec`: `cmd+w`,
-    /// `ctrl+shift+tab`, `cmd+shift+]`, ….
+    /// (the web view, the page), then the menus; with a sheet on the
+    /// window, the sheet's (the key window then, as a keyboard's key
+    /// finds). `spec`: `cmd+w`, `ctrl+shift+tab`, `cmd+shift+]`, `escape`,
+    /// `cmd+.`, ….
     pub fn key(ns_window: *mut std::ffi::c_void, spec: &str) -> Result<(), String> {
         let mtm = MainThreadMarker::new().ok_or("not the main thread")?;
         let w = window(ns_window).ok_or("no window")?;
@@ -760,13 +841,16 @@ pub mod bench {
         }
         let chars = NSString::from_str(if shift { &shifted } else { &plain });
         let app = NSApplication::sharedApplication(mtm);
+        let number = w
+            .attachedSheet()
+            .map_or(w.windowNumber(), |s| s.windowNumber());
         for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
             let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
                 kind,
                 NSPoint::new(0.0, 0.0),
                 flags,
                 0.0,
-                w.windowNumber(),
+                number,
                 None,
                 &chars,
                 &chars,

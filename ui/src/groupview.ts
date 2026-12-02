@@ -129,8 +129,6 @@ export class GroupView {
    * true: kept by the tab, and on the status line while it is shown. */
   notice(tab: Tab, key: string, text: string): void {
     tab.notices.raise(key, text);
-    if (tab !== this.showing) return;
-    if (text === "") this.place.line.clear(key);
-    else this.place.line.raise(key, text);
+    if (tab === this.showing) tab.notices.showOn(this.place.line, key);
   }
 }

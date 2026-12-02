@@ -362,6 +362,10 @@ fn run(
 /// its window at once. Ctrl-R is the library switcher's
 /// (`library.switch`: VS Code's Open Recent key, on every platform; DESIGN,
 /// "The library switcher"), which a browser keeps for reloading the page.
+/// Cmd-1 to Cmd-8 show the tab of that number and Cmd-9 the last
+/// (`tab.show_last`): Safari's, Chrome's and Firefox's rule for their own
+/// tabs, which keep the keys in a browser (Ctrl-1 to
+/// Ctrl-9, VS Code's, stay the page's: `keymap.ts`).
 /// The others the menus take (Cmd-N, Cmd-O, Shift-Cmd-W, Cmd-Q) the page
 /// does not bind.
 pub fn keys(lone: bool) -> Vec<KeyBlock> {
@@ -378,6 +382,15 @@ pub fn keys(lone: bool) -> Vec<KeyBlock> {
             bind("secondary-shift-[", Some("tab.previous")),
             bind("secondary-shift-t", Some("tab.reopen")),
             bind("ctrl-r", Some("library.switch")),
+            bind("secondary-1", Some("tab.show_1")),
+            bind("secondary-2", Some("tab.show_2")),
+            bind("secondary-3", Some("tab.show_3")),
+            bind("secondary-4", Some("tab.show_4")),
+            bind("secondary-5", Some("tab.show_5")),
+            bind("secondary-6", Some("tab.show_6")),
+            bind("secondary-7", Some("tab.show_7")),
+            bind("secondary-8", Some("tab.show_8")),
+            bind("secondary-9", Some("tab.show_last")),
         ]
         .into(),
     }]
@@ -1636,9 +1649,14 @@ mod tests {
             lone[0].bindings.get("ctrl-r"),
             Some(&Some("library.switch".into()))
         );
+        // the tab of a number: Cmd-1 to Cmd-8, and Cmd-9 the last, as in a
+        // browser
+        assert_eq!(bound("secondary-1"), Some(Some("tab.show_1".into())));
+        assert_eq!(bound("secondary-8"), Some(Some("tab.show_8".into())));
+        assert_eq!(bound("secondary-9"), Some(Some("tab.show_last".into())));
         // (Cmd-N, Cmd-O and Shift-Cmd-W are the menus' alone; Ctrl-1 to
         // Ctrl-9 the page's own on an Apple keyboard: keymap.ts)
-        assert_eq!(k[0].bindings.len(), 9);
+        assert_eq!(k[0].bindings.len(), 18);
     }
 
     #[test]

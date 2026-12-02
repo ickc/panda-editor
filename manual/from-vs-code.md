@@ -53,6 +53,7 @@ Some things behave as they do in VS Code and Zed too:
 - **Cmd-T opens a file in a new tab**, in the applications, and Shift-Cmd-O opens a folder, in the Mac application: they do not go to a symbol.
   The Contents panel lists a note's headings instead.
 - **Ctrl-Tab and Ctrl-Shift-Tab**, in the applications, go to the next tab and the one before in the order of the row of tabs, not in the order you last used them.
+- **Ctrl-1 to Ctrl-9** show the tab of that number, as in VS Code (Ctrl-9 the ninth); in the applications **Cmd-1 to Cmd-8** do too and **Cmd-9 shows the last tab**, as in a browser.
 - **Shift-Cmd-Enter** adds a row above in a grid table, and nothing elsewhere: there is no key for a new line above.
 - **The text always wraps**: there is no Option-Z.
 - **Whitespace, once shown, is shown everywhere** in the text, not only in the selection as VS Code shows it at first.

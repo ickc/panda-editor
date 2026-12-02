@@ -1978,11 +1978,12 @@ mod bench {
                     .map(|(l, s)| {
                         let group: Vec<String> = s.group.iter().map(|&n| name(n)).collect();
                         format!(
-                            "bench: state {l} key={} group={} selected={} bar={} tab={:?} title={:?}",
+                            "bench: state {l} key={} group={} selected={} bar={} sheet={} tab={:?} title={:?}",
                             s.key,
                             group.join(","),
                             name(s.selected),
                             s.bar,
+                            s.sheet,
                             s.tab,
                             s.title
                         )

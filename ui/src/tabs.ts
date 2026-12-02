@@ -173,7 +173,8 @@ export class Tabs<T extends Held> {
 
 /** The ordinal words of the tabs of a number (main.ts's `tab.show_1` to
  * `tab.show_9`: VS Code's `openEditorAtIndex1` to `9`, Ctrl-1 to Ctrl-9 on
- * a Mac; 9 is the ninth tab, not the last). */
+ * a Mac; 9 is the ninth tab, not the last, which is `tab.show_last`, Cmd-9
+ * in the applications as in a browser). */
 export const NUMBERS = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth"] as const;
 
 /** The tabs a browser tab kept for a reload (main.ts): its library, the

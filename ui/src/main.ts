@@ -638,6 +638,7 @@ const app: AppCommands = {
   "tab.move_right": () => moveTab(1),
   "tab.reopen": () => reopenClosed(),
   ...Object.fromEntries(NUMBERS.map((_, i) => [`tab.show_${i + 1}`, () => showNumber(i + 1)])),
+  "tab.show_last": () => showNumber(tabs.focused.tabs.length),
   "note.quick_open": () => {
     quickOpen.show("names");
     return true;
@@ -882,6 +883,7 @@ const NOT_DONE: Record<string, () => string> = {
       () => (tabs.isEmpty ? NO_TAB : `There is no ${nth} tab: ${tabs.size === 1 ? "one tab is" : `${tabs.size} tabs are`} open.`),
     ]),
   ),
+  "tab.show_last": () => NO_TAB,
 };
 
 /** Commands that move the cursor or type (an arrow, Backspace, Enter,
@@ -1401,7 +1403,7 @@ function reopenClosed(): boolean {
 }
 
 /** `tab.show_N`: the tab of that number in the order shows; whether there
- * is one (with none, the key goes on). */
+ * is one (with none, the key goes on). `tab.show_last`: the last's number. */
 function showNumber(n: number): boolean {
   const tab = tabs.focused.tabs[n - 1];
   if (tab === undefined) return false;
@@ -2459,7 +2461,8 @@ window.addEventListener("hashchange", () => void openFromHash());
 // preview's frame the browser's own keys apply: it runs no script).
 listenForKeys(window, () => keys, app, () => current()?.view ?? null, () => current()?.kind ?? "markdown");
 // Escape with nothing else to close dismisses the newest notice that stays
-// without the mouse: heard last, on the window, so that what Escape closes first
+// and has a × (a tab's notice told elsewhere too), so that none needs the
+// mouse: heard last, on the window, so that what Escape closes first
 // has taken it (the text's find panel and its cursors, editor.escape; a
 // dialog, a menu, a drawer, the table editor, the live panel, a field's
 // own), each of which prevents its default.

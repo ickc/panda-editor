@@ -1378,6 +1378,7 @@ export const TITLES: Readonly<Record<string, string>> = {
   "tab.show_7": "Tab: the seventh tab",
   "tab.show_8": "Tab: the eighth tab",
   "tab.show_9": "Tab: the ninth tab",
+  "tab.show_last": "Tab: the last tab",
   "debug.record": "Turn the event record on or off",
   "debug.report": "Save a report (for an issue)",
   "view.right": "View: show or close the right sidebar",

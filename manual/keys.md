@@ -400,15 +400,16 @@ macOS adds a few items of its own (in Edit and in Window) that are not listed he
 | Tab: move this tab left |  |  | `tab.move_left` |
 | Tab: move this tab right |  |  | `tab.move_right` |
 | Tab: reopen the tab closed last | Shift-Cmd-T (app) |  | `tab.reopen` |
-| Tab: the first tab | Ctrl-1 |  | `tab.show_1` |
-| Tab: the second tab | Ctrl-2 |  | `tab.show_2` |
-| Tab: the third tab | Ctrl-3 |  | `tab.show_3` |
-| Tab: the fourth tab | Ctrl-4 |  | `tab.show_4` |
-| Tab: the fifth tab | Ctrl-5 |  | `tab.show_5` |
-| Tab: the sixth tab | Ctrl-6 |  | `tab.show_6` |
-| Tab: the seventh tab | Ctrl-7 |  | `tab.show_7` |
-| Tab: the eighth tab | Ctrl-8 |  | `tab.show_8` |
+| Tab: the first tab | Ctrl-1, Cmd-1 (app) |  | `tab.show_1` |
+| Tab: the second tab | Ctrl-2, Cmd-2 (app) |  | `tab.show_2` |
+| Tab: the third tab | Ctrl-3, Cmd-3 (app) |  | `tab.show_3` |
+| Tab: the fourth tab | Ctrl-4, Cmd-4 (app) |  | `tab.show_4` |
+| Tab: the fifth tab | Ctrl-5, Cmd-5 (app) |  | `tab.show_5` |
+| Tab: the sixth tab | Ctrl-6, Cmd-6 (app) |  | `tab.show_6` |
+| Tab: the seventh tab | Ctrl-7, Cmd-7 (app) |  | `tab.show_7` |
+| Tab: the eighth tab | Ctrl-8, Cmd-8 (app) |  | `tab.show_8` |
 | Tab: the ninth tab | Ctrl-9 |  | `tab.show_9` |
+| Tab: the last tab | Cmd-9 (app) |  | `tab.show_last` |
 
 ### Telling us about a problem
 

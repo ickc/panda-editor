@@ -319,6 +319,46 @@ test("Forget is in a row's own menu (its ⋯, a right click, the keys); Escape g
   await expect(list(page)).toBeHidden();
 });
 
+// (the made-up application's page has the applications' keys,
+// `shell::keys`: here Cmd-1 to Cmd-9 reach the page, which a browser's own
+// tabs would keep)
+test("the application's tab keys: Cmd-1 to Cmd-8 the tab of that number, Cmd-9 the last; Ctrl-9 still the ninth", async ({ page }, info) => {
+  const p = info.project.name;
+  test.skip(p === "iphone" || p === "ipad", "a keyboard's: the three engines check the keys");
+  await open(page, p);
+  const names = Array.from({ length: 9 }, (_, i) => `tab-${i + 1}.md`);
+  for (const n of names) fs.writeFileSync(path.join(own(p).library, n), `# ${n}\n`);
+  for (const n of names) {
+    await page.evaluate((path) => window.dispatchEvent(new CustomEvent("panda-app", { detail: { open: path }, cancelable: true })), n);
+    await expect(page).toHaveTitle(`${n} · Panda`);
+  }
+  const strip = page.locator("#strip [role=tab]");
+  await expect(strip).toHaveCount(10);
+  const apple = (await page.locator("html").getAttribute("data-keyboard")) === "apple";
+  const mod = apple ? "Meta" : "Control";
+  await line(page, "# tab-9.md").first().click();
+  await page.keyboard.press(`${mod}+1`);
+  await expect(page).toHaveTitle("note.md · Panda");
+  await page.keyboard.press(`${mod}+8`);
+  await expect(page).toHaveTitle("tab-7.md · Panda");
+  // the tenth tab, the last
+  await page.keyboard.press(`${mod}+9`);
+  await expect(page).toHaveTitle("tab-9.md · Panda");
+  if (apple) {
+    // VS Code's Ctrl-9 is the ninth, as before
+    await page.keyboard.press("Control+9");
+    await expect(page).toHaveTitle("tab-8.md · Panda");
+  }
+  // the command list names it, with its key
+  await page.keyboard.press("F1");
+  const commands = page.getByRole("dialog", { name: "Run a command" });
+  await commands.getByRole("combobox").fill("the last tab");
+  const offered = commands.locator('[role=option][data-path="tab.show_last"]');
+  await expect(offered).toContainText("Tab: the last tab");
+  await expect(offered.locator(".keys")).toHaveText(apple ? "Cmd-9" : "Ctrl-9");
+  await page.keyboard.press("Escape");
+});
+
 test("in a browser: the library's name alone, no chevron, no list, no command", async ({ page }) => {
   await page.goto(server.href);
   await expect(page.locator("#library")).toHaveText(path.basename(library), { timeout: 20_000 });

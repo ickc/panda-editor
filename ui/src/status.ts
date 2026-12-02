@@ -10,7 +10,9 @@
 // - a **state** (the formulas' code missing, a settings file that says
 //   something wrong, typing that waits for its server): raised under a
 //   key, and cleared under that key by the code that knows it ended;
-//   several may show; a person cannot dismiss one that is still true;
+//   several may show; one that something else on the page still tells
+//   (a tab's notice: notices.ts) has a × and goes at Escape, the others
+//   cannot be dismissed while true;
 // - an **event about the person's data** (a conflict copy made, typing
 //   kept beside, a removal, line endings changed): stays until it is
 //   acknowledged, and stacks; nothing overwrites or clears it.
@@ -59,6 +61,11 @@ export class StatusLine {
   private timer: ReturnType<typeof setTimeout> | null = null;
   /** Whether the pointer or the focus is on the answer. */
   private held = false;
+  /** The order messages that stay came in: each one's number. */
+  private count = 0;
+  private readonly order = new WeakMap<Element, number>();
+  /** What a state's dismissal tells its owner (a tab's notices). */
+  private readonly dismissals = new WeakMap<Element, () => void>();
 
   /** The state shown. */
   get state(): State {
@@ -131,13 +138,23 @@ export class StatusLine {
 
   /** A state, under `key`, shown until the code that knows it ended
    * clears it (`clear`, or `raise` with ""). Raised again, its text is
-   * replaced. */
-  raise(key: string, text: string): void {
+   * replaced. With `dismiss`, the person may take it away (its ×, or
+   * Escape: `dismissNewest`), and `dismiss` is told: something else on
+   * the page still says it. */
+  raise(key: string, text: string, dismiss?: () => void): void {
     if (text === "") return this.clear(key);
     const was = this.stateOf(key);
-    if (was !== null && was.textContent === text) return;
+    if (was !== null && was.querySelector("p")?.textContent === text && this.dismissals.has(was) === (dismiss !== undefined)) {
+      if (dismiss !== undefined) this.dismissals.set(was, dismiss);
+      return;
+    }
     const m = message("state", text);
     m.dataset["key"] = key;
+    if (dismiss !== undefined) {
+      this.dismissals.set(m, dismiss);
+      m.append(this.dismissButton(m));
+    }
+    this.order.set(m, ++this.count);
     if (was !== null) was.replaceWith(m);
     else this.states.append(m);
     record("message", { kind: "state", key: keyName(key) });
@@ -166,34 +183,28 @@ export class StatusLine {
     const was = key === "" ? null : this.find(this.events, key);
     const m = message("event", text);
     if (key !== "") m.dataset["key"] = key;
-    const ok = document.createElement("button");
-    ok.type = "button";
-    iconButton(ok, "x", "Dismiss the notice", "Seen: dismiss");
-    ok.addEventListener("click", () => {
-      // the focus, if the button had it (the keyboard's, or an engine
-      // that focuses a clicked button), is not lost with it: to the next
-      // one; else, or with none left, where the person was (focus.ts)
-      const had = document.activeElement === ok;
-      const next = m.nextElementSibling ?? m.previousElementSibling;
-      m.remove();
-      record("message", { kind: "event", acknowledged: true });
-      if (had && next !== null) next.querySelector("button")?.focus();
-    });
-    m.append(ok);
+    m.append(this.dismissButton(m));
+    this.order.set(m, ++this.count);
     if (was !== null) was.replaceWith(m);
     else this.events.append(m);
     if (this.answer === text) this.say("");
     record("message", { kind: "event" });
   }
 
-  /** Dismisses the newest event that stays (Escape, with nothing else for
-   * it to close: main.ts), as its × does; whether there was one. A state
-   * is never dismissed: it is still true. */
+  /** Dismisses the newest message that stays and has a × (Escape, with
+   * nothing else for it to close: main.ts), as its × does; whether there
+   * was one. Newest by the time it came on the line, an event or a state
+   * alike: what just appeared goes first. A
+   * state with no × is never dismissed: it is still true, and nothing
+   * else says so. */
   dismissNewest(): boolean {
-    const m = this.events.lastElementChild;
-    if (m === null) return false;
-    m.remove();
-    record("message", { kind: "event", acknowledged: true });
+    let newest: Element | null = null;
+    for (const m of [...this.events.children, ...this.states.children]) {
+      if (m.parentElement === this.states && !this.dismissals.has(m)) continue;
+      if (newest === null || (this.order.get(m) ?? 0) > (this.order.get(newest) ?? 0)) newest = m;
+    }
+    if (newest === null) return false;
+    this.dismissOne(newest);
     return true;
   }
 
@@ -205,6 +216,35 @@ export class StatusLine {
 
   get failed(): boolean {
     return !this.alert.hidden;
+  }
+
+  /** The × of a message that stays. */
+  private dismissButton(m: HTMLElement): HTMLButtonElement {
+    const ok = document.createElement("button");
+    ok.type = "button";
+    iconButton(ok, "x", "Dismiss the notice", "Seen: dismiss");
+    ok.addEventListener("click", () => {
+      // the focus, if the button had it (the keyboard's, or an engine
+      // that focuses a clicked button), is not lost with it: to the next
+      // one; else, or with none left, where the person was (focus.ts)
+      const had = document.activeElement === ok;
+      const next = m.nextElementSibling ?? m.previousElementSibling;
+      this.dismissOne(m);
+      if (had && next !== null) next.querySelector("button")?.focus();
+    });
+    return ok;
+  }
+
+  /** Takes away a message that stays, as the person asked. */
+  private dismissOne(m: Element): void {
+    m.remove();
+    const dismiss = this.dismissals.get(m);
+    if (dismiss === undefined) {
+      record("message", { kind: "event", acknowledged: true });
+      return;
+    }
+    record("message", { kind: "state", key: keyName((m as HTMLElement).dataset["key"] ?? ""), dismissed: true });
+    dismiss();
   }
 
   private stateOf(key: string): HTMLElement | null {

@@ -44,6 +44,72 @@ test("a tab's notices: raised, replaced, cleared", () => {
   assert.equal(n.has("removed-on-disk"), false);
 });
 
+/** A line that also keeps each state's dismissal, as the status line's ×. */
+function dismissingLine() {
+  const shown = new Map();
+  const dismissals = new Map();
+  return {
+    shown,
+    dismissals,
+    raise: (k, t, d) => {
+      shown.set(k, t);
+      if (d === undefined) dismissals.delete(k);
+      else dismissals.set(k, d);
+    },
+    clear: (k) => {
+      shown.delete(k);
+      dismissals.delete(k);
+    },
+    /** The person's × (or Escape) on `k`. */
+    dismiss(k) {
+      const d = dismissals.get(k);
+      shown.delete(k);
+      dismissals.delete(k);
+      d();
+    },
+  };
+}
+
+test("a tab's notice told elsewhere on the page is dismissed for its tab, until it ends and comes again", () => {
+  const n = new Notices();
+  n.raise("removed-on-disk", "a.md was removed on disk");
+  n.raise("unshown", "too large");
+  n.raise("code-plain", "a long block");
+  const l = dismissingLine();
+  n.raiseOn(l);
+  // the removal and the plain block have a ×; too large has none (nothing
+  // else says why the preview is empty)
+  assert.deepEqual([...l.dismissals.keys()].sort(), ["code-plain", "removed-on-disk"]);
+  l.dismiss("removed-on-disk");
+  assert.equal(l.shown.has("removed-on-disk"), false);
+  // still true: the bar's name says it
+  assert.equal(n.has("removed-on-disk"), true);
+  assert.equal(n.shows("removed-on-disk"), false);
+  // the tab hidden and shown again: it does not come back
+  n.clearFrom(l);
+  n.raiseOn(l);
+  assert.deepEqual([...l.shown.keys()].sort(), ["code-plain", "unshown"]);
+  // said again in the same words (a second event of the same removal):
+  // still dismissed
+  n.raise("removed-on-disk", "a.md was removed on disk");
+  n.showOn(l, "removed-on-disk");
+  assert.equal(l.shown.has("removed-on-disk"), false);
+  // the file back (written again), then removed again: it shows
+  n.raise("removed-on-disk", "");
+  n.showOn(l, "removed-on-disk");
+  n.raise("removed-on-disk", "a.md was removed on disk");
+  n.showOn(l, "removed-on-disk");
+  assert.equal(l.shown.get("removed-on-disk"), "a.md was removed on disk");
+  // other words are news: a dismissed notice shows again
+  l.dismiss("code-plain");
+  n.raise("code-plain", "another long block");
+  n.showOn(l, "code-plain");
+  assert.equal(l.shown.get("code-plain"), "another long block");
+  // one without a × is never dismissed, even when asked
+  n.dismiss("unshown");
+  assert.equal(n.shows("unshown"), true);
+});
+
 const h = (level, text) => ({ level, text });
 
 test("a heading's key: its level, its words, how many alike before it", () => {

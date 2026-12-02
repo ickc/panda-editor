@@ -220,9 +220,11 @@ const APPLE: Block[] = [
     },
   },
   // the tab of a number: VS Code's keys on a Mac (Ctrl-1 to Ctrl-9, the
-  // ninth tab with 9), which no Apple browser keeps (theirs are Command's).
-  // Elsewhere VS Code's are Alt-1 to Alt-9, Firefox's and Chrome's own tabs
-  // on Linux: none (decision 9), the command list and keymap.json
+  // ninth tab with 9), which no Apple browser keeps (theirs are Command's;
+  // in Panda's applications Cmd-1 to Cmd-9 are the page's too, Cmd-9 the
+  // last tab: shell.rs's `keys`). Elsewhere VS
+  // Code's are Alt-1 to Alt-9, Firefox's and Chrome's own tabs on Linux:
+  // none (decision 9), the command list and keymap.json
   {
     bindings: {
       "ctrl-1": "tab.show_1",

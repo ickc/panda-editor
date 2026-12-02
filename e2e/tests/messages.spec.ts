@@ -1,7 +1,9 @@
 // The three kinds of message (status.ts; DESIGN, "Messages"): an answer
 // to a command goes by itself, or at the next command, and stays while
 // the pointer rests on it; a state shows until the code that knows it
-// ended clears it, and cannot be dismissed; an event about the person's
+// ended clears it, and cannot be dismissed unless something else on the
+// page still says it (a note removed on disk: its name in the bar),
+// and then for its tab until it ends and comes again; an event about the person's
 // data stays until it is acknowledged, and nothing overwrites or clears
 // it, opening another note included. And the event record (record.ts):
 // off until turned on; its report names commands, never a note's text
@@ -95,7 +97,7 @@ test("a note removed from this window: its notice is an answer that fades; remov
   await Promise.all([ca.close(), cb.close()]);
 });
 
-test("Escape dismisses the newest notice that stays, after the find panel and the cursors; never a state", async ({ page }, info) => {
+test("Escape dismisses the newest notice that stays, after the find panel and the cursors: the removal on disk, then the events", async ({ page }, info) => {
   const first = docName(info, "msg-esc-1");
   const second = docName(info, "msg-esc-2");
   writeDoc(first, "a\r\nb\nc\r\n");
@@ -129,7 +131,13 @@ test("Escape dismisses the newest notice that stays, after the find panel and th
   await page.keyboard.press("Escape");
   await expect(page.locator(".cm-cursorLayer .cm-cursor")).toHaveCount(1);
   await expect(events(page)).toHaveCount(2);
-  // then the newest notice, and the next
+  await expect(state).toHaveCount(1);
+  // then the newest notice, the removal (the bar still says it), and the
+  // next, the events, newest first
+  await page.keyboard.press("Escape");
+  await expect(state).toHaveCount(0);
+  await expect(page.locator("#file")).toHaveText(`${second} (removed on disk)`);
+  await expect(events(page)).toHaveCount(2);
   await page.keyboard.press("Escape");
   await expect(events(page)).toHaveCount(1);
   await expect(events(page)).toContainText(`${first} had mixed line endings`);
@@ -140,9 +148,8 @@ test("Escape dismisses the newest notice that stays, after the find panel and th
   await expect(item).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(events(page)).toHaveCount(0);
-  // a state is never dismissed: still true
-  await page.keyboard.press("Escape");
-  await expect(state).toContainText("was removed on disk");
+  await expect(state).toHaveCount(0);
+  await expect(page.locator("#notice")).toBeHidden();
 });
 
 test("an answer goes by itself, stays while the pointer rests on it, and goes at the next command", async ({ page }, info) => {
@@ -174,14 +181,15 @@ test("an answer goes by itself, stays while the pointer rests on it, and goes at
   await expect(page.locator("#notice .events")).toHaveAttribute("role", "log");
 });
 
-test("a state shows until it ends, and cannot be dismissed", async ({ page }, info) => {
+test("a state shows until it ends; the removal on disk is dismissed for its tab, until it is removed again", async ({ page }, info) => {
   const name = docName(info, "msg-state");
+  const other = docName(info, "msg-state-other");
   writeDoc(name, "Kept\n");
+  writeDoc(other, "Other\n");
   await openDoc(page, name, "Kept\n");
   fs.rmSync(path.join(library, name));
   const state = page.locator('#notice [data-kind="state"]');
   await expect(state).toContainText("was removed on disk");
-  await expect(state.getByRole("button")).toHaveCount(0);
   // a command's answer does not take it away
   await runCommand(page, "follow the link");
   await expect(answer(page)).toHaveCount(1);
@@ -191,6 +199,29 @@ test("a state shows until it ends, and cannot be dismissed", async ({ page }, in
   await page.keyboard.type("!");
   await expectOnDisk(name, "Kept\n!");
   await expect(state).toHaveCount(0);
+  // removed again: its × (the bar's name still says it)
+  fs.rmSync(path.join(library, name));
+  await expect(state).toContainText("was removed on disk");
+  await state.getByRole("button", { name: "Dismiss the notice" }).click();
+  await expect(state).toHaveCount(0);
+  await expect(page.locator("#file")).toHaveText(`${name} (removed on disk)`);
+  // the tab's: another note in a tab of its own, and back, it stays away
+  await page.evaluate((p) => window.dispatchEvent(new CustomEvent("panda-app", { detail: { open: p }, cancelable: true })), other);
+  await expect(page).toHaveTitle(`${other} · Panda`);
+  await page.locator(`#strip [role=tab][data-path="${name}"]`).click();
+  await expect(page).toHaveTitle(`${name} · Panda`);
+  await expect(page.locator("#file")).toHaveText(`${name} (removed on disk)`);
+  await expect(state).toHaveCount(0);
+  // written again, then removed again: it comes back, and goes at Escape
+  await toEnd(page);
+  await page.keyboard.type("?");
+  await expectOnDisk(name, "Kept\n!?");
+  await expect(page.locator("#file")).toHaveText(name);
+  fs.rmSync(path.join(library, name));
+  await expect(state).toContainText("was removed on disk");
+  await page.keyboard.press("Escape");
+  await expect(state).toHaveCount(0);
+  await expect(page.locator("#file")).toHaveText(`${name} (removed on disk)`);
 });
 
 test("on a phone's width the messages are above the text, never over it", async ({ page }, info) => {
