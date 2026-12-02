@@ -15,6 +15,11 @@ This page says where it follows the Mac's ways and where it does not.
 - **Option with a letter types a character**, as everywhere on a Mac: no Option-letter is a command.
 - **macOS's own tabs**: each library is a tab of the window's tab bar.
   Window > Merge All Windows, Move Tab to New Window, Show Next Tab and Show Previous Tab work as in any Mac application.
+- **Spelling is the Mac's own**: a wrong word gets the red dots under it as you type it, and Edit > Check Spelling While Typing turns that off and on.
+  Code, formulas and the addresses of links are not checked.
+  As in Safari, a word is checked when you type it or move through its paragraph, not a whole note as it opens.
+  A word alone on a line can pass when it is a word in some other language: while macOS's Spelling is on "Automatic by Language", it checks against all its languages until the words around tell it which one you write.
+  To have every word checked as English, choose it in System Settings > Keyboard > Text Input > Edit… > Spelling.
 - **Zoom**: Cmd-+ and Cmd-- make everything larger or smaller, Cmd-0 back to its actual size, from 50 % to 300 %.
 - **Full screen**: View > Toggle Full Screen, or Ctrl-Cmd-F.
 
