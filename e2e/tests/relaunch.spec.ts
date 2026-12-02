@@ -15,7 +15,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { type Browser, expect, type Page } from "@playwright/test";
+import { type Browser, expect, type Page, type WebSocketRoute } from "@playwright/test";
 
 import { newContext, test } from "./helpers";
 
@@ -307,6 +307,143 @@ test("a reload keeps its own tabs; two pages of one library: the last to change 
   await expect.poll(() => remembered(first, url)).toEqual(list([a, b], a, a));
   await first.context().close();
   await second.context().close();
+});
+
+// A tab asked for by its number, or the last, while the remembered tabs are
+// still arriving (Cmd-9 showed the ninth of ten just
+// after a launch): the core's answer to one `open` behind is held, the key
+// given, the answer let go; the tab shown is the one at that number once
+// all are there.
+
+const TEN = Array.from({ length: 10 }, (_, i) => `arrive-${String(i + 1).padStart(2, "0")}.md`);
+
+/** A fresh page of a library with `TEN` remembered, `current` shown, whose
+ * answer to the opening of `held` is kept back until `release` (once:
+ * asked again after a reconnection, it goes through). `cut` drops the
+ * connection and refuses the next until `cut(false)`. Back when `held` is
+ * asked for and the tabs before it are there. */
+async function arriving(
+  browser: Browser,
+  project: string,
+  current: string,
+  held: string,
+): Promise<{ page: Page; release: () => void; cut: (away: boolean) => Promise<void> }> {
+  const { url } = own(project);
+  notes(project, TEN);
+  const setter = await fresh(browser);
+  await setter.goto(`${url}/healthz`);
+  await core(setter, url, { tabs: JSON.stringify(list(TEN, current)), last: current });
+  await setter.context().close();
+  const page = await fresh(browser);
+  let released = false;
+  let away = false;
+  let asked = false;
+  let live: WebSocketRoute | null = null;
+  let letGo: () => void = () => {};
+  await page.routeWebSocket(/\/ws$/, (ws) => {
+    if (away) {
+      void ws.close();
+      return;
+    }
+    live = ws;
+    const server = ws.connectToServer();
+    let id: unknown;
+    const kept: (string | Buffer)[] = [];
+    letGo = () => {
+      for (const m of kept.splice(0)) ws.send(m);
+    };
+    ws.onMessage((m) => {
+      const req = typeof m === "string" ? (JSON.parse(m) as { t?: string; path?: string; id?: unknown }) : {};
+      if (!released && req.t === "open" && req.path === held) {
+        asked = true;
+        id = req.id;
+      }
+      server.send(m);
+    });
+    server.onMessage((m) => {
+      const answer = typeof m === "string" ? (JSON.parse(m) as { id?: unknown }) : {};
+      if (!released && id !== undefined && answer.id === id) kept.push(m);
+      else ws.send(m);
+    });
+  });
+  await page.goto(url + "/");
+  await shows(page, current);
+  await expect.poll(() => asked).toBe(true);
+  const before = TEN.slice(0, TEN.indexOf(held)).concat(TEN.indexOf(current) > TEN.indexOf(held) ? [current] : []);
+  await expect.poll(() => strip(page)).toEqual(before);
+  return {
+    page,
+    release: () => {
+      released = true;
+      // (a connection cut meanwhile: asked for again, it goes through)
+      if (!away) letGo();
+    },
+    cut: async (a) => {
+      away = a;
+      if (a && live !== null) await live.close();
+    },
+  };
+}
+
+test("the last tab asked for while the remembered tabs arrive is the last of them all", async ({ browser }, info) => {
+  const { page, release } = await arriving(browser, info.project.name, TEN[5]!, TEN[4]!);
+  await run(page, "tab.show_last");
+  release();
+  await expect.poll(() => strip(page)).toEqual(TEN);
+  await shows(page, TEN[9]!);
+  await page.context().close();
+});
+
+test("a tab asked for by its number while the remembered tabs arrive is the one at that number once all are there", async ({ browser }, info) => {
+  const { page, release } = await arriving(browser, info.project.name, TEN[5]!, TEN[2]!);
+  // (the strip: the first, the second, the sixth; the third is on its way)
+  if ((await page.locator("html").getAttribute("data-keyboard")) === "apple") {
+    // VS Code's key on an Apple keyboard (keymap.ts), in the text
+    await page.locator(".cm-content").click();
+    await page.keyboard.press("Control+3");
+  } else await run(page, "tab.show_3");
+  release();
+  await expect.poll(() => strip(page)).toEqual(TEN);
+  await shows(page, TEN[2]!);
+  await page.context().close();
+});
+
+test("a tab shown by a click while the last is waited for: the wish is dropped", async ({ browser }, info) => {
+  const { page, release } = await arriving(browser, info.project.name, TEN[5]!, TEN[4]!);
+  await run(page, "tab.show_last");
+  await page.locator(`#strip [role=tab][data-path="${TEN[1]}"]`).click();
+  await shows(page, TEN[1]!);
+  release();
+  await expect.poll(() => strip(page)).toEqual(TEN);
+  await shows(page, TEN[1]!);
+  await page.context().close();
+});
+
+test("the connection away: the last tab is the last of those there, at once", async ({ browser }, info) => {
+  const { page, release, cut } = await arriving(browser, info.project.name, TEN[0]!, TEN[4]!);
+  await cut(true);
+  await expect(page.locator("#status")).toHaveAttribute("data-state", /offline|reconnecting/);
+  await run(page, "tab.show_last");
+  // (the status line says the connection is away)
+  await expect(page).toHaveTitle(`${TEN[3]} · Panda`);
+  release();
+  await cut(false);
+  await expect.poll(() => strip(page)).toEqual(TEN);
+  await shows(page, TEN[3]!);
+  await page.context().close();
+});
+
+test("the connection lost while the last tab is waited for: the last of those there, not waited for", async ({ browser }, info) => {
+  const { page, release, cut } = await arriving(browser, info.project.name, TEN[0]!, TEN[4]!);
+  await run(page, "tab.show_last");
+  await expect(page).toHaveTitle(`${TEN[0]} · Panda`);
+  await cut(true);
+  await expect(page).toHaveTitle(`${TEN[3]} · Panda`);
+  release();
+  await cut(false);
+  await expect.poll(() => strip(page)).toEqual(TEN);
+  await shows(page, TEN[3]!);
+  await page.context().close();
 });
 
 // By hand (RELAUNCH_MEASURE=1 scripts/e2e tests/relaunch.spec.ts): a fresh

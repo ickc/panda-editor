@@ -638,7 +638,7 @@ const app: AppCommands = {
   "tab.move_right": () => moveTab(1),
   "tab.reopen": () => reopenClosed(),
   ...Object.fromEntries(NUMBERS.map((_, i) => [`tab.show_${i + 1}`, () => showNumber(i + 1)])),
-  "tab.show_last": () => showNumber(tabs.focused.tabs.length),
+  "tab.show_last": () => showNumber(0),
   "note.quick_open": () => {
     quickOpen.show("names");
     return true;
@@ -1052,6 +1052,13 @@ function keepPath(path: string): void {
  * their answers (which come first; and a file whose opening drops the
  * connection is then known: `asked`). */
 let behind: { path: string; at: () => number; temporary?: boolean }[] = [];
+/** A tab asked for by its number (0: the last) while tabs are still to
+ * open behind (a fresh page's remembered tabs arriving one after another)
+ * and the connection is open: shown when they have all arrived, not the
+ * one at that place just then. A later wish
+ * replaces it; a tab shown otherwise meanwhile (`switchTo`, a note opened)
+ * drops it; the connection lost, it acts on the tabs there are. */
+let numberWanted: number | null = null;
 let opensBehind = false;
 async function openBehind(): Promise<void> {
   if (opensBehind) return;
@@ -1087,13 +1094,20 @@ async function openBehind(): Promise<void> {
       // (the temporary one, unless one is there already: an opening since)
       if (next.temporary === true && temporaryTab() === null) setTemporary(tab, true);
       adoptKept(tab);
-      // (nothing shown: the address's note could not be opened)
-      if (groupView.shown === null && opening === 0) switchTo(tab);
+      // (nothing shown: the address's note could not be opened; a number
+      // asked for stays waited for)
+      if (groupView.shown === null && opening === 0) {
+        const wanted = numberWanted;
+        switchTo(tab);
+        numberWanted = wanted;
+      }
       record("note", { opened: alias(next.path), behind: true });
     }
   } finally {
     opensBehind = false;
   }
+  // (all there: the tab of a number asked for meanwhile)
+  showWanted();
 }
 
 /** Sends what was kept for notes of this library other than the one the
@@ -1307,6 +1321,8 @@ function shownAgain(tab: Tab, inText: boolean): void {
 function switchTo(tab: Tab, fragment = ""): void {
   // (a file chosen in the drawer: it closes)
   layout.closeMenu();
+  // (a tab shown: a number asked for while tabs arrive is not waited for)
+  numberWanted = null;
   if (tab !== groupView.shown) {
     const inText = focusInText();
     hideShown("another tab shown");
@@ -1403,13 +1419,32 @@ function reopenClosed(): boolean {
 }
 
 /** `tab.show_N`: the tab of that number in the order shows; whether there
- * is one (with none, the key goes on). `tab.show_last`: the last's number. */
+ * is one (with none, the key goes on). `tab.show_last`: 0. While tabs are
+ * still arriving behind, the wish waits for them (`numberWanted`). */
 function showNumber(n: number): boolean {
-  const tab = tabs.focused.tabs[n - 1];
+  if (behind.length > 0 && conn.status === "open") {
+    numberWanted = n;
+    return true;
+  }
+  numberWanted = null;
+  const list = tabs.focused.tabs;
+  const tab = list[n === 0 ? list.length - 1 : n - 1];
   if (tab === undefined) return false;
   if (tab !== groupView.shown) switchTo(tab);
   return true;
 }
+/** The tab waited for (`numberWanted`), now that the tabs are there or
+ * the connection is away. */
+function showWanted(): void {
+  if (numberWanted !== null && (behind.length === 0 || conn.status !== "open")) {
+    const n = numberWanted;
+    numberWanted = null;
+    showNumber(n);
+  }
+}
+conn.onStatus((s) => {
+  if (s !== "open") showWanted();
+});
 
 /** Every tab closed by the person: the window as a library just opened,
  * with no note shown (the bar says "Open a note…"): the address names
@@ -1827,6 +1862,8 @@ async function openFromHash(again = false): Promise<void> {
     adoptKept(tab);
     // (its kernel, if one is connected, comes in a `kernel` event)
     groupView.show(tab);
+    // (a note opened and shown: a number asked for before is not waited for)
+    numberWanted = null;
     const first = !openedOnce;
     openedOnce = true;
     const session = tab.session;
