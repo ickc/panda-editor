@@ -747,7 +747,12 @@ impl Library {
             l.files = self.entries(found);
             return Ok(l);
         }
-        self.walk(&self.root, "", false, &mut l, &mut found)?;
+        if !self.walk(&self.root, "", false, &mut l, &mut found)? {
+            return Err(io::Error::other(
+                "the library's folder is no longer where it was (a symbolic link put in its \
+                 place?): nothing is listed",
+            ));
+        }
         // the person's own files, in the place of the root's of their names
         found.retain(|f| !self.is_own(&f.rel));
         let own: Vec<String> = self.own.iter().map(|(n, _)| n.clone()).collect();
@@ -782,7 +787,10 @@ impl Library {
             if path.is_dir() {
                 l.folders.push(rel.to_string());
                 let deps = deps || is_dependencies(rel.rsplit('/').next().unwrap_or(rel));
-                let _ = self.walk(&path, &format!("{rel}/"), deps, &mut l, &mut found);
+                if let Ok(false) = self.walk(&path, &format!("{rel}/"), deps, &mut l, &mut found) {
+                    // (swapped for a link since it was confined)
+                    return Listing::default();
+                }
             } else {
                 found.extend(self.found(rel, deps));
             }
@@ -843,6 +851,20 @@ impl Library {
             .collect()
     }
 
+    /// The files and folders under the folder `dir` (a real path of the
+    /// library: canonical, inside), `prefix` its path in the library.
+    /// Rule 7 is checked once a folder, not once a file (DESIGN, rule 7,
+    /// "Listed"): the folder's names are read, then the folder is made
+    /// canonical; if that is not `dir` (a symbolic link put in its place,
+    /// or in a folder above it, since it was found), nothing of it is
+    /// listed (`Ok(false)`). In a folder so checked, an entry the system
+    /// says is a regular file is inside by its name alone, and its
+    /// metadata is the entry's own (`DirEntry::metadata`, which does not
+    /// follow a link: a file swapped for a link meanwhile is seen as the
+    /// link); a folder is walked by its name (and checked in its turn); a
+    /// link is resolved in full, as a path a page gives
+    /// ([`Library::found`]), and a link to a folder is never walked.
+    ///
     /// The root's folder must be readable; below it, a folder or an entry
     /// that cannot be read is skipped (a folder of mode 000, one removed
     /// meanwhile), so that one does not empty the whole list. The files
@@ -854,15 +876,18 @@ impl Library {
         deps: bool,
         l: &mut Listing,
         found: &mut Vec<Found>,
-    ) -> io::Result<()> {
-        for entry in fs::read_dir(dir)? {
-            let Ok(entry) = entry else {
-                continue;
-            };
+    ) -> io::Result<bool> {
+        let entries: Vec<fs::DirEntry> = fs::read_dir(dir)?.flatten().collect();
+        // (after the names are read: a swap for a link while they were
+        // read is caught too)
+        if dir.canonicalize()? != dir {
+            return Ok(false);
+        }
+        for entry in entries {
             let Ok(name) = entry.file_name().into_string() else {
                 continue; // not UTF-8: no path of protocol 0 can name it
             };
-            if name.starts_with('.') {
+            if name.starts_with('.') || !is_plain(&name) {
                 continue;
             }
             let rel = format!("{prefix}{name}");
@@ -872,13 +897,35 @@ impl Library {
             if kind.is_dir() {
                 // (unreadable: listed, with nothing in it)
                 let deps = deps || is_dependencies(&name);
-                let _ = self.walk(&entry.path(), &format!("{rel}/"), deps, l, found);
-                l.folders.push(rel);
-            } else if let Some(f) = self.found(&rel, deps) {
-                found.push(f);
+                if !matches!(
+                    self.walk(&entry.path(), &format!("{rel}/"), deps, l, found),
+                    Ok(false)
+                ) {
+                    l.folders.push(rel);
+                }
+            } else if kind.is_file() {
+                let Some(kind) = kind_of(&name) else {
+                    continue;
+                };
+                if kind != Kind::Markdown && deps {
+                    continue;
+                }
+                match entry.metadata() {
+                    Ok(meta) if meta.is_file() => found.push(Found {
+                        rel,
+                        path: entry.path(),
+                        kind,
+                        meta,
+                    }),
+                    // (a link put in its place since the names were read)
+                    Ok(meta) if meta.is_symlink() => found.extend(self.found(&rel, deps)),
+                    _ => {}
+                }
+            } else if kind.is_symlink() {
+                found.extend(self.found(&rel, deps));
             }
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -1169,5 +1216,121 @@ mod tests {
         }
         assert!(Library::open_lone(d.path()).is_err());
         assert!(Library::open_lone(d.path().join("none.md")).is_err());
+    }
+
+    /// The listing's paths and the folders it shows.
+    fn listed(lib: &Library) -> (Vec<String>, Vec<String>) {
+        let l = lib.list().unwrap();
+        (l.files.into_iter().map(|f| f.path).collect(), l.folders)
+    }
+
+    /// Rule 7 in the listing, checked once a folder (DESIGN, rule 7,
+    /// "Listed"): the hostile cases. Each file
+    /// listed is inside, whatever links are in the way; the size and time
+    /// listed are the file's own, not a link's.
+    #[cfg(unix)]
+    #[test]
+    fn a_listing_never_follows_a_link_out() {
+        use std::os::unix::fs::symlink;
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("out");
+        fs::create_dir_all(out.join("deep")).unwrap();
+        fs::write(out.join("secret.md"), "secret").unwrap();
+        fs::write(out.join("deep/deeper.md"), "deeper").unwrap();
+        let root = d.path().join("lib");
+        fs::create_dir_all(root.join("sub/inner")).unwrap();
+        fs::create_dir(root.join(".hidden")).unwrap();
+        fs::write(root.join("a.md"), "a").unwrap();
+        fs::write(root.join("sub/b.md"), "bbbbbb").unwrap();
+        fs::write(root.join("sub/inner/c.md"), "c").unwrap();
+        fs::write(root.join(".hidden/h.md"), "h").unwrap();
+        // a link to a file outside, to a folder outside, inside to inside
+        // (a file, a folder, relative), a link to a link (inside, then
+        // out), into a hidden folder, and a dangling one
+        symlink(out.join("secret.md"), root.join("out.md")).unwrap();
+        symlink(&out, root.join("outdir")).unwrap();
+        symlink(root.join("sub/b.md"), root.join("in.md")).unwrap();
+        symlink(root.join("sub"), root.join("insub")).unwrap();
+        symlink("../a.md", root.join("sub/rel.md")).unwrap();
+        symlink(root.join("in.md"), root.join("chain.md")).unwrap();
+        symlink(root.join("out.md"), root.join("chain-out.md")).unwrap();
+        symlink(root.join(".hidden/h.md"), root.join("to-hidden.md")).unwrap();
+        symlink(root.join("none.md"), root.join("dangling.md")).unwrap();
+        let lib = Library::open(&root).unwrap();
+        let (files, folders) = listed(&lib);
+        assert_eq!(
+            files,
+            [
+                "a.md",
+                "chain.md",
+                "in.md",
+                "sub/b.md",
+                "sub/inner/c.md",
+                "sub/rel.md"
+            ]
+        );
+        // (a link to a folder, inside or out, is not walked)
+        assert_eq!(folders, ["sub", "sub/inner"]);
+        // a link's entry has its target's size, not the link's
+        let l = lib.list().unwrap();
+        let size = |p: &str| l.files.iter().find(|f| f.path == p).unwrap().size;
+        assert_eq!(
+            (size("in.md"), size("chain.md"), size("sub/b.md")),
+            (6, 6, 6)
+        );
+        assert!(lib.list_under("outdir").files.is_empty());
+        assert_eq!(lib.list_under("sub").files.len(), 3);
+
+        // a folder replaced by a link out between two listings: neither it
+        // nor anything under it, by the listing or by list_under
+        fs::rename(root.join("sub"), d.path().join("sub-moved")).unwrap();
+        symlink(&out, root.join("sub")).unwrap();
+        let (files, folders) = listed(&lib);
+        assert_eq!(files, ["a.md"]);
+        assert!(folders.is_empty());
+        assert!(lib.list_under("sub").files.is_empty());
+        assert!(lib.list_under("sub/secret.md").files.is_empty());
+        // a file replaced by a link out: not listed
+        fs::remove_file(root.join("a.md")).unwrap();
+        symlink(out.join("secret.md"), root.join("a.md")).unwrap();
+        assert!(listed(&lib).0.is_empty());
+
+        // a folder walked by a path that is no longer its real one (as when
+        // it is swapped for a link after its parent was read, before it is
+        // opened): nothing of it, not even its name
+        let mut l = Listing::default();
+        let mut found = Vec::new();
+        let swapped = lib.root().join("sub");
+        assert!(
+            !lib.walk(&swapped, "sub/", false, &mut l, &mut found)
+                .unwrap()
+        );
+        assert!(found.is_empty() && l.folders.is_empty());
+
+        // the library's own folder replaced by a link: an error, nothing
+        // listed (before, the folders of where it led were)
+        fs::rename(&root, d.path().join("lib-moved")).unwrap();
+        symlink(&out, &root).unwrap();
+        assert!(lib.list().is_err());
+        assert!(lib.list_under("deep").files.is_empty());
+    }
+
+    /// The person's own files in a listing walked once a folder: listed
+    /// by their names, from outside; a file of the root by an own name is
+    /// not; an own file replaced by a link is not
+    /// (`the_persons_own_file_replaced_by_a_link_or_its_folder_moved`).
+    #[test]
+    fn the_persons_own_files_in_a_listing() {
+        let (_d, lib, data) = with_own();
+        fs::write(lib.root().join("settings.json"), "the root's").unwrap();
+        let l = lib.list().unwrap();
+        let names: Vec<&str> = l.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(names, ["Untitled.md", "settings.json"]);
+        // (the person's, by its size: 3 bytes, not the root's 10)
+        assert_eq!(l.files[1].size, 3);
+        assert_eq!(
+            lib.resolve("settings.json").unwrap(),
+            data.join("settings.json")
+        );
     }
 }
