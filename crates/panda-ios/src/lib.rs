@@ -48,6 +48,10 @@
 mod coordinate;
 #[cfg(target_os = "ios")]
 mod ios;
+// (the bench's probes of a library's first opening and of a listing's
+// scale)
+#[cfg(all(target_os = "ios", feature = "bench"))]
+mod first;
 
 /// Elsewhere: nothing is coordinated.
 #[cfg(not(target_os = "ios"))]
@@ -277,6 +281,11 @@ pub fn run() {
             bench::tour(app.handle());
             #[cfg(feature = "bench")]
             bench::opened(app.handle());
+            #[cfg(all(target_os = "ios", feature = "bench"))]
+            {
+                first::at_launch(app.handle());
+                first::scale(app.handle());
+            }
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -900,6 +909,8 @@ fn leave(app: &AppHandle) {
     for (_, s) in &served {
         s.watching.set(false);
     }
+    #[cfg(all(target_os = "ios", feature = "bench"))]
+    first::screen(false);
     let task = ios::begin_background_task();
     shell.log.say(&format!(
         "leaving: the main thread's part done in {} ms",
@@ -947,6 +958,8 @@ fn back(app: &AppHandle, why: &str) {
     for (_, s) in &served {
         s.watching.set(true);
     }
+    #[cfg(all(target_os = "ios", feature = "bench"))]
+    first::screen(true);
     shell.log.say(why);
     let app = app.clone();
     // (the copies go to the thread: see `leave`)
@@ -1085,6 +1098,12 @@ fn picked(app: &AppHandle, r: Option<Result<ios::Granted, String>>) {
         }
         Some(Ok(g)) => g,
     };
+    // (the bench's build, `PANDA_FIRST`: the first folder picked goes to
+    // the probe of its first opening, which reads it instead of Panda)
+    #[cfg(all(target_os = "ios", feature = "bench"))]
+    let Some(granted) = first::take(app, granted) else {
+        return;
+    };
     let app = app.clone();
     std::thread::spawn(move || {
         let shell = app.state::<Shell>();
@@ -1148,8 +1167,7 @@ fn open_files(app: &AppHandle, paths: Vec<PathBuf>) {
 
 /// Whether two paths name one file (iOS's `/var` is `/private/var`).
 fn same_file(a: &Path, b: &Path) -> bool {
-    a == b
-        || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
 }
 
 /// Shows the file the system gave at `path`, with its access (`grant`:
@@ -1176,9 +1194,9 @@ fn open_file(app: &AppHandle, path: &Path, grant: Option<Result<ios::Granted, St
                 Some(g)
             }
             Err(why) => {
-                shell
-                    .log
-                    .say(&format!("opened: no access with the file nor by its path ({why})"));
+                shell.log.say(&format!(
+                    "opened: no access with the file nor by its path ({why})"
+                ));
                 None
             }
         },
@@ -1217,7 +1235,10 @@ fn show_file(
     // application that does not share it in place), in Panda's own
     // folder's Inbox, where Panda may not write: moved into Panda's own
     // folder, a note of it
-    let own = shell.own.canonicalize().unwrap_or_else(|_| shell.own.clone());
+    let own = shell
+        .own
+        .canonicalize()
+        .unwrap_or_else(|_| shell.own.clone());
     let file = match shell::out_of_inbox(&own, &file) {
         None => file,
         Some(Ok(moved)) => {
@@ -1296,7 +1317,11 @@ fn open_note(app: &AppHandle, key: &str, rel: &str) -> Result<(), String> {
             .eval(shell::to_page(shell::ToPage::Open(rel)))
             .map_err(|e| format!("The page could not be told to open {rel}: {e}"));
     }
-    show(app, key, &format!("{base}{}", panda_server::open::fragment(rel)))
+    show(
+        app,
+        key,
+        &format!("{base}{}", panda_server::open::fragment(rel)),
+    )
 }
 
 /// The bench's build only (`--features bench`): folders given by `PANDA_OPEN` (separated by
