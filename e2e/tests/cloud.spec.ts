@@ -51,9 +51,11 @@ test("a note not downloaded is marked; opening it says it is fetched, then shows
   test.skip(CLOUD === "", "no coordinated server (scripts/e2e starts one)");
   const p = info.project.name;
   const o = own(p);
+  // (named "not downloaded" before it is made: the server asks once about
+  // a file it has seen, until the file changes)
+  fs.writeFileSync(o.remote, "away.md\n");
   fs.writeFileSync(path.join(o.library, "here.md"), "# Here\n");
   fs.writeFileSync(path.join(o.library, "away.md"), "# Away\n\nFrom the cloud.\n");
-  fs.writeFileSync(o.remote, "away.md\n");
   await page.goto(`${o.url}/`);
   await showFiles(page);
   await expect(item(page, "away.md")).toHaveAttribute("data-remote", "true");
@@ -98,10 +100,10 @@ test("a search leaves the notes not downloaded, says how many, and searches them
   const p = info.project.name;
   const o = own(p);
   const word = `quagga${p}`;
+  fs.writeFileSync(o.remote, "far one.md\nfar two.md\n");
   fs.writeFileSync(path.join(o.library, "near.md"), `# Near\n\nA ${word} nearby.\n`);
   fs.writeFileSync(path.join(o.library, "far one.md"), `# Far\n\nA ${word} far away.\n`);
   fs.writeFileSync(path.join(o.library, "far two.md"), `# Far two\n\nNothing.\n`);
-  fs.writeFileSync(o.remote, "far one.md\nfar two.md\n");
   await page.goto(`${o.url}/#near.md`);
   await expect(page.locator(".cm-content .cm-line", { hasText: "# Near" })).toBeVisible();
   const mac = (await page.locator("html").getAttribute("data-keyboard")) === "apple";

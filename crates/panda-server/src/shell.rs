@@ -8,6 +8,7 @@
 //! application tells a page by; the notes a window makes and the Drafts
 //! server lets go; and the list of folders opened recently.
 
+use std::collections::HashMap;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -648,6 +649,176 @@ impl Running {
 impl Drop for Running {
     fn drop(&mut self) {
         self.stop_now();
+    }
+}
+
+/// What an application keeps of a library it serves: its server, and
+/// whatever goes with it there (the iOS application's file presenter and
+/// the folder's access).
+pub trait Serving: Send + Sync {
+    fn running(&self) -> &Running;
+}
+
+impl Serving for Running {
+    fn running(&self) -> &Running {
+        self
+    }
+}
+
+/// The libraries an application keeps served, by key (the iOS
+/// application's: DESIGN, "Several libraries"), each shared
+/// (`Arc`) so that it is used with the list's lock let go.
+///
+/// **The order of locks** (leaving the screen waited 17 to 22 s
+/// behind a re-scan of a large iCloud folder, which held this list's lock
+/// for its whole length):
+///
+/// 1. This list's lock is held only to look a library up, add one or take
+///    one away: never across anything that waits (a re-scan, a flush, a
+///    listener made again, a server started or stopped, a call into the
+///    system). Nothing else is taken while it is held.
+/// 2. Below it, a server's own (`Docs`): the open documents' map only
+///    while it is copied; one document's lock (`Doc::io`) across one disk
+///    operation on its file (a save, a check of it, its coordinated read
+///    or write); the history's lock across one call. A re-scan
+///    ([`Running::recheck`]) holds none of them across its walk, and a
+///    flush ([`Running::flush`]) waits only for a document's own disk
+///    operation under way (its file read again by the re-scan when it
+///    changed, which the save would wait for anyway).
+/// 3. The coordinated answers' map (`Coordinated::remote_of`) only to
+///    read or write it, never across a question to the system.
+///
+/// So the application's main thread never waits on a re-scan, and a flush
+/// waits on nothing but the files it writes.
+pub struct Servers<T> {
+    map: Mutex<HashMap<String, Arc<T>>>,
+}
+
+impl<T> Default for Servers<T> {
+    fn default() -> Self {
+        Servers {
+            map: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl<T: Serving> Servers<T> {
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<T>>> {
+        self.map.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The library of `key`, the lock let go. (Whoever holds the last
+    /// clone of a library taken off the list stops its server when it lets
+    /// go: an application's main thread reads with [`Servers::read`]
+    /// instead, or hands its clones to another thread.)
+    pub fn get(&self, key: &str) -> Option<Arc<T>> {
+        self.map().get(key).cloned()
+    }
+
+    /// What `f` reads of the library of `key` (its address, say), under
+    /// the lock: `f` must only read what the library holds, never wait.
+    pub fn read<R>(&self, key: &str, f: impl FnOnce(&T) -> R) -> Option<R> {
+        self.map().get(key).map(|s| f(s))
+    }
+
+    pub fn contains(&self, key: &str) -> bool {
+        self.map().contains_key(key)
+    }
+
+    pub fn len(&self) -> usize {
+        self.map().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map().is_empty()
+    }
+
+    /// Every library and its key, the lock let go.
+    pub fn all(&self) -> Vec<(String, Arc<T>)> {
+        self.map()
+            .iter()
+            .map(|(k, s)| (k.clone(), s.clone()))
+            .collect()
+    }
+
+    pub fn insert(&self, key: String, served: T) {
+        self.map().insert(key, Arc::new(served));
+    }
+
+    /// Taken off the list. Its server stops when the last user of it is
+    /// done (a re-scan under way keeps it until it ends): [`Servers::stop`].
+    pub fn remove(&self, key: &str) -> Option<Arc<T>> {
+        self.map().remove(key)
+    }
+
+    /// Every library taken off the list.
+    pub fn drain(&self) -> Vec<Arc<T>> {
+        self.map().drain().map(|(_, s)| s).collect()
+    }
+
+    /// Looks at the library of `key` again ([`Running::recheck`]), the
+    /// list's lock let go first: `None` when it is not served (or stopped).
+    pub fn recheck(&self, key: &str) -> Option<Rechecked> {
+        self.get(key)?.running().recheck()
+    }
+
+    /// Writes what is not on disk yet in every library
+    /// ([`Running::flush`]), the list's lock let go first: how many.
+    pub fn flush(&self) -> usize {
+        let all = self.all();
+        for (_, s) in &all {
+            s.running().flush();
+        }
+        all.len()
+    }
+
+    /// A library taken off the list ([`Servers::remove`], [`Servers::drain`])
+    /// stopped: by `stop` at once when nothing else uses it; else what is
+    /// not on disk yet written now, and the server stopped when its last
+    /// user is done with it (`Running`'s drop, the first of `T`'s fields
+    /// to be dropped when it is declared first).
+    pub fn stop(served: Arc<T>, stop: impl FnOnce(T)) {
+        match Arc::try_unwrap(served) {
+            Ok(s) => stop(s),
+            Err(shared) => shared.running().flush(),
+        }
+    }
+}
+
+/// One look at a library at a time (a re-scan: [`Servers::recheck`]), and
+/// one more after it when it is asked for meanwhile: the changes a sync
+/// brings come in bursts, and a look begun before the last of them may
+/// have missed it.
+#[derive(Default)]
+pub struct Looks {
+    /// (a look under way, one more asked for)
+    state: Mutex<(bool, bool)>,
+}
+
+impl Looks {
+    /// A look asked for: `true` when the caller is to make it (none under
+    /// way); else one more is noted for after the one under way.
+    pub fn ask(&self) -> bool {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if s.0 {
+            s.1 = true;
+            false
+        } else {
+            s.0 = true;
+            true
+        }
+    }
+
+    /// A look ended: `true` when one more is to be made now.
+    pub fn ended(&self) -> bool {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if s.1 {
+            s.1 = false;
+            true
+        } else {
+            s.0 = false;
+            false
+        }
     }
 }
 

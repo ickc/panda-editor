@@ -99,7 +99,6 @@ mod ios {
     }
 }
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -116,7 +115,9 @@ use tauri::{
 /// file's `last` (the Mac's Drafts key: the same file's format).
 const OWN: &str = shell::DRAFTS_KEY;
 
-/// A library's server, while Panda runs.
+/// A library's server, while Panda runs. (Its fields are dropped in this
+/// order: the server stopped, what was typed written, before the folder's
+/// access is let go.)
 struct Served {
     running: Running,
     /// The file presenter on its folder.
@@ -124,15 +125,15 @@ struct Served {
     /// A picked folder's access, held while its server runs (Panda's own
     /// folder needs none).
     scope: Option<ios::Scope>,
-    /// A look at the library is under way (the presenter's changes of the
-    /// folder come in bursts: one look at a time, one more after it).
-    looking: Arc<Mutex<LookState>>,
+    /// One look at the library at a time, one more after it (the
+    /// presenter's changes of the folder come in bursts).
+    looks: shell::Looks,
 }
 
-#[derive(Default)]
-struct LookState {
-    running: bool,
-    again: bool,
+impl shell::Serving for Served {
+    fn running(&self) -> &Running {
+        &self.running
+    }
 }
 
 /// The application's state.
@@ -144,8 +145,13 @@ struct Shell {
     /// "On My iPhone" or "On My iPad" (read on the main thread at launch).
     on_my: &'static str,
     /// Each library opened, by its key (Panda's own: [`OWN`]; a picked
-    /// folder: its path), until Panda quits or it is forgotten.
-    servers: Mutex<HashMap<String, Served>>,
+    /// folder: its path), until Panda quits or it is forgotten. Its lock is
+    /// held only to look one up, add or take one away, never across a
+    /// re-scan, a flush or anything that touches the disk (the order of
+    /// locks: `shell::Servers`); the others here are held as briefly, and
+    /// `opening` alone is held across a server's start, never taken by a
+    /// re-scan, a flush or the main thread's leaving.
+    servers: shell::Servers<Served>,
     /// The key of the library the window shows.
     current: Mutex<String>,
     /// The folders picked, most recent first (`shell::Recent`: each with
@@ -232,7 +238,7 @@ pub fn run() {
                 ui: app.path().resource_dir()?.join("ui"),
                 own,
                 on_my: ios::on_my(),
-                servers: Mutex::new(HashMap::new()),
+                servers: shell::Servers::default(),
                 current: Mutex::new(String::new()),
                 recent: Mutex::new(recent),
                 bases: Arc::new(Mutex::new(Vec::new())),
@@ -265,9 +271,8 @@ pub fn run() {
             if let RunEvent::Exit = event {
                 // what is not on disk yet goes there before the process ends
                 let shell = app.state::<Shell>();
-                let served: Vec<Served> = lock(&shell.servers).drain().map(|(_, s)| s).collect();
-                for s in served {
-                    s.running.stop();
+                for s in shell.servers.drain() {
+                    shell::Servers::stop(s, |s| s.running.stop());
                 }
                 shell.log.say("stopped");
             }
@@ -283,8 +288,8 @@ pub fn run() {
 fn serve(app: &AppHandle, key: &str) -> Result<(String, String), String> {
     let shell = app.state::<Shell>();
     let _one = lock(&shell.opening);
-    if let Some(s) = lock(&shell.servers).get(key) {
-        return Ok((key.to_string(), s.running.address()));
+    if let Some(address) = shell.servers.read(key, |s| s.running.address()) {
+        return Ok((key.to_string(), address));
     }
     if key == OWN {
         // (the bench's build may be asked for a note to open first)
@@ -344,10 +349,10 @@ fn opened(app: &AppHandle, old: &Path, granted: ios::Granted) -> Result<(String,
         );
     }
     write_recent(app);
-    if let Some(s) = lock(&shell.servers).get(&key) {
+    if let Some(address) = shell.servers.read(&key, |s| s.running.address()) {
         // (picked again while it runs: its access is held already, the new
         // one let go with `granted`)
-        return Ok((key, s.running.address()));
+        return Ok((key, address));
     }
     let path = granted.path.clone();
     start(app, &key, &path, Some(granted.scope))
@@ -390,7 +395,7 @@ fn start(
     shell.log.say(&format!(
         "server listening in {} ms ({} libraries)",
         t.elapsed().as_millis(),
-        lock(&shell.servers).len() + 1
+        shell.servers.len() + 1
     ));
     #[cfg(feature = "bench")]
     shell.log.say(&format!("address {}", running.address()));
@@ -414,14 +419,29 @@ fn start(
                 coordinate::probe(&root, c, temporary, &|line| log.say(&line));
             });
         }
+        #[cfg(all(target_os = "ios", feature = "bench"))]
+        if std::env::var_os("PANDA_LIST_PROBE").is_some() {
+            let (log, root, c) = (
+                shell.log.clone(),
+                running.library().to_path_buf(),
+                c.clone(),
+            );
+            std::thread::spawn(move || {
+                // (after the page's first list, not beside it)
+                std::thread::sleep(std::time::Duration::from_secs(15));
+                coordinate::list_probe(&root, c, &|line| log.say(&line));
+            });
+        }
+        #[cfg(feature = "bench")]
+        bench::rescans(app, key);
     }
-    lock(&shell.servers).insert(
+    shell.servers.insert(
         key.to_string(),
         Served {
             running,
             watching,
             scope,
-            looking: Arc::new(Mutex::new(LookState::default())),
+            looks: shell::Looks::default(),
         },
     );
     Ok((key.to_string(), address))
@@ -658,9 +678,9 @@ fn route(app: &AppHandle, url: &Url, new_window: bool) -> bool {
     let shell = app.state::<Shell>();
     let bases = lock(&shell.bases).clone();
     let current = lock(&shell.current).clone();
-    let here = lock(&shell.servers)
-        .get(&current)
-        .map(|s| s.running.base().to_string())
+    let here = shell
+        .servers
+        .read(&current, |s| s.running.base().to_string())
         .unwrap_or_default();
     let target = if bases
         .iter()
@@ -708,9 +728,7 @@ fn guard(window: WebviewWindow, bases: Arc<Mutex<Vec<String>>>) {
             let app = window.app_handle();
             let shell = app.state::<Shell>();
             let current = lock(&shell.current).clone();
-            let page = lock(&shell.servers)
-                .get(&current)
-                .map(|s| s.running.address());
+            let page = shell.servers.read(&current, |s| s.running.address());
             if let Some(page) = page.and_then(|p| Url::parse(&p).ok()) {
                 let _ = window.navigate(page);
             }
@@ -733,7 +751,7 @@ fn heard(app: &AppHandle, key: &str) -> ios::Heard {
             look_again(&app, &key, "the folder changed");
             return;
         }
-        if let Some(s) = lock(&shell.servers).get(&key) {
+        if let Some(s) = shell.servers.get(&key) {
             s.running.changed(&paths);
         }
     })
@@ -741,48 +759,39 @@ fn heard(app: &AppHandle, key: &str) -> ios::Heard {
 
 /// The library of `key` looked at again (`Running::recheck`), on a thread
 /// of its own; one look at a time, and one more after it when asked again
-/// meanwhile (a sync's changes come in bursts).
+/// meanwhile (`shell::Looks`: a sync's changes come in bursts). The list of
+/// libraries is not locked while it looks.
 fn look_again(app: &AppHandle, key: &str, why: &'static str) {
     let shell = app.state::<Shell>();
-    let Some(looking) = lock(&shell.servers).get(key).map(|s| s.looking.clone()) else {
+    let Some(served) = shell.servers.get(key) else {
         return;
     };
-    {
-        let mut l = lock(&looking);
-        if l.running {
-            l.again = true;
-            return;
-        }
-        l.running = true;
+    if !served.looks.ask() {
+        return;
     }
-    let app = app.clone();
-    let key = key.to_string();
+    let log = shell.log.clone();
+    let name = name_of(Path::new(key));
     std::thread::spawn(move || {
         loop {
-            let shell = app.state::<Shell>();
             let t = Instant::now();
-            let r = lock(&shell.servers)
-                .get(&key)
-                .and_then(|s| s.running.recheck());
-            if let Some(r) = r {
-                shell.log.say(&format!(
-                    "{why}: rechecked in {} ms ({} open, {} changed; {} files listed, {} came, {} went)",
+            if let Some(r) = served.running.recheck() {
+                log.say(&format!(
+                    "{why}: rechecked in {} ms ({} open, {} changed; {} files listed, {} came, {} went, {} marks changed; {name})",
                     t.elapsed().as_millis(),
                     r.open,
                     r.changed,
                     r.files,
                     r.came,
-                    r.went
+                    r.went,
+                    r.marked
                 ));
             }
-            let mut l = lock(&looking);
-            if l.again {
-                l.again = false;
-            } else {
-                l.running = false;
+            if !served.looks.ended() {
                 break;
             }
         }
+        // (a library forgotten meanwhile: its server stops here, with
+        // this last use of it)
     });
 }
 
@@ -799,22 +808,30 @@ fn look_again(app: &AppHandle, key: &str, why: &'static str) {
 fn leave(app: &AppHandle) {
     let shell = app.state::<Shell>();
     shell.away.store(true, Ordering::SeqCst);
-    for s in lock(&shell.servers).values() {
+    let t = Instant::now();
+    // (the list's lock only to copy it: a re-scan under way never holds
+    // it, so the main thread waits on none; the copies go to the
+    // flush's thread, so that a library forgotten meanwhile is never
+    // stopped here)
+    let served = shell.servers.all();
+    for (_, s) in &served {
         s.watching.set(false);
     }
     let task = ios::begin_background_task();
+    shell.log.say(&format!(
+        "leaving: the main thread's part done in {} ms",
+        t.elapsed().as_millis()
+    ));
     let asked = task.is_some();
     let app = app.clone();
     std::thread::spawn(move || {
         let shell = app.state::<Shell>();
         let t = Instant::now();
-        let n = {
-            let servers = lock(&shell.servers);
-            for s in servers.values() {
-                s.running.flush();
-            }
-            servers.len()
-        };
+        let n = served.len();
+        for (_, s) in &served {
+            s.running.flush();
+        }
+        drop(served);
         shell.log.say(&format!(
             "suspended: flushed in {} ms (a background task: {}), {n} libraries",
             t.elapsed().as_millis(),
@@ -843,25 +860,21 @@ fn back(app: &AppHandle, why: &str) {
     if !shell.away.swap(false, Ordering::SeqCst) {
         return;
     }
-    let keys: Vec<String> = {
-        let servers = lock(&shell.servers);
-        for s in servers.values() {
-            s.watching.set(true);
-        }
-        servers.keys().cloned().collect()
-    };
+    let served = shell.servers.all();
+    for (_, s) in &served {
+        s.watching.set(true);
+    }
     shell.log.say(why);
     let app = app.clone();
+    // (the copies go to the thread: see `leave`)
     std::thread::spawn(move || {
         let shell = app.state::<Shell>();
-        for key in &keys {
-            let servers = lock(&shell.servers);
+        let keys: Vec<String> = served.iter().map(|(k, _)| k.clone()).collect();
+        for (_, s) in &served {
             // (iOS may take a held application's listening socket away,
             // which the simulator never does: `Running::answers`. The page
             // asks for its server again every few seconds, and finds it.)
-            if let Some(s) = servers.get(key)
-                && !s.running.answers(ANSWERS_WITHIN)
-            {
+            if !s.running.answers(ANSWERS_WITHIN) {
                 match s.running.listen_again() {
                     Ok(()) => shell
                         .log
@@ -903,7 +916,7 @@ impl Host for IosHost {
     fn switch(&self, key: &str) -> Result<(), String> {
         let shell = self.app.state::<Shell>();
         let t = Instant::now();
-        let running = lock(&shell.servers).contains_key(key);
+        let running = shell.servers.contains(key);
         let (key, address) = serve(&self.app, key)?;
         let served = t.elapsed().as_millis();
         show(&self.app, &key, &address)?;
@@ -962,11 +975,14 @@ impl Host for IosHost {
             *recent = shell::forget(&recent, &path);
         }
         write_recent(&self.app);
-        let served = lock(&shell.servers).remove(key);
+        let served = shell.servers.remove(key);
         if let Some(s) = served {
             s.watching.set(false);
-            s.running.stop();
-            drop(s.scope);
+            // (a re-scan of it under way: its server stops when that ends)
+            shell::Servers::stop(s, |s| {
+                s.running.stop();
+                drop(s.scope);
+            });
         }
         shell.log.say("forgotten");
         Ok(())
@@ -1044,6 +1060,30 @@ mod bench {
         }
     }
 
+    /// With `PANDA_RESCANS=SECONDS` (a measurement on a phone): the
+    /// library of `key` looked at again and again, back to back, for that
+    /// long, from 3 s after its server started (the page has listed it by
+    /// then), so that leaving the screen falls during a re-scan.
+    pub fn rescans(app: &AppHandle, key: &str) {
+        let Some(seconds) = std::env::var("PANDA_RESCANS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+        else {
+            return;
+        };
+        let (app, key) = (app.clone(), key.to_string());
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let t = Instant::now();
+            app.state::<Shell>().log.say("rescans: began");
+            while t.elapsed().as_secs() < seconds {
+                look_again(&app, &key, "rescans");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            app.state::<Shell>().log.say("rescans: ended");
+        });
+    }
+
     pub fn tour(app: &AppHandle) {
         let shell = app.state::<Shell>();
         let Some(list) = std::env::var_os("PANDA_OPEN") else {
@@ -1114,7 +1154,7 @@ mod bench {
                 std::thread::sleep(pause);
                 shell.log.say(&format!(
                     "memory, {} libraries: {}",
-                    lock(&shell.servers).len(),
+                    shell.servers.len(),
                     ios::memory()
                 ));
             }

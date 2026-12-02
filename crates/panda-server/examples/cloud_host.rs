@@ -65,6 +65,19 @@ impl MadeUp {
             .any(|l| l.trim() == rel)
     }
 
+    /// `file`'s content on the device now: its change time moved, as the
+    /// system's fetch moves it (the content written, its "dataless" flag
+    /// cleared), which has the core ask about it again.
+    fn downloaded(&self, file: &Path) {
+        self.downloaded
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(file.to_path_buf());
+        if let Ok(m) = std::fs::metadata(file) {
+            let _ = std::fs::set_permissions(file, m.permissions());
+        }
+    }
+
     fn is_remote(&self, file: &Path) -> bool {
         self.named(file)
             && !self
@@ -80,10 +93,7 @@ impl Coordinator for MadeUp {
         self.said(&format!("read {}", self.rel(file)));
         if self.is_remote(file) {
             std::thread::sleep(FETCH);
-            self.downloaded
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(file.to_path_buf());
+            self.downloaded(file);
         }
         read(file);
         Ok(())
@@ -112,10 +122,9 @@ impl Coordinator for MadeUp {
 
     fn fetch(&self, files: &[PathBuf]) {
         self.said(&format!("fetch {}", files.len()));
-        self.downloaded
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .extend(files.iter().cloned());
+        for f in files {
+            self.downloaded(f);
+        }
     }
 }
 

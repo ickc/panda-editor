@@ -481,3 +481,186 @@ fn the_persons_settings_file_in_drafts_and_nothing_else_of_its_folder() {
     assert!(settings.exists());
     let _ = temporary;
 }
+
+/// A made-up iCloud whose answer to "downloaded?" for `slow.md` waits
+/// until the test lets it go (a re-scan of a large iCloud folder: 17 to
+/// 22 s on the phone); a re-scan's thread (named `rescan`) that
+/// waits there is said on `entered`. Reads, writes and moves are plain.
+struct SlowCloud {
+    gate: std::sync::Mutex<bool>,
+    opened: std::sync::Condvar,
+    entered: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+}
+
+impl panda_core::coordinated::Coordinator for SlowCloud {
+    fn read(
+        &self,
+        file: &std::path::Path,
+        read: &mut dyn FnMut(&std::path::Path),
+    ) -> std::io::Result<()> {
+        read(file);
+        Ok(())
+    }
+    fn write(
+        &self,
+        item: &std::path::Path,
+        write: &mut dyn FnMut(&std::path::Path),
+    ) -> std::io::Result<()> {
+        write(item);
+        Ok(())
+    }
+    fn moving(
+        &self,
+        from: &std::path::Path,
+        to: &std::path::Path,
+        f: &mut dyn FnMut(&std::path::Path, &std::path::Path) -> bool,
+    ) -> std::io::Result<()> {
+        f(from, to);
+        Ok(())
+    }
+    fn remote_files(&self, files: &[std::path::PathBuf]) -> Vec<bool> {
+        if files.iter().any(|f| f.ends_with("slow.md")) {
+            if std::thread::current().name() == Some("rescan")
+                && let Some(tx) = self.entered.lock().unwrap().as_ref()
+            {
+                let _ = tx.send(());
+            }
+            let mut open = self.gate.lock().unwrap();
+            while !*open {
+                open = self.opened.wait(open).unwrap();
+            }
+        }
+        vec![false; files.len()]
+    }
+}
+
+/// On the phone, leaving the screen waited 17 to 22 s for a re-scan
+/// of a large iCloud folder to end (the list of libraries locked across
+/// it). Here a re-scan waits inside the system's answer for as long as
+/// the test likes; meanwhile everything leaving the screen does (the
+/// flush of every library, with what was typed written), a switch's
+/// lookup, a library added and one forgotten all go on at once.
+#[test]
+fn leaving_a_switch_and_a_forget_never_wait_on_a_rescan() {
+    let top = tempfile::tempdir().unwrap();
+    let (la, lb, lc) = (
+        top.path().join("a"),
+        top.path().join("b"),
+        top.path().join("c"),
+    );
+    for d in [&la, &lb, &lc] {
+        std::fs::create_dir(d).unwrap();
+        std::fs::write(d.join("n.md"), "one\n").unwrap();
+    }
+    let data = tempfile::tempdir().unwrap();
+    let cloud = std::sync::Arc::new(SlowCloud {
+        gate: std::sync::Mutex::new(false),
+        opened: std::sync::Condvar::new(),
+        entered: std::sync::Mutex::new(None),
+    });
+    let start = |path: &std::path::Path, coordinated: bool| {
+        shell::start_coordinated(
+            path,
+            data.path().to_path_buf(),
+            "/nonexistent".into(),
+            None,
+            None,
+            coordinated.then(|| panda_server::Coordination {
+                coordinator: cloud.clone(),
+                temporary: top.path().join("panda-saves"),
+            }),
+        )
+        .unwrap()
+    };
+    let servers = std::sync::Arc::new(shell::Servers::<shell::Running>::default());
+    servers.insert("a".into(), start(&la, true));
+    servers.insert("b".into(), start(&lb, false));
+    // (a library opened while the re-scan waits: its server started here,
+    // outside the test's own runtime)
+    let c_server = start(&lc, false);
+    let base = servers.get("a").unwrap().base().to_string();
+    let client = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    client.block_on(async {
+        let origin = base.trim_end_matches('/').rsplit_once('/').unwrap().0;
+        let ws = format!("ws{}ws", base.strip_prefix("http").unwrap());
+        let mut req = ws.as_str().into_client_request().unwrap();
+        req.headers_mut().insert("Origin", origin.parse().unwrap());
+        let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+        let mut c = Client {
+            ws,
+            next: 1,
+            pending: VecDeque::new(),
+        };
+        c.request(json!({"t": "hello", "protocol": 0, "client": "test"}))
+            .await;
+        c.request(json!({"t": "list"})).await;
+        let opened = c.request(json!({"t": "open", "path": "n.md"})).await;
+        let version = opened["version"].as_u64().unwrap();
+        // a note that came while away: the re-scan asks about it, slowly
+        std::fs::write(la.join("slow.md"), "slow\n").unwrap();
+        let (tx, entered) = std::sync::mpsc::channel();
+        *cloud.entered.lock().unwrap() = Some(tx);
+        let rescan = {
+            let servers = servers.clone();
+            std::thread::Builder::new()
+                .name("rescan".into())
+                .spawn(move || servers.recheck("a"))
+                .unwrap()
+        };
+        entered
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the re-scan asked about the slow note");
+        // typed, not yet saved (the save's time is 300 ms)
+        let pushed = c
+            .request(json!({"t": "push", "path": "n.md", "version": version,
+                "updates": [{"client": "c", "changes": insert(4, 3, " two")}]}))
+            .await;
+        assert_eq!(pushed["accepted"], true);
+        // leaving the screen, a switch, a library opened and one forgotten:
+        // all done while the re-scan waits (each on a thread of its own, so
+        // that a wait would show as a timeout, not as a hung test)
+        let (done, finished) = std::sync::mpsc::channel();
+        {
+            let servers = servers.clone();
+            std::thread::spawn(move || {
+                let flushed = servers.flush();
+                let switched = servers.get("b").map(|s| s.address());
+                servers.insert("c".into(), c_server);
+                let forgotten = servers.remove("b").unwrap();
+                shell::Servers::stop(forgotten, |s| s.stop());
+                let _ = done.send((flushed, switched.is_some(), servers.len()));
+            });
+        }
+        let (flushed, switched, left) = finished
+            .recv_timeout(Duration::from_secs(5))
+            .expect("leaving, a switch and a forget must not wait on the re-scan");
+        assert_eq!((flushed, switched, left), (2, true, 2));
+        assert_eq!(
+            std::fs::read_to_string(la.join("n.md")).unwrap(),
+            "one two\n"
+        );
+        assert!(!rescan.is_finished(), "the re-scan was still waiting");
+        // the re-scan let go: it ends, and found the note that came
+        *cloud.gate.lock().unwrap() = true;
+        cloud.opened.notify_all();
+        let r = rescan.join().unwrap().expect("a served library");
+        assert_eq!((r.files, r.came), (2, 1), "{r:?}");
+    });
+    for s in servers.drain() {
+        shell::Servers::stop(s, |s| s.stop());
+    }
+}
+
+#[test]
+fn one_look_at_a_time_and_one_more_after_it() {
+    let looks = shell::Looks::default();
+    assert!(looks.ask(), "none under way: look");
+    assert!(!looks.ask(), "one under way: one more noted");
+    assert!(!looks.ask(), "asked again: still one more");
+    assert!(looks.ended(), "the one more, now");
+    assert!(!looks.ended(), "nothing more");
+    assert!(looks.ask(), "none under way again");
+}

@@ -458,3 +458,50 @@ async fn temporaries_left_by_a_stopped_save_are_looked_for_in_pandas_folder_only
     assert_eq!(std::fs::read_to_string(&in_library).unwrap(), "someone's");
     drop(second);
 }
+
+/// A re-scan (the check on return, "the folder changed") asks the system
+/// only about the files that came or changed since the last listing,
+/// and tells the pages of a note whose mark changed: one let go by
+/// the system while nothing watched is marked, one fetched is unmarked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rescan_asks_only_about_what_changed_and_tells_the_marks_that_changed() {
+    let t = start(false).await;
+    let mut c = Client::connect(&t.s).await;
+    let list = c.request(json!({"t": "list"})).await;
+    let n = list["files"].as_array().unwrap().len();
+    assert!(n >= 2, "{list}");
+    let asked = || std::mem::take(&mut *t.rec.asked.lock().unwrap()).len();
+    assert_eq!(asked(), n);
+    let recheck = || {
+        let state = t.s.state.clone();
+        tokio::task::spawn_blocking(move || state.docs.recheck())
+    };
+    // nothing changed: the walk asks nothing
+    let r = recheck().await.unwrap();
+    assert_eq!(
+        (r.files, r.came, r.went, r.marked, asked()),
+        (n, 0, 0, 0, 0)
+    );
+    // let go by the system: only its change time moves
+    let away = t.root().join("a.md");
+    t.rec.remote.lock().unwrap().insert(away.clone());
+    let touch = |p: &Path| {
+        let m = std::fs::metadata(p).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::set_permissions(p, m.permissions()).unwrap();
+    };
+    touch(&away);
+    let r = recheck().await.unwrap();
+    assert_eq!((r.came, r.marked, asked()), (0, 1, 1), "{r:?}");
+    let f = c.event("files").await;
+    assert_eq!(f["present"][0]["path"], "a.md", "{f}");
+    assert_eq!(f["present"][0]["remote"], true, "{f}");
+    // fetched again
+    t.rec.remote.lock().unwrap().clear();
+    touch(&away);
+    let r = recheck().await.unwrap();
+    assert_eq!((r.marked, asked()), (1, 1), "{r:?}");
+    let f = c.event("files").await;
+    assert_eq!(f["present"][0]["path"], "a.md", "{f}");
+    assert!(f["present"][0].get("remote").is_none(), "{f}");
+}

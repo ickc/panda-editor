@@ -25,6 +25,7 @@
 //! | A save, a removed note made again, a conflict's second file, a new note or file, an image, a new folder, the library's settings file | a coordinated write "for replacing" of the file or folder, the temporary in Panda's own folder renamed in | Apple: "use it regardless of whether an item is actually in the way" when an item is made or replaced |
 //! | A rename or a move, a removal (a move into `.panda/trash`) | a coordinated move ("for moving" the item, "for replacing" where it goes), and the system told it moved | other programs' references follow it |
 //! | The list, search, the history's copy of a file moved, the links scanned at a rename, `/library/` | not coordinated | they read names, sizes or many files: 2,000 notes in iCloud read in 4.9 s coordinated, 0.16 s plainly |
+//! | Whether a listed file is downloaded | asked of the application for the files that came or changed since the last listing ([`Coordinated::remote_of`]) | 2.3 ms a file on a phone: asking for every file made a listing of 2,000 notes 5 s |
 //!
 //! Two rules a [`Coordinator`] relies on:
 //!
@@ -39,10 +40,15 @@
 //!   again once the move is heard.
 
 use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// What the application does around the core's operations on a library's
 /// files. Each method runs its accessor at most once, synchronously, on the
@@ -68,10 +74,19 @@ pub trait Coordinator: Send + Sync + 'static {
     ) -> io::Result<()>;
     /// Whether the file `file`'s content is not on this device yet (iCloud
     /// Drive has not downloaded it): a read would wait for it to be
-    /// fetched. Asked for each file of the list; it should answer from the
-    /// file's metadata, without reading it. By default, no.
+    /// fetched. It should answer from the file's metadata, without reading
+    /// it. By default, no.
     fn remote(&self, _file: &Path) -> bool {
         false
+    }
+    /// [`Coordinator::remote`] of each of `files`, in their order: what a
+    /// listing asks, once, for the files it has no answer for yet
+    /// ([`Coordinated::remote_of`] keeps the answers while a file's
+    /// metadata stays the same). By default, `remote` of each in turn; an
+    /// application may answer them together (a folder's whole listing at
+    /// once). An answer missing is no.
+    fn remote_files(&self, files: &[PathBuf]) -> Vec<bool> {
+        files.iter().map(|f| self.remote(f)).collect()
     }
     /// Asks the system to fetch `files` (see [`Coordinator::remote`]), all
     /// at once, without waiting: a search of them reads them next. By
@@ -86,6 +101,50 @@ pub trait Coordinator: Send + Sync + 'static {
 pub struct Coordinated {
     coordinator: Arc<dyn Coordinator>,
     temporary: PathBuf,
+    /// The coordinator's answers to "not downloaded?" ([`Coordinated::remote_of`]),
+    /// by file, each with the file's metadata when it was given. Its lock
+    /// is held only to read or write the map, never across a question to
+    /// the coordinator.
+    answers: Arc<Mutex<HashMap<PathBuf, (Seen, bool)>>>,
+}
+
+/// What a file's metadata says that its content's coming or going changes:
+/// its size and modification time, its change time (which moves
+/// when the system fetches the content or lets it go again: the data is
+/// written or taken away, and on Apple's systems the file's `SF_DATALESS`
+/// flag set or cleared, each of which moves it), its inode (another file
+/// at the same path), and on Apple's systems the flags themselves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seen {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    changed: (i64, i64),
+    #[cfg(unix)]
+    inode: u64,
+    flags: u32,
+}
+
+impl Seen {
+    pub fn of(m: &std::fs::Metadata) -> Seen {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        #[cfg(target_os = "ios")]
+        let flags = std::os::ios::fs::MetadataExt::st_flags(m);
+        #[cfg(target_os = "macos")]
+        let flags = std::os::macos::fs::MetadataExt::st_flags(m);
+        #[cfg(not(any(target_os = "ios", target_os = "macos")))]
+        let flags = 0;
+        Seen {
+            len: m.len(),
+            modified: m.modified().ok(),
+            #[cfg(unix)]
+            changed: (m.ctime(), m.ctime_nsec()),
+            #[cfg(unix)]
+            inode: m.ino(),
+            flags,
+        }
+    }
 }
 
 impl fmt::Debug for Coordinated {
@@ -169,6 +228,7 @@ impl Coordinated {
         Coordinated {
             coordinator,
             temporary,
+            answers: Arc::default(),
         }
     }
 
@@ -257,9 +317,45 @@ impl Coordinated {
         }
     }
 
-    /// [`Coordinator::remote`] of `file`.
-    pub fn remote(&self, file: &Path) -> bool {
-        self.coordinator.remote(file)
+    /// Whether each of `files` (with its metadata as the listing read it)
+    /// is not on this device: the answer kept for a file whose metadata is
+    /// the same as when it was given, the others asked of the coordinator
+    /// together ([`Coordinator::remote_files`]), outside the map's lock.
+    /// So a listing asks only for files that came or changed since the last
+    /// one (2.3 ms a file on the phone, 5 s a listing of 2,000 notes
+    /// when every file was asked).
+    pub fn remote_of(&self, files: &[(PathBuf, Seen)]) -> Vec<bool> {
+        let mut out = vec![false; files.len()];
+        let mut ask = Vec::new();
+        let mut at = Vec::new();
+        {
+            let answers = lock(&self.answers);
+            for (i, (file, seen)) in files.iter().enumerate() {
+                match answers.get(file) {
+                    Some((s, remote)) if s == seen => out[i] = *remote,
+                    _ => {
+                        ask.push(file.clone());
+                        at.push(i);
+                    }
+                }
+            }
+        }
+        if ask.is_empty() {
+            return out;
+        }
+        let got = self.coordinator.remote_files(&ask);
+        let mut answers = lock(&self.answers);
+        for ((i, file), remote) in at.into_iter().zip(ask).zip(got) {
+            out[i] = remote;
+            answers.insert(file, (files[i].1, remote));
+        }
+        out
+    }
+
+    /// The answers kept for files not among `listed` let go (a listing of
+    /// the whole library: the files that went).
+    pub fn keep_answers(&self, listed: &HashSet<&Path>) {
+        lock(&self.answers).retain(|f, _| listed.contains(f.as_path()));
     }
 
     /// [`Coordinator::fetch`] of `files`.
@@ -302,6 +398,12 @@ pub mod recording {
         pub remote: Mutex<HashSet<PathBuf>>,
         /// What was asked to be fetched.
         pub fetched: Mutex<Vec<PathBuf>>,
+        /// Each file asked whether it is downloaded, in order (a listing's
+        /// cost, counted in questions).
+        pub asked: Mutex<Vec<PathBuf>>,
+        /// Run at the next question of [`Coordinator::remote_files`], before
+        /// it is answered: a slow answer of the system's.
+        pub before_remote: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         depth: Mutex<usize>,
     }
 
@@ -383,7 +485,16 @@ pub mod recording {
         }
 
         fn remote(&self, file: &Path) -> bool {
+            lock(&self.asked).push(file.to_path_buf());
             lock(&self.remote).contains(file)
+        }
+
+        fn remote_files(&self, files: &[PathBuf]) -> Vec<bool> {
+            let before = lock(&self.before_remote).take();
+            if let Some(before) = before {
+                before();
+            }
+            files.iter().map(|f| self.remote(f)).collect()
         }
 
         fn fetch(&self, files: &[PathBuf]) {
@@ -435,6 +546,69 @@ mod tests {
         c.write(&file, |at| c.put(at, b"new", false)).unwrap();
         assert_eq!(fs::read(&file).unwrap(), b"new");
         assert_eq!(fs::read_dir(c.temporary()).unwrap().count(), 0);
+    }
+
+    /// Every listing asked the system about every file (2.3 ms each
+    /// on the phone, 5 s for 2,000 notes). Only a file that came, or whose
+    /// metadata changed (its content written, fetched or let go), is asked
+    /// about again; the answers kept are right, and let go with the file.
+    #[test]
+    fn a_listing_asks_only_about_files_that_came_or_changed() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("lib");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        for n in ["a.md", "b.md", "sub/c.md"] {
+            fs::write(root.join(n), n).unwrap();
+        }
+        let rec = Recording::new();
+        let lib = crate::library::Library::open(&root)
+            .unwrap()
+            .with_coordinated(Coordinated::new(rec.clone(), d.path().join("tmp")))
+            .unwrap();
+        let root = lib.root().to_path_buf();
+        rec.remote.lock().unwrap().insert(root.join("b.md"));
+        let asked = || std::mem::take(&mut *rec.asked.lock().unwrap()).len();
+        let remote = |l: &crate::library::Listing| -> Vec<String> {
+            l.files
+                .iter()
+                .filter(|f| f.remote)
+                .map(|f| f.path.clone())
+                .collect()
+        };
+        let l = lib.list().unwrap();
+        assert_eq!((l.files.len(), asked()), (3, 3));
+        assert_eq!(remote(&l), ["b.md"]);
+        // nothing changed: nothing asked, the same answers
+        let l = lib.list().unwrap();
+        assert_eq!((asked(), remote(&l)), (0, vec!["b.md".to_string()]));
+        assert_eq!(lib.list_under("sub").files.len(), 1);
+        assert_eq!(asked(), 0);
+        // a file written: asked again, it alone
+        fs::write(root.join("a.md"), "written by another program").unwrap();
+        lib.list().unwrap();
+        assert_eq!(*rec.asked.lock().unwrap(), [root.join("a.md")]);
+        asked();
+        // fetched: only its change time moves (the system's fetch, as the
+        // made-up iCloud of the end-to-end tests does it)
+        rec.remote.lock().unwrap().clear();
+        let m = fs::metadata(root.join("b.md")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::set_permissions(root.join("b.md"), m.permissions()).unwrap();
+        let l = lib.list().unwrap();
+        assert_eq!((asked(), remote(&l)), (1, Vec::<String>::new()));
+        // one that came: it alone; one that went: its answer let go
+        fs::write(root.join("sub/d.md"), "d").unwrap();
+        fs::remove_file(root.join("a.md")).unwrap();
+        lib.list().unwrap();
+        assert_eq!(*rec.asked.lock().unwrap(), [root.join("sub/d.md")]);
+        asked();
+        fs::write(root.join("a.md"), "written by another program").unwrap();
+        lib.list().unwrap();
+        assert_eq!(
+            asked(),
+            1,
+            "a file made again where one went is asked about"
+        );
     }
 
     #[test]

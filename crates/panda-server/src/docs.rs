@@ -449,6 +449,8 @@ pub struct Docs {
 struct Told {
     files: BTreeSet<String>,
     folders: BTreeSet<String>,
+    /// The files told not downloaded on this device (`FileEntry::remote`).
+    remote: BTreeSet<String>,
 }
 
 impl Told {
@@ -456,6 +458,12 @@ impl Told {
         Told {
             files: l.files.iter().map(|f| f.path.clone()).collect(),
             folders: l.folders.iter().cloned().collect(),
+            remote: l
+                .files
+                .iter()
+                .filter(|f| f.remote)
+                .map(|f| f.path.clone())
+                .collect(),
         }
     }
 
@@ -463,7 +471,7 @@ impl Told {
     /// with everything under it) first, then what is there.
     fn follow(&mut self, present: &[FileEntry], gone: &[String], folders: &[String]) {
         for g in gone {
-            for set in [&mut self.files, &mut self.folders] {
+            for set in [&mut self.files, &mut self.folders, &mut self.remote] {
                 set.remove(g);
                 // (everything under `g/`: from "g/" to "g0", '0' following '/')
                 let under: Vec<String> = set
@@ -476,6 +484,13 @@ impl Told {
             }
         }
         self.files.extend(present.iter().map(|f| f.path.clone()));
+        for f in present {
+            if f.remote {
+                self.remote.insert(f.path.clone());
+            } else {
+                self.remote.remove(&f.path);
+            }
+        }
         self.folders.extend(folders.iter().cloned());
     }
 }
@@ -494,6 +509,9 @@ pub struct Rechecked {
     /// last told.
     pub came: usize,
     pub went: usize,
+    /// Files the pages knew whose mark "not downloaded" changed (fetched,
+    /// or let go by the system), told again.
+    pub marked: usize,
 }
 
 /// How many times longer than a note's a notebook's save waits for a
@@ -1003,11 +1021,18 @@ impl Docs {
     /// the core last saw reads its file again and follows it (merged by
     /// the rules of `outside`, as for a change the watcher reports); then
     /// the library is walked and the pages are told what files and
-    /// folders came and went since they were last told. Nothing else is
-    /// read: the other open files only have their size and time looked
-    /// at, and the walk reads folders, not files. Before any page has
+    /// folders came and went since they were last told, and which files'
+    /// mark "not downloaded" changed. Nothing else is read: the other open
+    /// files only have their size and time looked at, and the walk reads
+    /// folders, not files (in a coordinated library it asks whether a
+    /// file is downloaded only for the files that came or changed since
+    /// the last listing: `Coordinated::remote_of`). Before any page has
     /// asked for the list there is no list to keep current, and nothing is
-    /// walked. Call it off the async threads.
+    /// walked. No lock is held across the walk, so that a flush
+    /// ([`Docs::flush_all`]) never waits on it: the open documents' map
+    /// only while it is copied, each document's own lock while its file is
+    /// compared (and read again when it changed, which its save would wait
+    /// for too). Call it off the async threads.
     pub fn recheck(&self) -> Rechecked {
         let docs: Vec<Arc<Doc>> = lock(&self.open).values().cloned().collect();
         let mut r = Rechecked {
@@ -1028,11 +1053,21 @@ impl Docs {
                 return r;
             };
             let after = Told::of(&now);
+            // (a file the pages know is told again when its mark changed)
+            let mut marked = 0;
             let present: Vec<FileEntry> = now
                 .files
                 .into_iter()
-                .filter(|f| !before.files.contains(&f.path))
+                .filter(|f| {
+                    if !before.files.contains(&f.path) {
+                        return true;
+                    }
+                    let changed = before.remote.contains(&f.path) != f.remote;
+                    marked += usize::from(changed);
+                    changed
+                })
                 .collect();
+            r.marked = marked;
             let folders: Vec<String> = after.folders.difference(&before.folders).cloned().collect();
             let gone: Vec<String> = (before.files.difference(&after.files))
                 .chain(before.folders.difference(&after.folders))
@@ -1041,7 +1076,7 @@ impl Docs {
             *told = Some(after);
             (present, gone, folders)
         };
-        r.came = present.len() + folders.len();
+        r.came = present.len() - r.marked + folders.len();
         r.went = gone.len();
         self.send_files(present, gone, folders);
         r

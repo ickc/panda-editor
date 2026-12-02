@@ -30,7 +30,13 @@
 //! - **Not downloaded** (`remote`): `NSURLUbiquitousItemDownloadingStatusKey`
 //!   not `…Current`, asked only in a folder of iCloud Drive
 //!   (`isUbiquitousItemAtURL:` of the library, once); elsewhere no file is
-//!   remote and nothing is asked. `fetch`: `startDownloadingUbiquitousItemAtURL:`.
+//!   remote and nothing is asked. A listing asks only for the files that
+//!   came or changed since the last one (the core keeps the answers:
+//!   `Coordinated::remote_of`), file by file (2.3 ms each on the
+//!   phone). The bench's build may answer by folder instead
+//!   (`PANDA_REMOTE=folder`: one `contentsOfDirectoryAtURL:` of each folder
+//!   with the key prefetched), for the phone to measure against.
+//!   `fetch`: `startDownloadingUbiquitousItemAtURL:`.
 //!
 //! Public API only.
 
@@ -48,9 +54,9 @@ use objc2::AnyThread;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{
-    NSArray, NSError, NSFileCoordinator, NSFileCoordinatorReadingOptions,
-    NSFileCoordinatorWritingOptions, NSFileManager, NSString, NSURL,
-    NSURLUbiquitousItemDownloadingStatusCurrent, NSURLUbiquitousItemDownloadingStatusKey,
+    NSArray, NSDirectoryEnumerationOptions, NSError, NSFileCoordinator,
+    NSFileCoordinatorReadingOptions, NSFileCoordinatorWritingOptions, NSFileManager, NSString,
+    NSURL, NSURLUbiquitousItemDownloadingStatusCurrent, NSURLUbiquitousItemDownloadingStatusKey,
 };
 
 use crate::ios::{Presenter, Watching};
@@ -65,6 +71,9 @@ pub struct FileCoordination {
     presenter: Mutex<Option<Retained<Presenter>>>,
     /// The library is in iCloud Drive: files may be not downloaded.
     ubiquitous: bool,
+    /// (the bench's build: whether a listing's question is answered by
+    /// folder, `PANDA_REMOTE=folder`)
+    by_folder: bool,
     say: Option<Say>,
 }
 
@@ -103,6 +112,8 @@ impl FileCoordination {
         FileCoordination {
             presenter: Mutex::new(None),
             ubiquitous: NSFileManager::defaultManager().isUbiquitousItemAtURL(&url(root)),
+            by_folder: cfg!(feature = "bench")
+                && std::env::var("PANDA_REMOTE").is_ok_and(|v| v == "folder"),
             say,
         }
     }
@@ -210,28 +221,29 @@ impl panda_core::coordinated::Coordinator for FileCoordination {
     }
 
     fn remote(&self, file: &Path) -> bool {
+        self.ubiquitous && not_current(&url(file))
+    }
+
+    fn remote_files(&self, files: &[PathBuf]) -> Vec<bool> {
         if !self.ubiquitous {
-            return false;
+            return vec![false; files.len()];
         }
-        // SAFETY: Foundation's constants, read only
-        let (key, current) = unsafe {
-            (
-                NSURLUbiquitousItemDownloadingStatusKey,
-                NSURLUbiquitousItemDownloadingStatusCurrent,
-            )
+        let began = Instant::now();
+        let out = if self.by_folder {
+            by_folder(files)
+        } else {
+            files.iter().map(|f| not_current(&url(f))).collect()
         };
-        let keys = NSArray::from_slice(&[key]);
-        let Ok(values) = url(file).resourceValuesForKeys_error(&keys) else {
-            return false;
-        };
-        // (no status: not an item of iCloud's, on the device)
-        values
-            .objectForKey(key)
-            .and_then(|v| {
-                v.downcast_ref::<NSString>()
-                    .map(|s| !s.isEqualToString(current))
-            })
-            .unwrap_or(false)
+        if let Some(say) = &self.say {
+            say(format!(
+                "asked whether downloaded: {} files in {:.1} ms{} ({} not)",
+                files.len(),
+                began.elapsed().as_secs_f64() * 1000.0,
+                if self.by_folder { ", by folder" } else { "" },
+                out.iter().filter(|r| **r).count()
+            ));
+        }
+        out
     }
 
     fn fetch(&self, files: &[PathBuf]) {
@@ -243,6 +255,72 @@ impl panda_core::coordinated::Coordinator for FileCoordination {
             let _ = fm.startDownloadingUbiquitousItemAtURL_error(&url(f));
         }
     }
+}
+
+/// Whether the file at `u` is an item of iCloud's whose content on this
+/// device is not the current one (`NSURLUbiquitousItemDownloadingStatusKey`
+/// not `…Current`; no status: not an item of iCloud's, on the device).
+fn not_current(u: &NSURL) -> bool {
+    // SAFETY: Foundation's constants, read only
+    let (key, current) = unsafe {
+        (
+            NSURLUbiquitousItemDownloadingStatusKey,
+            NSURLUbiquitousItemDownloadingStatusCurrent,
+        )
+    };
+    let keys = NSArray::from_slice(&[key]);
+    let Ok(values) = u.resourceValuesForKeys_error(&keys) else {
+        return false;
+    };
+    values
+        .objectForKey(key)
+        .and_then(|v| {
+            v.downcast_ref::<NSString>()
+                .map(|s| !s.isEqualToString(current))
+        })
+        .unwrap_or(false)
+}
+
+/// [`not_current`] of each of `files`, by folder: one listing of each
+/// folder (`contentsOfDirectoryAtURL:includingPropertiesForKeys:`) with the
+/// status's key prefetched, each file's answer read from it (one the
+/// listing did not have asked on its own).
+fn by_folder(files: &[PathBuf]) -> Vec<bool> {
+    // SAFETY: Foundation's constant, read only
+    let key = unsafe { NSURLUbiquitousItemDownloadingStatusKey };
+    let keys = NSArray::from_slice(&[key]);
+    let fm = NSFileManager::defaultManager();
+    let mut folders: std::collections::HashMap<&Path, Vec<usize>> = Default::default();
+    for (i, f) in files.iter().enumerate() {
+        folders.entry(f.parent().unwrap_or(f)).or_default().push(i);
+    }
+    let mut out = vec![false; files.len()];
+    for (folder, at) in folders {
+        let mut answers = std::collections::HashMap::new();
+        if let Ok(urls) = fm.contentsOfDirectoryAtURL_includingPropertiesForKeys_options_error(
+            &url(folder),
+            Some(&keys),
+            NSDirectoryEnumerationOptions(0),
+        ) {
+            for i in 0..urls.count() {
+                let u = urls.objectAtIndex(i);
+                if let Some(name) = u.lastPathComponent() {
+                    answers.insert(name.to_string(), not_current(&u));
+                }
+            }
+        }
+        for i in at {
+            let name = files[i]
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            out[i] = answers
+                .get(&name)
+                .copied()
+                .unwrap_or_else(|| not_current(&url(&files[i])));
+        }
+    }
+    out
 }
 
 /// The bench's probe of coordination in `folder` (a picked folder, or in
@@ -435,4 +513,147 @@ pub fn probe(
     }
     let _ = std::fs::remove_dir_all(&dir);
     say("s4-probe: done".into());
+}
+
+/// The bench's probe of a listing's question in iCloud Drive,
+/// `PANDA_LIST_PROBE`: in the `notes/` of `folder` (2,000
+/// made-up notes), the folder read with each file's metadata, then whether
+/// each is downloaded asked file by file and by folder (the key
+/// prefetched), timed, with how many of the files' metadata say they are
+/// dataless (`SF_DATALESS`). Then five of those notes evicted
+/// (`evictUbiquitousItemAtURL:`), waited for until iOS says they are not
+/// downloaded (a minute at most), and what their metadata says before and
+/// after (whether the core's kept answer would be asked again:
+/// `Seen`), the same after they are fetched again. Lines begin with
+/// `list-probe:`; no note's name or text is said.
+#[cfg(feature = "bench")]
+pub fn list_probe(
+    folder: &Path,
+    coordination: std::sync::Arc<FileCoordination>,
+    say: &dyn Fn(String),
+) {
+    use panda_core::coordinated::{Coordinator, Seen};
+    use std::os::ios::fs::MetadataExt;
+    use std::os::unix::fs::MetadataExt as _;
+    const DATALESS: u32 = 0x4000_0000;
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+    let notes = folder.join("notes");
+    if !coordination.ubiquitous || !notes.is_dir() {
+        say("list-probe: no notes/ in a folder of iCloud Drive: nothing measured".into());
+        return;
+    }
+    let t = Instant::now();
+    let mut files: Vec<(PathBuf, std::fs::Metadata)> = std::fs::read_dir(&notes)
+        .map(|r| {
+            r.flatten()
+                .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+                .filter_map(|e| e.metadata().ok().map(|m| (e.path(), m)))
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let walk = ms(t);
+    let dataless = files
+        .iter()
+        .filter(|(_, m)| m.st_flags() & DATALESS != 0)
+        .count();
+    let placeholders = std::fs::read_dir(&notes)
+        .map(|r| {
+            r.flatten()
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".icloud"))
+                .count()
+        })
+        .unwrap_or(0);
+    say(format!(
+        "list-probe: notes/ read with each file's metadata: {} files in {walk:.1} ms; dataless: {dataless}; .icloud placeholders: {placeholders}",
+        files.len()
+    ));
+    let paths: Vec<PathBuf> = files.iter().map(|(p, _)| p.clone()).collect();
+    let t = Instant::now();
+    let each: Vec<bool> = paths.iter().map(|p| not_current(&url(p))).collect();
+    say(format!(
+        "list-probe: asked file by file: {:.1} ms ({} not downloaded)",
+        ms(t),
+        each.iter().filter(|r| **r).count()
+    ));
+    let t = Instant::now();
+    let folded = by_folder(&paths);
+    say(format!(
+        "list-probe: asked by folder, the key prefetched: {:.1} ms ({} not downloaded; {} answers differ)",
+        ms(t),
+        folded.iter().filter(|r| **r).count(),
+        each.iter().zip(&folded).filter(|(a, b)| a != b).count()
+    ));
+    // evicted, then fetched again: what the metadata says
+    let picked: Vec<PathBuf> = paths.iter().take(5).cloned().collect();
+    let meta = |p: &Path| std::fs::metadata(p).ok();
+    let describe = |before: &Option<std::fs::Metadata>, after: &Option<std::fs::Metadata>| match (
+        before, after,
+    ) {
+        (Some(b), Some(a)) => format!(
+            "size {}, modified {}, changed {}, dataless {}, the kept answer asked again: {}",
+            if a.len() == b.len() {
+                "same"
+            } else {
+                "CHANGED"
+            },
+            if a.modified().ok() == b.modified().ok() {
+                "same"
+            } else {
+                "CHANGED"
+            },
+            if (a.ctime(), a.ctime_nsec()) == (b.ctime(), b.ctime_nsec()) {
+                "same"
+            } else {
+                "moved"
+            },
+            a.st_flags() & DATALESS != 0,
+            Seen::of(a) != Seen::of(b)
+        ),
+        (Some(_), None) => "GONE from its name".into(),
+        _ => "not there before".into(),
+    };
+    let before: Vec<_> = picked.iter().map(|p| meta(p)).collect();
+    let fm = NSFileManager::defaultManager();
+    let mut refused = 0;
+    for p in &picked {
+        if fm.evictUbiquitousItemAtURL_error(&url(p)).is_err() {
+            refused += 1;
+        }
+    }
+    let t = Instant::now();
+    while !picked.iter().all(|p| coordination.remote(p)) && t.elapsed().as_secs() < 60 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let evicted = picked.iter().filter(|p| coordination.remote(p)).count();
+    say(format!(
+        "list-probe: evicted 5 ({refused} refused): {evicted} not downloaded after {:.0} ms",
+        ms(t)
+    ));
+    let after: Vec<_> = picked.iter().map(|p| meta(p)).collect();
+    for (i, (b, a)) in before.iter().zip(&after).enumerate() {
+        say(format!("list-probe: evicted note {i}: {}", describe(b, a)));
+    }
+    let left = std::fs::read_dir(&notes)
+        .map(|r| {
+            r.flatten()
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".icloud"))
+                .count()
+        })
+        .unwrap_or(0);
+    say(format!("list-probe: .icloud placeholders now: {left}"));
+    let t = Instant::now();
+    coordination.fetch(&picked);
+    while picked.iter().any(|p| coordination.remote(p)) && t.elapsed().as_secs() < 60 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    say(format!(
+        "list-probe: fetched again: {} still not downloaded after {:.0} ms",
+        picked.iter().filter(|p| coordination.remote(p)).count(),
+        ms(t)
+    ));
+    for (i, (b, a)) in after.iter().zip(picked.iter().map(|p| meta(p))).enumerate() {
+        say(format!("list-probe: fetched note {i}: {}", describe(b, &a)));
+    }
+    say("list-probe: done".into());
 }

@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use crate::coordinated::Coordinated;
+use crate::coordinated::{Coordinated, Seen};
 use crate::kind::{DEPENDENCY_FOLDERS, Kind, kind_of};
 use crate::protocol::{ErrorCode, FileEntry};
 
@@ -699,17 +699,24 @@ impl Library {
     /// listed).
     pub fn list(&self) -> io::Result<Listing> {
         let mut l = Listing::default();
+        let mut found = Vec::new();
         if let Some(name) = &self.lone {
-            l.files.extend(self.entry(name, false));
+            found.extend(self.found(name, false));
+            l.files = self.entries(found);
             return Ok(l);
         }
-        self.walk(&self.root, "", false, &mut l)?;
+        self.walk(&self.root, "", false, &mut l, &mut found)?;
         // the person's own files, in the place of the root's of their names
-        l.files.retain(|f| !self.is_own(&f.path));
+        found.retain(|f| !self.is_own(&f.rel));
         let own: Vec<String> = self.own.iter().map(|(n, _)| n.clone()).collect();
         for name in own {
-            l.files.extend(self.entry(&name, false));
+            found.extend(self.found(&name, false));
         }
+        if let Some(c) = &self.coordinated {
+            // (the answers of files that went let go)
+            c.keep_answers(&found.iter().map(|f| f.path.as_path()).collect());
+        }
+        l.files = self.entries(found);
         l.files.sort_by(|a, b| a.path.cmp(&b.path));
         l.folders.sort();
         Ok(l)
@@ -720,62 +727,92 @@ impl Library {
     /// [`Library::list`] gives them; none if it is not there.
     pub fn list_under(&self, rel: &str) -> Listing {
         let mut l = Listing::default();
+        let mut found = Vec::new();
         if self.is_own(rel) {
-            l.files.extend(self.entry(rel, false));
-            return l;
-        }
-        if let Some(name) = &self.lone {
+            found.extend(self.found(rel, false));
+        } else if let Some(name) = &self.lone {
             if rel == name {
-                l.files.extend(self.entry(name, false));
+                found.extend(self.found(name, false));
             }
-            return l;
+        } else if let Ok(path) = confine(&self.root, rel) {
+            let (dir, _) = rel.rsplit_once('/').unwrap_or(("", rel));
+            let deps = under_dependencies(dir);
+            if path.is_dir() {
+                l.folders.push(rel.to_string());
+                let deps = deps || is_dependencies(rel.rsplit('/').next().unwrap_or(rel));
+                let _ = self.walk(&path, &format!("{rel}/"), deps, &mut l, &mut found);
+            } else {
+                found.extend(self.found(rel, deps));
+            }
         }
-        let Ok(path) = confine(&self.root, rel) else {
-            return l;
-        };
-        let (dir, _) = rel.rsplit_once('/').unwrap_or(("", rel));
-        let deps = under_dependencies(dir);
-        if path.is_dir() {
-            l.folders.push(rel.to_string());
-            let deps = deps || is_dependencies(rel.rsplit('/').next().unwrap_or(rel));
-            let _ = self.walk(&path, &format!("{rel}/"), deps, &mut l);
-        } else if let Some(entry) = self.entry(rel, deps) {
-            l.files.push(entry);
-        }
+        l.files = self.entries(found);
         l
     }
 
-    /// The list's entry for `rel`, if it is a file of the library that
-    /// Panda opens (its names exact: listed, or checked by
-    /// [`Library::list_under`]). `deps`: it is under a folder of
-    /// dependencies ([`DEPENDENCY_FOLDERS`]), where only Markdown is
-    /// listed.
-    fn entry(&self, rel: &str, deps: bool) -> Option<FileEntry> {
+    /// The file `rel`, if it is a file of the library that Panda opens
+    /// (its names exact: listed, or checked by [`Library::list_under`]),
+    /// with what the list says of it but whether it is downloaded.
+    /// `deps`: it is under a folder of dependencies
+    /// ([`DEPENDENCY_FOLDERS`]), where only Markdown is listed.
+    fn found(&self, rel: &str, deps: bool) -> Option<Found> {
         if kind_of(rel)? != Kind::Markdown && deps {
             return None;
         }
         let (path, kind) = self.resolve_listed_document(rel).ok()?;
         let meta = fs::metadata(&path).ok()?;
-        let modified = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_secs());
-        // (only the application knows: the core never guesses from a name)
-        let remote = self.coordinated.as_ref().is_some_and(|c| c.remote(&path));
-        Some(FileEntry {
-            path: rel.to_string(),
-            size: meta.len(),
-            modified,
+        Some(Found {
+            rel: rel.to_string(),
+            path,
             kind,
-            remote,
+            meta,
         })
+    }
+
+    /// The list's entries of the files `found`: in a coordinated library,
+    /// whether each is downloaded asked of the application once for them
+    /// all, and only for those it has not answered for as they are now
+    /// (`Coordinated::remote_of`; only the application knows: the core
+    /// never guesses from a name).
+    fn entries(&self, found: Vec<Found>) -> Vec<FileEntry> {
+        let remote = match &self.coordinated {
+            Some(c) if !found.is_empty() => c.remote_of(
+                &found
+                    .iter()
+                    .map(|f| (f.path.clone(), Seen::of(&f.meta)))
+                    .collect::<Vec<_>>(),
+            ),
+            _ => vec![false; found.len()],
+        };
+        found
+            .into_iter()
+            .zip(remote)
+            .map(|(f, remote)| FileEntry {
+                modified: f
+                    .meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_secs()),
+                size: f.meta.len(),
+                path: f.rel,
+                kind: f.kind,
+                remote,
+            })
+            .collect()
     }
 
     /// The root's folder must be readable; below it, a folder or an entry
     /// that cannot be read is skipped (a folder of mode 000, one removed
-    /// meanwhile), so that one does not empty the whole list.
-    fn walk(&self, dir: &Path, prefix: &str, deps: bool, l: &mut Listing) -> io::Result<()> {
+    /// meanwhile), so that one does not empty the whole list. The files
+    /// go to `found`, the folders to `l`.
+    fn walk(
+        &self,
+        dir: &Path,
+        prefix: &str,
+        deps: bool,
+        l: &mut Listing,
+        found: &mut Vec<Found>,
+    ) -> io::Result<()> {
         for entry in fs::read_dir(dir)? {
             let Ok(entry) = entry else {
                 continue;
@@ -793,14 +830,22 @@ impl Library {
             if kind.is_dir() {
                 // (unreadable: listed, with nothing in it)
                 let deps = deps || is_dependencies(&name);
-                let _ = self.walk(&entry.path(), &format!("{rel}/"), deps, l);
+                let _ = self.walk(&entry.path(), &format!("{rel}/"), deps, l, found);
                 l.folders.push(rel);
-            } else if let Some(e) = self.entry(&rel, deps) {
-                l.files.push(e);
+            } else if let Some(f) = self.found(&rel, deps) {
+                found.push(f);
             }
         }
         Ok(())
     }
+}
+
+/// A file of a listing, before whether it is downloaded is known.
+struct Found {
+    rel: String,
+    path: PathBuf,
+    kind: Kind,
+    meta: fs::Metadata,
 }
 
 #[cfg(test)]
