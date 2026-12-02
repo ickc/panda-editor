@@ -70,6 +70,7 @@ pub const APP: &[&str] = &[
     "zoom-out",
     "actual-size",
     "help",
+    "install-command",
 ];
 
 /// macOS's own items: Tauri's ready ones, Open Recent, and the Window

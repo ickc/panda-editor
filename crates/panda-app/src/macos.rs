@@ -22,8 +22,9 @@ use objc2::runtime::AnyObject;
 use objc2::runtime::Bool;
 use objc2::{MainThreadMarker, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertStyle, NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
-    NSMenu, NSMenuItem, NSWindow, NSWindowTabbingMode, NSWorkspace,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSEvent, NSEventMask,
+    NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem, NSModalResponse, NSPasteboard,
+    NSPasteboardTypeString, NSWindow, NSWindowTabbingMode, NSWorkspace,
 };
 use objc2_foundation::{
     NSData, NSDictionary, NSNumber, NSString, NSURL, NSURLBookmarkCreationOptions,
@@ -173,16 +174,58 @@ pub enum Shown {
 /// (`watch_alert_keys`: macOS gives them only to a button titled Cancel).
 pub fn alert(text: &str) -> Option<Shown> {
     let mtm = MainThreadMarker::new()?;
-    let app = NSApplication::sharedApplication(mtm);
     let alert = NSAlert::new(mtm);
     alert.setAlertStyle(NSAlertStyle::Warning);
     alert.setMessageText(&NSString::from_str("Panda"));
     alert.setInformativeText(&NSString::from_str(text));
+    Some(show_alert(mtm, &alert, |_| {}))
+}
+
+/// Panda > Install Command Line Tool…'s sheet (DESIGN, "The panda
+/// command"): `text` around the line, and two buttons, Copy (the default:
+/// Return), which puts `line` on the pasteboard, and Done (Esc and Cmd-.,
+/// as [`alert`]'s OK). Either ends it, as every alert's button does. Shown
+/// as [`alert`]'s are, on the main thread.
+pub fn install_sheet(text: &str, line: &str) -> Option<Shown> {
+    let mtm = MainThreadMarker::new()?;
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(NSAlertStyle::Informational);
+    alert.setMessageText(&NSString::from_str("The panda command"));
+    alert.setInformativeText(&NSString::from_str(text));
+    alert.addButtonWithTitle(&NSString::from_str("Copy"));
+    alert.addButtonWithTitle(&NSString::from_str("Done"));
+    let line = line.to_owned();
+    Some(show_alert(mtm, &alert, move |answer| {
+        if answer == NSAlertFirstButtonReturn {
+            let board = NSPasteboard::generalPasteboard();
+            board.clearContents();
+            // SAFETY: AppKit's constant, a static it defines for the
+            // process's life.
+            let kind = unsafe { NSPasteboardTypeString };
+            let copied = board.setString_forType(&NSString::from_str(&line), kind);
+            if cfg!(feature = "bench") {
+                eprintln!("bench: install copied {copied}");
+            }
+        }
+    }))
+}
+
+/// Shows `alert` (made by [`alert`] or [`install_sheet`]) and calls
+/// `answered` with the button that ended it: a sheet on the window in
+/// front when Panda has one on the screen, the application's own alert
+/// when it has none. Its last button takes Esc and Cmd-.
+/// (`watch_alert_keys`).
+fn show_alert(
+    mtm: MainThreadMarker,
+    alert: &Retained<NSAlert>,
+    answered: impl Fn(NSModalResponse) + 'static,
+) -> Shown {
+    let app = NSApplication::sharedApplication(mtm);
     watch_alert_keys();
     ALERTS.with(|a| {
         let mut a = a.borrow_mut();
         a.retain(|w| w.load().is_some());
-        a.push(Weak::from_retained(&alert));
+        a.push(Weak::from_retained(alert));
     });
     let usable = |w: &NSWindow| w.isVisible() && !w.isMiniaturized() && w.canBecomeMainWindow();
     let front = [app.keyWindow(), app.mainWindow()]
@@ -204,22 +247,23 @@ pub fn alert(text: &str) -> Option<Shown> {
     }
     match front {
         Some(window) => {
-            alert.beginSheetModalForWindow_completionHandler(&window, None);
-            Some(Shown::Sheet)
+            let block = RcBlock::new(answered);
+            alert.beginSheetModalForWindow_completionHandler(&window, Some(&block));
         }
         None => {
             // (in front, so that Return reaches it; `activate` is macOS
             // 14's, Panda runs on 13)
             #[allow(deprecated)]
             app.activateIgnoringOtherApps(true);
-            alert.runModal();
-            Some(Shown::Alone)
+            answered(alert.runModal());
         }
     }
+    shown
 }
 
 /// Esc and Cmd-. on an alert of [`alert`]'s, a sheet or alone: its OK
-/// clicked, as Return does. An alert with one
+/// clicked, as Return does; on one with more
+/// buttons ([`install_sheet`]), its last, the one that does nothing. An alert with one
 /// button takes neither key (AppKit gives Esc only to a button titled
 /// Cancel, and a button holds one key: Return is OK's), so a local monitor
 /// of AppKit's key events, made once, sees them first: a key of an alert's
@@ -259,7 +303,7 @@ fn watch_alert_keys() {
                 .iter()
                 .filter_map(Weak::load)
                 .find(|al| Retained::as_ptr(&al.window()) == Retained::as_ptr(&window))
-                .and_then(|al| al.buttons().firstObject())
+                .and_then(|al| al.buttons().lastObject())
         });
         match ok {
             Some(ok) => {

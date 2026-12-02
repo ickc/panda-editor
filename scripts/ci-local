@@ -19,9 +19,18 @@ lint_() {
     cargo clippy --workspace --all-targets -- -D warnings
     # the restricted build (DESIGN, "Power mode: a Jupyter server"): no network client
     cargo clippy -p panda-server --all-targets --no-default-features -- -D warnings
+    # the macOS application's `panda` command, POSIX sh (DESIGN, "The
+    # panda command"): shellcheck where it is installed, else the syntax
+    if command -v shellcheck >/dev/null; then
+        shellcheck crates/panda-app/bin/panda scripts/panda-command-test.sh
+    else
+        sh -n crates/panda-app/bin/panda
+    fi
 }
 test_() {
     cargo test --workspace
+    # the `panda` command with a fake `open`, as far as Linux can
+    sh scripts/panda-command-test.sh
 }
 licences_() {
     # Rust: deny.toml; JavaScript that ships in the page: what the build

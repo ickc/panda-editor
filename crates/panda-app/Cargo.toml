@@ -45,9 +45,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # bench build's look at the windows, its keys and menu choices)
 # (block2: the monitors of Ctrl-Tab and of an alert's Esc, blocks AppKit
 # calls; already in the tree through tao; NSButton and NSControl: an
-# alert's OK clicked at Esc)
+# alert's OK clicked at Esc; NSPasteboard: the install sheet's Copy)
 block2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSGraphics", "NSAlert", "NSButton", "NSControl", "NSResponder", "NSWindow", "NSWorkspace", "NSWindowTab", "NSWindowTabGroup", "NSApplication", "NSEvent", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSView"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSGraphics", "NSAlert", "NSButton", "NSControl", "NSResponder", "NSWindow", "NSWorkspace", "NSWindowTab", "NSWindowTabGroup", "NSApplication", "NSEvent", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSPasteboard", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSView"] }
 
 [lints.rust]
 # `forbid` in the other crates; here `deny`, so that one module

@@ -1,0 +1,170 @@
+#!/bin/sh
+# `panda`: Panda for macOS from a terminal (DESIGN, "The panda command").
+# It lives in the application, at
+# Panda.app/Contents/Resources/bin/panda, and is reached through a link on
+# the PATH (Panda > Install Command Line Tool… gives the line). It hands
+# the paths to the application it sits in as the Finder does (`open -a`),
+# which is what grants a sandboxed Panda the folder or the note.
+#
+# POSIX sh (macOS's /bin/sh): no bashisms; checked by shellcheck in
+# scripts/ci-local's lint, run on Linux with a fake `open` by
+# scripts/panda-command-test.sh.
+
+# shellcheck disable=SC2016 # (the backquotes are words, not commands)
+USAGE='usage: panda [PATH...]
+       panda --help | --version
+
+Opens each PATH in Panda: a folder as a library (its window, or the window
+that shows it already), a note or a file of text in its library when that
+is open, else alone. With no PATH, brings Panda to the front. `panda .`
+opens the folder you are in. `panda open PATH` is the same as `panda PATH`.
+A PATH that is not there is said, and nothing is opened.
+
+  -h, --help     this text
+  -v, --version  Panda'"'"'s version
+  --             what follows is a PATH, even if it begins with -'
+
+say() {
+    printf 'panda: %s\n' "$1" >&2
+}
+
+# (a relative directory name must not be looked up in CDPATH)
+unset CDPATH
+
+# This script's own place, through every link to it: `readlink` one step
+# at a time, as macOS 13 has no `readlink -f` nor `realpath`. A name
+# without a slash came from the PATH's search; the shell gives the found
+# path as $0 then, but `sh panda` gives the bare name.
+self=$0
+case $self in
+    */*) ;;
+    *) self=./$self ;;
+esac
+hops=0
+while [ -L "$self" ]; do
+    hops=$((hops + 1))
+    if [ "$hops" -gt 40 ]; then
+        say "too many links to follow from $0."
+        exit 1
+    fi
+    # (the `x` keeps a name's last newline from command substitution)
+    target=$(readlink "$self"; printf x)
+    target=${target%?x}
+    case $target in
+        /*) self=$target ;;
+        *) self=${self%/*}/$target ;;
+    esac
+done
+here=$PWD
+# the bundle: three folders up (Contents/Resources/bin), its real place
+if ! cd -P "${self%/*}/../../.." 2>/dev/null; then
+    say "the application this command belongs to cannot be found (from $self)."
+    exit 1
+fi
+app=$PWD
+cd "$here" 2>/dev/null || cd /
+case $app in
+    *.app) ;;
+    *)
+        say "this command is not inside an application (it is in $app)."
+        exit 1
+        ;;
+esac
+if [ ! -f "$app/Contents/Info.plist" ]; then
+    say "$app has no Contents/Info.plist: not an application."
+    exit 1
+fi
+
+# The options, then each path made whole (relative to the folder the
+# command runs in), checked, and put back in "$@" for `open`. No path
+# given to `open` begins with -: each is absolute.
+ended=no
+first=yes
+missing=no
+n=$#
+while [ "$n" -gt 0 ]; do
+    arg=$1
+    shift
+    n=$((n - 1))
+    if [ "$ended" = no ]; then
+        case $arg in
+            --)
+                ended=yes
+                first=no
+                continue
+                ;;
+            -h | --help)
+                printf '%s\n' "$USAGE"
+                exit 0
+                ;;
+            -v | --version)
+                version=$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist") || exit 1
+                printf 'Panda %s\n' "$version"
+                exit 0
+                ;;
+            -?*)
+                say "no option $arg (panda --help says what there is)."
+                exit 2
+                ;;
+            -)
+                say "panda does not read standard input; give a PATH."
+                exit 2
+                ;;
+        esac
+        if [ "$first" = yes ]; then
+            first=no
+            case $arg in
+                open)
+                    # (the server build's `panda open PATH`: the same here)
+                    continue
+                    ;;
+                serve | export-git)
+                    say "\`panda $arg\` is the server build's command; this is the macOS application's (panda --help)."
+                    exit 2
+                    ;;
+            esac
+        fi
+    fi
+    first=no
+    case $arg in
+        '')
+            say "an empty PATH is not there."
+            missing=yes
+            continue
+            ;;
+        /*) path=$arg ;;
+        *) path=${here%/}/$arg ;;
+    esac
+    if [ ! -e "$path" ]; then
+        say "$arg is not there."
+        missing=yes
+        continue
+    fi
+    # The name made plain ("/a/b", not "/a/b/." nor "/a/c/../b"), as the
+    # Finder would give it, so that a folder open already is found by its
+    # name: the folder itself, or a file's folder, entered (`cd` without -P
+    # keeps the links on the way, as the shell's own folder does). A
+    # folder that cannot be entered keeps the name as given.
+    if [ -d "$path" ]; then
+        if cd "$path" 2>/dev/null; then
+            path=$PWD
+        fi
+    else
+        case $path in
+            */*/*) dir=${path%/*} ;;
+            *) dir=/ ;;
+        esac
+        if cd "$dir" 2>/dev/null; then
+            path=${PWD%/}/${path##*/}
+        fi
+    fi
+    cd "$here" 2>/dev/null || cd /
+    set -- "$@" "$path"
+done
+if [ "$missing" = yes ]; then
+    exit 1
+fi
+
+# (with no path: the application brought to the front, a window shown if
+# it has none, as a click on its Dock icon)
+exec open -a "$app" "$@"

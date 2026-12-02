@@ -33,6 +33,7 @@ macOS adds a few items of its own (in Edit and in Window) that are not listed he
 
 - About Panda
 - Settings… (Cmd-,)
+- Install Command Line Tool…
 - Services
 - Hide Panda
 - Hide Others

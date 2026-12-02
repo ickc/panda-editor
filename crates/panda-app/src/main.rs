@@ -1244,8 +1244,70 @@ fn app_action(app: &AppHandle, name: &str) {
             set_zoom(app, menubar::zoom_step(now, name == "zoom-in"));
         }
         "actual-size" => set_zoom(app, 1.0),
+        "install-command" => install_command(app),
         _ => eprintln!("panda: no action {name} of the application"),
     }
+}
+
+/// Panda > Install Command Line Tool… (DESIGN, "The panda command"):
+/// a sheet with the line that links the bundle's
+/// `panda` command into `~/.local/bin`, and Copy. The application makes no
+/// link itself: its sandbox does not let it write there, and a line the
+/// person runs is plain about what happens to their system.
+fn install_command(app: &AppHandle) {
+    // the bundle: Panda.app/Contents/MacOS/panda-app, three folders up,
+    // at its real place (the link must outlive a path through a link)
+    let bundle = std::env::current_exe()
+        .and_then(|exe| exe.canonicalize())
+        .ok()
+        .and_then(|exe| exe.ancestors().nth(3).map(Path::to_path_buf))
+        .filter(|b| b.extension().is_some_and(|e| e == "app"));
+    let Some(bundle) = bundle else {
+        tell(
+            app,
+            "This Panda is not an application bundle, so it has no panda command to install."
+                .into(),
+        );
+        return;
+    };
+    if bundle.to_string_lossy().contains("/AppTranslocation/") {
+        // (macOS runs a downloaded application not yet moved from a
+        // read-only copy at a random place, gone at its next launch)
+        tell(
+            app,
+            "Panda is running from a temporary copy macOS made of it. Move Panda to your \
+             Applications folder, open it from there, and choose Install Command Line Tool… again."
+                .into(),
+        );
+        return;
+    }
+    if !bundle.join(shell::COMMAND_IN_BUNDLE).is_file() {
+        tell(
+            app,
+            format!(
+                "{} has no panda command inside it ({}).",
+                bundle.display(),
+                shell::COMMAND_IN_BUNDLE
+            ),
+        );
+        return;
+    }
+    let Some(line) = shell::install_line(&bundle) else {
+        tell(
+            app,
+            format!(
+                "{}'s name cannot be written in a terminal's line.",
+                bundle.display()
+            ),
+        );
+        return;
+    };
+    #[cfg(feature = "bench")]
+    eprintln!("bench: install line {line}");
+    #[cfg(target_os = "macos")]
+    macos::install_sheet(&shell::install_text(&line), &line);
+    #[cfg(not(target_os = "macos"))]
+    tell(app, shell::install_text(&line));
 }
 
 /// Every window's zoom becomes `zoom` (the web view's own: WebKit's page

@@ -1133,6 +1133,49 @@ pub fn place(path: &Path, home: &Path) -> String {
     }
 }
 
+/// The `panda` command's place inside the macOS application's bundle
+/// (`crates/panda-app/bin/panda`, put there by Tauri's resources; DESIGN,
+/// "The panda command").
+pub const COMMAND_IN_BUNDLE: &str = "Contents/Resources/bin/panda";
+
+/// `text` as one word of a POSIX shell's (sh, bash, zsh): in single
+/// quotes, where nothing is special but the quote itself, each `'` written
+/// `'\''` (the quotes closed, an escaped quote, the quotes opened again).
+pub fn shell_word(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// The line Panda > Install Command Line Tool… gives for the bundle at
+/// `bundle` (its real place): a link to its `panda` command in
+/// `~/.local/bin`, the folder made first if it is not there. `-f` replaces
+/// a link of an earlier place of the application; `-n` replaces a link to
+/// a folder rather than putting the new one inside it. `None` for a path
+/// that is not UTF-8, which the line could not name.
+pub fn install_line(bundle: &Path) -> Option<String> {
+    let command = bundle.join(COMMAND_IN_BUNDLE);
+    let command = command.to_str()?;
+    Some(format!(
+        "mkdir -p ~/.local/bin && ln -sfn {} ~/.local/bin/panda",
+        shell_word(command)
+    ))
+}
+
+/// What the sheet of Panda > Install Command Line Tool… says around the
+/// line (`install_line`). Whether `~/.local/bin` is on the person's
+/// `PATH` cannot be known from inside the sandbox (the application does
+/// not see the shell's `PATH`), so the word on it is always there.
+pub fn install_text(line: &str) -> String {
+    format!(
+        "To open folders and notes in Panda from a terminal (`panda .` opens \
+         the folder you are in as a library), run this line in a terminal:\n\n\
+         {line}\n\n\
+         Copy puts it on the clipboard. It links to this copy of Panda: if \
+         Panda is moved, install again. If ~/.local/bin is not on your PATH, \
+         add it in your shell's startup file (export \
+         PATH=\"$HOME/.local/bin:$PATH\")."
+    )
+}
+
 /// The library switcher's list as an application of windows has it (the
 /// Mac's; DESIGN, "The library switcher"): the library of the page that
 /// asks (`current`) first; then the libraries a window shows (`open`, each
@@ -2224,5 +2267,41 @@ mod tests {
             }
         }
         std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    /// The install line, run by `sh` in a made-up home, makes the link to
+    /// the bundle's command, whatever the bundle's name holds (a space, a
+    /// quote, a `$`, a backquote, non-ASCII letters); run again for a new
+    /// place of the application, it replaces the link.
+    #[cfg(unix)]
+    #[test]
+    fn the_install_line_makes_the_link() {
+        assert_eq!(shell_word("a b"), "'a b'");
+        assert_eq!(shell_word("it's"), r"'it'\''s'");
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let run = |bundle: &Path| {
+            std::fs::create_dir_all(bundle.join("Contents/Resources/bin")).unwrap();
+            std::fs::write(bundle.join(COMMAND_IN_BUNDLE), "#!/bin/sh\n").unwrap();
+            let line = install_line(bundle).unwrap();
+            let status = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(&line)
+                .env("HOME", &home)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{line}");
+            assert_eq!(
+                std::fs::read_link(home.join(".local/bin/panda")).unwrap(),
+                bundle.join(COMMAND_IN_BUNDLE),
+                "{line}"
+            );
+        };
+        run(&dir.path().join("Apps/Pan'da $HOME `x` \"q\" é 日本.app"));
+        run(&dir.path().join("Moved/-Panda.app"));
+        let text = install_text("LINE");
+        assert!(text.contains("\n\nLINE\n\n"));
+        assert!(text.contains("PATH"));
     }
 }

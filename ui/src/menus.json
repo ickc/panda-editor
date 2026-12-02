@@ -7,6 +7,7 @@
         { "system": "about" },
         "-",
         { "app": "settings", "title": "Settings…", "key": "secondary-," },
+        { "app": "install-command", "title": "Install Command Line Tool…" },
         "-",
         { "system": "services" },
         "-",
