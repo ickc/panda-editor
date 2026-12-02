@@ -69,7 +69,10 @@ Changing the view changes how the file is drawn, nothing else: it is the same fi
 
 "Show as text" and "Show as document", in the command list and in the View menu, change the view of a note or an outline; "Show as text" and "Show as table" change a table file's.
 A note shown as text keeps its keys (Enter still goes on with a list) and its preview.
-In the text view, "View: show whitespace" shows each space as a faint dot and each tab as an arrow.
+In the text view, "View: show whitespace" shows each tab as an arrow and each space as a faint dot, except a single space between two words, as VS Code's "boundary" does.
+A non-breaking space is a small ring, and every other space of Unicode's (an em space, a thin space, an ideographic space, …) a faint box; hold the pointer over one to read its name.
+Spaces at a line's end are on a tint. No character moves when it is turned on.
+Characters of no width (a zero-width space, a word joiner, a byte-order mark) are a dot in every view, shown or not.
 
 **The table editor**
 : Not a view but a panel over one table inside a note: its cells in a grid, as in a spreadsheet.

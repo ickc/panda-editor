@@ -4,13 +4,15 @@
 // in place), and as a document again; the same file and the same editor,
 // so that typing not yet sent survives the switch; its preview, its keys
 // and its contents kept; kept for the tab and across a reload, not once
-// the tab is closed. And whitespace shown in the text view: a space a dot,
-// a tab an arrow, the spaces at a line's end marked; off at first,
-// remembered on the device.
+// the tab is closed. And whitespace shown in the text view: a space a dot
+// (but a single one between two words), a tab an arrow, a non-breaking
+// space a ring, every other space of Unicode's a box, each named, the
+// spaces at a line's end marked, no character's width changed; off at
+// first, remembered on the device.
 
 import { expect, type Page } from "@playwright/test";
 
-import { editorText, expectOnDisk, hrefOf, preview, test, toEnd, writeDoc } from "./helpers";
+import { editorDoc, editorText, expectOnDisk, hrefOf, preview, test, toEnd, writeDoc } from "./helpers";
 import { relay } from "./relay";
 
 /** Runs the command `name` from the command list (F1), found by its name. */
@@ -200,4 +202,66 @@ test("whitespace shown in the text view: dots, arrows, the line's end marked; of
   // off again
   await run(page, "view.whitespace");
   await expect(page.locator(".cm-content .cm-highlightSpace")).toHaveCount(0);
+});
+
+/** Unicode's space separators but the space (whitespace.ts's
+ * `SPACE_NAMES`): the two non-breaking ones, then the others. */
+const NBSPS = ["\u00a0", "\u202f"];
+const OTHERS = ["\u1680", ..."\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a", "\u205f", "\u3000"];
+
+test("whitespace shown: every kind of space, each named; a single space between words not drawn; no width changed", async ({ page }, info) => {
+  const name = `t/${info.project.name}-views/kinds.txt`;
+  // two spaces leading, a single one, two, a tab, a non-breaking space
+  // and a narrow one, every other space between letters, two spaces of
+  // no width, two spaces at the end; three times, so that it wraps
+  const kinds = `  lead one  two\ttab a${NBSPS[0]}b c${NBSPS[1]}d ${OTHERS.map((c) => `e${c}`).join("")}f\u200bg\u2060h  `;
+  const code = `${kinds.trimEnd()} ${kinds.trimEnd()} ${kinds}\nnext line\n`;
+  writeDoc(name, code);
+  // (read through CodeMirror: the spaces of no width are drawn as dots)
+  await page.goto(hrefOf(name));
+  await expect.poll(() => editorDoc(page)).toBe(code);
+  await page.locator(".cm-content").click();
+  const first = page.locator(".cm-content .cm-line").first();
+  /** The first line's width and height, and its rectangles (one a row). */
+  const size = () =>
+    first.evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const rects = [...range.getClientRects()].filter((r) => r.width > 0);
+      const box = el.getBoundingClientRect();
+      // (where each row of the text ends: a moved character moves one)
+      const rows = [...new Set(rects.map((r) => Math.round(r.bottom)))].length;
+      const ends = rects.map((r) => Math.round(r.right * 10) / 10);
+      return { height: box.height, rows, right: Math.max(...ends) };
+    });
+  const off = await size();
+  expect(off.rows).toBeGreaterThan(1);
+  await expect(page.locator(".cm-content .pd-space")).toHaveCount(0);
+  await run(page, "view.whitespace");
+  // of the 28 spaces: the two leading, the two between words and the
+  // three where the copies join (each three times, the joins twice), and
+  // the end's two; never the four single ones between words of each copy
+  await expect(page.locator(".cm-content .cm-highlightSpace")).toHaveCount(2 + 6 + 6 + 2);
+  await expect(page.locator(".cm-content .cm-highlightTab")).toHaveCount(3);
+  await expect(page.locator(".cm-content .pd-nbsp")).toHaveCount(3 * NBSPS.length);
+  await expect(page.locator(".cm-content .pd-space")).toHaveCount(3 * OTHERS.length);
+  await expect(page.locator(".cm-content .cm-trailingSpace")).toHaveCount(1);
+  // each named on hover
+  await expect(page.locator(".cm-content .pd-nbsp").first()).toHaveAttribute("title", "U+00A0 NO-BREAK SPACE");
+  await expect(page.locator(".cm-content .pd-nbsp").nth(1)).toHaveAttribute("title", "U+202F NARROW NO-BREAK SPACE");
+  await expect(page.locator(".cm-content .pd-space").first()).toHaveAttribute("title", "U+1680 OGHAM SPACE MARK");
+  await expect(page.locator(".cm-content .pd-space").nth(OTHERS.length - 1)).toHaveAttribute("title", "U+3000 IDEOGRAPHIC SPACE");
+  // the spaces of no width: CodeMirror's dot, named (and so with it off)
+  await expect(page.locator(".cm-content .cm-specialChar[title='U+2060 WORD JOINER']")).toHaveCount(3);
+  // the palette's muted colour
+  const muted = await page.locator(".cm-gutters").evaluate((e) => getComputedStyle(e).color);
+  const ring = await page.locator(".cm-content .pd-nbsp").first().evaluate((e) => getComputedStyle(e).backgroundImage);
+  expect(ring).toContain(muted);
+  const box = await page.locator(".cm-content .pd-space").first().evaluate((e) => getComputedStyle(e).boxShadow);
+  expect(box).not.toBe("none");
+  // nothing moved: the same rows, the same height, the same end
+  expect(await size()).toEqual(off);
+  await run(page, "view.whitespace");
+  await expect(page.locator(".cm-content .pd-space")).toHaveCount(0);
+  expect(await size()).toEqual(off);
 });

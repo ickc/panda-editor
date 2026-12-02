@@ -14,10 +14,11 @@
 
 import { indentUnit, type LanguageSupport, syntaxHighlighting } from "@codemirror/language";
 import { Compartment, type Extension, Facet, StateEffect } from "@codemirror/state";
-import { EditorView, highlightTrailingWhitespace, highlightWhitespace, lineNumbers, ViewPlugin } from "@codemirror/view";
+import { EditorView, highlightTrailingWhitespace, lineNumbers, ViewPlugin } from "@codemirror/view";
 import { classHighlighter } from "@lezer/highlight";
 
 import { onCodeArrived, supportForFile } from "./code";
+import { whitespaceMarks } from "./whitespace";
 
 /** The width of a level of indentation (commands.ts's `INDENT`). */
 const UNIT = "    ";
@@ -35,10 +36,11 @@ function languageOf(support: LanguageSupport | null | undefined): Extension {
   return support == null ? [] : support.language;
 }
 
-/** Whitespace shown (`view.whitespace`; DESIGN, "Kinds and views"): a
- * space a faint dot, a tab an arrow, CodeMirror's own, and the spaces at
- * a line's end on a tint (style.css gives them the palette's colours). */
-export const whitespaceShown: Extension = [highlightWhitespace(), highlightTrailingWhitespace()];
+/** Whitespace shown (`view.whitespace`; DESIGN, "Kinds and views"): VS
+ * Code's "boundary" rule for spaces and tabs, a mark for every other space
+ * of Unicode's (whitespace.ts), and the spaces at a line's end on a tint
+ * (style.css gives them the palette's colours). */
+export const whitespaceShown: Extension = [whitespaceMarks, highlightTrailingWhitespace()];
 
 /** What the text view has in the editor beside what every document has:
  * `name` is its file's name (a note's text view is given a Markdown

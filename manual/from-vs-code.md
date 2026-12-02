@@ -42,7 +42,7 @@ Some things behave as they do in VS Code and Zed too:
 - **Restricted until trusted** is VS Code's Workspace Trust and Zed's restricted mode: a library runs no code until you trust it.
 - **Settings and keys are JSON files**, as in Zed: `settings.json`, and `keymap.json` with keys written as Zed writes them (`cmd-b`, `ctrl-shift-p`).
   See [Settings](settings.md).
-- **Show whitespace**, in the text view, is VS Code's "render whitespace".
+- **Show whitespace**, in the text view, is VS Code's "render whitespace" set to "boundary": a single space between two words is not drawn.
 
 ## What differs
 
@@ -56,7 +56,8 @@ Some things behave as they do in VS Code and Zed too:
 - **Ctrl-1 to Ctrl-9** show the tab of that number, as in VS Code (Ctrl-9 the ninth); in the applications **Cmd-1 to Cmd-8** do too and **Cmd-9 shows the last tab**, as in a browser.
 - **Shift-Cmd-Enter** adds a row above in a grid table, and nothing elsewhere: there is no key for a new line above.
 - **The text always wraps**: there is no Option-Z.
-- **Whitespace, once shown, is shown everywhere** in the text, not only in the selection as VS Code shows it at first.
+- **Whitespace, once shown, is shown everywhere** in the text (but a single space between two words), not only in the selection as VS Code shows it at first.
+- **Show whitespace also marks the other spaces**: a non-breaking space as a ring, an em space, a thin space and the like as a box, each named when the pointer is on it. VS Code marks them apart from its whitespace, and not in Markdown or plain text.
 - **Ctrl-Up and Ctrl-Down** go up and down a page, as in any Mac text box.
 
 ## What is not there

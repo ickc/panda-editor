@@ -49,6 +49,8 @@ ui_() {
     node --experimental-strip-types --test ui/tests/memory.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/code.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/kinds.test.mjs >/dev/null
+    # which whitespace the text view draws, and as what (whitespace.ts)
+    node --experimental-strip-types --test ui/tests/whitespace.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/outline.test.mjs >/dev/null
     # several cursors: what VS Code's keys and the mouse select (cursors.ts)
     node --experimental-strip-types --test ui/tests/cursors.test.mjs >/dev/null

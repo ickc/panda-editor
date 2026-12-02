@@ -44,6 +44,7 @@ import type { SpanTable } from "./spans";
 import { hideMarkup, showSpans, styling } from "./styling";
 import { type TableHost, tableHelpers, tableHost } from "./tables";
 import { TextMode, whitespaceShown } from "./textmode";
+import { specialChars } from "./whitespace";
 
 /** How long after a key the spans that come keep the cursor in view
  * (`show`): the core answers a key in a few milliseconds here and in
@@ -300,7 +301,8 @@ export class Session {
       doc,
       extensions: [
         // (every key is the keymap's: nothing is bound here)
-        highlightSpecialChars(),
+        // (CodeMirror's, and two spaces of no width it misses: whitespace.ts)
+        highlightSpecialChars(specialChars),
         history(),
         drawSelection(),
         // several cursors, as VS Code (DESIGN, "Several cursors")

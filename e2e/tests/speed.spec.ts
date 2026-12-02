@@ -10,7 +10,8 @@
 // markup hidden (a new browser's) and shown, the preview hidden, the right
 // sidebar open on Contents, the spelling unchecked (`nospell`); and in
 // the text view (DESIGN, "Kinds and views": a file of Python, a note or
-// an outline shown as text), with whitespace shown or not.
+// an outline shown as text, a file of text dense with every kind of
+// space), with whitespace shown or not.
 // TYPING_MEASURE may narrow it, as
 // `kinds=list,prose;sizes=10,100;looks=hidden,shown` (sizes in KB):
 //
@@ -20,7 +21,7 @@ import { type Browser, expect, type Page, type TestInfo } from "@playwright/test
 
 import { editorDoc, hrefOf, newContext, preview, summary, test, writeDoc } from "./helpers";
 
-type Kind = "list" | "prose" | "taskpaper" | "notebook" | "code";
+type Kind = "list" | "prose" | "taskpaper" | "notebook" | "code" | "spaces";
 
 /** A document of about `size` bytes, with the word MIDDLE in its middle
  * (where the keys are typed), and its file's extension. */
@@ -68,6 +69,15 @@ function made(kind: Kind, size: number): { text: string; ext: string } {
         i++;
       }
       return { text: parts.join("\n") + "\n", ext: "py" };
+    case "spaces":
+      // every kind of whitespace that Show Whitespace marks, on every line
+      // (whitespace.ts): leading spaces, single and double ones, tabs, a
+      // non-breaking space, the other spaces of Unicode's, spaces at the end
+      while (n < size) {
+        add(`  line ${i} one  two\tthree 10\u00a0km 5\u202f% em\u2003sp th\u2009in id\u3000eo\u205fmath\u1680og end${middle() ? " MIDDLE" : ""}  `);
+        i++;
+      }
+      return { text: parts.join("\n") + "\n", ext: "txt" };
     case "notebook": {
       const cells: Record<string, unknown>[] = [];
       const src = (t: string) => {
@@ -114,6 +124,9 @@ interface KeyTimes {
   longest: number[];
 }
 
+/** Whether `name` is a file of text (shown as text, with no preview). */
+const isText = (name: string) => name.endsWith(".py") || name.endsWith(".txt");
+
 /** Opens `name` in a new browser set as `look`, the cursor after MIDDLE. */
 async function openAt(browser: Browser, name: string, look: Record<string, string>, wait: number): Promise<Page> {
   const context = await newContext(browser, { viewport: { width: 1280, height: 800 } });
@@ -125,7 +138,7 @@ async function openAt(browser: Browser, name: string, look: Record<string, strin
   await expect.poll(async () => (await editorDoc(page)).includes("MIDDLE"), { timeout: wait }).toBe(true);
   await expect(page.locator("#status")).toHaveAttribute("data-state", /saved/, { timeout: wait });
   // (a file of code has no preview)
-  if (look["preview"] === "shown" && !name.endsWith(".py")) {
+  if (look["preview"] === "shown" && !isText(name)) {
     try {
       await expect(preview(page).locator("body")).toContainText("MIDDLE", { timeout: wait });
     } catch {
@@ -142,7 +155,7 @@ async function openAt(browser: Browser, name: string, look: Record<string, strin
     view.dispatch({ selection: { anchor: at }, scrollIntoView: true });
     view.focus();
   });
-  if (look["view"] === "text" && !name.endsWith(".py")) {
+  if (look["view"] === "text" && !isText(name)) {
     await page.keyboard.press("F1");
     const dialog = page.getByRole("dialog", { name: "Run a command" });
     await dialog.getByRole("combobox").fill("view.show_text");
@@ -218,7 +231,7 @@ test.use({ trace: "off" });
 const median = (xs: number[]) => (xs.length === 0 ? NaN : Math.round([...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]!));
 
 function narrowed(): { kinds: Kind[]; sizes: number[]; looks: string[] } {
-  const all = { kinds: ["list", "prose", "taskpaper", "notebook", "code"] as Kind[], sizes: [10, 100, 500, 2000], looks: Object.keys(LOOKS) };
+  const all = { kinds: ["list", "prose", "taskpaper", "notebook", "code", "spaces"] as Kind[], sizes: [10, 100, 500, 2000], looks: Object.keys(LOOKS) };
   for (const part of (process.env["TYPING_MEASURE"] ?? "").split(";")) {
     const [k, v] = part.split("=");
     if (v === undefined) continue;
@@ -256,7 +269,7 @@ test("by hand: a key's time in large documents of four kinds", async ({ browser 
         }
         let t: KeyTimes;
         try {
-          t = await timeKeysIn(page, "abcde", LOOKS[look]!["preview"] === "shown" && kind !== "code", 60_000);
+          t = await timeKeysIn(page, "abcde", LOOKS[look]!["preview"] === "shown" && kind !== "code" && kind !== "spaces", 60_000);
         } finally {
           await page.context().close();
         }
