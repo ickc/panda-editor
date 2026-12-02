@@ -371,7 +371,43 @@ fn is_header_line(line: &str) -> bool {
 
 /// Jupytext's text of a notebook (`jupytext --to md`, as the file it
 /// writes: with a final line break).
+///
+/// Panda's one difference in the writing: a first raw cell that is a YAML
+/// block goes into the header only when the header then reads back as
+/// itself (the same front matter, ending at its own closing line). Lines
+/// in it that Jupytext's header reader takes otherwise (a line beginning
+/// `<!--`, which makes it read on to a `-->` past the header and so
+/// swallow the cells after it; a `---`, which ends the header early; a
+/// `jupyter:`, which joins the notebook's own section) make Jupytext's
+/// text lose or change cells when read; Panda then writes that cell as
+/// Jupytext writes any other raw cell (`<!-- #raw -->`), which reads back
+/// as itself.
 pub fn write(metadata: &Map, cells: &[Cell]) -> Written {
+    let w = write_as(metadata, cells, true);
+    if w.first_cell_in_header && !header_reads_back(&w, &cells[0]) {
+        return write_as(metadata, cells, false);
+    }
+    w
+}
+
+/// Whether the header of `w`, which holds the first cell `c0`, is read
+/// back by `read_header` as that cell and stops at its own closing line.
+fn header_reads_back(w: &Written, c0: &Cell) -> bool {
+    let lines = py::splitlines(&w.text);
+    let h = read_header(&lines);
+    let inner = py::splitlines(c0.source.trim_matches(['\n', '\t', ' ']));
+    let mut want = vec!["---"];
+    want.extend(&inner[1..inner.len() - 1]);
+    want.push("---");
+    // the header's last line: its closing `---` (or the `-->` of a hidden
+    // one), before the blank lines after it
+    let last = (w.header.start..w.header.end)
+        .rev()
+        .find(|&k| !lines.get(k).is_none_or(|l| l.is_empty()));
+    h.front.is_some_and(|f| f.source == want.join("\n")) && Some(h.stop) == last
+}
+
+fn write_as(metadata: &Map, cells: &[Cell], fold: bool) -> Written {
     let mut metadata = metadata.clone();
     rearrange(&mut metadata);
     let default_language =
@@ -382,7 +418,8 @@ pub fn write(metadata: &Map, cells: &[Cell]) -> Written {
     let mut header: Vec<String> = Vec::new();
     let mut header_lines_to_next: Option<i64> = None;
     let mut first_in_header = false;
-    if let Some(c0) = cells.first()
+    if fold
+        && let Some(c0) = cells.first()
         && c0.kind == CellType::Raw
     {
         let lines = py::splitlines(c0.source.trim_matches(['\n', '\t', ' ']));
@@ -692,6 +729,9 @@ struct Header {
     front: Option<Cell>,
     front_lines: Range<usize>,
     end: usize,
+    /// The line the reading stopped at (the closing `---`, or the `-->`
+    /// of a hidden header).
+    stop: usize,
 }
 
 fn read_header(lines: &[&str]) -> Header {
@@ -779,6 +819,7 @@ fn read_header(lines: &[&str]) -> Header {
             front: None,
             front_lines: 0..0,
             end: start,
+            stop: 0,
         };
     }
     // where the loop stopped (Python's `i` after its `for`)
@@ -839,6 +880,7 @@ fn read_header(lines: &[&str]) -> Header {
         front,
         front_lines: first_line.unwrap_or(0)..end + 1,
         end: end + 1,
+        stop: i,
     }
 }
 

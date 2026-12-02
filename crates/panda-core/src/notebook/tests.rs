@@ -383,6 +383,16 @@ fn first_diff(a: &[u8], b: &[u8]) -> String {
     )
 }
 
+/// The cases of each property test: `PROPTEST_CASES` from the
+/// environment when set (a long hunt), else `default` (an explicit count
+/// in the config would override the environment).
+fn cases(default: u32) -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
 macro_rules! same_bytes {
     ($a:expr, $b:expr) => {{
         let (a, b): (&[u8], &[u8]) = ($a, $b);
@@ -395,7 +405,7 @@ macro_rules! same_bytes {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 400, max_global_rejects: 100_000, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: cases(400), max_global_rejects: cases(400).saturating_mul(250).max(100_000), ..ProptestConfig::default() })]
 
     /// (a) The text put back gives the bytes, whatever the cells and the
     /// file's style; reading never fails on a notebook.
@@ -971,4 +981,184 @@ fn cell_options_are_read_as_jupytext_reads_them() {
         n += 1;
     }
     assert!(n >= 35);
+}
+
+/// A first raw cell that is a YAML block holding a
+/// line that begins `<!--`. Jupytext writes it into the header, whose
+/// reader then takes the header for one hidden in an HTML comment and
+/// reads on, past the header's `---`, to a line holding `-->`: every cell
+/// after it was swallowed into the header, and the text put back gave the
+/// raw cell alone. Panda writes such a cell as a raw cell.
+#[test]
+fn a_front_matter_that_would_swallow_the_cells_is_a_raw_cell() {
+    // the property test's counterexample (seed 2717563409242554358)
+    let c = random_case(2717563409242554358, false);
+    let nb = Notebook::read(c.bytes.clone()).unwrap();
+    assert_eq!(
+        nb.put_back(nb.text()).unwrap().notebook.bytes(),
+        &c.bytes[..]
+    );
+    // its smallest form
+    let cell = |kind, source: &str| Cell {
+        kind,
+        source: source.into(),
+        metadata: vec![],
+    };
+    let cells = [
+        cell(CellType::Raw, "---\n<!--\n---"),
+        cell(CellType::Markdown, "a"),
+        cell(CellType::Code, "x = 1"),
+    ];
+    let st = FileStyle {
+        unit: Some(" "),
+        nl: "\n",
+        final_nl: true,
+        shuffle: false,
+        ascii: false,
+        source_string: false,
+        unknown_keys: false,
+        ids: true,
+    };
+    let bytes = file_of(&mut Rng(1), &cells, Some("python"), &st);
+    let nb = Notebook::read(bytes.clone()).unwrap();
+    assert!(!nb.written.first_cell_in_header);
+    assert!(
+        nb.text().ends_with(
+            "---\n\n<!-- #raw -->\n---\n<!--\n---\n<!-- #endraw -->\n\na\n\n```python\nx = 1\n```\n"
+        ),
+        "{}",
+        nb.text()
+    );
+    assert_eq!(nb.put_back(nb.text()).unwrap().notebook.bytes(), &bytes[..]);
+    // an edit keeps every cell
+    let saved = nb.with_text(&nb.text().replace("\na\n", "\nb\n")).unwrap();
+    let got: Vec<(CellType, &str)> = (0..saved.notebook.len())
+        .map(|k| saved.notebook.cell(k).unwrap())
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (CellType::Raw, "---\n<!--\n---"),
+            (CellType::Markdown, "b"),
+            (CellType::Code, "x = 1")
+        ]
+    );
+    // a front matter that the header reads as itself stays in the header
+    let mut plain = cells.clone();
+    plain[0].source = "---\ntitle: T\n---".into();
+    let nb = Notebook::read(file_of(&mut Rng(1), &plain, Some("python"), &st)).unwrap();
+    assert!(nb.written.first_cell_in_header);
+    assert!(nb.text().starts_with("---\ntitle: T\njupyter:\n"));
+}
+
+/// The same confusion looked for around it: lines that mislead Jupytext's
+/// header reader, in a raw, Markdown or code cell, first or last, with
+/// `\n` or `\r\n`, with and without a final line break, in a file of
+/// either line break: the text put back gives the bytes, and an edit of
+/// another cell keeps it wherever Jupytext's reading of the text is the
+/// notebook's cells.
+#[test]
+fn header_lines_in_any_cell_are_kept() {
+    let sources = [
+        "---\n<!--\n---",
+        "---\n<!-- #region -->\n---",
+        "---\n<!-- #endregion -->\nx: 1\n---",
+        "---\n<!--\n-->\n---",
+        "---\nx: 1 <!-- -->\n---",
+        "---\na\n---\nb\n---",
+        "---\njupyter:\n---",
+        "---\njupyter:\n  kernelspec:\n    name: k\n---",
+        "---\n   \n<!-- #endregion -->\n\\\n'''\n```R\n%%\n---",
+        "<!--\n---\n---",
+        "---\n---",
+        "---\n...",
+    ];
+    let cell = |kind, source: &str| Cell {
+        kind,
+        source: source.into(),
+        metadata: vec![],
+    };
+    let (mut n, mut edits) = (0, 0);
+    for src in sources {
+        for kind in [CellType::Raw, CellType::Markdown, CellType::Code] {
+            for first in [true, false] {
+                for crlf in [false, true] {
+                    for final_nl in [false, true] {
+                        for file_nl in ["\n", "\r\n"] {
+                            let mut source = src.to_string();
+                            if final_nl {
+                                source.push('\n');
+                            }
+                            if crlf {
+                                source = source.replace('\n', "\r\n");
+                            }
+                            let mut cells = vec![
+                                cell(CellType::Code, "x = 1"),
+                                cell(CellType::Markdown, "a"),
+                                cell(CellType::Code, "y = 2"),
+                            ];
+                            let at = if first { 0 } else { 3 };
+                            cells.insert(at, cell(kind, &source));
+                            let st = FileStyle {
+                                unit: Some(" "),
+                                nl: file_nl,
+                                final_nl: true,
+                                shuffle: false,
+                                ascii: false,
+                                source_string: false,
+                                unknown_keys: false,
+                                ids: true,
+                            };
+                            let bytes = file_of(&mut Rng(3), &cells, Some("python"), &st);
+                            let nb = Notebook::read(bytes.clone()).unwrap();
+                            let what = format!(
+                                "{kind:?} {src:?} first={first} crlf={crlf} final={final_nl}"
+                            );
+                            let saved = nb.put_back(nb.text()).unwrap();
+                            assert_eq!(saved.notebook.bytes(), &bytes[..], "{what}");
+                            // the cell farthest from it edited
+                            let (from, to) = if first {
+                                ("y = 2", "y = 3")
+                            } else {
+                                ("x = 1", "x = 0")
+                            };
+                            let text = nb.text().replacen(from, to, 1);
+                            let new = nb.with_text(&text).unwrap().notebook;
+                            // a raw cell first is now read as itself; elsewhere
+                            // an edit keeps the cells where Jupytext's reading
+                            // is the notebook's cells (an unclosed `'''` or a
+                            // fence opened in a cell swallows the cells after
+                            // it: DESIGN's rule 2 and its limits)
+                            // (`\r\n` is a line break in the text: compared as `\n`)
+                            let lf: Vec<Cell> = logical(&nb)
+                                .into_iter()
+                                .map(|mut c| {
+                                    c.source = c.source.replace("\r\n", "\n");
+                                    c
+                                })
+                                .collect();
+                            let faithful = faithful(&nb.metadata, &lf);
+                            // (a front matter's final line break is not in the
+                            // header: kept by rule 2, not read)
+                            if first && kind == CellType::Raw && !final_nl {
+                                assert!(faithful, "{what}\n{}", nb.text());
+                            }
+                            if faithful {
+                                assert_eq!(new.len(), 4, "{what}\n{}", nb.text());
+                                assert_eq!(
+                                    new.cell(at).unwrap(),
+                                    (kind, source.as_str()),
+                                    "{what}"
+                                );
+                                edits += 1;
+                            }
+                            n += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(n, sources.len() * 3 * 2 * 2 * 2 * 2);
+    assert!(edits >= n * 9 / 10, "{edits} of {n}");
 }

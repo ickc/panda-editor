@@ -405,6 +405,18 @@ impl Notebook {
                 from: (0..self.cells.len()).map(Some).collect(),
             });
         }
+        // the guard: the notebook's own text, read
+        // in full, must give the file itself; if it does not, the reading
+        // takes some of the notebook's cells for something else (a fault
+        // of Panda's), and a save could drop or rewrite cells the person
+        // never touched. Then nothing is written. (Cheap: an unchanged
+        // text stops at the plan.)
+        let own = self.put_back(&self.written.text);
+        if !own.is_ok_and(|s| !s.changed) {
+            return Err(NotebookError::Internal(
+                "Panda reads this notebook's own text back as other cells than the file holds, so a save could lose cells; a fault of Panda's, to report".into(),
+            ));
+        }
         self.put_back(text)
     }
 

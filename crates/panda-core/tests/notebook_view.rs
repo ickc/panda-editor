@@ -503,8 +503,17 @@ fn trimmed(p: Vec<(String, Option<(u32, u32)>)>) -> Vec<(String, Option<(u32, u3
         .collect()
 }
 
+/// `PROPTEST_CASES` from the environment when set (a long hunt), else
+/// 400 (an explicit count in the config would override the environment).
+fn cases() -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(400)
+}
+
 proptest::proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(400))]
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(cases()))]
     /// A notebook whose cells refer to nothing in another is rendered and
     /// styled as each cell read on its own (as before the cells were read
     /// as one document), and the end of the preview has no footnotes.
