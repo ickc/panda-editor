@@ -65,6 +65,8 @@ ui_() {
     node --experimental-strip-types --test ui/tests/cursors.test.mjs >/dev/null
     # where a word double-clicked in the preview is in the text
     node --experimental-strip-types --test ui/tests/wordplace.test.mjs >/dev/null
+    # git's line-by-line comparison (DESIGN, "Git in Panda")
+    node --experimental-strip-types --test ui/tests/linediff.test.mjs >/dev/null
     # power mode's Jupyter address, its token moved out, the cells' places
     node --experimental-strip-types --test ui/tests/jupyter.test.mjs >/dev/null
     # the icons: generated from the package installed, the file table's

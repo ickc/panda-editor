@@ -498,3 +498,166 @@ fn the_sign_is_a_name_only() {
     fs::write(lib.join(".git"), "gitdir: nowhere\n").unwrap();
     assert_eq!(sign_of(&lib), Some(lib.clone()));
 }
+
+/// A note's commits (the History's): newest first, only those that
+/// changed it, a page at a time, a rename followed or not, each commit's
+/// text and its parent's; nothing written.
+#[test]
+fn a_notes_commits_with_pages_and_a_rename() {
+    let t = tempfile::tempdir().unwrap();
+    let repo = init(t.path());
+    let long = |w: &str| {
+        format!(
+            "# A note\n\n{}\n",
+            format!("{w} words of the note. ").repeat(40)
+        )
+    };
+    write(&t.path().join("a.md"), &long("first"));
+    write(&t.path().join("b.md"), "b\n");
+    let c1 = commit_all(&repo, "First\n\nwith a body");
+    write(&t.path().join("a.md"), &long("second"));
+    let c2 = commit_all(&repo, "Second");
+    write(&t.path().join("b.md"), "b changed\n");
+    commit_all(&repo, "Only b");
+    // renamed, its text the same
+    fs::rename(t.path().join("a.md"), t.path().join("c.md")).unwrap();
+    let c4 = commit_all(&repo, "Renamed");
+    let mut text = long("second");
+    text.push_str("One more line.\n");
+    write(&t.path().join("c.md"), &text);
+    let c5 = commit_all(&repo, "Third");
+    let git = t.path().join(".git");
+    let before = snapshot(&git);
+
+    let r = found(t.path());
+    let ids = |l: &Log| l.commits.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+    let s = |o: git2::Oid| o.to_string();
+    // not followed: the note's own name only
+    let l = r.log("c.md", None, 10, false).unwrap();
+    assert_eq!(ids(&l), [s(c5), s(c4)]);
+    assert!(l.next.is_none());
+    assert_eq!(l.commits[0].summary, "Third");
+    assert_eq!(l.commits[0].author, "Made Up");
+    assert_eq!(l.commits[0].time, 1_790_000_000_000);
+    // followed through the rename
+    let l = r.log("c.md", None, 10, true).unwrap();
+    assert_eq!(ids(&l), [s(c5), s(c4), s(c2), s(c1)]);
+    let paths: Vec<_> = l.commits.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(paths, ["c.md", "c.md", "a.md", "a.md"]);
+    assert_eq!(l.commits[3].summary, "First");
+    // a page at a time
+    let p1 = r.log("c.md", None, 2, true).unwrap();
+    assert_eq!(ids(&p1), [s(c5), s(c4)]);
+    let next = p1.next.clone().unwrap();
+    assert_eq!(
+        next,
+        Cursor {
+            after: s(c4),
+            path: "a.md".into()
+        }
+    );
+    let p2 = r.log("c.md", Some(&next), 2, true).unwrap();
+    assert_eq!(ids(&p2), [s(c2), s(c1)]);
+    assert!(p2.next.is_none(), "{:?}", p2.next);
+    // a cursor whose commit is gone (a rebase meanwhile): said
+    let gone = Cursor {
+        after: "0".repeat(40),
+        path: "a.md".into(),
+    };
+    assert!(r.log("c.md", Some(&gone), 2, true).is_err());
+    // a commit's changes: its text and its parent's
+    let (after, before_) = r.show(&s(c5), "c.md").unwrap();
+    assert_eq!(after.unwrap(), text.as_bytes());
+    assert_eq!(before_.unwrap(), long("second").as_bytes());
+    let (after, before_) = r.show(&s(c1), "a.md").unwrap();
+    assert_eq!(after.unwrap(), long("first").as_bytes());
+    assert!(before_.is_none());
+    assert!(r.show("not an id", "a.md").is_err());
+    // a note never committed: no commits
+    write(&t.path().join("new.md"), "new\n");
+    assert!(r.log("new.md", None, 10, true).unwrap().commits.is_empty());
+    assert_eq!(snapshot(&git), before, "nothing written");
+}
+
+/// A library inside a repository: its notes' commits by their names in
+/// the library; a rename from outside it is not followed out.
+#[test]
+fn a_notes_commits_in_a_library_below_the_root() {
+    let t = tempfile::tempdir().unwrap();
+    let repo = init(t.path());
+    let text = format!("# Moved\n\n{}\n", "Words that stay the same. ".repeat(40));
+    write(&t.path().join("outside.md"), &text);
+    let c1 = commit_all(&repo, "Outside");
+    fs::create_dir_all(t.path().join("notes")).unwrap();
+    fs::rename(t.path().join("outside.md"), t.path().join("notes/n.md")).unwrap();
+    let c2 = commit_all(&repo, "Moved in");
+    let r = found(&t.path().join("notes"));
+    let l = r.log("n.md", None, 10, true).unwrap();
+    assert_eq!(l.commits.len(), 1, "{l:?}");
+    assert_eq!(l.commits[0].id, c2.to_string());
+    assert_eq!(l.commits[0].path, "n.md");
+    let _ = c1;
+    let (after, before) = r.show(&c2.to_string(), "n.md").unwrap();
+    assert_eq!(after.unwrap(), text.as_bytes());
+    assert!(before.is_none());
+}
+
+/// A note larger in a commit than Panda opens (`library::FILE_MAX`) is not
+/// read whole: the last commit's text and a commit's changes are said to
+/// be too large; the same note small again is read.
+#[test]
+fn a_note_too_large_in_a_commit_is_not_read() {
+    let t = tempfile::tempdir().unwrap();
+    let repo = init(t.path());
+    let big = "x".repeat(crate::library::FILE_MAX as usize + 1);
+    write(&t.path().join("big.md"), &big);
+    let c1 = commit_all(&repo, "Large");
+    let r = found(t.path());
+    let e = r.committed("big.md").unwrap_err();
+    assert!(e.contains("larger than 16 MB in the last commit"), "{e}");
+    let e = r.show(&c1.to_string(), "big.md").unwrap_err();
+    assert!(e.contains("in that commit"), "{e}");
+    write(&t.path().join("big.md"), "small\n");
+    let c2 = commit_all(&repo, "Small");
+    assert_eq!(r.committed("big.md").unwrap().unwrap(), b"small\n");
+    let e = r.show(&c2.to_string(), "big.md").unwrap_err();
+    assert!(e.contains("before that commit"), "{e}");
+    // at the cap exactly: read
+    let at = "y".repeat(crate::library::FILE_MAX as usize);
+    write(&t.path().join("big.md"), &at);
+    commit_all(&repo, "At the cap");
+    assert_eq!(r.committed("big.md").unwrap().unwrap().len(), at.len());
+}
+
+/// A note renamed and changed in one commit is followed when most of it
+/// stayed (git's rename detection by similarity, as `git log --follow`).
+#[test]
+fn a_rename_with_changes_is_followed() {
+    let t = tempfile::tempdir().unwrap();
+    let repo = init(t.path());
+    let text: String = (0..60)
+        .map(|i| format!("Line {i} of the note.\n"))
+        .collect();
+    write(&t.path().join("old.md"), &text);
+    let c1 = commit_all(&repo, "Old");
+    fs::remove_file(t.path().join("old.md")).unwrap();
+    write(
+        &t.path().join("new.md"),
+        &format!("{text}And one line more.\n"),
+    );
+    let c2 = commit_all(&repo, "Renamed and changed");
+    let r = found(t.path());
+    let l = r.log("new.md", None, 10, true).unwrap();
+    let got: Vec<_> = l
+        .commits
+        .iter()
+        .map(|c| (c.id.clone(), c.path.clone()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (c2.to_string(), "new.md".to_string()),
+            (c1.to_string(), "old.md".to_string())
+        ]
+    );
+}

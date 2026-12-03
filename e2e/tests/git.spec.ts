@@ -17,7 +17,7 @@ import * as path from "node:path";
 
 import { expect, type Page } from "@playwright/test";
 
-import { menuItem, server, summary, test } from "./helpers";
+import { fromMenu, menuItem, server, summary, test } from "./helpers";
 
 const GIT = process.env.PANDA_GIT ?? "";
 
@@ -39,6 +39,29 @@ function git(library: string, ...args: string[]): void {
 
 const line = (page: Page, text: string) => page.locator(".cm-content .cm-line", { hasText: text });
 const row = (page: Page, p: string) => page.locator(`#tree [role="treeitem"][data-path="${p}"]`);
+
+/** The left edge of a line's first character, on screen. */
+async function textLeft(page: Page, text: string): Promise<number> {
+  return line(page, text).evaluate((el) => {
+    const n = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode()!;
+    const r = document.createRange();
+    r.setStart(n, 0);
+    r.setEnd(n, 1);
+    return r.getBoundingClientRect().left;
+  });
+}
+
+/** Runs the command `name` from the command list (F1), found by its name. */
+async function run(page: Page, name: string): Promise<void> {
+  await page.keyboard.press("F1");
+  const dialog = page.getByRole("dialog", { name: "Run a command" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("combobox").fill(name);
+  await expect(dialog.locator(`[role=option][data-path="${name}"]`)).toBeVisible();
+  await expect(dialog.locator("[role=option]")).toHaveCount(1);
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeHidden();
+}
 
 async function open(page: Page, url: string, name: string, first: string): Promise<void> {
   await page.goto(`${url}/#${name}`);
@@ -105,6 +128,83 @@ test("the branch and the marks, a save, and a commit made outside", async ({ pag
   await expect(bar).toHaveAttribute("title", /no branch is checked out/);
   git(library, "switch", "-q", "main");
   await expect(bar).toHaveText("main", { timeout: 5_000 });
+});
+
+test("a note's changes beside its text, and its commits in History", async ({ page }, info) => {
+  test.skip(!["webkit", "chromium", "firefox"].includes(info.project.name), "the desktop engines'");
+  const { url, library } = own(info.project.name);
+  await open(page, url, "Alpha.md", "A fourth line.");
+  // the marks' layer, and no gutter: a document has none (gitgutter.ts)
+  const gutter = page.locator("#editor .cm-git-marks");
+  await expect(gutter).toHaveCount(1);
+  await expect(page.locator("#editor .cm-gutters")).toHaveCount(0);
+  // committed as it is: no mark
+  await expect(gutter.locator(".cm-git-added, .cm-git-changed, .cm-git-removed")).toHaveCount(0);
+  const left = await textLeft(page, "The first line.");
+
+  // a line added at the end, as it is typed (before it is saved)
+  await line(page, "A fourth line.").click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("A fifth line.");
+  await expect(gutter.locator(".cm-git-added")).toHaveCount(1);
+  // a line changed
+  await line(page, "The first line.").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" More.");
+  await expect(gutter.locator(".cm-git-changed")).toHaveCount(1);
+  // the marks take no room: the text has not moved, and the bar is in
+  // the line's left margin, before its first character
+  expect(await textLeft(page, "The first line.")).toBe(left);
+  const bar = (await gutter.locator(".cm-git-changed").boundingBox())!;
+  expect(bar.x + bar.width).toBeLessThan(left);
+  expect(bar.x).toBeGreaterThanOrEqual((await page.locator("#editor .cm-content").boundingBox())!.x);
+  // undone: the mark goes, the text is where it was
+  const mod = (await page.locator("html").getAttribute("data-keyboard")) === "apple" ? "Meta" : "Control";
+  await page.keyboard.press(`${mod}+z`);
+  await expect(gutter.locator(".cm-git-changed")).toHaveCount(0);
+  expect(await textLeft(page, "The first line.")).toBe(left);
+  await page.keyboard.type(" More.");
+  await expect(gutter.locator(".cm-git-changed")).toHaveCount(1);
+  // shown as text: beside the line numbers, as VS Code's, the text after
+  await run(page, "view.show_text");
+  await expect(page.locator("#editor .cm-gutters")).toHaveCount(1);
+  const numbers = (await page.locator("#editor .cm-gutters").boundingBox())!;
+  const asText = (await gutter.locator(".cm-git-changed").boundingBox())!;
+  expect(asText.x).toBeGreaterThanOrEqual(numbers.x + numbers.width);
+  expect(asText.x + asText.width).toBeLessThan(await textLeft(page, "The first line."));
+  await run(page, "view.show_document");
+  await expect(page.locator("#editor .cm-gutters")).toHaveCount(0);
+  // a line removed
+  await line(page, "The third line.").click();
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Shift+End");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Backspace");
+  await expect(gutter.locator(".cm-git-removed")).toHaveCount(1);
+  await expect(page.locator("#status")).toHaveAttribute("data-state", "saved", { timeout: 10_000 });
+
+  // committed outside while the page is open: the marks go
+  git(library, "commit", "-qam", "Alpha: three changes");
+  await expect(gutter.locator(".cm-git-added, .cm-git-changed, .cm-git-removed")).toHaveCount(0, { timeout: 5_000 });
+
+  // the History: the saves and the commits in one list, newest first
+  await fromMenu(page, "History");
+  const pane = page.locator("#history-pane");
+  const commits = pane.locator("li.commit button");
+  await expect(commits.first()).toContainText("Alpha: three changes", { timeout: 5_000 });
+  await expect(commits).toHaveCount(4);
+  await expect(commits.nth(1)).toContainText("Alpha: a fourth line");
+  await expect(commits.nth(2)).toContainText("Alpha: the second line — Made Up");
+  await expect(commits.nth(3)).toContainText("The first notes");
+  await expect(pane.locator("li:not(.commit) button").first()).toBeVisible();
+  // a commit chosen: what it changed
+  await commits.nth(2).click();
+  await expect(pane.locator("pre .removed")).toHaveText(["− The second line.\n"]);
+  await expect(pane.locator("pre .added")).toHaveText(["+ The second line, changed.\n"]);
+  await expect(pane.locator("button.restore")).toBeHidden();
+  await commits.nth(3).click();
+  await expect(pane.locator("pre .note").first()).toContainText("added by this commit");
 });
 
 test("a restricted library's git is not read, and the status line says so", async ({ page }, info) => {

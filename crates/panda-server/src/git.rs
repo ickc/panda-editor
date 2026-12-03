@@ -26,7 +26,8 @@ use notify::Watcher as _;
 use panda_core::git::{self, Found, State, View};
 use panda_core::protocol::Message;
 
-use crate::docs::Shared;
+use crate::docs::{Refusal, Shared};
+use panda_core::protocol::ErrorCode;
 
 /// How long changes are gathered before git is read again.
 pub const GATHER: Duration = Duration::from_millis(100);
@@ -327,4 +328,88 @@ impl Reader {
             Err(e) => eprintln!("panda: the repository's folder is not watched ({e})"),
         }
     }
+}
+
+/// A page of a note's commits (DESIGN, "Git in Panda": the first page
+/// is what the History shows before "More").
+pub const PAGE: usize = 50;
+
+/// Whether a note's commits follow it through a rename (`git log
+/// --follow`; DESIGN, measured).
+pub const FOLLOW: bool = true;
+
+/// The repository, opened for one page's request (on a blocking thread),
+/// where the pages are shown git: a trusted library in a repository, not
+/// in a coordinated folder, not a file opened alone. The request's path
+/// is checked to be a plain one.
+pub fn for_request(shared: &Shared, path: &str) -> Result<git::Repo, Refusal> {
+    let not = |m: &str| (ErrorCode::Git, m.to_string());
+    if !git::plain_path(path) {
+        return Err((ErrorCode::OutsideLibrary, "Not a note's name.".to_string()));
+    }
+    let library = &shared.library;
+    if library.lone().is_some() {
+        return Err(not("A file opened alone is not read in git."));
+    }
+    if library.coordinated().is_some() {
+        return Err(not(COORDINATED));
+    }
+    if !shared.trust_now().0.trusted {
+        return Err((
+            ErrorCode::Restricted,
+            "This library is restricted on this device: Panda does not read its git. Trust it to \
+             see its commits."
+                .to_string(),
+        ));
+    }
+    match git::find(library.root()) {
+        Found::Repository(r) => Ok(r),
+        Found::None => Err(not("This library is not in a git repository.")),
+        Found::Refused(why) => Err(not(&why)),
+    }
+}
+
+fn text(bytes: Vec<u8>, what: &str) -> Result<String, Refusal> {
+    String::from_utf8(bytes).map_err(|_| (ErrorCode::NotUtf8, format!("{what} is not UTF-8.")))
+}
+
+/// `git-base`: the last commit, and the note's text in it.
+pub fn base(shared: &Shared, path: &str) -> Result<(String, Option<String>), Refusal> {
+    let repo = for_request(shared, path)?;
+    let head = repo.head().map_err(|e| (ErrorCode::Git, e))?;
+    let committed = repo.committed(path).map_err(|e| (ErrorCode::Git, e))?;
+    let text = committed
+        .map(|b| text(b, "The note's text in the last commit"))
+        .transpose()?;
+    Ok((head.commit.unwrap_or_default(), text))
+}
+
+/// `git-log`: a page of a note's commits.
+pub fn log(shared: &Shared, path: &str, from: Option<&git::Cursor>) -> Result<git::Log, Refusal> {
+    if let Some(c) = from
+        && !git::plain_path(&c.path)
+    {
+        return Err((ErrorCode::OutsideLibrary, "Not a note's name.".to_string()));
+    }
+    let repo = for_request(shared, path)?;
+    repo.log(path, from, PAGE, FOLLOW)
+        .map_err(|e| (ErrorCode::Git, e))
+}
+
+/// `git-show`: the note's text in a commit and in its parent.
+pub fn show(
+    shared: &Shared,
+    path: &str,
+    commit: &str,
+) -> Result<(Option<String>, Option<String>), Refusal> {
+    let repo = for_request(shared, path)?;
+    let (after, before) = repo.show(commit, path).map_err(|e| (ErrorCode::Git, e))?;
+    Ok((
+        after
+            .map(|b| text(b, "The note's text in that commit"))
+            .transpose()?,
+        before
+            .map(|b| text(b, "The note's text before that commit"))
+            .transpose()?,
+    ))
 }

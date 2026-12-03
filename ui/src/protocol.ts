@@ -132,6 +132,12 @@ export type Request =
   | { t: "style"; path: string }
   | { t: "versions"; path: string }
   | { t: "fetch"; path: string; n: number }
+  /** Git (added 2026-12-03; DESIGN, "Git in Panda", "Reading a repository"):
+   * the note's text in the last commit; its commits, a page at a time;
+   * its text in a commit and that commit's parent. */
+  | { t: "git-base"; path: string }
+  | { t: "git-log"; path: string; from?: GitCursor }
+  | { t: "git-show"; path: string; commit: string }
   | { t: "restore"; path: string; n: number }
   | { t: "merge"; path: string; base: string; text: string }
   /** A file where nothing is (`.md` added, a note, when its name has no
@@ -441,6 +447,22 @@ export interface PullAnswer {
   updates: UpdateJSON[];
 }
 
+/** A commit that changed a note (`git-log`). */
+export interface CommitInfo {
+  id: string;
+  /** Its author's time, in milliseconds since 1970. */
+  time: number;
+  author: string;
+  summary: string;
+  /** The note's name at that commit. */
+  path: string;
+}
+/** Where a note's commits go on. */
+export interface GitCursor {
+  after: string;
+  path: string;
+}
+
 /** A version of a file in the history. */
 export interface VersionInfo {
   n: number;
@@ -553,6 +575,12 @@ export interface Answers {
   style: Record<string, never>;
   versions: VersionsAnswer;
   fetch: FetchAnswer;
+  /** `git-commit`: the last commit's 8 digits ("" with none yet); `text`
+   * absent: the note is not in it. */
+  "git-base": { "git-commit": string; text?: string };
+  "git-log": { commits: CommitInfo[]; next?: GitCursor };
+  /** `text`, `before`: absent where the note is not. */
+  "git-show": { "git-shown": true; text?: string; before?: string };
   restore: Record<string, never>;
   merge: MergeAnswer;
   create: MadeAnswer;

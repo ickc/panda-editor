@@ -42,11 +42,19 @@ const CODE = ["code-keyword", "code-literal", "code-name", "code-string", "code-
 
 /** Git's marks in the files' list (DESIGN, "Git in Panda"): VS Code's. */
 const GIT = ["git-added", "git-modified", "git-untracked"];
+/** Beside the text: VS Code's gutter marks. */
+const GUTTER = ["git-gutter-added", "git-gutter-changed"];
 
-test("ink and paper, each with its six tokens, code's five colours and git's three", () => {
+test("ink and paper, each with its six tokens, code's five colours and git's five", () => {
   assert.deepEqual(Object.keys(all).sort(), ["ink", "paper"]);
   for (const g of Object.values(all)) {
-    assert.deepEqual(Object.keys(g).sort(), [...CODE, ...GIT, "ground", "line", "muted", "raised", "seal", "text"].sort());
+    assert.deepEqual(Object.keys(g).sort(), [...CODE, ...GIT, ...GUTTER, "ground", "line", "muted", "raised", "seal", "text"].sort());
+  }
+});
+
+test("git's marks beside the text at least 3 on the ground", () => {
+  for (const [name, g] of Object.entries(all)) {
+    for (const t of GUTTER) assert.ok(ratio(g[t], g.ground) >= 3, `${name} ${t}: ${ratio(g[t], g.ground).toFixed(2)}`);
   }
 });
 

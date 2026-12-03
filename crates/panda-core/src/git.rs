@@ -44,6 +44,8 @@ use git2::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::library;
+
 /// What a library is, to git.
 pub enum Found {
     /// Not inside a git repository's working tree.
@@ -469,7 +471,8 @@ impl Repo {
 
     /// A note's bytes in the last commit (`HEAD`), `None` when it is not
     /// in it (new, or no commit yet). Read from git's objects, never from
-    /// a file named by the repository.
+    /// a file named by the repository; larger than the note may be to be
+    /// opened ([`library::cap_of`]), an error read no further.
     pub fn committed(&self, rel: &str) -> Result<Option<Vec<u8>>> {
         let head = match self.repo.head() {
             Ok(h) => h,
@@ -485,9 +488,252 @@ impl Repo {
         if entry.kind() != Some(ObjectType::Blob) {
             return Ok(None);
         }
-        let blob = self.repo.find_blob(entry.id()).map_err(|e| words(&e))?;
-        Ok(Some(blob.content().to_vec()))
+        self.blob_capped(entry.id(), rel, "in the last commit")
+            .map(Some)
     }
+
+    /// A blob's bytes, when it has at most the cap on reading `rel` whole
+    /// ([`library::cap_of`]: the size at which Panda refuses to open the
+    /// note); a larger one is an error saying so, its size taken from
+    /// git's object header before anything is read. (`when` says in
+    /// which commit, for the words.)
+    fn blob_capped(&self, oid: git2::Oid, rel: &str, when: &str) -> Result<Vec<u8>> {
+        let cap = library::cap_of(Path::new(rel));
+        let too_large = || {
+            format!(
+                "{rel} is larger than {} MB {when}: its changes are not shown.",
+                cap >> 20
+            )
+        };
+        let odb = self.repo.odb().map_err(|e| words(&e))?;
+        let (size, _) = odb.read_header(oid).map_err(|e| words(&e))?;
+        if size as u64 > cap {
+            return Err(too_large());
+        }
+        let blob = self.repo.find_blob(oid).map_err(|e| words(&e))?;
+        // (git checks an object's size against its header; checked again)
+        if blob.size() as u64 > cap {
+            return Err(too_large());
+        }
+        Ok(blob.content().to_vec())
+    }
+
+    /// The commits that changed a note, newest first (`git log -- PATH`'s
+    /// rule: a commit is listed when the note differs from each of its
+    /// parents, or it has none), at most `limit`, from `from` on (`None`:
+    /// from `HEAD`). With `follow`, a note added by a commit where its
+    /// parent had a note of the same text under another name (git's
+    /// rename detection, as `git log --follow`) is followed under that
+    /// name, as long as it is in the library. Read from git's objects
+    /// only.
+    pub fn log(&self, rel: &str, from: Option<&Cursor>, limit: usize, follow: bool) -> Result<Log> {
+        let mut walk = self.repo.revwalk().map_err(|e| words(&e))?;
+        // newest first by commit time, as `git log`, walked as it goes
+        // (`Sort::NONE`, libgit2's default: `TIME` and `TOPOLOGICAL` sort
+        // the whole history before the first commit comes, 100 to 180 ms in
+        // 20,000 commits, at every page)
+        walk.set_sorting(git2::Sort::NONE).map_err(|e| words(&e))?;
+        // a later page starts at the last commit shown, which is skipped
+        let (mut path, mut skipping) = match from {
+            Some(c) => {
+                let oid = git2::Oid::from_str(&c.after)
+                    .map_err(|_| "This note's history changed meanwhile.".to_string())?;
+                walk.push(oid)
+                    .map_err(|_| "This note's history changed meanwhile.".to_string())?;
+                (self.in_repo(&c.path), Some(c.after.as_str()))
+            }
+            None => {
+                match walk.push_head() {
+                    Ok(()) => {}
+                    Err(e)
+                        if e.code() == ErrorCode::UnbornBranch
+                            || e.code() == ErrorCode::NotFound =>
+                    {
+                        return Ok(Log::default());
+                    }
+                    Err(e) => return Err(words(&e)),
+                }
+                (self.in_repo(rel), None)
+            }
+        };
+        let mut out = Log::default();
+        for oid in walk {
+            let oid = oid.map_err(|e| words(&e))?;
+            if let Some(after) = skipping {
+                if oid.to_string() == after {
+                    skipping = None;
+                }
+                continue;
+            }
+            let commit = self.repo.find_commit(oid).map_err(|e| words(&e))?;
+            let mine = blob_in(&commit, &path);
+            let Some(mine) = mine else { continue };
+            let parents: Vec<Option<git2::Oid>> =
+                commit.parents().map(|p| blob_in(&p, &path)).collect();
+            if !parents.iter().all(|p| *p != Some(mine)) {
+                continue;
+            }
+            if out.commits.len() == limit {
+                out.next = Some(Cursor {
+                    after: out.commits.last().map(|c| c.id.clone()).unwrap_or_default(),
+                    path: self.in_library(&path).unwrap_or_default().to_string(),
+                });
+                break;
+            }
+            let Some(here) = self.in_library(&path).map(str::to_string) else {
+                break;
+            };
+            out.commits.push(CommitInfo::of(&commit, here));
+            // added here: under another name before?
+            if follow
+                && !parents.is_empty()
+                && parents.iter().all(Option::is_none)
+                && let Some(old) = self.renamed_from(&commit, &path)
+            {
+                if self.in_library(&old).is_none() {
+                    break;
+                }
+                path = old;
+            }
+        }
+        // (the cursor's commit was not found: the history changed under
+        // it, a rebase; the page asks again from the top)
+        if skipping.is_some() {
+            return Err("This note's history changed meanwhile.".to_string());
+        }
+        Ok(out)
+    }
+
+    /// The name `path` had in `commit`'s first parent, when `commit` added
+    /// it as a rename (git's rename detection, on that commit only).
+    fn renamed_from(&self, commit: &git2::Commit, path: &str) -> Option<String> {
+        let parent = commit.parent(0).ok()?;
+        let mut o = git2::DiffOptions::new();
+        let mut diff = self
+            .repo
+            .diff_tree_to_tree(
+                Some(&parent.tree().ok()?),
+                Some(&commit.tree().ok()?),
+                Some(&mut o),
+            )
+            .ok()?;
+        let mut f = git2::DiffFindOptions::new();
+        f.renames(true);
+        diff.find_similar(Some(&mut f)).ok()?;
+        diff.deltas()
+            .find(|d| {
+                d.status() == git2::Delta::Renamed
+                    && d.new_file().path_bytes() == Some(path.as_bytes())
+            })
+            .and_then(|d| {
+                d.old_file()
+                    .path_bytes()
+                    .map(|b| String::from_utf8_lossy(b).into_owned())
+            })
+    }
+
+    /// A note's bytes in a commit, and in its first parent (`None` where it
+    /// is not: added, or the first commit), for that commit's changes.
+    /// `id` must be a commit of this repository; `rel` the note's name in
+    /// it. Either larger than the note may be to be opened
+    /// ([`library::cap_of`]) is an error, read no further.
+    pub fn show(&self, id: &str, rel: &str) -> Result<Shown> {
+        let oid = git2::Oid::from_str(id).map_err(|_| "Not a commit.".to_string())?;
+        let commit = self.repo.find_commit(oid).map_err(|e| words(&e))?;
+        let path = self.in_repo(rel);
+        let bytes = |c: &git2::Commit, when: &str| -> Result<Option<Vec<u8>>> {
+            blob_in(c, &path)
+                .map(|b| self.blob_capped(b, rel, when))
+                .transpose()
+        };
+        let after = bytes(&commit, "in that commit")?;
+        let before = match commit.parent(0) {
+            Ok(p) => bytes(&p, "before that commit")?,
+            Err(_) => None,
+        };
+        Ok((after, before))
+    }
+}
+
+/// Whether a page's path may be looked up in git's trees: relative, `/`
+/// between its parts, none empty, `.`, `..` or hidden. (Looked up in
+/// git's objects only, never on disk: a renamed note's old name is not a
+/// file.)
+pub fn plain_path(rel: &str) -> bool {
+    !rel.is_empty()
+        && !rel.contains('\\')
+        && !rel.contains('\0')
+        && rel.split('/').all(|c| !c.is_empty() && !c.starts_with('.'))
+}
+
+/// A note's bytes in a commit, then in its first parent (`None`: not
+/// there).
+pub type Shown = (Option<Vec<u8>>, Option<Vec<u8>>);
+
+/// The blob at `path` in a commit's tree (`None`: not there, or not a
+/// file).
+fn blob_in(commit: &git2::Commit, path: &str) -> Option<git2::Oid> {
+    let tree = commit.tree().ok()?;
+    let entry = tree.get_path(Path::new(path)).ok()?;
+    (entry.kind() == Some(ObjectType::Blob)).then(|| entry.id())
+}
+
+/// The longest summary and author sent (a commit's words are the
+/// repository's: a line of a megabyte is not shown whole).
+pub const WORDS_MAX: usize = 300;
+
+fn cut(s: &str) -> String {
+    match s.char_indices().nth(WORDS_MAX) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s.to_string(),
+    }
+}
+
+/// A commit that changed a note (protocol 0's `git-log`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitInfo {
+    /// The commit's whole id.
+    pub id: String,
+    /// When it was written (its author's time), in milliseconds since
+    /// 1970.
+    pub time: i64,
+    pub author: String,
+    /// The message's first line.
+    pub summary: String,
+    /// The note's name in the library at that commit (another before a
+    /// rename, when renames are followed).
+    pub path: String,
+}
+
+impl CommitInfo {
+    fn of(c: &git2::Commit, path: String) -> CommitInfo {
+        let author = c.author();
+        let message = String::from_utf8_lossy(c.message_bytes());
+        CommitInfo {
+            id: c.id().to_string(),
+            time: author.when().seconds().saturating_mul(1000),
+            author: cut(&String::from_utf8_lossy(author.name_bytes())),
+            summary: cut(message.lines().next().unwrap_or("").trim()),
+            path,
+        }
+    }
+}
+
+/// Where a note's list of commits goes on: after the commit `after`, the
+/// note then named `path`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cursor {
+    pub after: String,
+    pub path: String,
+}
+
+/// A page of a note's commits.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Log {
+    pub commits: Vec<CommitInfo>,
+    /// Where the next page starts; `None`: no more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
 }
 
 #[cfg(test)]

@@ -272,7 +272,37 @@ const history = new History(
   },
 );
 /** This note's versions: a panel of the right sidebar. */
-const noteHistory = new History(element("history-pane"), conn, (t) => status.say(t));
+const noteHistory = new History(
+  element("history-pane"),
+  conn,
+  (t) => status.say(t),
+  () => {},
+  () => git.current.state === "repository",
+);
+/** Each open note's text in the last commit, for its changes beside the
+ * text (gitgutter.ts): asked when the note opens and whenever git's view
+ * changes (a commit, a checkout, trust); none where git is not read. */
+function gitBaseOf(tab: Tab): void {
+  if (tab.kind === "notebook") return;
+  if (git.current.state !== "repository") {
+    tab.session.setGitBase(null);
+    return;
+  }
+  const path = tab.path;
+  conn
+    .request({ t: "git-base", path })
+    .then((a) => {
+      if (tab.path === path) tab.session.setGitBase({ text: a.text ?? null });
+    })
+    // (refused: git not read for it after all, or its text in the last
+    // commit too large or not UTF-8: no marks, the layer kept while the
+    // library is a read repository, so that nothing moves)
+    .catch(() => {
+      if (tab.path === path) tab.session.setGitBase(git.current.state === "repository" ? { text: null } : null);
+    });
+}
+/** The commit the History and the bases were last read at. */
+let gitSeen = "";
 /** The removals this page asked of the core and not yet heard answered
  * (fileops.ts): the notes open under them that the core says were trashed
  * meanwhile went at the person's command (`closeRemoved`). */
@@ -2185,6 +2215,7 @@ function makeTab(path: string, opened: OpenAnswer, parent: HTMLElement | null): 
         : [],
   );
   made = new Tab(session);
+  gitBaseOf(made);
   // (the person changed its note: a temporary tab is kept open)
   session.edited = () => keepTab(made);
   session.showWhitespace(showsSpaces);
@@ -2449,6 +2480,8 @@ conn.onReady((hello) => {
   library.hello(hello.trust);
   // (the core says what git is after `hello`, if it is anything)
   git.hello();
+  for (const t of tabs.all()) t.session.setGitBase(null);
+  gitSeen = "";
   status.raise("library", (hello.notes ?? []).join(" "));
   status.raise("settings", [...(hello["settings-notes"] ?? []), ...unknown].join(" "));
   // (a list lost with the connection says nothing: it is asked for again
@@ -2602,6 +2635,13 @@ conn.onEvent((e) => {
   }
   if (e.t === "git") {
     git.changed(e);
+    for (const t of tabs.all()) gitBaseOf(t);
+    // (a commit made or another checked out: the History's commits too)
+    const seen = `${e.state} ${e.head?.commit ?? ""}`;
+    if (seen !== gitSeen) {
+      gitSeen = seen;
+      showNoteHistory(false);
+    }
     return;
   }
   if (e.t === "settings") {

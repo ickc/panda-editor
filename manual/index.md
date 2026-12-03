@@ -64,6 +64,12 @@ When a library is a git repository, or a folder inside one, Panda shows what git
   A folder that holds one is coloured too, with a dot.
   What `.gitignore` leaves out is greyed.
 
+- **Beside the text**, a green bar marks lines added since the last commit, a blue bar lines changed, and a small red wedge where lines were removed. The marks follow your typing.
+- **History** (in the right sidebar) lists the note's commits among its saved versions, newest first, each with git's commit icon, its message and its author.
+  Choose one to see what that commit changed in the note: lines removed with −, lines added with +.
+  "More commits…" shows older ones.
+  A note larger than 16 MB in a commit (more than Panda opens) shows no marks beside the text, and its changes in that commit are not shown.
+
 Commit, push and the rest are not in Panda yet: use git as you do, and Panda follows within a second.
 
 Panda reads git only in a library you trust: a restricted library shows "Git not read" instead, and trusting it shows the branch.

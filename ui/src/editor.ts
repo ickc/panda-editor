@@ -28,6 +28,7 @@ import type { Connection } from "./connection";
 import { imageBase } from "./drawing";
 import { isApple } from "./keymap";
 import { cursorGap, keptGap } from "./margin";
+import { type GitBase, gitBaseEffects, gitGutter } from "./gitgutter";
 import { kernelConnected, notebookOutputs, outputsArrived } from "./notebook";
 import { type OutlineHost, outlineMode } from "./outline";
 import {
@@ -318,6 +319,9 @@ export class Session {
         freshTextField,
         this.extra,
         libraryReadOnly ? readOnlyText : [],
+        // the changes since the last commit, beside the text (gitgutter.ts;
+        // a notebook's text is not its file's: none)
+        this.kind === "notebook" ? [] : gitGutter,
         // a tooltip (a formula being typed, the notes `[[` offers, the
         // button at a link) stays in the text's pane: not under the bar
         tooltips({ tooltipSpace: (view) => view.scrollDOM.getBoundingClientRect() }),
@@ -400,6 +404,16 @@ export class Session {
       imageBase.of(serverAddress(["library", ...dir, ""].join("/")).href),
     ];
   }
+
+  /** The note's text in the last commit (`git-base`; `null`: git not
+   * read for it, nothing of git in the editor; `text` null: not in the
+   * last commit): its changes since are marked beside the text. */
+  setGitBase(base: GitBase): void {
+    if (this.kind === "notebook" || (base === null ? this.gitBase === null : base.text === this.gitBase?.text)) return;
+    this.gitBase = base;
+    this.view.dispatch({ effects: gitBaseEffects(base) });
+  }
+  private gitBase: GitBase = null;
 
   /** A notebook's outputs arrived (`outputs`): drawn where the cells name
    * them. */
@@ -586,6 +600,8 @@ export class Session {
     this.unshown = null;
     this.instance = kept.instance;
     this.view.setState(state);
+    // (the last commit's text, kept across a state made again)
+    if (this.gitBase !== null) this.view.dispatch({ effects: gitBaseEffects(this.gitBase) });
     this.changed();
     await this.resume(hello);
   }
@@ -813,6 +829,8 @@ export class Session {
     this.saved = opened.version;
     this.unshown = null;
     this.view.setState(state);
+    // (the last commit's text, kept across a state made again)
+    if (this.gitBase !== null) this.view.dispatch({ effects: gitBaseEffects(this.gitBase) });
     this.push();
     this.sendUnmerged();
     this.changed();

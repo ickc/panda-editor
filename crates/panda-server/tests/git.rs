@@ -197,3 +197,61 @@ async fn a_reading_that_never_ends_is_said() {
     // (the pipe opened and closed: the stuck reading ends)
     let _ = std::fs::OpenOptions::new().write(true).open(&pipe);
 }
+
+/// A note's text in the last commit, its commits and a commit's changes,
+/// asked by a page: refused while the library is restricted, answered
+/// once it is trusted; `.git` the same after.
+#[tokio::test]
+async fn a_notes_base_and_commits_asked() {
+    let s = start().await;
+    let mut c = Client::connect(&s).await;
+    let repo = init(s.library.path());
+    let first = commit_all(&repo, "First words\n\nthe body");
+    std::fs::write(s.library.path().join("a.md"), "changed\n").unwrap();
+    let second = commit_all(&repo, "Second");
+    let git = s.library.path().join(".git");
+    let before = snapshot(&git);
+
+    let r = c.request(json!({"t": "git-log", "path": "a.md"})).await;
+    assert_eq!(r["t"], "error");
+    assert_eq!(r["code"], "restricted", "{r}");
+    c.trust().await;
+
+    let r = c.request(json!({"t": "git-base", "path": "a.md"})).await;
+    assert_eq!(r["t"], "ok", "{r}");
+    assert_eq!(r["git-commit"], second.to_string()[..8]);
+    assert_eq!(r["text"], "changed\n");
+    std::fs::write(s.library.path().join("new.md"), "new\n").unwrap();
+    let r = c.request(json!({"t": "git-base", "path": "new.md"})).await;
+    assert_eq!(r["t"], "ok", "{r}");
+    assert!(r.get("text").is_none(), "{r}");
+
+    let r = c.request(json!({"t": "git-log", "path": "a.md"})).await;
+    assert_eq!(r["t"], "ok", "{r}");
+    let commits = r["commits"].as_array().unwrap();
+    assert_eq!(commits.len(), 2, "{r}");
+    assert_eq!(commits[0]["id"], second.to_string());
+    assert_eq!(commits[0]["summary"], "Second");
+    assert_eq!(commits[1]["summary"], "First words");
+    assert_eq!(commits[1]["path"], "a.md");
+    assert!(r.get("next").is_none());
+
+    let r = c
+        .request(json!({"t": "git-show", "path": "a.md", "commit": second.to_string()}))
+        .await;
+    assert_eq!(r["t"], "ok", "{r}");
+    assert_eq!(r["git-shown"], true);
+    assert_eq!(r["text"], "changed\n");
+    assert!(r["before"].is_string(), "{r}");
+    let r = c
+        .request(json!({"t": "git-show", "path": "a.md", "commit": first.to_string()}))
+        .await;
+    assert!(r.get("before").is_none(), "{r}");
+
+    // names that are not a note's are refused before git is asked
+    for bad in ["../x.md", ".git/config", "/etc/passwd", "a//b.md", ""] {
+        let r = c.request(json!({"t": "git-base", "path": bad})).await;
+        assert_eq!(r["code"], "outside-library", "{bad}: {r}");
+    }
+    assert_eq!(snapshot(&git), before, "nothing written to .git");
+}

@@ -10,11 +10,22 @@
 // dialog the files' menu opens ("Removed, renamed…"): choosing a removed
 // note shows its versions there, and restoring one makes the note again;
 // choosing a rename undoes it.
+//
+// In a library in git (DESIGN, "Git in Panda", "Reading a repository"), the
+// open note's commits are in the same list, by time, as VS Code's Timeline
+// puts its local history and its git history together: each with the
+// commit's icon, its first line, who and its 8 digits; choosing one shows
+// what that commit changed in the note. A commit is not restored (this
+// changes nothing of git's; a save in the list is).
 
 import type { Connection } from "./connection";
 import { here } from "./focus";
-import { iconButton } from "./icons";
-import { ProtocolError, type Removal, type RenameInfo, type VersionInfo } from "./protocol";
+import { Chunk } from "@codemirror/merge";
+import { Text } from "@codemirror/state";
+
+import { icon, iconButton } from "./icons";
+import { lineDiff } from "./linediff";
+import { type CommitInfo, type GitCursor, ProtocolError, type Removal, type RenameInfo, type VersionInfo } from "./protocol";
 
 const ORIGINS: Record<VersionInfo["origin"], string> = {
   opened: "as first opened",
@@ -56,6 +67,9 @@ export class History {
     /** Called after a restore of `path`, which may not have been open (a
      * removed note made again). */
     private readonly restored: (path: string) => void = () => {},
+    /** Whether the library's git is read (git.ts): its commits are then
+     * in the list. */
+    private readonly gitRead: () => boolean = () => false,
   ) {
     this.dialog = root instanceof HTMLDialogElement ? root : null;
     this.part("button.restore").addEventListener("click", () => void this.restore());
@@ -98,7 +112,8 @@ export class History {
   }
 
   /** Shows `path`'s versions (the dialog opens); `focus`: the first of
-   * them takes the focus (the dialog's always does). */
+   * them takes the focus (the dialog's always does). In a library in git,
+   * its commits too, by time. */
   async show(path: string, focus = true): Promise<void> {
     this.path = path;
     this.chosen = null;
@@ -111,8 +126,20 @@ export class History {
     this.part("button.restore").hidden = true;
     this.openDialog();
     let versions: VersionInfo[];
+    let commits: CommitInfo[] = [];
+    let next: GitCursor | undefined;
+    let gitWhy = "";
     try {
-      versions = (await this.conn.request({ t: "versions", path })).versions;
+      const log = this.gitRead()
+        ? this.conn.request({ t: "git-log", path }).catch((e: unknown) => {
+            gitWhy = e instanceof Error ? e.message : String(e);
+            return { commits: [] as CommitInfo[], next: undefined };
+          })
+        : Promise.resolve({ commits: [] as CommitInfo[], next: undefined });
+      const [v, l] = await Promise.all([this.conn.request({ t: "versions", path }).then((a) => a.versions), log]);
+      versions = v;
+      commits = l.commits;
+      next = l.next;
     } catch (e) {
       if (this.path === path) summary.textContent = `The history could not be read: ${e instanceof Error ? e.message : String(e)}`;
       return;
@@ -120,23 +147,98 @@ export class History {
     // (another note was asked for meanwhile)
     if (this.path !== path) return;
     list.replaceChildren();
-    summary.textContent =
-      versions.length === 0
-        ? "No version is recorded yet."
-        : `${versions.length} version${versions.length === 1 ? "" : "s"}, newest first. Choose one to see its text.`;
-    for (const v of versions) {
-      const li = document.createElement("li");
-      const b = document.createElement("button");
-      b.type = "button";
-      b.dataset["n"] = String(v.n);
-      b.setAttribute("aria-pressed", "false");
-      const named = v.path !== undefined && v.path !== path ? `, as ${v.path}` : "";
-      b.textContent = `${when(v.time)}, ${ORIGINS[v.origin] ?? v.origin}, ${size(v.size)}${named}`;
-      b.addEventListener("click", () => void this.choose(v, b));
-      li.append(b);
-      list.append(li);
-    }
+    const said: string[] = [];
+    said.push(versions.length === 0 ? "No version is recorded yet" : `${versions.length} version${versions.length === 1 ? "" : "s"}`);
+    if (this.gitRead()) said.push(commits.length === 0 ? (gitWhy === "" ? "no commit" : `its commits could not be read (${gitWhy})`) : `${commits.length}${next === undefined ? "" : " or more"} commit${commits.length === 1 && next === undefined ? "" : "s"}`);
+    summary.textContent = `${said.join(", ")}${versions.length + commits.length === 0 ? "." : ", newest first. Choose one to see its text."}`;
+    const items: { time: number; li: HTMLLIElement }[] = [];
+    for (const v of versions) items.push({ time: v.time, li: this.versionItem(v, path) });
+    for (const c of commits) items.push({ time: c.time, li: this.commitItem(c) });
+    items.sort((a, b) => b.time - a.time);
+    for (const { li } of items) list.append(li);
+    if (next !== undefined) this.moreItem(path, next);
     if (focus || this.dialog !== null) list.querySelector("button")?.focus();
+  }
+
+  private versionItem(v: VersionInfo, path: string): HTMLLIElement {
+    const li = document.createElement("li");
+    li.dataset["time"] = String(v.time);
+    const b = document.createElement("button");
+    b.type = "button";
+    b.dataset["n"] = String(v.n);
+    b.setAttribute("aria-pressed", "false");
+    const named = v.path !== undefined && v.path !== path ? `, as ${v.path}` : "";
+    b.textContent = `${when(v.time)}, ${ORIGINS[v.origin] ?? v.origin}, ${size(v.size)}${named}`;
+    b.addEventListener("click", () => void this.choose(v, b));
+    li.append(b);
+    return li;
+  }
+
+  /** A commit in the list: its icon, its first line, who, when and its 8
+   * digits (VS Code's Timeline: the message, then the author). */
+  private commitItem(c: CommitInfo): HTMLLIElement {
+    const li = document.createElement("li");
+    li.className = "commit";
+    li.dataset["time"] = String(c.time);
+    const b = document.createElement("button");
+    b.type = "button";
+    b.dataset["commit"] = c.id;
+    b.setAttribute("aria-pressed", "false");
+    const words = document.createElement("span");
+    const named = c.path !== this.path ? `, as ${c.path}` : "";
+    words.textContent = `${c.summary === "" ? "(no message)" : c.summary} — ${c.author}, ${when(c.time)}, commit ${c.id.slice(0, 8)}${named}`;
+    b.append(icon("git-commit"), words);
+    b.addEventListener("click", () => void this.chooseCommit(c, b));
+    li.append(b);
+    return li;
+  }
+
+  /** "More commits": the next page, each in its place by time. */
+  private moreItem(path: string, from: GitCursor): void {
+    const list = this.part("ul");
+    const li = document.createElement("li");
+    li.className = "more";
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = "More commits…";
+    b.addEventListener("click", async () => {
+      b.disabled = true;
+      try {
+        const l = await this.conn.request({ t: "git-log", path, from });
+        if (this.path !== path) return;
+        li.remove();
+        for (const c of l.commits) {
+          const item = this.commitItem(c);
+          // (in its place among the saves, newest first)
+          const after = [...list.querySelectorAll<HTMLElement>(":scope > li[data-time]")].find((e) => Number(e.dataset["time"]) < c.time);
+          if (after === undefined) list.append(item);
+          else list.insertBefore(item, after);
+        }
+        if (l.next !== undefined) this.moreItem(path, l.next);
+      } catch (e) {
+        b.disabled = false;
+        this.part(".summary").textContent = `The commits could not be read: ${e instanceof Error ? e.message : String(e)}`;
+      }
+    });
+    li.append(b);
+    list.append(li);
+  }
+
+  /** A commit chosen: what it changed in the note, as lines removed and
+   * added with two lines of context around each change. */
+  private async chooseCommit(c: CommitInfo, button: HTMLButtonElement): Promise<void> {
+    for (const b of this.root.querySelectorAll("ul button")) b.setAttribute("aria-pressed", "false");
+    button.setAttribute("aria-pressed", "true");
+    this.chosen = null;
+    this.part("button.restore").hidden = true;
+    const pre = this.part("pre");
+    try {
+      const a = await this.conn.request({ t: "git-show", path: c.path, commit: c.id });
+      pre.replaceChildren(...changesOf(a.before ?? "", a.text ?? ""));
+      if (a.before === undefined) pre.prepend(line("note", `${c.path} was added by this commit.\n`));
+    } catch (e) {
+      pre.textContent = `This commit could not be read: ${e instanceof Error ? e.message : String(e)}`;
+    }
   }
 
   /** Opens the dialog on the notes removed and the renames that changed
@@ -215,6 +317,7 @@ export class History {
   }
 
   private async choose(v: VersionInfo, button: HTMLButtonElement): Promise<void> {
+    this.part("pre").replaceChildren();
     for (const b of this.root.querySelectorAll("ul button")) b.setAttribute("aria-pressed", "false");
     button.setAttribute("aria-pressed", "true");
     const pre = this.part("pre");
@@ -252,4 +355,43 @@ export class History {
       this.part(".summary").textContent = `Not restored: ${why}`;
     }
   }
+}
+
+function line(kind: "added" | "removed" | "same" | "note" | "gap", text: string): HTMLElement {
+  const e = document.createElement("span");
+  e.className = kind;
+  e.textContent = text;
+  return e;
+}
+
+/** What changed between two texts, by lines: each change with two lines
+ * around it, `+` before a line added and `−` before a line removed (a
+ * unified diff's marks), `⋯` between the parts. */
+export function changesOf(before: string, after: string): HTMLElement[] {
+  const split = (s: string) => Text.of(s.split(/\r\n?|\n/));
+  const a = split(before);
+  const b = split(after);
+  const chunks = Chunk.build(a, b, { override: lineDiff });
+  const out: HTMLElement[] = [];
+  if (chunks.length === 0) return [line("note", "No change to this note's text.\n")];
+  const CONTEXT = 2;
+  let shownUpTo = 0; // lines of b shown, as a line number
+  for (const [i, c] of chunks.entries()) {
+    const next = chunks[i + 1];
+    const nextFirstB = next === undefined ? Infinity : b.lineAt(Math.min(next.fromB, b.length)).number;
+    const firstA = a.lineAt(Math.min(c.fromA, a.length)).number;
+    const firstB = b.lineAt(Math.min(c.fromB, b.length)).number;
+    const lastA = c.fromA === c.toA ? firstA - 1 : a.lineAt(Math.min(c.endA, a.length)).number;
+    const lastB = c.fromB === c.toB ? firstB - 1 : b.lineAt(Math.min(c.endB, b.length)).number;
+    const from = Math.max(shownUpTo + 1, firstB - CONTEXT);
+    if (from > shownUpTo + 1 && out.length > 0) out.push(line("gap", "⋯\n"));
+    for (let n = from; n < firstB; n++) out.push(line("same", `  ${b.line(n).text}\n`));
+    for (let n = firstA; n <= lastA; n++) out.push(line("removed", `− ${a.line(n).text}\n`));
+    for (let n = firstB; n <= lastB; n++) out.push(line("added", `+ ${b.line(n).text}\n`));
+    shownUpTo = Math.max(lastB, firstB - 1);
+    const to = Math.min(b.lines, shownUpTo + CONTEXT, nextFirstB - 1);
+    for (let n = shownUpTo + 1; n <= to; n++) out.push(line("same", `  ${b.line(n).text}\n`));
+    shownUpTo = to;
+  }
+  return out;
 }

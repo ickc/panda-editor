@@ -7,7 +7,11 @@
 //!
 //! FOLDER must not exist (it is made, and removed at the end unless
 //! `--keep`). `--make NOTES COMMITS` only makes one repository in FOLDER
-//! (for the end-to-end measurement and by hand) and keeps it.
+//! (for the end-to-end measurement and by hand) and keeps it. `--log`
+//! measures a note's commits in repositories `--keep` left in FOLDER
+//! (each `NOTES-COMMITS`): the first page and the whole, renames
+//! followed and not, for the note with a long history and for one
+//! changed once.
 //!
 //! The notes are 20 a folder, two levels of folders; each about 2 KB of
 //! made-up words. The first commit adds them all; each later commit changes
@@ -196,12 +200,63 @@ fn measure(dir: &Path, notes: usize) {
     }
 }
 
+/// A note's commits: the first page (50) and the whole, renames followed
+/// and not.
+fn measure_log(dir: &Path, notes: usize) {
+    const RUNS: usize = 5;
+    let r = found(dir);
+    for (name, path) in [
+        (
+            "Long.md (changed in every other commit)",
+            "Long.md".to_string(),
+        ),
+        ("a note changed once", path_of(notes / 2)),
+    ] {
+        for follow in [false, true] {
+            let mut first = Vec::new();
+            let mut whole = Vec::new();
+            let (mut n_first, mut n_whole) = (0, 0);
+            for _ in 0..RUNS {
+                let t = Instant::now();
+                let l = r.log(&path, None, 50, follow).unwrap();
+                first.push(ms(t.elapsed()));
+                n_first = l.commits.len();
+                let t = Instant::now();
+                let mut n = l.commits.len();
+                let mut next = l.next;
+                while let Some(c) = next {
+                    let l = r.log(&path, Some(&c), 50, follow).unwrap();
+                    n += l.commits.len();
+                    next = l.next;
+                }
+                whole.push(ms(t.elapsed()) + first[first.len() - 1]);
+                n_whole = n;
+            }
+            println!(
+                "  {name}, follow {follow}: first page ({n_first}) {} ms, the whole ({n_whole}, by pages of 50) {} ms (median / largest of {RUNS})",
+                summary(first),
+                summary(whole)
+            );
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(folder) = args.first().map(PathBuf::from) else {
-        eprintln!("usage: git_scale FOLDER [--keep] | FOLDER --make NOTES COMMITS");
+        eprintln!("usage: git_scale FOLDER [--keep] | FOLDER --make NOTES COMMITS | FOLDER --log");
         std::process::exit(2);
     };
+    if args.get(1).map(String::as_str) == Some("--log") {
+        for (notes, commits) in [(2_000, 1_000), (20_000, 1_000), (20_000, 20_000)] {
+            let dir = folder.join(format!("{notes}-{commits}"));
+            if dir.exists() {
+                println!("{notes} notes, {commits} commits:");
+                measure_log(&dir, notes);
+            }
+        }
+        return;
+    }
     assert!(!folder.exists(), "{} exists", folder.display());
     if args.get(1).map(String::as_str) == Some("--make") {
         let notes: usize = args[2].parse().unwrap();

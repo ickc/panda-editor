@@ -150,6 +150,31 @@ pub enum Request {
     },
     /// The lines of the notes that hold `query` (one phrase, case
     /// ignored), from a scan of what `list` gives (`search.rs`).
+    /// The note's text in the last commit, for the changes beside the
+    /// text (added 2026-12-03; DESIGN, "Git in Panda", "Reading a repository").
+    #[serde(rename = "git-base")]
+    GitBase {
+        id: u64,
+        path: String,
+    },
+    /// The commits that changed a note, newest first, a page at a time
+    /// (`from`: the `next` of the page before; added 2026-12-03).
+    #[serde(rename = "git-log")]
+    GitLog {
+        id: u64,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<crate::git::Cursor>,
+    },
+    /// A note's text in a commit and in its parent: that commit's changes
+    /// (`path`: its name in that commit, as `git-log` said; added
+    /// 2026-12-03).
+    #[serde(rename = "git-show")]
+    GitShow {
+        id: u64,
+        path: String,
+        commit: String,
+    },
     Search {
         id: u64,
         query: String,
@@ -366,6 +391,9 @@ impl Request {
             | Request::Removals { id }
             | Request::Renames { id }
             | Request::UndoRename { id, .. }
+            | Request::GitBase { id, .. }
+            | Request::GitLog { id, .. }
+            | Request::GitShow { id, .. }
             | Request::Search { id, .. }
             | Request::Table { id, .. }
             | Request::TaskPaper { id, .. }
@@ -852,6 +880,30 @@ pub enum Answer {
     /// `search`: the lines found, in the order of the notes' paths and
     /// their lines; `more` when there were more than those given; `skipped`
     /// the files not searched (not UTF-8, or too large).
+    /// `git-base`: the last commit (8 digits), and the note's text in it
+    /// (absent: not in it, new).
+    GitBase {
+        #[serde(rename = "git-commit")]
+        commit: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+    /// `git-log`: a page of the note's commits.
+    GitLog {
+        commits: Vec<crate::git::CommitInfo>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<crate::git::Cursor>,
+    },
+    /// `git-show`: the note's text in the commit and in its parent (absent
+    /// where it is not: added there, or removed); `shown` is always true.
+    GitShow {
+        #[serde(rename = "git-shown")]
+        shown: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
+    },
     Search {
         hits: Vec<SearchHit>,
         more: bool,
@@ -1212,6 +1264,10 @@ pub enum ErrorCode {
     /// change of trust that cannot be made here (a file opened alone): the
     /// message says why and how to trust it.
     Restricted,
+    /// Git is not read here (added 2026-12-03, "Git in Panda"): no
+    /// repository, a restricted library, a repository refused, a note's
+    /// text that is not UTF-8 in a commit; the message says which.
+    Git,
     /// The switcher's requests to a server with no application around it
     /// (added 2026-12-01; DESIGN, "The library switcher"): a browser's page
     /// serves one library.
@@ -1322,6 +1378,10 @@ mod tests {
             r#"{"t":"open-folder","id":35,"library":"0a1b"}"#,
             r#"{"t":"forget","id":36,"library":"0a1b"}"#,
             r#"{"t":"menus","id":37,"off":["view.whitespace"],"on":["view.spelling"]}"#,
+            r#"{"t":"git-base","id":38,"path":"a.md"}"#,
+            r#"{"t":"git-log","id":39,"path":"a.md"}"#,
+            r#"{"t":"git-log","id":40,"path":"a.md","from":{"after":"0a1b","path":"b.md"}}"#,
+            r#"{"t":"git-show","id":41,"path":"a.md","commit":"0a1b"}"#,
         ];
         for (i, c) in cases.iter().enumerate() {
             let r = parse_request(c).unwrap();
@@ -1597,6 +1657,51 @@ mod tests {
                         matches: vec![2, 5],
                         context: vec![1],
                     },
+                },
+            ),
+            Message::ok(
+                16,
+                Answer::GitBase {
+                    commit: "0a1b2c3d".into(),
+                    text: Some("a\n".into()),
+                },
+            ),
+            Message::ok(
+                16,
+                Answer::GitBase {
+                    commit: String::new(),
+                    text: None,
+                },
+            ),
+            Message::ok(
+                16,
+                Answer::GitLog {
+                    commits: vec![crate::git::CommitInfo {
+                        id: "0a1b".into(),
+                        time: 1_790_000_000_000,
+                        author: "Made Up".into(),
+                        summary: "First".into(),
+                        path: "a.md".into(),
+                    }],
+                    next: Some(crate::git::Cursor {
+                        after: "0a1b".into(),
+                        path: "b.md".into(),
+                    }),
+                },
+            ),
+            Message::ok(
+                16,
+                Answer::GitLog {
+                    commits: vec![],
+                    next: None,
+                },
+            ),
+            Message::ok(
+                16,
+                Answer::GitShow {
+                    shown: true,
+                    text: Some("b".into()),
+                    before: None,
                 },
             ),
             Message::ok(

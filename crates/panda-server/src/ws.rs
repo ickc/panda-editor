@@ -378,6 +378,39 @@ impl Conn {
                 )
                 .await;
             }
+            // git (DESIGN, "Git in Panda", "Reading a repository"): read on the
+            // blocking threads, never the one that answers a key
+            Request::GitBase { id, path } => {
+                self.run(
+                    id,
+                    move |s| crate::git::base(s.docs.shared(), &path),
+                    |(commit, text)| Answer::GitBase { commit, text },
+                )
+                .await;
+            }
+            Request::GitLog { id, path, from } => {
+                self.run(
+                    id,
+                    move |s| crate::git::log(s.docs.shared(), &path, from.as_ref()),
+                    |l| Answer::GitLog {
+                        commits: l.commits,
+                        next: l.next,
+                    },
+                )
+                .await;
+            }
+            Request::GitShow { id, path, commit } => {
+                self.run(
+                    id,
+                    move |s| crate::git::show(s.docs.shared(), &path, &commit),
+                    |(text, before)| Answer::GitShow {
+                        shown: true,
+                        text,
+                        before,
+                    },
+                )
+                .await;
+            }
             Request::Search { id, query, fetch } => {
                 // (on the blocking threads: another page's typing does not
                 // wait for the scan)

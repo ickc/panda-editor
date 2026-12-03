@@ -323,6 +323,52 @@ body[data-sidebar="hidden"] #bar {
 #git[hidden] {
   display: none;
 }
+/* a note's changes since the last commit, beside the text
+   (gitgutter.ts), as VS Code draws them: a bar beside a line added or
+   changed, a small wedge where lines were removed; in a layer, in the
+   lines' own left margin (nothing here takes room) */
+.cm-git-marks {
+  pointer-events: none;
+}
+.cm-git-added {
+  background: var(--git-gutter-added);
+}
+.cm-git-changed {
+  background: var(--git-gutter-changed);
+}
+.cm-git-removed {
+  background: linear-gradient(135deg, var(--seal) 0 4px, transparent 4px) no-repeat 0 0 / 6px 6px;
+}
+/* the History's commits (history.ts): the commit's icon before its words;
+   a commit's changes, a removed line in the seal's colour, an added one
+   in git's green */
+#history-pane li.commit button,
+#history li.commit button {
+  display: flex;
+  align-items: baseline;
+  gap: 0.35rem;
+}
+#history-pane li.commit .icon,
+#history li.commit .icon {
+  flex: none;
+  width: 1em;
+  height: 1em;
+  align-self: center;
+}
+#history-pane pre .removed,
+#history pre .removed {
+  color: var(--seal);
+}
+#history-pane pre .added,
+#history pre .added {
+  color: var(--git-untracked);
+}
+#history-pane pre .gap,
+#history-pane pre .note,
+#history pre .gap,
+#history pre .note {
+  color: var(--muted);
+}
 /* restricted mode: the shield, quiet (trust.ts) */
 #trust {
   flex: none;
