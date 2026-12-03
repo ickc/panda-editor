@@ -25,6 +25,8 @@ unicode-normalization.workspace = true
 # a text notebook's YAML header (DESIGN, "Notebooks: the text and the
 # file"); already in the tree through pandadown
 saphyr-parser = "0.3"
+# git (DESIGN, "Git in Panda"): every call to it is in `git.rs`
+git2.workspace = true
 
 # a rename that never replaces what is at the target (save::rename_new)
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
@@ -34,6 +36,12 @@ rustix = { version = "1", features = ["fs"] }
 # sandbox may not run the setuid `ps`)
 [target.'cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))'.dependencies]
 rustix = { version = "1", features = ["process"] }
+
+# libgit2's zlib built in on Apple's systems (DESIGN, "Git in Panda"):
+# the iOS application links
+# Panda as a static library, where a system `-lz` is not passed on
+[target.'cfg(target_vendor = "apple")'.dependencies]
+libz-sys = { version = "1", features = ["static"] }
 
 [dev-dependencies]
 proptest.workspace = true

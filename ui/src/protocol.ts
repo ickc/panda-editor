@@ -3,6 +3,7 @@
 // alike.
 
 import type { LookSettings } from "./look";
+import type { GitView } from "./git";
 
 /** CodeMirror's `ChangeSet.toJSON()`. */
 export type ChangesJSON = unknown;
@@ -663,6 +664,9 @@ export type ServerEvent =
    * every page of it; `message` when the person did not ask (the list
    * found damaged, another folder at the library's place). */
   | ({ t: "trust"; message?: string } & Trust)
+  /** What git is to the library (added 2026-12-03; git.ts): after
+   * `hello`, and whenever it changes. */
+  | ({ t: "git" } & GitView)
   /** An error that answers no request (a save that failed). */
   | { t: "error"; code: string; message: string };
 

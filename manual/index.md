@@ -53,6 +53,24 @@ Drafts are a library like any other: restricted until you trust them.
 
 On a phone the shield is not shown; Panda's menu begins with "Restricted library: trust it…" instead.
 
+## A library in git
+
+When a library is a git repository, or a folder inside one, Panda shows what git knows, as VS Code does, and changes nothing in it:
+
+- **The branch** is at the top, beside the note's name, with git's branch icon: `main`, then `main*` once something changed since the last commit.
+  While another program is in the middle of a rebase or a merge it says so (`main (Rebasing)`), and with no branch checked out it shows the commit (`0a1b2c3d (detached)`).
+  Point at it for the rest: how many files changed.
+- **The files** that changed are coloured, with a letter at the end of the row: **M** changed since the last commit, **U** new (not in git yet), **A** added but not committed, **!** in conflict.
+  A folder that holds one is coloured too, with a dot.
+  What `.gitignore` leaves out is greyed.
+
+Commit, push and the rest are not in Panda yet: use git as you do, and Panda follows within a second.
+
+Panda reads git only in a library you trust: a restricted library shows "Git not read" instead, and trusting it shows the branch.
+Panda never runs anything a repository names (hooks, filters, other programs), and never writes to `.git`.
+A repository that belongs to another user of the computer is not read, as git itself refuses it; the words at the top say how to allow it.
+On an iPhone or iPad, a library in iCloud Drive is left alone, and Panda says why.
+
 ## Where things are
 
 On a wide window there are four parts, from left to right:

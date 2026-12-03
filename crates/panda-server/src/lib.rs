@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod docs;
+pub mod git;
 pub mod host;
 pub mod kernel;
 pub mod manual;
@@ -438,6 +439,9 @@ impl AppState {
             config.own.as_ref().map(|o| o.temporary.clone()),
             gate,
         ));
+        // the library's git, read on its own thread (DESIGN, "Git in
+        // Panda"), shown with or without `--git`
+        let _ = docs.shared().git.set(git::Git::start(docs.shared_arc()));
         let user_watcher = match user.path() {
             Some(_) => match user::watch(user.clone(), docs.clone()) {
                 Ok(w) => Some(w),

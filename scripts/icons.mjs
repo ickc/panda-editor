@@ -30,6 +30,10 @@ export const NAMES = [
   "file-plus",
   "filter",
   "fold",
+  // git's (DESIGN, "Git in Panda"): the branch in the status line, a
+  // commit checked out
+  "git-branch",
+  "git-commit",
   "layout-sidebar",
   "layout-sidebar-right",
   "list-tree",

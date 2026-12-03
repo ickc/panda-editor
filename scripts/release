@@ -134,6 +134,9 @@ if [ -z "$app" ]; then
     cp "$CARGO_TARGET_DIR/release/panda" "$pack/panda"
     cp -R "$src/panda-editor/ui/dist/." "$pack/ui/"
     cp "$src/panda-editor/LICENSE.md" "$pack/LICENSE.md"
+    # libgit2's, which the binary holds (DESIGN, decision 9): its COPYING,
+    # with the texts of every part of it that is compiled
+    cp "$src/panda-editor/crates/panda-core/licences/libgit2-COPYING.txt" "$pack/libgit2-COPYING.txt"
     [ -f "$pack/ui/third-party-licences.txt" ] || die "the page's licence texts are missing"
     stamp=$(git -C "$here" log -1 --format=%ct "$sha")
     tar -C "$work/pack" --sort=name --owner=0 --group=0 --numeric-owner \
@@ -151,7 +154,7 @@ if [ -z "$app" ]; then
 - Built by \`scripts/release\` on Linux ($os): \`cargo build --release --locked -p panda-server\` (Rust $rustc_v), the page by \`npm ci && npm run build\` (Node $node_v), each from a clean checkout of its commit.
 - Needs glibc $glibc or newer (older distributions refuse it).
 - Unpack and run \`panda-$short-linux-x86_64/panda open FOLDER\` (the \`ui/\` beside the program is the page). \`panda --help\` says the rest.
-- Holds \`LICENSE.md\` and \`ui/third-party-licences.txt\` (the page's JavaScript). The Rust dependencies' notices are not gathered yet."
+- Holds \`LICENSE.md\`, \`ui/third-party-licences.txt\` (the page's JavaScript) and \`libgit2-COPYING.txt\` (libgit2's, which the binary holds). The other Rust dependencies' notices are not gathered yet."
 else
     platform=macos
     asset=Panda-$short-macos-arm64.zip

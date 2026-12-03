@@ -299,6 +299,30 @@ body[data-sidebar="hidden"] #bar {
 #kernel[hidden] {
   display: none;
 }
+/* git (git.ts): the branch, quiet, as the kernel; its icon and its
+   name, cut with an ellipsis when long */
+#git {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+  max-width: 16rem;
+  margin-left: 0.6rem;
+  white-space: nowrap;
+  color: var(--muted);
+}
+#git > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#git .icon {
+  flex: none;
+  width: 1em;
+  height: 1em;
+}
+#git[hidden] {
+  display: none;
+}
 /* restricted mode: the shield, quiet (trust.ts) */
 #trust {
   flex: none;
@@ -723,6 +747,45 @@ body[data-sidebar="hidden"] #sidebar {
 }
 #tree [data-kind="file"] > .row {
   padding-left: calc(0.4rem + 1em + 0.15rem);
+}
+/* git's marks (DESIGN, "Git in Panda"), as VS Code's explorer draws
+   them: the name in the mark's colour, the letter at the row's end, a
+   dot for a folder that holds one, an ignored file or folder dimmed; on
+   the selected row, the row's own colours */
+#tree li[data-git="M"]:not([aria-selected="true"]) > .row {
+  color: var(--git-modified);
+}
+#tree li[data-git="A"]:not([aria-selected="true"]) > .row {
+  color: var(--git-added);
+}
+#tree li[data-git="U"]:not([aria-selected="true"]) > .row {
+  color: var(--git-untracked);
+}
+#tree li[data-git="T"]:not([aria-selected="true"]) > .row {
+  color: var(--git-modified);
+}
+#tree li[data-git="!"]:not([aria-selected="true"]) > .row {
+  color: var(--seal);
+}
+#tree li[data-git="I"]:not([aria-selected="true"]) > .row {
+  color: var(--muted);
+}
+#tree .row .git {
+  flex: none;
+  margin-left: auto;
+  padding-left: 0.5rem;
+  font-size: 0.8em;
+  font-weight: 650;
+}
+#tree .row .git.dot::before {
+  content: "";
+  display: inline-block;
+  width: 0.45em;
+  height: 0.45em;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.6;
+  vertical-align: middle;
 }
 #tree [aria-selected="true"] > .row {
   color: var(--ground);
@@ -2324,8 +2387,10 @@ dialog::backdrop {
     line-height: 1.2;
     pointer-events: none;
   }
-  /* (the bar is full: the shield is Panda's menu's item there) */
-  #trust {
+  /* (the bar is full: the shield is Panda's menu's item there, and so
+     is git's line) */
+  #trust,
+  #git {
     display: none;
   }
   /* (the kernel under the name too, at the right) */

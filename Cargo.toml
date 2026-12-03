@@ -53,3 +53,7 @@ hyper-util = { version = "0.1", default-features = false }
 http-body-util = "0.1"
 native-tls = "0.2"
 tokio-native-tls = "0.3"
+# git (DESIGN, "Git in Panda"): libgit2 built from its own sources, with
+# no network (no HTTPS, no SSH: nothing of OpenSSL or
+# libssh2 compiled); every call is in `panda_core::git`
+git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }

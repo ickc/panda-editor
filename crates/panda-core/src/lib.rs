@@ -11,6 +11,7 @@ pub mod csv;
 pub mod document;
 pub mod encoding;
 pub mod files;
+pub mod git;
 pub mod git_export;
 pub mod history;
 pub mod images;

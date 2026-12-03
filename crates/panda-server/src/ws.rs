@@ -180,6 +180,14 @@ impl Conn {
                     read_only: self.state.docs.library().is_read_only(),
                 };
                 self.send(Message::ok(id, answer));
+                // what git is to the library, when it is anything (a page
+                // forgets it at each `hello`; the first reading tells every
+                // page, if it is read after this)
+                if let Some(view) = self.state.docs.shared().git.get().and_then(|g| g.view())
+                    && view.state != panda_core::git::State::None
+                {
+                    self.send(Message::Git { view });
+                }
             }
             // (answered by the listing's own thread, at once or in parts:
             // the connection's next requests do not wait for it)

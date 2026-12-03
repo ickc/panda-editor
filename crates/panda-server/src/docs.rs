@@ -290,6 +290,9 @@ pub struct Shared {
     /// Whether this library is trusted on this device (DESIGN, "Trusting
     /// a library"): asked by what runs code.
     pub trust: crate::trust::Gate,
+    /// The library's git, read on its own thread (DESIGN, "Git in
+    /// Panda"); set once the server started it.
+    pub git: std::sync::OnceLock<Arc<crate::git::Git>>,
 }
 
 impl Shared {
@@ -344,6 +347,15 @@ impl Shared {
         self.db(|h| h.instance()).unwrap_or_default()
     }
 
+    /// Something changed that git may see differently (a file of the
+    /// library, `.git`, the library's trust): it is read again soon, on
+    /// its own thread.
+    pub fn poke_git(&self) {
+        if let Some(g) = self.git.get() {
+            g.poke();
+        }
+    }
+
     /// The library's trust now (its list read again; call it off the async
     /// threads), and why the list is not believed if it is not. When it
     /// changed without the person asking (the list changed or damaged,
@@ -366,6 +378,7 @@ impl Shared {
                 trust: trust.clone(),
                 message,
             });
+            self.poke_git();
         }
         (trust, note)
     }
@@ -390,6 +403,7 @@ impl Shared {
             trust,
             message: None,
         });
+        self.poke_git();
         done.map(|_| ())
     }
 
@@ -923,6 +937,7 @@ impl Docs {
                 own_temporary,
                 alive: AtomicUsize::new(0),
                 trust,
+                git: std::sync::OnceLock::new(),
             }),
             open: Mutex::new(HashMap::new()),
             loading: Mutex::new(()),
@@ -937,6 +952,12 @@ impl Docs {
     }
 
     pub fn shared(&self) -> &Shared {
+        &self.shared
+    }
+
+    /// The shared state, for what keeps it (the git thread keeps it
+    /// weakly).
+    pub fn shared_arc(&self) -> &Arc<Shared> {
         &self.shared
     }
 
@@ -1159,6 +1180,10 @@ impl Docs {
     /// renamed): the open documents under them check their files, and the
     /// pages hear what is there now. Call it off the async threads.
     pub fn changed(&self, paths: &[PathBuf]) {
+        // (any change may change what git sees, `.git`'s own too)
+        if !paths.is_empty() {
+            self.shared.poke_git();
+        }
         let root = self.library().root().to_path_buf();
         let mut present: Vec<FileEntry> = Vec::new();
         let mut gone: Vec<String> = Vec::new();

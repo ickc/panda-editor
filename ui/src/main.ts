@@ -78,6 +78,7 @@ import { Strip } from "./strip";
 import { Tab } from "./tab";
 import { NUMBERS, rememberedTabs, rememberedTabsOf, savedTabsOf, Tabs } from "./tabs";
 import { FileTree } from "./tree";
+import { Git } from "./git";
 
 function element<T extends HTMLElement>(id: string): T {
   const e = document.getElementById(id);
@@ -137,6 +138,9 @@ const tree = new FileTree(
   (p) => openNew(p),
   (p) => keepPath(p),
 );
+/** Git (git.ts; DESIGN, "Git in Panda"): the branch in the status line,
+ * the files' marks, as the core reads them. */
+const git = new Git(element("git"), tree);
 const filter = new Filter(
   element<HTMLInputElement>("filter"),
   element("matches"),
@@ -387,8 +391,12 @@ function pandaMenu(): MenuItems {
   // own buttons are
   const s = situation();
   const off = (name: string) => !canAct(name, s);
+  // (the branch, or why git is not read: the status line's, which has no
+  // room on a phone)
+  const gitLine = narrow ? git.menuLine() : null;
   return [
     ...(trust === null ? [] : [{ ...trust, keys: "" }, null]),
+    ...(gitLine === null ? [] : [{ label: gitLine, keys: "", disabled: true, run: () => {} }, null]),
     // (a phone's Write / Read is its preview's switch; its words say what
     // it does, Show or Hide, as the Mac's View menu)
     ...(narrow || previewSwitch.isAbsent
@@ -2439,6 +2447,8 @@ conn.onReady((hello) => {
   // (the kernel, if any, is said again after `open`: resume, below)
   power.hello(hello.power === true);
   library.hello(hello.trust);
+  // (the core says what git is after `hello`, if it is anything)
+  git.hello();
   status.raise("library", (hello.notes ?? []).join(" "));
   status.raise("settings", [...(hello["settings-notes"] ?? []), ...unknown].join(" "));
   // (a list lost with the connection says nothing: it is asked for again
@@ -2588,6 +2598,10 @@ conn.onEvent((e) => {
   }
   if (e.t === "trust") {
     library.changed(e);
+    return;
+  }
+  if (e.t === "git") {
+    git.changed(e);
     return;
   }
   if (e.t === "settings") {

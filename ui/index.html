@@ -28,6 +28,10 @@
       <div class="doc">
         <button id="file" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+P Meta+P" aria-label="Open a file by name" title="Open a file by name (Ctrl-P or Cmd-P)"></button>
         <span id="status" role="status" data-state="connecting">Connecting…</span>
+        <!-- Git (git.ts): the branch, quietly, or why git is not read;
+             nothing in a library that is not in a repository. Not read
+             out at each change: its title says the rest. -->
+        <span id="git" aria-live="off" hidden></span>
         <!-- Power mode (power.ts): the notebook's kernel, quietly; nothing
              when there is none. Not read out at each change (busy, idle):
              its title says the rest. -->
@@ -196,7 +200,7 @@
     <dialog id="trust-choice" aria-labelledby="trust-choice-title">
       <form method="dialog">
         <h2 id="trust-choice-title">Trust this library?</h2>
-        <p>This library is restricted on this device. It is read, edited and saved as any other, its notebooks’ outputs and figures shown; but no code of it runs: its notebooks’ cells cannot be run.</p>
+        <p>This library is restricted on this device. It is read, edited and saved as any other, its notebooks’ outputs and figures shown; but no code of it runs: its notebooks’ cells cannot be run. Its git repository, if it is in one, is not read.</p>
         <p>Trust it if you trust where its files came from: a notebook’s cells run with your rights, on the Jupyter server you connect to.</p>
         <p class="kept">Kept on this device for this folder: a copy of it, or the folder moved, is restricted again. “Restrict this library” in the command list takes it back.</p>
         <div class="choices">

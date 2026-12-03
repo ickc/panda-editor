@@ -1,0 +1,29 @@
+{
+ "//": "What libgit2-sys compiles into Panda (DESIGN, decision 9 and \"Git in Panda\"), read from its build.rs and from each file's own header, with git2's features as the workspace sets them (vendored-libgit2 only: no https, no ssh). Checked by scripts/check-libgit2.mjs (pixi run deny): the version must be Cargo.lock's, every folder of libgit2/deps must be named here, compiled or not, and every part compiled must be permissive, under libgit2's linking exception, or an exception that names who decides. The texts: licences/libgit2-COPYING.txt (libgit2's COPYING, verbatim; it holds every text below, the LGPL 2.1's included).",
+ "crate": "libgit2-sys",
+ "version": "0.18.8+1.9.7",
+ "libgit2": "1.9.7",
+ "compiled": [
+  { "part": "libgit2 (src/libgit2, src/util, its transports and streams, util/unix, the allocators)", "licence": "GPL-2.0-only WITH libgit2-linking-exception" },
+  { "part": "deps/xdiff (LibXDiff, Davide Libenzi: every file but xhistogram.c)", "licence": "LGPL-2.1-or-later", "exception": "to be decided before it ships: libgit2-sys compiles it whatever the features (\"external/system xdiff is not yet supported\"), and the linker keeps it (33 xdl_ functions in the release binary of 2026-12-03); libgit2's COPYING does not name it, each file's header does" },
+  { "part": "deps/xdiff/xhistogram.c (JGit, Google)", "licence": "BSD-3-Clause", "note": "the Eclipse Distribution License 1.0, a BSD-3-Clause text" },
+  { "part": "deps/pcre2", "licence": "BSD-3-Clause", "note": "with PCRE2's exemption for binary distribution" },
+  { "part": "deps/llhttp", "licence": "MIT" },
+  { "part": "src/util/hash/sha1dc (SHA-1 collision detection)", "licence": "MIT" },
+  { "part": "src/util/hash/rfc6234 (SHA-256, RFC 6234)", "licence": "BSD-3-Clause", "note": "the IETF Trust's licence, a BSD-3-Clause text" },
+  { "part": "src/util/wildmatch.c (Rich Salz)", "licence": "LicenseRef-wildmatch", "note": "a BSD-like permissive licence of four clauses; the second asks every binary distribution to carry, in its documentation, the words \"This product includes software developed by Rich Salz\" (licences/libgit2-COPYING.txt carries them, and scripts/release packs it beside the binary)" },
+  { "part": "src/util/rand.c (xoroshiro256**)", "licence": "CC0-1.0", "note": "dedicated to the public domain" },
+  { "part": "src/util/fs_path.c's basename (Android)", "licence": "BSD-2-Clause" },
+  { "part": "OpenSSL header portions", "licence": "none compiled", "note": "behind GIT_OPENSSL, which is off without the https feature" },
+  { "part": "zlib (libz-sys: the system's on Linux, built from its own source for Apple's targets)", "licence": "Zlib" }
+ ],
+ "deps": {
+  "chromium-zlib": "not compiled",
+  "llhttp": "compiled",
+  "ntlmclient": "not compiled (https only)",
+  "pcre2": "compiled",
+  "winhttp": "not compiled (Windows, https only; LGPL)",
+  "xdiff": "compiled",
+  "zlib": "not compiled (libz-sys's zlib instead)"
+ }
+}

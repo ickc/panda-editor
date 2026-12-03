@@ -29,7 +29,17 @@
    - code-string: strings, regular expressions, escapes
    - code-literal: numbers, true and false, constants
    - code-type: types, classes, namespaces
-   - code-name: a name where it is defined (a function's, a variable's) */
+   - code-name: a name where it is defined (a function's, a variable's)
+
+   Git's marks in the files' list (DESIGN, "Git in Panda") are VS Code's
+   colours (its git extension's `gitDecoration.*`, dark for ink and light
+   for paper), each at least 4.5:1 on the raised ground the files sit on;
+   the letter beside each says which, so no colour is told by hue alone. A
+   conflict is the seal's; an ignored file is muted.
+
+   - git-modified: changed since the last commit
+   - git-added: added to the index, not committed
+   - git-untracked: new, not in git */
 [data-ground="ink"] {
   color-scheme: dark;
   --ground: #1c1c1c;
@@ -43,6 +53,9 @@
   --code-literal: #d6a95e;
   --code-type: #69cdae;
   --code-name: #5cc6fc;
+  --git-modified: #e2c08d;
+  --git-added: #81b88b;
+  --git-untracked: #73c991;
 }
 [data-ground="paper"] {
   color-scheme: light;
@@ -57,6 +70,9 @@
   --code-literal: #6c4f1a;
   --code-type: #00727a;
   --code-name: #0b557c;
+  --git-modified: #895503;
+  --git-added: #557a0b;
+  --git-untracked: #007100;
 }
 
 /* Code coloured, in the editor and in the preview alike: CodeMirror's

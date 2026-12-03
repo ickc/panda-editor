@@ -8,6 +8,7 @@
 // row, or in a new row at the top of a folder.
 
 import { fileIcon, folderIcon } from "./fileicons";
+import type { Decoration } from "./git";
 import { icon, markIcon } from "./icons";
 import { newTabHeld } from "./keymap";
 import { kindOfName } from "./kinds";
@@ -90,6 +91,9 @@ export class FileTree {
   private remote: ReadonlySet<string> = new Set();
   /** A press on the tree, not yet released. */
   private pressed = false;
+  /** A row's git mark (git.ts gives it): drawn on each item as it is
+   * made, and on all of them again when the marks change. */
+  decorate: (path: string, kind: "file" | "folder") => Decoration | null = () => null;
 
   constructor(
     private readonly tree: HTMLElement,
@@ -412,6 +416,7 @@ export class FileTree {
       row.append(chev, icon(folderIcon(false)), name);
       li.append(row);
       li.setAttribute("aria-expanded", "false");
+      this.mark(li);
       out.push(li);
       if (this.expanded.has(sub.path)) {
         this.expanded.delete(sub.path);
@@ -439,9 +444,47 @@ export class FileTree {
       }
       li.append(a);
       li.setAttribute("aria-selected", "false");
+      this.mark(li);
       out.push(li);
     }
     return out;
+  }
+
+  /** Every item shown drawn again with its git mark (the marks changed). */
+  redecorate(): void {
+    for (const li of this.tree.querySelectorAll<HTMLElement>('[role="treeitem"][data-path]')) this.mark(li);
+  }
+
+  /** An item's git mark (DESIGN, "Git in Panda"): VS Code's, its name in
+   * the mark's colour (`data-git`), its letter at the row's end, a dot for
+   * a folder that holds a mark, an ignored one dimmed; its words its
+   * description and in its tooltip. */
+  private mark(li: HTMLElement): void {
+    const row = li.querySelector<HTMLElement>(":scope > .row");
+    if (row === null) return;
+    const kind = li.dataset["kind"] === "folder" ? "folder" : "file";
+    const d = this.decorate(li.dataset["path"] ?? "", kind);
+    row.querySelector(":scope > .git")?.remove();
+    const base = (row.dataset["title"] ??= row.title);
+    const remote = li.dataset["remote"] === "true" ? "not downloaded" : "";
+    if (d === null) {
+      delete li.dataset["git"];
+      if (base === "") row.removeAttribute("title");
+      else row.title = base;
+      if (remote === "") li.removeAttribute("aria-description");
+      else li.setAttribute("aria-description", remote);
+      return;
+    }
+    li.dataset["git"] = d.letter;
+    if (d.letter !== "I") {
+      const badge = document.createElement("span");
+      badge.className = d.holds ? "git dot" : "git";
+      badge.setAttribute("aria-hidden", "true");
+      if (!d.holds) badge.textContent = d.letter;
+      row.append(badge);
+    }
+    row.title = base === "" ? d.words : `${base} • ${d.words}`;
+    li.setAttribute("aria-description", remote === "" ? d.words : `${remote}; ${d.words}`);
   }
 
   private item(path: string, kind: "folder" | "file", level: number, pos: number, size: number): HTMLElement {

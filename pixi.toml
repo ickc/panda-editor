@@ -8,13 +8,14 @@ platforms = ["linux-64", "linux-aarch64", "osx-64", "osx-arm64", "win-64"]
 cargo-deny = "0.22.*"
 
 [tasks]
-# (and the macOS application's tree, a workspace of its own, for the Mac's
+# (first, what libgit2 compiles into Panda: scripts/check-libgit2.mjs;
+# and the macOS application's tree, a workspace of its own, for the Mac's
 # two targets, and the iOS application's, for a device and the simulator:
 # read from the crates' manifests, nothing built; with the advisories too.
 # Scoped to Apple's targets: across all targets the trees also hold Linux's
 # GTK crates, which these builds never have and whose advisories
 # (unmaintained) are not theirs)
-deny = "cargo deny check licenses bans sources && cargo deny --manifest-path crates/panda-app/Cargo.toml --target aarch64-apple-darwin --target x86_64-apple-darwin check advisories licenses bans sources && cargo deny --manifest-path crates/panda-ios/Cargo.toml --target aarch64-apple-ios --target aarch64-apple-ios-sim check advisories licenses bans sources"
+deny = "node scripts/check-libgit2.mjs && cargo deny check licenses bans sources && cargo deny --manifest-path crates/panda-app/Cargo.toml --target aarch64-apple-darwin --target x86_64-apple-darwin check advisories licenses bans sources && cargo deny --manifest-path crates/panda-ios/Cargo.toml --target aarch64-apple-ios --target aarch64-apple-ios-sim check advisories licenses bans sources"
 
 # A real Jupyter server for power mode's tests (DESIGN, "Power mode: a
 # Jupyter server"): the server and a Python kernel, and plotly (a cell

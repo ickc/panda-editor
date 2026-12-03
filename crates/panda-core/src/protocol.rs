@@ -597,6 +597,14 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
+    /// What git is to this library (added 2026-12-03; DESIGN, "Git in
+    /// Panda"): after `hello` when the library is in a repository, and to
+    /// every page whenever it changes (the branch, the files' marks, the
+    /// library trusted or restricted).
+    Git {
+        #[serde(flatten)]
+        view: crate::git::View,
+    },
 }
 
 /// Whether this library is trusted on this device (`hello`, the `trust`
@@ -1726,6 +1734,32 @@ mod tests {
                     queued: 2,
                 },
                 message: Some("x".into()),
+            },
+            Message::Git {
+                view: crate::git::View {
+                    state: crate::git::State::Repository,
+                    message: None,
+                    head: Some(crate::git::Head {
+                        branch: Some("main".into()),
+                        commit: Some("0123abcd".into()),
+                        doing: Some(crate::git::Doing::Rebase),
+                        ..Default::default()
+                    }),
+                    marks: Some(crate::git::Marks {
+                        files: [("a.md".to_string(), crate::git::Mark::Conflicted)].into(),
+                        untracked: vec!["new".into()],
+                        ignored: vec!["build".into()],
+                        removed: 2,
+                    }),
+                    above: true,
+                },
+            },
+            Message::Git {
+                view: crate::git::View {
+                    state: crate::git::State::Refused,
+                    message: Some("x".into()),
+                    ..Default::default()
+                },
             },
             Message::ok(
                 24,

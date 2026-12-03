@@ -40,10 +40,19 @@ const all = grounds();
 
 const CODE = ["code-keyword", "code-literal", "code-name", "code-string", "code-type"];
 
-test("ink and paper, each with its six tokens and code's five colours", () => {
+/** Git's marks in the files' list (DESIGN, "Git in Panda"): VS Code's. */
+const GIT = ["git-added", "git-modified", "git-untracked"];
+
+test("ink and paper, each with its six tokens, code's five colours and git's three", () => {
   assert.deepEqual(Object.keys(all).sort(), ["ink", "paper"]);
   for (const g of Object.values(all)) {
-    assert.deepEqual(Object.keys(g).sort(), [...CODE, "ground", "line", "muted", "raised", "seal", "text"].sort());
+    assert.deepEqual(Object.keys(g).sort(), [...CODE, ...GIT, "ground", "line", "muted", "raised", "seal", "text"].sort());
+  }
+});
+
+test("git's marks at least 4.5 on the raised ground of the files", () => {
+  for (const [name, g] of Object.entries(all)) {
+    for (const t of GIT) assert.ok(ratio(g[t], g.raised) >= 4.5, `${name} ${t}: ${ratio(g[t], g.raised).toFixed(2)}`);
   }
 });
 

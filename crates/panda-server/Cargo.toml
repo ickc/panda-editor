@@ -47,6 +47,8 @@ jupyter = [
 
 [dev-dependencies]
 tempfile.workspace = true
+# made-up repositories for git's tests (tests/git.rs), built by libgit2
+git2.workspace = true
 tokio-tungstenite.workspace = true
 native-tls.workspace = true
 tokio-native-tls.workspace = true
