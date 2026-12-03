@@ -52,6 +52,18 @@ pub enum NotebookError {
     /// A save that would not give what was asked (a bug: nothing is
     /// written).
     Internal(String),
+    /// An edit inside cells the reading takes for other cells (an unclosed
+    /// `'''` or fence reads several cells as one): putting it back would
+    /// drop cells and their outputs that the person did not remove, so
+    /// nothing is written. `first` and `last` are
+    /// the cells concerned (from 0), `read_as` how many cells the text
+    /// shows for them, `line` the first line of `first`'s source.
+    Misread {
+        first: usize,
+        last: usize,
+        read_as: usize,
+        line: String,
+    },
 }
 
 impl fmt::Display for NotebookError {
@@ -73,6 +85,31 @@ impl fmt::Display for NotebookError {
                 write!(
                     f,
                     "The notebook was not changed: putting the text back went wrong ({why})."
+                )
+            }
+            NotebookError::Misread {
+                first,
+                last,
+                read_as,
+                line,
+            } => {
+                let (a, b) = (first + 1, last + 1);
+                let shown = match read_as {
+                    0 => "as no cell".to_string(),
+                    1 => "as one cell".to_string(),
+                    k if *k == b - a + 1 => "as other cells".to_string(),
+                    k => format!("as {k} cells"),
+                };
+                let which = if a == b {
+                    format!("its cell {a} {shown}")
+                } else {
+                    format!("its cells {a} to {b} {shown}")
+                };
+                let place = if a == b { "in it" } else { "inside them" };
+                let them = if a == b { "it" } else { "them" };
+                write!(
+                    f,
+                    "Panda reads {which}, because cell {a} (\u{201c}{line}\u{201d}) leaves open something its own text does not close (a `'''` string, a code fence) or holds a stray marker of Jupytext's format. An edit {place} cannot be put back cell by cell without losing or changing cells, so the notebook on disk is unchanged. To edit {them} here, first make cell {a} read as itself (close what it opens, or take the stray marker away), in Jupyter or here: an edit that does only that is saved."
                 )
             }
         }
@@ -467,6 +504,8 @@ impl Notebook {
                 }
             }
         }
+        // no cell of the file dropped that the person did not remove
+        self.misread_loss(&outs, text)?;
         let unchanged_cells = outs.len() == self.cells.len()
             && outs
                 .iter()
@@ -521,6 +560,194 @@ impl Notebook {
             notes,
             from,
         })
+    }
+
+    /// A run of the file's cells that the reading of
+    /// the notebook's own text does not see one by one (an unclosed `'''`
+    /// or a fence opened in a cell reads the cells after it as part of it)
+    /// is put back cell by cell only while its part of the text is
+    /// unchanged (rule 2). Edited, its text is put back as the reading
+    /// shows it: the cells the reading merged into others would be left
+    /// out, with their outputs, and lines of one cell written into another.
+    /// So, in a notebook that has such a run: a cell the save rewrites (more
+    /// than the blank lines and spaces at its ends) must have been edited (a line of it gone, or one typed in it or at its
+    /// ends); and when the save does not keep a run as it is, a cell it
+    /// leaves out, in the run or not (an edit inside a run may make it take
+    /// more cells), must have been removed: its own lines gone, nothing
+    /// typed in their place (or be blank, with no outputs). Otherwise nothing is written. A notebook
+    /// without such a run is not looked at, nor are the cells left out of a
+    /// save that keeps every run as it is: removing cells, Jupytext's
+    /// matching, and a fence typed and left open (the server's long pause)
+    /// as before.
+    fn misread_loss(&self, outs: &[Out], text: &str) -> Result<(), NotebookError> {
+        let runs: Vec<usize> = (0..self.base.blocks.len())
+            .filter(|&b| !self.read_alike(b))
+            .collect();
+        if runs.is_empty() {
+            return Ok(());
+        }
+        // what the plan does with each cell of the file: `None` left out,
+        // `Some(true)` written with another source (not only blank lines
+        // and spaces at its ends: the reading gives a cell the blank lines
+        // after it as its neighbour's markers say) or metadata
+        let mut fate: Vec<Option<bool>> = vec![None; self.cells.len()];
+        for o in outs {
+            match o {
+                Out::Keep(i) => fate[*i] = Some(false),
+                Out::Changed {
+                    index,
+                    source,
+                    metadata,
+                } => {
+                    let was = self.cells[*index].cell.source.trim();
+                    fate[*index] = Some(
+                        metadata.is_some() || source.as_ref().is_some_and(|s| s.trim() != was),
+                    );
+                }
+                Out::New(_) => {}
+            }
+        }
+        let chunks = &self.written.chunks;
+        let disturbed = runs.iter().any(|&b| {
+            self.base.blocks[b]
+                .1
+                .clone()
+                .any(|c| fate[chunks[c].0] != Some(false))
+        });
+        // (chunk, left out)
+        let doubtful: Vec<(usize, bool)> = chunks
+            .iter()
+            .enumerate()
+            .filter_map(|(c, (i, _))| match fate[*i] {
+                None if disturbed => Some((c, true)),
+                Some(true) => Some((c, false)),
+                _ => None,
+            })
+            .collect();
+        if doubtful.is_empty() {
+            return Ok(());
+        }
+        // the run the person is told of: the one nearest the cell
+        let near = |c: usize| {
+            let far = |b: &usize| {
+                let cs = &self.base.blocks[*b].1;
+                cs.start.saturating_sub(c) + c.saturating_sub(cs.end.saturating_sub(1))
+            };
+            self.misread(*runs.iter().min_by_key(|b| far(b)).unwrap_or(&runs[0]))
+        };
+        // which of the notebook's own text's lines are still in the text
+        let old_text = &self.written.text;
+        let old: Vec<&str> = self
+            .base
+            .lines
+            .iter()
+            .map(|&(a, b)| &old_text[a..b])
+            .collect();
+        let new: Vec<&str> = line_spans(text).iter().map(|&(a, b)| &text[a..b]).collect();
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let ops = capture_diff_slices_deadline(Algorithm::Myers, &old, &new, Some(deadline));
+        // (a diff cut short says lines changed that may not have: refused)
+        if Instant::now() >= deadline {
+            return Err(near(doubtful[0].0));
+        }
+        // (each line of the notebook's own text: still there, or replaced
+        // by other lines; and where new lines came in)
+        let mut still = vec![false; old.len()];
+        let mut replaced = vec![false; old.len()];
+        let mut inserted = vec![false; old.len() + 1];
+        for op in ops {
+            match op {
+                DiffOp::Equal { old_index, len, .. } => {
+                    still[old_index..old_index + len].fill(true);
+                }
+                DiffOp::Replace {
+                    old_index, old_len, ..
+                } => {
+                    replaced[old_index..old_index + old_len].fill(true);
+                    inserted[old_index] = true;
+                }
+                DiffOp::Insert { old_index, .. } => inserted[old_index] = true,
+                DiffOp::Delete { .. } => {}
+            }
+        }
+        for (c, left_out) in doubtful {
+            let (i, lines) = &chunks[c];
+            let blank = self.cells[*i].cell.source.trim().is_empty()
+                && self.outputs(*i).is_none_or(|o| o.outputs.is_empty());
+            let ok = if left_out && blank {
+                // a blank cell with no outputs holds nothing to lose (the
+                // reading takes blank cells for the blank lines between
+                // others)
+                true
+            } else if left_out {
+                // the cell's own lines (inside its fence or markers, not
+                // blank; all of them for a cell with none) are all gone,
+                // and nothing was typed in their place (the new lines
+                // would be read into another cell)
+                let wrapped = lines.len() >= 2
+                    && (self.cells[*i].cell.kind == CellType::Code
+                        || old[lines.start].starts_with("<!-- #"));
+                let inner = if wrapped {
+                    lines.start + 1..lines.end - 1
+                } else {
+                    lines.clone()
+                };
+                let mut own: Vec<usize> =
+                    inner.filter(|&l| !py::strip(old[l]).is_empty()).collect();
+                if own.is_empty() {
+                    own = lines.clone().collect();
+                }
+                own.iter().all(|&l| !still[l])
+                    && !lines.clone().any(|l| replaced[l])
+                    && !(lines.start + 1..lines.end).any(|l| inserted[l])
+            } else {
+                // a line of it gone, or one typed in it or at its ends
+                lines.clone().any(|l| !still[l]) || (lines.start..=lines.end).any(|l| inserted[l])
+            };
+            if !ok {
+                return Err(near(c));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a block of the notebook's own text is one cell of the file
+    /// read as itself (the same lines, kind and source).
+    fn read_alike(&self, block: usize) -> bool {
+        let (qs, cs) = &self.base.blocks[block];
+        if qs.len() != 1 || cs.len() != 1 {
+            return false;
+        }
+        let i = self.written.chunks[cs.start].0;
+        self.base
+            .own
+            .get(i)
+            .and_then(Option::as_ref)
+            .is_some_and(|c| c.source == self.cells[i].cell.source)
+    }
+
+    /// The refusal for a run of cells the reading does not see one by one.
+    fn misread(&self, block: usize) -> NotebookError {
+        let (qs, cs) = &self.base.blocks[block];
+        let first = self.written.chunks[cs.start].0;
+        let last = self.written.chunks[cs.end - 1].0;
+        let src = &self.cells[first].cell.source;
+        let line = py::splitlines(src)
+            .into_iter()
+            .map(py::strip)
+            .find(|l| !l.is_empty())
+            .unwrap_or("");
+        let mut short: String = line.chars().take(40).collect();
+        if short.len() < line.len() {
+            short.push('\u{2026}');
+        }
+        let line = short;
+        NotebookError::Misread {
+            first,
+            last,
+            read_as: qs.len(),
+            line,
+        }
     }
 
     /// A text cell matched to notebook cell `i`: what of it changed,

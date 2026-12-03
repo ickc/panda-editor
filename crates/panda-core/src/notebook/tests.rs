@@ -607,7 +607,15 @@ proptest! {
             }
         }
         let text = lines.join("\n");
-        let saved = nb.with_text(&text).unwrap();
+        let saved = match nb.with_text(&text) {
+            Ok(saved) => saved,
+            // refused only where the reading merges cells
+            Err(NotebookError::Misread { .. }) => {
+                prop_assert!((0..nb.base.blocks.len()).any(|b| !nb.read_alike(b)));
+                return Ok(());
+            }
+            Err(e) => return Err(TestCaseError::fail(e.to_string())),
+        };
         let again = Notebook::read(saved.notebook.bytes().to_vec()).unwrap();
         prop_assert_eq!(again.len(), saved.notebook.len());
     }
@@ -1123,7 +1131,19 @@ fn header_lines_in_any_cell_are_kept() {
                                 ("x = 1", "x = 0")
                             };
                             let text = nb.text().replacen(from, to, 1);
-                            let new = nb.with_text(&text).unwrap().notebook;
+                            // (an edit inside cells the reading merges is
+                            // refused: below, where it does not)
+                            let new = match nb.with_text(&text) {
+                                Ok(saved) => saved.notebook,
+                                Err(NotebookError::Misread { .. }) => {
+                                    assert!(
+                                        (0..nb.base.blocks.len()).any(|b| !nb.read_alike(b)),
+                                        "{what}"
+                                    );
+                                    nb.clone()
+                                }
+                                Err(e) => panic!("{what}: {e}"),
+                            };
                             // a raw cell first is now read as itself; elsewhere
                             // an edit keeps the cells where Jupytext's reading
                             // is the notebook's cells (an unclosed `'''` or a
@@ -1161,4 +1181,538 @@ fn header_lines_in_any_cell_are_kept() {
     }
     assert_eq!(n, sources.len() * 3 * 2 * 2 * 2 * 2);
     assert!(edits >= n * 9 / 10, "{edits} of {n}");
+}
+
+/// The two shapes of a misread run as notebooks of five cells:
+/// `x = 1`, the cell that misleads the reading, a Markdown cell, two code
+/// cells (every code cell has an output). Shape 1: a code cell holding an
+/// unclosed `'''` (the reading runs its fence on to the end). Shape 2: a
+/// Markdown cell holding a code fence after an early `<!-- #endregion -->`.
+fn misread_notebook(shape: u8) -> (Vec<Cell>, Vec<u8>) {
+    let cell = |kind, source: &str| Cell {
+        kind,
+        source: source.into(),
+        metadata: vec![],
+    };
+    let culprit = match shape {
+        1 => cell(CellType::Code, "s = '''\nmore"),
+        _ => cell(CellType::Markdown, "a\n<!-- #endregion -->\n```python\nb"),
+    };
+    let cells = vec![
+        cell(CellType::Code, "x = 1"),
+        culprit,
+        cell(CellType::Markdown, "between"),
+        cell(CellType::Code, "y = 2"),
+        cell(CellType::Code, "z = 3"),
+    ];
+    let st = FileStyle {
+        unit: Some(" "),
+        nl: "\n",
+        final_nl: true,
+        shuffle: false,
+        ascii: false,
+        source_string: false,
+        unknown_keys: false,
+        ids: true,
+    };
+    let bytes = file_of(&mut Rng(1), &cells, Some("python"), &st);
+    (cells, bytes)
+}
+
+/// Whether `new` holds every cell of `old` but `except`, byte for byte (so
+/// their outputs too), in order.
+fn keeps_cells(old: &Notebook, new: &Notebook, except: &[usize]) -> bool {
+    let (ob, nb) = (cell_bytes(old), cell_bytes(new));
+    let mut at = 0;
+    for (k, b) in ob.iter().enumerate() {
+        if except.contains(&k) {
+            continue;
+        }
+        match nb[at..].iter().position(|x| x == b) {
+            Some(p) => at += p + 1,
+            None => return false,
+        }
+    }
+    true
+}
+
+/// Whether every cell of `old` but `except` is followed into `saved`, in
+/// order, with its kind, its source (but for blank lines and spaces at its
+/// ends, which the reading gives a cell as its neighbours' markers say) and
+/// its outputs' bytes; a blank cell with no outputs may go or move (it
+/// holds nothing: the reading takes it for blank lines between others,
+/// and blank cells are twins, which the matching may swap).
+fn follows_cells(old: &Notebook, saved: &Saved, except: &[usize]) -> bool {
+    let new = &saved.notebook;
+    let outputs = |nb: &Notebook, k: usize| {
+        nb.cell_nodes()[k]
+            .get("outputs")
+            .map(|n| nb.bytes[n.start..n.end].to_vec())
+    };
+    let mut at = 0;
+    for k in 0..old.len() {
+        let blank = old.cell(k).unwrap().1.trim().is_empty()
+            && old.outputs(k).is_none_or(|o| o.outputs.is_empty());
+        if except.contains(&k) || blank {
+            continue;
+        }
+        let Some(p) = saved.from.iter().position(|f| *f == Some(k)) else {
+            return false;
+        };
+        let (ok, os) = old.cell(k).unwrap();
+        let (nk, ns) = new.cell(p).unwrap();
+        if p < at || ok != nk || os.trim() != ns.trim() || outputs(old, k) != outputs(new, p) {
+            return false;
+        }
+        at = p;
+    }
+    true
+}
+
+/// An edit inside cells the reading merges is
+/// refused, nothing written. Before, the save wrote what the reading
+/// showed: shape 1, the five cells became two (`x = 1`, and one code cell
+/// holding the text of cells 2 to 5), the outputs of `y = 2` and `z = 3`
+/// gone; shape 2, `y = 2` became a Markdown cell holding the text of the
+/// last two cells, both their outputs gone.
+#[test]
+fn an_edit_inside_cells_read_as_one_is_refused() {
+    for shape in [1, 2] {
+        let (cells, bytes) = misread_notebook(shape);
+        let nb = Notebook::read(bytes.clone()).unwrap();
+        assert!(!faithful(&nb.metadata, &cells));
+        // an edit inside the merged cells: refused, in words
+        let text = nb.text().replace("between", "between, edited");
+        let e = nb.with_text(&text).unwrap_err();
+        assert_eq!(
+            e,
+            NotebookError::Misread {
+                first: 1,
+                last: 4,
+                read_as: if shape == 1 { 1 } else { 3 },
+                line: if shape == 1 { "s = '''" } else { "a" }.into(),
+            },
+            "shape {shape}"
+        );
+        let words = e.to_string();
+        assert!(
+            words.starts_with("Panda reads its cells 2 to 5 as "),
+            "{words}"
+        );
+        assert!(
+            words.contains("the notebook on disk is unchanged"),
+            "{words}"
+        );
+        assert!(
+            words.contains("first make cell 2 read as itself"),
+            "{words}"
+        );
+        // so are an edit in the cell that misleads, one in the last cell,
+        // and one swallowed cell removed (its neighbours' text is there)
+        for (from, to) in [
+            ("more", "more!"),
+            ("b\n", "c\n"),
+            ("z = 3", "z = 4"),
+            ("between\n\n", ""),
+        ] {
+            if let Some(t) = nb
+                .text()
+                .find(from)
+                .map(|_| nb.text().replacen(from, to, 1))
+            {
+                assert!(
+                    matches!(nb.with_text(&t), Err(NotebookError::Misread { .. })),
+                    "shape {shape}: {from:?}"
+                );
+            }
+        }
+        // an edit before them saves, every other cell and output kept
+        let saved = nb.with_text(&nb.text().replace("x = 1", "x = 0")).unwrap();
+        assert_eq!(saved.notebook.len(), 5);
+        assert_eq!(saved.notebook.cell(0).unwrap().1, "x = 0");
+        assert!(keeps_cells(&nb, &saved.notebook, &[0]), "shape {shape}");
+        // the merged cells removed, all of them: saved (the person's edit)
+        let start = nb
+            .text()
+            .find(if shape == 1 {
+                "```python\ns = '''"
+            } else {
+                "<!-- #region -->"
+            })
+            .unwrap();
+        let saved = nb.with_text(nb.text()[..start].trim_end()).unwrap();
+        assert_eq!(saved.notebook.len(), 1, "shape {shape}");
+        assert!(keeps_cells(&nb, &saved.notebook, &[1, 2, 3, 4]));
+    }
+}
+
+/// An edit that repairs the cell (closes the `'''`, or takes the stray
+/// marker away) is saved: the reading sees the cells one by one again, and
+/// every cell and output is kept; an edit inside made with it is saved too.
+#[test]
+fn an_edit_that_repairs_the_cell_is_saved() {
+    // shape 1: the `'''` closed
+    let (_, bytes) = misread_notebook(1);
+    let nb = Notebook::read(bytes).unwrap();
+    let repaired = nb.text().replacen("more\n```", "more\n'''\n```", 1);
+    let saved = nb.with_text(&repaired).unwrap();
+    assert_eq!(saved.notebook.len(), 5);
+    assert_eq!(saved.notebook.cell(1).unwrap().1, "s = '''\nmore\n'''");
+    assert!(keeps_cells(&nb, &saved.notebook, &[1]));
+    for k in [0, 1, 3, 4] {
+        assert_eq!(
+            saved.notebook.outputs(k).unwrap().outputs.len(),
+            1,
+            "cell {k}"
+        );
+    }
+    assert_eq!(saved.from, (0..5).map(Some).collect::<Vec<_>>());
+    // and from there on, the notebook reads as itself: any edit saves
+    let again = saved
+        .notebook
+        .with_text(&repaired.replace("between", "between, edited"))
+        .unwrap();
+    assert_eq!(again.notebook.cell(2).unwrap().1, "between, edited");
+    assert!(keeps_cells(&saved.notebook, &again.notebook, &[2]));
+    // the repair and an edit inside in one save
+    let both = repaired.replace("between", "between, edited");
+    let saved = nb.with_text(&both).unwrap();
+    assert_eq!(saved.notebook.len(), 5);
+    assert_eq!(saved.notebook.cell(2).unwrap().1, "between, edited");
+    assert!(keeps_cells(&nb, &saved.notebook, &[1, 2]));
+
+    // shape 2: the early `<!-- #endregion -->` taken away
+    let (_, bytes) = misread_notebook(2);
+    let nb = Notebook::read(bytes).unwrap();
+    let repaired = nb.text().replacen("a\n<!-- #endregion -->\n", "a\n", 1);
+    let saved = nb.with_text(&repaired).unwrap();
+    assert_eq!(saved.notebook.len(), 5);
+    assert_eq!(saved.notebook.cell(1).unwrap().1, "a\n```python\nb");
+    assert!(keeps_cells(&nb, &saved.notebook, &[1]));
+    // the fence it opens closed instead, the stray marker left: the
+    // reading then puts that marker into the next cell, which the person
+    // did not touch; refused too
+    let closed = nb
+        .text()
+        .replacen("b\n<!-- #endregion -->", "b\n```\n<!-- #endregion -->", 1);
+    assert!(matches!(
+        nb.with_text(&closed),
+        Err(NotebookError::Misread { first: 1, .. })
+    ));
+}
+
+/// Lines that make Jupytext's reading take a cell's neighbours into it:
+/// strings and fences left open, region and raw
+/// markers out of place, an HTML comment left open.
+const CONFUSING: &[&str] = &[
+    "'''",
+    "s = '''",
+    "\"\"\"",
+    "x = \"\"\"",
+    "```",
+    "```python",
+    "````",
+    "~~~",
+    "<!-- #region -->",
+    "<!-- #endregion -->",
+    "<!-- #raw -->",
+    "<!-- #endraw -->",
+    "<!-- #endregion -->\n```python",
+    "<!-- #endregion -->\n```",
+    "<!--",
+    "-->",
+];
+
+/// A notebook of clean cells (some hostile), a confusing line put into
+/// about a third of them, in a random style.
+fn confusing_case(seed: u64) -> (Vec<Cell>, Vec<u8>) {
+    let mut r = Rng(seed | 1);
+    let n = 1 + r.below(8);
+    let mut cells: Vec<Cell> = (0..n)
+        .map(|_| {
+            let hostile = r.chance(0.15);
+            random_cell(&mut r, !hostile)
+        })
+        .collect();
+    for c in &mut cells {
+        if r.chance(0.35) {
+            let mut lines: Vec<String> = py::splitlines(&c.source)
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            let at = r.below(lines.len() + 1);
+            lines.insert(at, r.pick(CONFUSING).to_string());
+            c.source = lines.join("\n");
+        }
+    }
+    let kernel = *r.pick(&[Some("python"), Some("python"), Some("R"), None]);
+    let style = random_style(&mut r);
+    let bytes = file_of(&mut r, &cells, kernel, &style);
+    (cells, bytes)
+}
+
+/// How lines of a text read, after a plain code cell (and before one, with
+/// `post`): the cells' kinds and sources, the plain ones included.
+fn reads_as(meta: &Map, lines: &[String], post: bool) -> Vec<(CellType, String)> {
+    let after = if post {
+        "\n\n```python\npost = 0\n```"
+    } else {
+        ""
+    };
+    let text = format!("```python\npre = 0\n```\n\n{}{after}\n", lines.join("\n"));
+    jupytext::read(&text, Some(meta))
+        .cells
+        .into_iter()
+        .map(|c| (c.cell.kind, c.cell.source))
+        .collect()
+}
+
+/// One cell of `nb` edited in its text as a person would, in place (a line
+/// of it replaced, inserted or removed, with clean lines; or all of them
+/// replaced): the cell and the text. Not when the edit brings confusion of
+/// its own (its lines, alone or with their neighbours' text, read as their
+/// cells before and no longer do: a fence or a string left open, a Markdown
+/// cell joined to the next by the blank line that sufficed after a marker,
+/// as a person typing would; the long pause of a save that drops outputs
+/// is for those, DESIGN's "A save that would take outputs away waits"), nor
+/// when it makes
+/// the cell a twin of another or leaves it empty (a cell removed: Jupytext's
+/// matching then takes it for a new one, and its blank lines join a
+/// neighbour; `cells_inserted_removed_moved` removes cells).
+fn one_cell_edit(seed: u64, nb: &Notebook) -> Option<(usize, String)> {
+    let mut r = Rng(seed.rotate_left(11) | 1);
+    if nb.written.chunks.is_empty() {
+        return None;
+    }
+    // (a front matter in the header is not a chunk: a header edit is not
+    // this property's)
+    let (i, range) = nb.written.chunks[r.below(nb.written.chunks.len())].clone();
+    let all: Vec<String> = py::splitlines(nb.text())
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let old = all[range.clone()].to_vec();
+    let kind = nb.cells[i].cell.kind;
+    let wrapped = old.len() >= 2 && (kind == CellType::Code || old[0].starts_with("<!-- #"));
+    let inner = if wrapped {
+        1..old.len() - 1
+    } else {
+        0..old.len()
+    };
+    let mut new = old.clone();
+    let n = inner.len();
+    match r.below(4) {
+        0 if n > 0 => new[inner.start + r.below(n)] = r.pick(CLEAN).to_string(),
+        1 => new.insert(inner.start + r.below(n + 1), r.pick(CLEAN).to_string()),
+        2 if n > 0 => {
+            new.remove(inner.start + r.below(n));
+        }
+        _ => {
+            new.splice(
+                inner.clone(),
+                clean_source(&mut r).lines().map(str::to_string),
+            );
+        }
+    }
+    let emptied = new[inner.start..new.len() - (old.len() - inner.end)]
+        .iter()
+        .all(|l| py::strip(l).is_empty());
+    let mut edited = all.clone();
+    edited.splice(range.clone(), new.clone());
+    // the cell with its neighbours: from the one before to the one after
+    let c = nb.written.chunks.iter().position(|(k, _)| *k == i).unwrap();
+    let from = if c > 0 {
+        nb.written.chunks[c - 1].1.start
+    } else {
+        range.start
+    };
+    let to = nb
+        .written
+        .chunks
+        .get(c + 1)
+        .map_or(range.end, |(_, r)| r.end);
+    let around = 1 + usize::from(c > 0) + usize::from(c + 1 < nb.written.chunks.len());
+    let grown = new.len() as isize - old.len() as isize;
+    let new_to = (to as isize + grown) as usize;
+    // (the neighbours' lines end the text: nothing after them)
+    let last = c + 2 >= nb.written.chunks.len();
+    // read as their cells before (the one before the window, the window's
+    // n, the one after), and after the edit no longer: another count,
+    // another kind, or a source changed other than the edited cell's
+    let confusing = |before: &[String], after: &[String], n: usize, at: usize, post: bool| {
+        let m = n + 1 + usize::from(post);
+        let (b, a) = (
+            reads_as(&nb.metadata, before, post),
+            reads_as(&nb.metadata, after, post),
+        );
+        b.len() == m
+            && b[0].1 == "pre = 0"
+            && (!post || b[m - 1].1 == "post = 0")
+            && (a.len() != m
+                || b.iter()
+                    .zip(&a)
+                    .enumerate()
+                    .any(|(k, (x, y))| x.0 != y.0 || (k != at + 1 && x.1 != y.1)))
+    };
+    if emptied
+        || new == old
+        || confusing(&old, &new, 1, 0, true)
+        || confusing(
+            &all[from..to],
+            &edited[from..new_to],
+            around,
+            usize::from(c > 0),
+            !last,
+        )
+    {
+        return None;
+    }
+    // no twin: the edited source is no other cell's, in the file or as the
+    // notebook's own text reads (Jupytext's matching takes a twin's place)
+    let body = black_invariant(&new[inner.start..new.len() - (old.len() - inner.end)].join("\n"));
+    let twin = nb
+        .cells
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| *k != i)
+        .map(|(_, c)| &c.cell.source)
+        .chain(nb.base.reading.cells.iter().map(|c| &c.cell.source))
+        .any(|src| black_invariant(src) == body);
+    // nor twins among the others (they may change places, Jupytext's
+    // matching: DESIGN's "Twins")
+    let mut all_sources: Vec<String> = nb
+        .cells
+        .iter()
+        .map(|c| black_invariant(&c.cell.source))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let n = all_sources.len();
+    all_sources.sort();
+    all_sources.dedup();
+    if twin || all_sources.len() != n {
+        return None;
+    }
+    let mut text = edited.join("\n");
+    text.push('\n');
+    // nor twins among the cells the edited text reads as (an edited line
+    // read as a cell of its own, the same as another cell, takes that
+    // cell's place in the matching)
+    let mut read: Vec<String> = jupytext::read(&text, Some(&nb.metadata))
+        .cells
+        .iter()
+        .map(|c| black_invariant(&c.cell.source))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let n = read.len();
+    read.sort();
+    read.dedup();
+    if read.len() != n {
+        return None;
+    }
+    Some((i, text))
+}
+
+/// The property below for one seed: `Ok(false)` when the seed gives no
+/// edit to try.
+fn one_cell_edit_holds(seed: u64) -> Result<bool, TestCaseError> {
+    let (_, bytes) = confusing_case(seed);
+    let nb = Notebook::read(bytes).unwrap();
+    let edit = one_cell_edit(seed, &nb);
+    let Some((i, text)) = edit else {
+        return Ok(false);
+    };
+    // whether the reading sees the edited cell and its neighbours as
+    // themselves
+    let chunk = nb.written.chunks.iter().position(|(k, _)| *k == i).unwrap();
+    let alike = |c: usize| {
+        let b = nb
+            .base
+            .blocks
+            .iter()
+            .position(|(_, cs)| cs.contains(&c))
+            .unwrap();
+        nb.read_alike(b)
+    };
+    let near = chunk.saturating_sub(1)..(chunk + 2).min(nb.written.chunks.len());
+    match nb.with_text(&text) {
+        Ok(saved) => {
+            prop_assert!(
+                follows_cells(&nb, &saved, &[i]),
+                "a cell lost or changed\n{}",
+                text
+            );
+            if nb.cells[i].cell.kind == CellType::Code {
+                prop_assert!(
+                    saved.from.contains(&Some(i)),
+                    "the edited cell's outputs lost\n{}",
+                    text
+                );
+            }
+        }
+        Err(NotebookError::Misread { .. }) => {
+            prop_assert!(
+                !near.clone().all(alike),
+                "refused, far from a misread run\n{}",
+                text
+            );
+        }
+        Err(e) => prop_assert!(false, "{}", e),
+    }
+    Ok(true)
+}
+
+/// The seeds the property failed on while the guard and the test were
+/// built: gaps of the guard's earlier forms (a line typed into a run's cell
+/// that the reading put into its neighbour, a fence opened inside a run
+/// that took cells read as themselves, a run's cell replaced rather than
+/// removed, a cell the reading rewrote whose lines were not touched), and
+/// edits the test now leaves out (twins, in the file or in the edited
+/// text's reading; a cell emptied; an edit that brings its own confusion,
+/// even one that keeps the count of cells but joins a neighbour or changes
+/// a kind).
+#[test]
+fn the_hunts_counterexamples_hold() {
+    for seed in [
+        8226090622456161983,
+        3050909003584658526,
+        10401501041447574427,
+        694925129030199560,
+        14247845685013953868,
+        12089549730648192442,
+        1388573030090042205,
+        1799735550264089985,
+        11229446617703002452,
+        10458523955997490240,
+        14408632287386117942,
+        14120689121268430246,
+        13301817334492015831,
+        4094863743429526132,
+        8705900911395203145,
+        15302535651905431090,
+        2006652474645446403,
+        2218314095250086946,
+    ] {
+        if let Err(e) = one_cell_edit_holds(seed) {
+            panic!("seed {seed}: {e}");
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: cases(400), max_global_rejects: cases(400).saturating_mul(250).max(100_000), ..ProptestConfig::default() })]
+
+    /// In a notebook with confusing lines in any
+    /// cell, an edit to one cell's text (one that brings no confusion of
+    /// its own) either saves with every other cell, and every output,
+    /// intact (blank lines and spaces at a source's ends aside: the reading
+    /// gives a cell the blank lines after it as its neighbours' markers
+    /// say), the edited cell keeping its own; or is refused, and only
+    /// when that cell or a neighbour is one the reading does not see as
+    /// itself (an edit next to a misread run may join it: a Markdown cell
+    /// before a stray marker). Never a silent loss.
+    #[test]
+    fn an_edit_to_one_cell_saves_or_is_refused(seed in any::<u64>()) {
+        prop_assume!(one_cell_edit_holds(seed)?);
+    }
+
 }

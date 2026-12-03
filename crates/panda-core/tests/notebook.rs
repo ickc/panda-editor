@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use panda_core::notebook::{Notebook, read_text_notebook, text_to_ipynb};
+use panda_core::notebook::{Notebook, NotebookError, read_text_notebook, text_to_ipynb};
 use serde_json::Value;
 
 fn cases() -> PathBuf {
@@ -223,15 +223,13 @@ fn updates_agree_with_jupytext() {
     let (mut compared, mut not_comparable) = (0, Vec::new());
     let mut bytes_same = 0;
     let mut bad = Vec::new();
+    let mut refused = Vec::new();
     for base in &bases {
         let name = base.rsplit_once('.').unwrap().0;
         let original = fs::read(cases().join(format!("{name}.ipynb"))).unwrap();
         let text = fs::read_to_string(dir.join(format!("{base}.md"))).unwrap();
         let theirs = fs::read(dir.join(format!("{base}.ipynb"))).unwrap();
         let nb = Notebook::read(original.clone()).unwrap();
-        let ours = nb
-            .with_text(&text)
-            .unwrap_or_else(|e| panic!("{base}: {e}"));
         // Jupytext's own round trip of the notebook: when it changes
         // cells, `--update` changes them too, and Panda by design does not
         let round = read_text_notebook(nb.text());
@@ -241,6 +239,17 @@ fn updates_agree_with_jupytext() {
                 .iter()
                 .enumerate()
                 .all(|(i, c)| nb.cell(i) == Some((c.kind, c.source.as_str())));
+        let ours = match nb.with_text(&text) {
+            Ok(ours) => ours,
+            // an edit inside cells the reading merges, which `--update`
+            // merges into one: refused, and only
+            // in a notebook Jupytext does not read back
+            Err(e @ NotebookError::Misread { .. }) if !faithful => {
+                refused.push(format!("{base} ({e})"));
+                continue;
+            }
+            Err(e) => panic!("{base}: {e}"),
+        };
         if !faithful {
             if !not_comparable.contains(&name) {
                 not_comparable.push(name);
@@ -303,6 +312,11 @@ fn updates_agree_with_jupytext() {
     for (why, n) in &explained {
         eprintln!("  {n} x {why}");
     }
+    eprintln!("  refused: {}", refused.join(", "));
+    // (29 of the 193 edits on notebooks Jupytext does not read back, each
+    // inside or next to cells the reading merges; put back before, most
+    // gave fewer cells than the edit meant: `quotes.edit` 4 cells for 1)
+    assert_eq!(refused.len(), 29, "{refused:?}");
     assert!(
         bad.is_empty(),
         "{} updates disagree:\n{}",

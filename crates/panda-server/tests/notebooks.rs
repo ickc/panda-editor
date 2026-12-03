@@ -1088,6 +1088,79 @@ async fn a_notebook_of_crlf_lines_keeps_them() {
     file_becomes(&s.file("w.ipynb"), want.as_bytes()).await;
 }
 
+/// A code cell holding an unclosed `'''` makes the
+/// reading take the cells after it into it. An edit inside them is not
+/// saved (it would drop the cells after it, and their outputs): nothing
+/// is written, the person is told once, in words, and the text is kept;
+/// the edit that closes the `'''` is saved, with every cell and output.
+#[tokio::test]
+async fn an_edit_inside_cells_read_as_one_is_refused_until_repaired() {
+    let s = start().await;
+    let code = |id: &str, n: u32, src: &str| {
+        format!(
+            r#"{{"cell_type": "code", "execution_count": {n}, "id": "{id}", "metadata": {{}}, "outputs": [{{"name": "stdout", "output_type": "stream", "text": ["{n}\n"]}}], "source": {src}}}"#
+        )
+    };
+    let bytes = format!(
+        r#"{{"cells": [{}, {}, {{"cell_type": "markdown", "id": "md", "metadata": {{}}, "source": ["between"]}}, {}], "metadata": {{"kernelspec": {{"display_name": "Python 3", "language": "python", "name": "python3"}}}}, "nbformat": 4, "nbformat_minor": 5}}
+"#,
+        code("c1", 1, r#"["x = 1"]"#),
+        code("c2", 2, r#"["s = '''\n", "more"]"#),
+        code("c4", 4, r#"["y = 2"]"#),
+    );
+    std::fs::write(s.file("q.ipynb"), &bytes).unwrap();
+    let mut c = Client::connect(&s).await;
+    let a = c.request(json!({"t": "open", "path": "q.ipynb"})).await;
+    let text = a["text"].as_str().unwrap().to_string();
+    let v = a["version"].as_u64().unwrap();
+    // an edit inside the cells read as one: refused, said once
+    push(
+        &mut c,
+        "q.ipynb",
+        v,
+        replace(&text, "between", "between, edited"),
+    )
+    .await;
+    let e = c
+        .wait(|m| m["t"] == "error" && m["code"] == "notebook")
+        .await;
+    let words = e["message"].as_str().unwrap();
+    assert!(
+        words.starts_with("q.ipynb was not saved: Panda reads its cells 2 to 4 as one cell, because cell 2 (\u{201c}s = '''\u{201d})"),
+        "{words}"
+    );
+    assert!(
+        words.contains("the notebook on disk is unchanged"),
+        "{words}"
+    );
+    assert!(
+        words.ends_with("Your text is kept, and saved at the next change that can be."),
+        "{words}"
+    );
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(std::fs::read_to_string(s.file("q.ipynb")).unwrap(), bytes);
+    // the `'''` closed: saved, every cell and output kept, the edit too
+    let typed = text.replace("between", "between, edited");
+    push(
+        &mut c,
+        "q.ipynb",
+        v + 1,
+        replace(&typed, "more\n```", "more\n'''\n```"),
+    )
+    .await;
+    c.saved_after(v + 1).await;
+    let j: Value =
+        serde_json::from_str(&std::fs::read_to_string(s.file("q.ipynb")).unwrap()).unwrap();
+    let cells = j["cells"].as_array().unwrap();
+    let ids: Vec<&str> = cells.iter().map(|c| c["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["c1", "c2", "md", "c4"], "{j}");
+    assert_eq!(cells[1]["source"], json!(["s = '''\n", "more\n", "'''"]));
+    assert_eq!(cells[2]["source"], json!(["between, edited"]));
+    for k in [0, 1, 3] {
+        assert_eq!(cells[k]["outputs"].as_array().unwrap().len(), 1, "{j}");
+    }
+}
+
 /// A notebook of 20 MB (100 code cells, each with an image of 200 KB as
 /// base64, and a Markdown cell), in Jupyter's formatting.
 fn twenty_mb_notebook() -> String {
