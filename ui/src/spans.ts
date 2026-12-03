@@ -54,6 +54,11 @@ export interface SpanTable {
   headings?: readonly string[];
 }
 
+/** The largest patch spliced into the tokens in place (`Stylings`): its
+ * tokens are a call's arguments, which engines bound (tens of thousands
+ * are safe in each). */
+const PATCH_IN_PLACE = 10_000;
+
 export class Stylings {
   private last: { path: string; version: number; tokens: number[]; languages: string[]; cells: (CellShown | null)[]; headings: string[] } | null =
     null;
@@ -62,7 +67,8 @@ export class Stylings {
    * page does not have (the page then asks for them whole: the `style`
    * request), or does not fit them. */
   take(e: StyledEvent): number[] | null {
-    const tokens = e.keep === undefined ? e.tokens : this.patched(e);
+    // (a copy of whole tokens: a patch changes the page's own in place)
+    const tokens = e.keep === undefined ? e.tokens.slice() : this.patched(e);
     if (tokens === null || tokens.length % 2 !== 0) return null;
     // (a patch without them keeps those of its base)
     const languages = e.languages ?? (e.keep === undefined ? [] : (this.last?.languages ?? []));
@@ -107,7 +113,18 @@ export class Stylings {
     const [head, tail] = e.keep;
     const n = old.tokens.length / 2;
     if (!Number.isInteger(head) || !Number.isInteger(tail) || head < 0 || tail < 0 || head + tail > n) return null;
-    return [...old.tokens.slice(0, 2 * head), ...e.tokens, ...old.tokens.slice(2 * (n - tail))];
+    if (e.tokens.length % 2 !== 0) return null;
+    // In place: the tokens between those kept are replaced, the rest moved
+    // up or down by the engine at once, where copying them all into a new
+    // array cost 10 to 15 ms a key at 1.4 MB of a dense list (DESIGN, "A
+    // key's time in a large document"). Nothing else holds the old array
+    // (`take` copied the whole tokens; `tableOf` reads them and keeps nothing). A large patch (a paste) is
+    // put together anew: an engine's arguments are bounded.
+    if (e.tokens.length > PATCH_IN_PLACE) {
+      return [...old.tokens.slice(0, 2 * head), ...e.tokens, ...old.tokens.slice(2 * (n - tail))];
+    }
+    old.tokens.splice(2 * head, 2 * (n - head - tail), ...e.tokens);
+    return old.tokens;
   }
 }
 

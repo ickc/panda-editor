@@ -46,6 +46,24 @@ test("a patch replaces the tokens between", () => {
   assert.deepEqual(s.take({ path: "a.md", version: 4, base: 3, keep: [0, 0], tokens: [] }), []);
 });
 
+test("a patch changes the page's tokens, never the event's; a large patch too", () => {
+  const s = new Stylings();
+  const whole = [...heading];
+  s.take({ path: "a.md", version: 1, tokens: whole });
+  s.take({ path: "a.md", version: 2, base: 1, keep: [6, 3], tokens: [4, 4] });
+  assert.deepEqual(whole, heading);
+  // a patch past what is spliced in place (a paste): put together anew,
+  // the same tokens
+  const many = Array.from({ length: 30_000 }, (_, i) => (i % 2 === 0 ? 1 : (i >> 1) % 2 === 0 ? 3 : 0));
+  const big = s.take({ path: "a.md", version: 3, base: 2, keep: [1, 1], tokens: many });
+  assert.equal(big.length, 4 + many.length);
+  assert.deepEqual(big.slice(0, 2), [0, 1]);
+  assert.deepEqual(big.slice(2, 2 + many.length), many);
+  // and a small patch of that one
+  const after = s.take({ path: "a.md", version: 4, base: 3, keep: [1, 1], tokens: [] });
+  assert.deepEqual(after, [0, 1, 0, 0]);
+});
+
 test("a patch of tokens the page does not have is refused", () => {
   const s = new Stylings();
   const patch = { path: "a.md", version: 2, base: 1, keep: [1, 1], tokens: [] };
