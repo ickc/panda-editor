@@ -24,6 +24,23 @@ export interface Formula {
   source: string;
   tex: string;
   display: boolean;
+  /** What it was last typeset with, and what that gave (`Typesetter`):
+   * a formula kept in a block typeset again (an item of a list changed)
+   * is not typeset again when this is the same. */
+  done?: Done;
+}
+
+interface Done {
+  /** The renderer it was typeset by (another after a font's change). */
+  renderer: number;
+  /** The definitions made before it, its equation number's start, and
+   * the tags of the labels it refers to. */
+  defs: string;
+  counter: number;
+  refs: string;
+  /** What it gave: the next equation number, the labels it defines. */
+  after: number;
+  labels: Map<string, EquationLabel>;
 }
 
 interface Context {
@@ -71,7 +88,8 @@ export function blockOf(key: string, node: ChildNode): Block {
 }
 
 /** A block of the frame whose formulas are known (a list of which only
- * some items were made again, preview.ts): typeset again as a whole. */
+ * some items were made again, preview.ts): typeset again, its kept
+ * formulas only where what they are typeset with changed (`Formula.done`). */
 export function blockWith(key: string, node: ChildNode, formulas: Formula[]): Block {
   const definitions = formulas
     .filter((f) => definesSomething(f.tex))
@@ -95,6 +113,8 @@ function nextTask(): Promise<void> {
 
 export class Typesetter {
   private generation = 0;
+  /** Counts the renderers made (`Done.renderer`). */
+  private renderers = 0;
   private renderer: Promise<MathRenderer> | null = null;
 
   constructor(
@@ -126,6 +146,7 @@ export class Typesetter {
    * to be typeset again). */
   reset(): void {
     this.generation++;
+    this.renderers++;
     this.renderer = null;
   }
 
@@ -215,12 +236,30 @@ export class Typesetter {
     const labels = new Map<string, EquationLabel>();
     const refs = new Map<string, string | null>();
     let c = counter;
+    // (the definitions made before each formula: those above the block,
+    // then the block's own so far)
+    let d = defs;
     for (const f of b.formulas) {
       const at = labels.size === 0 ? known : new Map([...known, ...labels]);
-      for (const name of references(f.tex)) if (!refs.has(name)) refs.set(name, at.get(name)?.tag ?? null);
+      const names = references(f.tex);
+      for (const name of names) if (!refs.has(name)) refs.set(name, at.get(name)?.tag ?? null);
+      const its = names.map((name) => `${name}\u0000${at.get(name)?.tag ?? ""}`).join("\u0000");
+      const defines = definesSomething(f.tex);
+      const was = f.done;
+      // the same TeX (the same span) with the same inputs gives the same
+      // drawing: kept (a formula that defines something is typeset again
+      // all the same, for the renderer to know its definitions, as a pass
+      // does for a block that is current)
+      if (!defines && was !== undefined && was.renderer === this.renderers && was.defs === d && was.counter === c && was.refs === its) {
+        c = was.after;
+        was.labels.forEach((l, name) => labels.set(name, l));
+        continue;
+      }
       const t = r.typeset(f.tex, f.display, doc, { counter: c, labels: at });
+      f.done = { renderer: this.renderers, defs: d, counter: c, refs: its, after: t.counter, labels: t.labels };
       c = t.counter;
       t.labels.forEach((l, name) => labels.set(name, l));
+      if (defines) d += `\n${f.tex}`;
       this.show(f, t);
     }
     return { defs, counter, after: c, labels, refs, stale: false };

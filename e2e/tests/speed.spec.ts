@@ -4,7 +4,8 @@
 //
 // TYPING_MEASURE=1 runs the measurement by hand (recorded, not asserted):
 // made-up documents of 10 KB to 2 MB (a dense list, prose, a TaskPaper
-// outline, a notebook of many small Markdown cells), a few keys typed in
+// outline, a notebook of many small Markdown cells; and, named only, a
+// list of items with formulas, `mathlist`, its sizes counted in items), a few keys typed in
 // the middle, each timed to the editor's next frame, to the preview's
 // text showing it, and the longest frame in the second after it; with
 // markup hidden (a new browser's) and shown, the preview hidden, the right
@@ -21,7 +22,7 @@ import { type Browser, expect, type Page, type TestInfo } from "@playwright/test
 
 import { editorDoc, hrefOf, newContext, preview, summary, test, writeDoc } from "./helpers";
 
-type Kind = "list" | "prose" | "taskpaper" | "notebook" | "code" | "spaces";
+type Kind = "list" | "mathlist" | "prose" | "taskpaper" | "notebook" | "code" | "spaces";
 
 /** A document of about `size` bytes, with the word MIDDLE in its middle
  * (where the keys are typed), and its file's extension. */
@@ -41,6 +42,17 @@ function made(kind: Kind, size: number): { text: string; ext: string } {
         i++;
       }
       return { text: parts.join("\n") + "\n", ext: "md" };
+    case "mathlist": {
+      // a list of items with one or two formulas each; its size is the
+      // number of items (a size of 100 KB: 100 items), the keys in the
+      // middle one
+      const items = Math.round(size / 1000);
+      for (; i < items; i++) {
+        const two = i % 2 === 0 ? ` and $\\frac{a_{${i}}}{b+${i}}$` : "";
+        add(`- item ${i} has $x_{${i}}^2 + \\sqrt{y}$${two}${i === Math.floor(items / 2) ? " MIDDLE" : ""}`);
+      }
+      return { text: parts.join("\n") + "\n", ext: "md" };
+    }
     case "prose":
       while (n < size) {
         if (i % 20 === 0) add(`## Section ${i}\n`);
@@ -122,6 +134,8 @@ interface KeyTimes {
   preview: number[];
   /** the longest frame in the second after each key */
   longest: number[];
+  /** to the preview's last change in that second (its formulas typeset) */
+  settled: number[];
 }
 
 /** Whether `name` is a file of text (shown as text, with no preview). */
@@ -173,8 +187,10 @@ async function openAt(browser: Browser, name: string, look: Record<string, strin
  * key waits for the last's preview, at most `wait` ms. */
 async function timeKeysIn(page: Page, keys: string, previewShown: boolean, wait: number): Promise<KeyTimes> {
   await page.evaluate(() => {
-    const w = window as unknown as { probe: { key: number; frame: number[]; preview: number[]; frames: number[]; keys: number[]; want: string } };
-    w.probe = { key: 0, frame: [], preview: [], frames: [], keys: [], want: "" };
+    const w = window as unknown as {
+      probe: { key: number; frame: number[]; preview: number[]; frames: number[]; keys: number[]; changes: number[]; want: string };
+    };
+    w.probe = { key: 0, frame: [], preview: [], frames: [], keys: [], changes: [], want: "" };
     document.addEventListener(
       "keydown",
       (e) => {
@@ -194,6 +210,7 @@ async function timeKeysIn(page: Page, keys: string, previewShown: boolean, wait:
     if (d?.body) {
       new MutationObserver(() => {
         const p = w.probe;
+        p.changes.push(performance.now());
         if (p.want && d.body.textContent?.includes(p.want)) {
           p.preview.push(performance.now() - p.key);
           p.want = "";
@@ -214,13 +231,14 @@ async function timeKeysIn(page: Page, keys: string, previewShown: boolean, wait:
     await page.waitForTimeout(1000);
   }
   return page.evaluate(() => {
-    const p = (window as unknown as { probe: { frame: number[]; preview: number[]; frames: number[]; keys: number[] } }).probe;
+    const p = (window as unknown as { probe: { frame: number[]; preview: number[]; frames: number[]; keys: number[]; changes: number[] } }).probe;
     const longest = p.keys.map((k) => {
       let worst = 0;
       for (let i = 1; i < p.frames.length; i++) if (p.frames[i]! > k && p.frames[i - 1]! < k + 1000) worst = Math.max(worst, p.frames[i]! - p.frames[i - 1]!);
       return worst;
     });
-    return { frame: p.frame, preview: p.preview, longest };
+    const settled = p.keys.map((k) => Math.max(0, ...p.changes.filter((c) => c > k && c < k + 1000).map((c) => c - k)));
+    return { frame: p.frame, preview: p.preview, longest, settled };
   });
 }
 
@@ -251,7 +269,7 @@ test("by hand: a key's time in large documents of four kinds", async ({ browser 
   test.skip(!process.env["TYPING_MEASURE"], "a measurement, run by hand: TYPING_MEASURE=1 scripts/e2e tests/speed.spec.ts");
   test.setTimeout(0);
   const { kinds, sizes, looks } = narrowed();
-  record(info, "kind size look | frame (median, max) | preview (median, max) | longest frame (median, max)");
+  record(info, "kind size look | frame (median, max) | preview (median, max) | longest frame (median, max) | preview settled (median, max)");
   for (const kind of kinds) {
     for (const look of looks) {
       for (const kb of sizes) {
@@ -273,7 +291,7 @@ test("by hand: a key's time in large documents of four kinds", async ({ browser 
         } finally {
           await page.context().close();
         }
-        const line = `${kind} ${kb}KB ${look} | ${median(t.frame)}, ${Math.round(Math.max(...t.frame))} | ${median(t.preview)}, ${Math.round(Math.max(...t.preview, 0))} | ${median(t.longest)}, ${Math.round(Math.max(...t.longest))}`;
+        const line = `${kind} ${kb}KB ${look} | ${median(t.frame)}, ${Math.round(Math.max(...t.frame))} | ${median(t.preview)}, ${Math.round(Math.max(...t.preview, 0))} | ${median(t.longest)}, ${Math.round(Math.max(...t.longest))} | ${median(t.settled)}, ${Math.round(Math.max(...t.settled))}`;
         record(info, line);
         info.annotations.push({ type: `${kind} ${kb} KB ${look}: frame, preview, longest (ms)`, description: summary([...t.frame, ...t.preview, ...t.longest]) });
         // (past what a person can type in, the larger sizes say nothing new)
@@ -344,6 +362,12 @@ Inside a div that HTML opened.
 1. first
 2. second
 
+- $\\newcommand{\\V}{\\mathbf{v}}$ defines
+- $a + \\V$ uses it
+- typed here: $c$
+- $$\\begin{equation}x \\label{eq:a}\\end{equation}$$
+- $$\\begin{equation}y \\label{eq:b}\\end{equation}$$ refers to $\\eqref{eq:a}$
+
 <table><tr><td>a cell</td></tr></table>
 
 After the table.
@@ -391,6 +415,14 @@ const STEPS: [string, string][] = [
   ["a cell</td></tr></table>", "a cell"],
   ["a cell", "a cell</td></tr></table>"],
   ["The last paragraph", "The <b>last</b> paragraph"],
+  // a list of formulas: an item changed, its others kept (typesetter.ts,
+  // `Formula.done`) unless what they are typeset with changed: the
+  // numbers, a definition, a label referred to
+  ["typed here:", "typed here, more:"],
+  ["typed here, more:", "$$\\begin{equation}w\\end{equation}$$ typed here:"],
+  ["\\mathbf{v}", "\\vec{v}"],
+  ["\\label{eq:a}", "\\label{eq:c}"],
+  ["refers to", "now refers to"],
 ];
 
 test("the preview made of the pieces a change makes is the preview of the whole", async ({ page, browser }, info) => {

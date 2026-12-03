@@ -165,6 +165,67 @@ Typing: `;
   await typeset(page);
 });
 
+test("a key in a list's item typesets that item's formulas, and those whose inputs changed", async ({ page }, info) => {
+  // (a list is one block: DESIGN, "A key's time in a large document")
+  const name = docName(info, "list");
+  const doc = `- [$\\newcommand{\\V}{\\mathbf{v}}$]{#def}
+- [$a + \\V$]{#one}
+- typed here: [$c$]{#two}
+- [$$\\begin{equation}x \\label{eq:a}\\end{equation}$$]{#three}
+- [$\\eqref{eq:a}$]{#four} and [$d$]{#five}
+`;
+  writeDoc(name, doc);
+  await openDoc(page, name, doc);
+  await typeset(page);
+  const ids = ["one", "two", "three", "four", "five"];
+  const mark = () =>
+    page.evaluate((ids) => {
+      const d = (document.getElementById("preview") as HTMLIFrameElement).contentDocument!;
+      for (const id of ids) (d.querySelector(`#${id} mjx-container`) as Element & { kept?: boolean }).kept = true;
+    }, ids);
+  const kept = () =>
+    page.evaluate((ids) => {
+      const d = (document.getElementById("preview") as HTMLIFrameElement).contentDocument!;
+      const out: Record<string, boolean> = {};
+      for (const id of ids) out[id] = (d.querySelector(`#${id} mjx-container`) as (Element & { kept?: boolean }) | null)?.kept === true;
+      return out;
+    }, ids);
+  expect((await shown(page))["four"]).toBe("(1)");
+  // typing in an item: the other items' formulas are the same nodes
+  await mark();
+  await change(page, "typed here:", "typed here, more:");
+  await expect(preview(page).locator("li", { hasText: "typed here, more" })).toHaveCount(1);
+  await typeset(page);
+  expect(await kept()).toEqual({ one: true, two: false, three: true, four: true, five: true });
+  // an equation numbered before the others: those after it typeset again
+  // (their numbers, the reference), those before kept
+  await mark();
+  await change(page, "typed here, more:", "$$\\begin{equation}w\\end{equation}$$ typed here:");
+  await expect.poll(async () => (await shown(page))["four"]).toBe("(2)");
+  await typeset(page);
+  expect(await kept()).toEqual({ one: true, two: false, three: false, four: false, five: false });
+  // a definition changed: every formula after it typeset again
+  await mark();
+  await change(page, "\\mathbf{v}", "\\boldsymbol{v}");
+  await expect.poll(kept).toEqual({ one: false, two: false, three: false, four: false, five: false });
+  await typeset(page);
+});
+
+/** Replaces the first `find` of the editor's text with `put`, as typing
+ * would (a change sent to the core). */
+async function change(page: Page, find: string, put: string): Promise<void> {
+  await page.evaluate(
+    ([find, put]) => {
+      type View = { state: { doc: { toString: () => string } }; dispatch: (t: object) => void };
+      const view = (document.querySelector(".cm-content") as unknown as { cmTile: { root: { view: View } } }).cmTile.root.view;
+      const at = view.state.doc.toString().indexOf(find);
+      if (at < 0) throw new Error(`no ${find} in the text`);
+      view.dispatch({ changes: { from: at, to: at + find.length, insert: put }, userEvent: "input.type" });
+    },
+    [find, put] as const,
+  );
+}
+
 test("500 formulas: the time from a key to the preview", async ({ page }, info) => {
   test.setTimeout(90_000);
   const name = docName(info, "many-formulas");
