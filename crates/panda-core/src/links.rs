@@ -505,10 +505,18 @@ fn contains_ascii_ci(hay: &[u8], needle: &[u8]) -> bool {
     false
 }
 
+/// The spans of `text` that [`edits`] reads: destinations and wikilinks
+/// alone (the memory of those spans, not of every span of the note).
+fn link_spans(text: &str, extensions: Extensions) -> Vec<pandadown::Span> {
+    pandadown::source_spans_where(text, &Options::new(extensions), |k| {
+        matches!(k, SpanKind::LinkDestination | SpanKind::WikiLink)
+    })
+}
+
 /// The edits that keep the links of `text` (the note at `note`, its path
 /// before the move) leading where they led.
 pub fn edits(text: &str, note: &str, world: &World) -> Vec<Edit> {
-    let spans = pandadown::source_spans(text, &Options::new(world.extensions));
+    let spans = link_spans(text, world.extensions);
     let mut out = Vec::new();
     // the end of the wikilink read last: a destination inside it is a page
     let mut wiki_end = 0;
@@ -917,6 +925,62 @@ mod tests {
         // without the extension, [[c]] is text
         let t = "[[c]]\n";
         assert!(edits(t, "a.md", &world("notes/c.md", "notes/k.md")).is_empty());
+    }
+
+    /// The link spans as filtering every span finds them.
+    fn link_spans_by_all(text: &str, extensions: Extensions) -> Vec<pandadown::Span> {
+        pandadown::source_spans(text, &Options::new(extensions))
+            .into_iter()
+            .filter(|s| matches!(s.kind, SpanKind::LinkDestination | SpanKind::WikiLink))
+            .collect()
+    }
+
+    #[test]
+    fn link_spans_are_every_spans_links_on_the_specs_examples() {
+        // (pandadown's copy of the specs' examples, beside it as its
+        // path dependency)
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../pandadown/tests/expected");
+        let wiki = extensions("pfm+wikilinks_title_after_pipe").unwrap();
+        let mut n = 0;
+        for file in [
+            "spec.commonmark.json",
+            "spec.commonmark_x.json",
+            "spec.gfm.json",
+        ] {
+            let suite: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(dir.join(file)).unwrap()).unwrap();
+            for case in suite["cases"].as_array().unwrap() {
+                let text = case["markdown"].as_str().unwrap();
+                for ext in [default_extensions(), wiki] {
+                    assert_eq!(
+                        link_spans(text, ext),
+                        link_spans_by_all(text, ext),
+                        "{text:?}"
+                    );
+                    n += 1;
+                }
+            }
+        }
+        assert!(n > 1000, "{n} examples");
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(2000))]
+        /// Notes made of links of every kind among what else a note has:
+        /// the link spans are every span's links.
+        #[test]
+        fn link_spans_are_every_spans_links(parts in proptest::collection::vec(0usize..24, 0..40)) {
+            const PARTS: [&str; 24] = [
+                "[a](x.md)", "![p](i.png \"t\")", "[r][]", "[r]", "\n\n[r]: <y z.md> 'T'\n\n",
+                "[[x]]", "[[x#h|X]]", "[[", "]]", "(u.md)", "*", "**b**", "`[c](d)`", "\n\n",
+                "\n", "- ", "> ", "| a | [b](c) |\n|---|---|\n", "    [i](j)\n", "\n```\n[k](l)\n```\n",
+                "<a href=\"m\">", "\\[", "[^n]\n\n[^n]: [o](p.md)\n", "é 𝑥 ",
+            ];
+            let text: String = parts.iter().map(|&p| PARTS[p]).collect();
+            for ext in [default_extensions(), extensions("pfm+wikilinks_title_after_pipe").unwrap(), extensions("gfm").unwrap()] {
+                proptest::prop_assert_eq!(link_spans(&text, ext), link_spans_by_all(&text, ext), "{:?}", text);
+            }
+        }
     }
 
     #[test]
