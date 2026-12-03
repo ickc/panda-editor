@@ -1,0 +1,19 @@
+[package]
+name = "panda-gitmem"
+description = "libgit2's memory bounded: an allocator that refuses any one allocation past a cap (DESIGN, \"What a hostile repository can do\")"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# the version git2 0.21 uses (one libgit2 in the tree)
+libgit2-sys = "0.18.8"
+libc = "0.2"
+
+[lints.rust]
+# `forbid` in the other crates of the workspace; here `deny`, so that the
+# one module that hands libgit2 its allocator may allow it (as panda-app's
+# `macos.rs` does for the sandbox's bookmarks)
+unsafe_code = "deny"

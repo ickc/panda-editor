@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use common::{Client, insert, spawn_server_with, start};
+use common::{Client, insert, spawn_server_env, spawn_server_with, start};
 use git2::{IndexAddOption, Repository, Signature};
 use serde_json::{Value, json};
 
@@ -187,7 +187,14 @@ async fn a_reading_that_never_ends_is_said() {
             .success()
     );
     std::os::unix::fs::symlink(&pipe, lib.join(".gitignore")).unwrap();
-    let (_server, addr) = spawn_server_with(&lib, data.path(), 0, &["--trusted"]);
+    // (its budget a second here, twenty in use)
+    let (_server, addr) = spawn_server_env(
+        &lib,
+        data.path(),
+        0,
+        &["--trusted"],
+        &[("PANDA_GIT_BUDGET_MS", "1000")],
+    );
     let mut c = Client::connect_to(addr).await;
     let e = git_event(&mut c, 15, |e| e["state"] == "slow").await;
     assert!(e["message"].as_str().unwrap().contains("named pipe"), "{e}");

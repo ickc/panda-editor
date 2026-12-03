@@ -7,6 +7,8 @@ use super::*;
 use git2::{IndexAddOption, Signature};
 use std::collections::BTreeMap;
 
+const LONG: std::time::Duration = std::time::Duration::from_secs(3600);
+
 pub(crate) fn sig() -> Signature<'static> {
     Signature::new(
         "Made Up",
@@ -533,20 +535,20 @@ fn a_notes_commits_with_pages_and_a_rename() {
     let ids = |l: &Log| l.commits.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
     let s = |o: git2::Oid| o.to_string();
     // not followed: the note's own name only
-    let l = r.log("c.md", None, 10, false).unwrap();
+    let l = r.log("c.md", None, 10, false, LONG).unwrap();
     assert_eq!(ids(&l), [s(c5), s(c4)]);
     assert!(l.next.is_none());
     assert_eq!(l.commits[0].summary, "Third");
     assert_eq!(l.commits[0].author, "Made Up");
     assert_eq!(l.commits[0].time, 1_790_000_000_000);
     // followed through the rename
-    let l = r.log("c.md", None, 10, true).unwrap();
+    let l = r.log("c.md", None, 10, true, LONG).unwrap();
     assert_eq!(ids(&l), [s(c5), s(c4), s(c2), s(c1)]);
     let paths: Vec<_> = l.commits.iter().map(|c| c.path.as_str()).collect();
     assert_eq!(paths, ["c.md", "c.md", "a.md", "a.md"]);
     assert_eq!(l.commits[3].summary, "First");
     // a page at a time
-    let p1 = r.log("c.md", None, 2, true).unwrap();
+    let p1 = r.log("c.md", None, 2, true, LONG).unwrap();
     assert_eq!(ids(&p1), [s(c5), s(c4)]);
     let next = p1.next.clone().unwrap();
     assert_eq!(
@@ -556,7 +558,7 @@ fn a_notes_commits_with_pages_and_a_rename() {
             path: "a.md".into()
         }
     );
-    let p2 = r.log("c.md", Some(&next), 2, true).unwrap();
+    let p2 = r.log("c.md", Some(&next), 2, true, LONG).unwrap();
     assert_eq!(ids(&p2), [s(c2), s(c1)]);
     assert!(p2.next.is_none(), "{:?}", p2.next);
     // a cursor whose commit is gone (a rebase meanwhile): said
@@ -564,7 +566,7 @@ fn a_notes_commits_with_pages_and_a_rename() {
         after: "0".repeat(40),
         path: "a.md".into(),
     };
-    assert!(r.log("c.md", Some(&gone), 2, true).is_err());
+    assert!(r.log("c.md", Some(&gone), 2, true, LONG).is_err());
     // a commit's changes: its text and its parent's
     let (after, before_) = r.show(&s(c5), "c.md").unwrap();
     assert_eq!(after.unwrap(), text.as_bytes());
@@ -575,7 +577,12 @@ fn a_notes_commits_with_pages_and_a_rename() {
     assert!(r.show("not an id", "a.md").is_err());
     // a note never committed: no commits
     write(&t.path().join("new.md"), "new\n");
-    assert!(r.log("new.md", None, 10, true).unwrap().commits.is_empty());
+    assert!(
+        r.log("new.md", None, 10, true, LONG)
+            .unwrap()
+            .commits
+            .is_empty()
+    );
     assert_eq!(snapshot(&git), before, "nothing written");
 }
 
@@ -592,7 +599,7 @@ fn a_notes_commits_in_a_library_below_the_root() {
     fs::rename(t.path().join("outside.md"), t.path().join("notes/n.md")).unwrap();
     let c2 = commit_all(&repo, "Moved in");
     let r = found(&t.path().join("notes"));
-    let l = r.log("n.md", None, 10, true).unwrap();
+    let l = r.log("n.md", None, 10, true, LONG).unwrap();
     assert_eq!(l.commits.len(), 1, "{l:?}");
     assert_eq!(l.commits[0].id, c2.to_string());
     assert_eq!(l.commits[0].path, "n.md");
@@ -647,7 +654,7 @@ fn a_rename_with_changes_is_followed() {
     );
     let c2 = commit_all(&repo, "Renamed and changed");
     let r = found(t.path());
-    let l = r.log("new.md", None, 10, true).unwrap();
+    let l = r.log("new.md", None, 10, true, LONG).unwrap();
     let got: Vec<_> = l
         .commits
         .iter()

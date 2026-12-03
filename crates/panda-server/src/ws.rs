@@ -108,6 +108,24 @@ impl Conn {
         doc
     }
 
+    /// Hands a git request to the library's git thread, and answers it
+    /// when that is done, off this connection's path (`git.rs`).
+    fn git(&self, id: u64, work: crate::git::Work) {
+        let Some(g) = self.state.docs.shared().git.get() else {
+            return self.refuse(Some(id), ErrorCode::Git, "Git is not read here.");
+        };
+        let rx = g.ask(work);
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let m = match rx.await {
+                Ok(Ok(answer)) => Message::ok(id, answer),
+                Ok(Err((code, message))) => Message::error(Some(id), code, &message),
+                Err(_) => Message::error(Some(id), ErrorCode::Git, crate::git::STUCK),
+            };
+            tx.send(&m);
+        });
+    }
+
     /// Answers a request that runs `f` off the async threads with `ok`.
     async fn run<T: Send + 'static>(
         &self,
@@ -378,38 +396,13 @@ impl Conn {
                 )
                 .await;
             }
-            // git (DESIGN, "Git in Panda", "Reading a repository"): read on the
-            // blocking threads, never the one that answers a key
-            Request::GitBase { id, path } => {
-                self.run(
-                    id,
-                    move |s| crate::git::base(s.docs.shared(), &path),
-                    |(commit, text)| Answer::GitBase { commit, text },
-                )
-                .await;
-            }
-            Request::GitLog { id, path, from } => {
-                self.run(
-                    id,
-                    move |s| crate::git::log(s.docs.shared(), &path, from.as_ref()),
-                    |l| Answer::GitLog {
-                        commits: l.commits,
-                        next: l.next,
-                    },
-                )
-                .await;
-            }
+            // git (DESIGN, "Git in Panda", "What a hostile repository can
+            // do"): handed to the library's git thread, answered when it is
+            // done; this connection goes on at once
+            Request::GitBase { id, path } => self.git(id, crate::git::base(path)),
+            Request::GitLog { id, path, from } => self.git(id, crate::git::log(path, from)),
             Request::GitShow { id, path, commit } => {
-                self.run(
-                    id,
-                    move |s| crate::git::show(s.docs.shared(), &path, &commit),
-                    |(text, before)| Answer::GitShow {
-                        shown: true,
-                        text,
-                        before,
-                    },
-                )
-                .await;
+                self.git(id, crate::git::show(path, commit));
             }
             Request::Search { id, query, fetch } => {
                 // (on the blocking threads: another page's typing does not

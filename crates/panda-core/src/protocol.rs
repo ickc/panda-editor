@@ -1855,6 +1855,7 @@ mod tests {
                         untracked: vec!["new".into()],
                         ignored: vec!["build".into()],
                         removed: 2,
+                        too_many: false,
                     }),
                     above: true,
                 },

@@ -219,6 +219,56 @@ test("a restricted library's git is not read, and the status line says so", asyn
   await expect(page.locator("#tree [data-git]")).toHaveCount(0);
 });
 
+test("git that never answers: said, and a note is typed and saved, its History its saves", async ({ page }, info) => {
+  test.skip(!["webkit", "chromium", "firefox"].includes(info.project.name), "the desktop engines'");
+  // (scripts/e2e: a .gitignore that is a link to a named pipe; the
+  // budget a second)
+  const { url, library } = own("stuck");
+  const name = `Stuck-${info.project.name}.md`;
+  await open(page, url, name, `A note of ${info.project.name}.`);
+  const bar = page.locator("#git");
+  await expect(bar).toHaveText("Git not answering", { timeout: 10_000 });
+  await expect(bar).toHaveAttribute("title", /quit Panda and open it again/);
+  await expect(page.locator("#editor .cm-git-marks")).toHaveCount(0);
+  await line(page, `A note of ${info.project.name}.`).click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" Typed while git is stuck.");
+  await expect(page.locator("#status")).toHaveAttribute("data-state", "saved", { timeout: 10_000 });
+  expect(fs.readFileSync(path.join(library, name), "utf8")).toContain("Typed while git is stuck.");
+  await fromMenu(page, "History");
+  const pane = page.locator("#history-pane");
+  await expect(pane.locator("li:not(.commit) button").first()).toBeVisible();
+  await expect(pane.locator("li.commit")).toHaveCount(0);
+});
+
+test("a large commit's changes are shown in part", async ({ page }, info) => {
+  test.skip(!["webkit", "chromium", "firefox"].includes(info.project.name), "the desktop engines'");
+  const { url, library } = own(info.project.name);
+  // 30,000 lines added in one commit (100,000 and 3,000,000
+  // once made the page say "Maximum call stack size exceeded")
+  const big = "# Big\n\n" + Array.from({ length: 30_000 }, (_, i) => `Line ${i + 1}.`).join("\n") + "\n";
+  fs.writeFileSync(path.join(library, "Big.md"), big);
+  git(library, "add", "Big.md");
+  git(library, "commit", "-qm", "Big: thirty thousand lines");
+  await open(page, url, "Big.md", "Line 1.");
+  await fromMenu(page, "History");
+  const pane = page.locator("#history-pane");
+  const commit = pane.locator("li.commit button", { hasText: "Big: thirty thousand lines" });
+  await expect(commit).toBeVisible({ timeout: 5_000 });
+  const t = Date.now();
+  await commit.click();
+  await expect(pane.locator("pre .note").last()).toContainText("more lines of this commit's changes are not shown", { timeout: 10_000 });
+  const took = Date.now() - t;
+  // (the lines shown: at most 20,000, GitHub's for a file; the rest
+  // counted)
+  const shown = await pane.locator("pre .added, pre .removed, pre .same, pre .gap").count();
+  expect(shown).toBeLessThanOrEqual(20_000);
+  expect(shown).toBeGreaterThan(19_990);
+  await expect(pane.locator("pre .note").last()).toContainText(/… 10,0\d\d more lines/);
+  info.annotations.push({ type: "measure", description: `20,000 lines shown in ${took} ms` });
+  console.log(`[${info.project.name}] a commit of 30,000 lines: 20,000 shown in ${took} ms`);
+});
+
 test("on a phone's width, Panda's menu says it", async ({ page }, info) => {
   test.skip(info.project.name !== "iphone", "a phone's");
   const { url } = own("restricted");

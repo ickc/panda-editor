@@ -72,6 +72,9 @@ When a library is a git repository, or a folder inside one, Panda shows what git
 
 Commit, push and the rest are not in Panda yet: use git as you do, and Panda follows within a second.
 
+If a repository cannot be read to its end (a file in it that never ends, or one libgit2 cannot read), the top says "Git not answering": Panda goes on without git for that library, and tries again only when you quit Panda and open it again.
+When more files changed than Panda marks (100,000), none is marked, and the branch's tooltip says so.
+
 Panda reads git only in a library you trust: a restricted library shows "Git not read" instead, and trusting it shows the branch.
 Panda never runs anything a repository names (hooks, filters, other programs), and never writes to `.git`.
 A repository that belongs to another user of the computer is not read, as git itself refuses it; the words at the top say how to allow it.

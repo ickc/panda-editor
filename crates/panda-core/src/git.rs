@@ -86,6 +86,8 @@ pub fn sign_of(root: &Path) -> Option<PathBuf> {
 /// on the way, and the repository's configuration once found). Never
 /// writes.
 pub fn find(root: &Path) -> Found {
+    // (libgit2's memory bounded before its first repository: panda-gitmem)
+    panda_gitmem::install(ALLOC_MAX);
     // (no `.git` by its name in the library's folder or above it: nothing
     // is asked of libgit2)
     let Some(holder) = sign_of(root) else {
@@ -275,17 +277,111 @@ pub struct Marks {
     /// Files removed since the last commit (not in the list: counted).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub removed: usize,
+    /// Too many changes to mark ([`MARKS_MAX`], [`MARKS_BYTES`]): none
+    /// are sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub too_many: bool,
 }
 
 fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
+/// The most marks sent to the pages, and the most bytes of their names
+/// (DESIGN, "What a hostile repository can do", measured): past either,
+/// none are sent, and `too_many` says so.
+pub const MARKS_MAX: usize = 100_000;
+pub const MARKS_BYTES: usize = 8 << 20;
+
+impl Marks {
+    /// Itself, or none and `too_many` when past [`MARKS_MAX`] or
+    /// [`MARKS_BYTES`].
+    fn bounded(self) -> Marks {
+        let count = self.files.len() + self.untracked.len() + self.ignored.len();
+        let bytes: usize = self.files.keys().map(String::len).sum::<usize>()
+            + self.untracked.iter().map(String::len).sum::<usize>()
+            + self.ignored.iter().map(String::len).sum::<usize>();
+        if count > MARKS_MAX || bytes > MARKS_BYTES {
+            Marks {
+                too_many: true,
+                removed: self.removed,
+                ..Marks::default()
+            }
+        } else {
+            self
+        }
+    }
+}
+
+/// The most files removed by one commit among which a renamed note's old
+/// name is looked for by likeness (git's `diff.renameLimit`, 1,000 by
+/// default); an exact rename is always found.
+pub const RENAME_CANDIDATES: usize = 1000;
+
+/// The longest branch name shown, in characters (the rest cut, with
+/// `…`): a name git makes is a file's path under `refs/heads`.
+pub const NAME_MAX: usize = 255;
+
+fn cut_name(s: &str) -> String {
+    match s.char_indices().nth(NAME_MAX) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s.to_string(),
+    }
+}
+
+/// The largest `HEAD` read: `ref: refs/heads/NAME`, NAME a path a file
+/// system holds (4,096 bytes on Linux, 1,024 on macOS).
+pub const HEAD_MAX: u64 = 8 << 10;
+
+/// The words for `HEAD`, the index or an object that is not a file git
+/// writes.
+pub const NOT_FILES: &str = "This repository's HEAD or index is not a file git writes (a named \
+     pipe, a link, or far too large): Panda does not read it.";
+
 pub type Result<T> = std::result::Result<T, String>;
 
 fn words(e: &git2::Error) -> String {
     e.message().trim_end_matches('.').to_string()
 }
+
+/// `f`'s result, or [`TOO_LARGE`] when the allocator refused libgit2
+/// memory meanwhile (on this thread: a library's git work is on one):
+/// whatever libgit2 made of the refusal on its way up (a tree "cannot be
+/// peeled"; a commit's tree unreadable is "not changed" to a page of
+/// commits), the result may lack what was refused.
+fn bounded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    panda_gitmem::take_refused();
+    let r = f();
+    if panda_gitmem::take_refused() {
+        return Err(TOO_LARGE.to_string());
+    }
+    r
+}
+
+/// Whether `file` is absent or a regular file (one `lstat`): what git
+/// writes as `HEAD` and the index.
+fn absent_or_regular(file: &Path) -> bool {
+    match fs::symlink_metadata(file) {
+        Ok(m) => m.is_file(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// The largest single allocation libgit2 may make (panda-gitmem): the
+/// largest object Panda reads whole, a notebook ([`library::NOTEBOOK_MAX`]),
+/// with room for its header and a delta's instructions (DESIGN, "What a
+/// hostile repository can do", measured: an honest repository's largest
+/// is far below).
+pub const ALLOC_MAX: usize = (library::NOTEBOOK_MAX + (1 << 20)) as usize;
+
+/// The words when libgit2 was refused memory past [`ALLOC_MAX`].
+/// (Honest repositories meet it in one case, measured: a tracked file past
+/// it, under a text filter, touched but not changed, which status reads
+/// whole to hash; `git status` brings the index up to date, and then it is
+/// not read.)
+pub const TOO_LARGE: &str = "Part of this repository is larger than Panda reads (past 65 MB), so \
+     it is not read. If a large file was only touched, `git status` in a terminal brings Git up \
+     to date.";
 
 /// A small file of `.git`'s, read whole up to `max` bytes (a rebase's
 /// `head-name`): nothing larger is believed.
@@ -329,6 +425,11 @@ impl Repo {
 
     /// What `HEAD` is now.
     pub fn head(&self) -> Result<Head> {
+        bounded(|| self.head_read())
+    }
+
+    fn head_read(&self) -> Result<Head> {
+        self.plain_files()?;
         let mut h = Head {
             doing: match self.repo.state() {
                 RepositoryState::Clean => None,
@@ -351,7 +452,7 @@ impl Repo {
             Ok(r) => {
                 h.commit = r.target().map(|id| id.to_string()[..8].to_string());
                 if r.is_branch() {
-                    h.branch = r.shorthand().ok().map(str::to_string);
+                    h.branch = r.shorthand().ok().map(cut_name);
                 } else {
                     h.detached = true;
                 }
@@ -363,7 +464,7 @@ impl Repo {
                     .find_reference("HEAD")
                     .ok()
                     .and_then(|r| r.symbolic_target().ok().flatten().map(str::to_string))
-                    .map(|t| t.strip_prefix("refs/heads/").unwrap_or(&t).to_string());
+                    .map(|t| cut_name(t.strip_prefix("refs/heads/").unwrap_or(&t)));
             }
             Err(e) => return Err(words(&e)),
         }
@@ -374,7 +475,7 @@ impl Repo {
                 if let Some(name) = read_small(&self.gitdir.join(dir).join("head-name"), 1024) {
                     let name = name.trim();
                     if let Some(b) = name.strip_prefix("refs/heads/") {
-                        h.branch = Some(b.to_string());
+                        h.branch = Some(cut_name(b));
                         h.detached = false;
                         break;
                     }
@@ -388,6 +489,11 @@ impl Repo {
     /// libgit2's status (the working tree and the index against `HEAD`),
     /// `.gitignore` honoured, submodules left out, nothing written.
     pub fn marks(&self) -> Result<Marks> {
+        bounded(|| self.marks_read())
+    }
+
+    fn marks_read(&self) -> Result<Marks> {
+        self.plain_files()?;
         let mut o = StatusOptions::new();
         o.include_untracked(true)
             // (an untracked folder is one entry: everything under it is new)
@@ -449,7 +555,22 @@ impl Repo {
         }
         m.untracked.sort();
         m.ignored.sort();
-        Ok(m)
+        Ok(m.bounded())
+    }
+
+    /// `HEAD` and the index are regular files, if there (one `lstat`
+    /// each: a named pipe there stops libgit2 for good), and `HEAD` is at
+    /// most [`HEAD_MAX`] bytes.
+    fn plain_files(&self) -> Result<()> {
+        let head = self.gitdir.join("HEAD");
+        let index = self.gitdir.join("index");
+        if !absent_or_regular(&head) || !absent_or_regular(&index) {
+            return Err(NOT_FILES.to_string());
+        }
+        if fs::symlink_metadata(&head).is_ok_and(|m| m.len() > HEAD_MAX) {
+            return Err(NOT_FILES.to_string());
+        }
+        Ok(())
     }
 
     /// A path of the repository's, relative to the library (`None`
@@ -474,6 +595,10 @@ impl Repo {
     /// a file named by the repository; larger than the note may be to be
     /// opened ([`library::cap_of`]), an error read no further.
     pub fn committed(&self, rel: &str) -> Result<Option<Vec<u8>>> {
+        bounded(|| self.committed_read(rel))
+    }
+
+    fn committed_read(&self, rel: &str) -> Result<Option<Vec<u8>>> {
         let head = match self.repo.head() {
             Ok(h) => h,
             Err(e) if e.code() == ErrorCode::UnbornBranch => return Ok(None),
@@ -505,6 +630,8 @@ impl Repo {
                 cap >> 20
             )
         };
+        // (its size from its header; what it is made from, a delta's
+        // bases, bounded by the allocator: `ALLOC_MAX`)
         let odb = self.repo.odb().map_err(|e| words(&e))?;
         let (size, _) = odb.read_header(oid).map_err(|e| words(&e))?;
         if size as u64 > cap {
@@ -525,8 +652,30 @@ impl Repo {
     /// parent had a note of the same text under another name (git's
     /// rename detection, as `git log --follow`) is followed under that
     /// name, as long as it is in the library. Read from git's objects
-    /// only.
-    pub fn log(&self, rel: &str, from: Option<&Cursor>, limit: usize, follow: bool) -> Result<Log> {
+    /// only. A page ends early, with a `next` that goes on from the last
+    /// commit walked, once it has walked for `budget` (a history whose
+    /// every commit is costly to read: a hostile case);
+    /// it walks at least one commit, so that the pages go on.
+    pub fn log(
+        &self,
+        rel: &str,
+        from: Option<&Cursor>,
+        limit: usize,
+        follow: bool,
+        budget: std::time::Duration,
+    ) -> Result<Log> {
+        bounded(|| self.log_read(rel, from, limit, follow, budget))
+    }
+
+    fn log_read(
+        &self,
+        rel: &str,
+        from: Option<&Cursor>,
+        limit: usize,
+        follow: bool,
+        budget: std::time::Duration,
+    ) -> Result<Log> {
+        let started = std::time::Instant::now();
         let mut walk = self.repo.revwalk().map_err(|e| words(&e))?;
         // newest first by commit time, as `git log`, walked as it goes
         // (`Sort::NONE`, libgit2's default: `TIME` and `TOPOLOGICAL` sort
@@ -557,6 +706,7 @@ impl Repo {
             }
         };
         let mut out = Log::default();
+        let mut walked: Option<git2::Oid> = None;
         for oid in walk {
             let oid = oid.map_err(|e| words(&e))?;
             if let Some(after) = skipping {
@@ -565,6 +715,21 @@ impl Repo {
                 }
                 continue;
             }
+            if let Some(last) = walked
+                && started.elapsed() >= budget
+            {
+                match self.in_library(&path) {
+                    Some(here) => {
+                        out.next = Some(Cursor {
+                            after: last.to_string(),
+                            path: here.to_string(),
+                        })
+                    }
+                    None => out.next = None,
+                }
+                break;
+            }
+            walked = Some(oid);
             let commit = self.repo.find_commit(oid).map_err(|e| words(&e))?;
             let mine = blob_in(&commit, &path);
             let Some(mine) = mine else { continue };
@@ -605,17 +770,56 @@ impl Repo {
     }
 
     /// The name `path` had in `commit`'s first parent, when `commit` added
-    /// it as a rename (git's rename detection, on that commit only).
+    /// it as a rename (git's rename detection, on that commit only): a
+    /// file removed by the commit with the same text, else the likest
+    /// (libgit2's `find_similar`, at least half alike) among those removed
+    /// whose size, from its header, is at most the note's cap: libgit2
+    /// reads each candidate whole to compare them.
     fn renamed_from(&self, commit: &git2::Commit, path: &str) -> Option<String> {
         let parent = commit.parent(0).ok()?;
+        let (old, new) = (parent.tree().ok()?, commit.tree().ok()?);
+        let added = blob_in(commit, path)?;
+        // (trees compared by their ids: nothing of a blob is read)
+        let diff = self
+            .repo
+            .diff_tree_to_tree(Some(&old), Some(&new), None)
+            .ok()?;
+        let removed: Vec<(String, git2::Oid)> = diff
+            .deltas()
+            .filter(|d| d.status() == git2::Delta::Deleted)
+            .filter_map(|d| {
+                let p = std::str::from_utf8(d.old_file().path_bytes()?).ok()?;
+                Some((p.to_string(), d.old_file().id()))
+            })
+            .collect();
+        if let Some((p, _)) = removed.iter().find(|(_, id)| *id == added) {
+            return Some(p.clone());
+        }
+        if removed.len() > RENAME_CANDIDATES {
+            return None;
+        }
+        let cap = library::cap_of(Path::new(path));
+        let odb = self.repo.odb().ok()?;
+        let sized = |id: &git2::Oid| odb.read_header(*id).is_ok_and(|(n, _)| n as u64 <= cap);
+        if !sized(&added) {
+            return None;
+        }
+        let candidates: Vec<&String> = removed
+            .iter()
+            .filter(|(_, id)| sized(id))
+            .map(|(p, _)| p)
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
         let mut o = git2::DiffOptions::new();
+        o.disable_pathspec_match(true).pathspec(path);
+        for c in &candidates {
+            o.pathspec(c.as_str());
+        }
         let mut diff = self
             .repo
-            .diff_tree_to_tree(
-                Some(&parent.tree().ok()?),
-                Some(&commit.tree().ok()?),
-                Some(&mut o),
-            )
+            .diff_tree_to_tree(Some(&old), Some(&new), Some(&mut o))
             .ok()?;
         let mut f = git2::DiffFindOptions::new();
         f.renames(true);
@@ -638,6 +842,10 @@ impl Repo {
     /// it. Either larger than the note may be to be opened
     /// ([`library::cap_of`]) is an error, read no further.
     pub fn show(&self, id: &str, rel: &str) -> Result<Shown> {
+        bounded(|| self.show_read(id, rel))
+    }
+
+    fn show_read(&self, id: &str, rel: &str) -> Result<Shown> {
         let oid = git2::Oid::from_str(id).map_err(|_| "Not a commit.".to_string())?;
         let commit = self.repo.find_commit(oid).map_err(|e| words(&e))?;
         let path = self.in_repo(rel);
@@ -738,3 +946,6 @@ pub struct Log {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod hostile;

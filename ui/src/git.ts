@@ -36,6 +36,8 @@ export interface GitMarks {
   untracked?: string[];
   ignored?: string[];
   removed?: number;
+  /** Too many changes to mark (the core's bound): none are sent. */
+  too_many?: boolean;
 }
 
 /** The core's `git` event (DESIGN, protocol 0). */
@@ -184,11 +186,16 @@ export class Git {
     }
     const h = v.head ?? {};
     const changed = this.changedCount();
-    const dirty = changed > 0 ? "*" : "";
+    const tooMany = v.marks?.too_many === true;
+    const dirty = changed > 0 || tooMany ? "*" : "";
     const bang = h.doing === "merge" || h.doing === "rebase" ? "!" : "";
     const doing = h.doing === undefined ? "" : ` (${DOING[h.doing]})`;
     const where = v.above ? " The repository’s root is a folder above this library: only this library’s notes are shown." : "";
-    const count = changed === 0 ? "Nothing changed since the last commit." : `${changed} ${changed === 1 ? "file" : "files"} changed since the last commit.`;
+    const count = tooMany
+      ? "Too many changes to mark: more files changed since the last commit than the files' list marks (100,000, or 8 MB of their names), so none is marked."
+      : changed === 0
+        ? "Nothing changed since the last commit."
+        : `${changed} ${changed === 1 ? "file" : "files"} changed since the last commit.`;
     if (h.detached || h.branch === undefined) {
       const id = h.commit ?? "";
       return {

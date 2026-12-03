@@ -871,9 +871,11 @@ dependencies = [
 name = "panda-core"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "getrandom 0.4.3",
  "git2",
  "libz-sys",
+ "panda-gitmem",
  "pandadown",
  "proptest",
  "ropey",
@@ -887,6 +889,14 @@ dependencies = [
  "tempfile",
  "toml",
  "unicode-normalization",
+]
+
+[[package]]
+name = "panda-gitmem"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "libgit2-sys",
 ]
 
 [[package]]

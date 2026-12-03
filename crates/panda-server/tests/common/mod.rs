@@ -400,7 +400,19 @@ pub fn spawn_server_with(
     port: u16,
     more: &[&str],
 ) -> (Running, SocketAddr) {
+    spawn_server_env(library, data, port, more, &[])
+}
+
+/// `spawn_server_with`, with more of the environment (`PANDA_GIT_BUDGET_MS`).
+pub fn spawn_server_env(
+    library: &Path,
+    data: &Path,
+    port: u16,
+    more: &[&str],
+    env: &[(&str, &str)],
+) -> (Running, SocketAddr) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_panda"))
+        .envs(env.iter().copied())
         .args([
             "serve",
             library.to_str().unwrap(),

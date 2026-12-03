@@ -218,14 +218,30 @@ fn measure_log(dir: &Path, notes: usize) {
             let (mut n_first, mut n_whole) = (0, 0);
             for _ in 0..RUNS {
                 let t = Instant::now();
-                let l = r.log(&path, None, 50, follow).unwrap();
+                let l = r
+                    .log(
+                        &path,
+                        None,
+                        50,
+                        follow,
+                        std::time::Duration::from_secs(3600),
+                    )
+                    .unwrap();
                 first.push(ms(t.elapsed()));
                 n_first = l.commits.len();
                 let t = Instant::now();
                 let mut n = l.commits.len();
                 let mut next = l.next;
                 while let Some(c) = next {
-                    let l = r.log(&path, Some(&c), 50, follow).unwrap();
+                    let l = r
+                        .log(
+                            &path,
+                            Some(&c),
+                            50,
+                            follow,
+                            std::time::Duration::from_secs(3600),
+                        )
+                        .unwrap();
                     n += l.commits.len();
                     next = l.next;
                 }

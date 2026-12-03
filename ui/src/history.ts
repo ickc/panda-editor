@@ -149,7 +149,18 @@ export class History {
     list.replaceChildren();
     const said: string[] = [];
     said.push(versions.length === 0 ? "No version is recorded yet" : `${versions.length} version${versions.length === 1 ? "" : "s"}`);
-    if (this.gitRead()) said.push(commits.length === 0 ? (gitWhy === "" ? "no commit" : `its commits could not be read (${gitWhy})`) : `${commits.length}${next === undefined ? "" : " or more"} commit${commits.length === 1 && next === undefined ? "" : "s"}`);
+    // (a page of commits ends on its time, perhaps before it found one: a
+    // history whose commits are costly to read; "More commits…" goes on)
+    if (this.gitRead())
+      said.push(
+        gitWhy !== ""
+          ? `its commits could not be read (${gitWhy})`
+          : commits.length === 0
+            ? next === undefined
+              ? "no commit"
+              : "no commit in the first part of the history"
+            : `${commits.length}${next === undefined ? "" : " or more"} commit${commits.length === 1 && next === undefined ? "" : "s"}`,
+      );
     summary.textContent = `${said.join(", ")}${versions.length + commits.length === 0 ? "." : ", newest first. Choose one to see its text."}`;
     const items: { time: number; li: HTMLLIElement }[] = [];
     for (const v of versions) items.push({ time: v.time, li: this.versionItem(v, path) });
@@ -234,8 +245,12 @@ export class History {
     const pre = this.part("pre");
     try {
       const a = await this.conn.request({ t: "git-show", path: c.path, commit: c.id });
-      pre.replaceChildren(...changesOf(a.before ?? "", a.text ?? ""));
-      if (a.before === undefined) pre.prepend(line("note", `${c.path} was added by this commit.\n`));
+      const shown = changesOf(a.before ?? "", a.text ?? "");
+      pre.replaceChildren();
+      if (a.before === undefined) pre.append(line("note", `${c.path} was added by this commit.\n`));
+      // (in batches: one argument a line is past an engine's limit on a
+      // large commit)
+      for (let i = 0; i < shown.length; i += 1000) pre.append(...shown.slice(i, i + 1000));
     } catch (e) {
       pre.textContent = `This commit could not be read: ${e instanceof Error ? e.message : String(e)}`;
     }
@@ -364,16 +379,28 @@ function line(kind: "added" | "removed" | "same" | "note" | "gap", text: string)
   return e;
 }
 
+/** The most lines of a commit's changes shown (GitHub's: a file's diff
+ * shows at most 20,000 lines; DESIGN, "What a hostile repository can do",
+ * measured): past it, the first ones and how many more. */
+export const LINES_SHOWN = 20_000;
+
 /** What changed between two texts, by lines: each change with two lines
  * around it, `+` before a line added and `−` before a line removed (a
- * unified diff's marks), `⋯` between the parts. */
-export function changesOf(before: string, after: string): HTMLElement[] {
+ * unified diff's marks), `⋯` between the parts; at most `most` lines, then
+ * how many more there are. */
+export function changesOf(before: string, after: string, most = LINES_SHOWN): HTMLElement[] {
   const split = (s: string) => Text.of(s.split(/\r\n?|\n/));
   const a = split(before);
   const b = split(after);
   const chunks = Chunk.build(a, b, { override: lineDiff });
   const out: HTMLElement[] = [];
   if (chunks.length === 0) return [line("note", "No change to this note's text.\n")];
+  let more = 0;
+  // (a line's element made only while there is room: its text read then)
+  const put = (kind: Parameters<typeof line>[0], text: () => string) => {
+    if (out.length < most) out.push(line(kind, text()));
+    else more++;
+  };
   const CONTEXT = 2;
   let shownUpTo = 0; // lines of b shown, as a line number
   for (const [i, c] of chunks.entries()) {
@@ -384,14 +411,19 @@ export function changesOf(before: string, after: string): HTMLElement[] {
     const lastA = c.fromA === c.toA ? firstA - 1 : a.lineAt(Math.min(c.endA, a.length)).number;
     const lastB = c.fromB === c.toB ? firstB - 1 : b.lineAt(Math.min(c.endB, b.length)).number;
     const from = Math.max(shownUpTo + 1, firstB - CONTEXT);
-    if (from > shownUpTo + 1 && out.length > 0) out.push(line("gap", "⋯\n"));
-    for (let n = from; n < firstB; n++) out.push(line("same", `  ${b.line(n).text}\n`));
-    for (let n = firstA; n <= lastA; n++) out.push(line("removed", `− ${a.line(n).text}\n`));
-    for (let n = firstB; n <= lastB; n++) out.push(line("added", `+ ${b.line(n).text}\n`));
+    if (from > shownUpTo + 1 && out.length > 0) put("gap", () => "⋯\n");
+    for (let n = from; n < firstB; n++) put("same", () => `  ${b.line(n).text}\n`);
+    if (out.length >= most) {
+      more += Math.max(0, lastA - firstA + 1) + Math.max(0, lastB - firstB + 1);
+    } else {
+      for (let n = firstA; n <= lastA; n++) put("removed", () => `− ${a.line(n).text}\n`);
+      for (let n = firstB; n <= lastB; n++) put("added", () => `+ ${b.line(n).text}\n`);
+    }
     shownUpTo = Math.max(lastB, firstB - 1);
     const to = Math.min(b.lines, shownUpTo + CONTEXT, nextFirstB - 1);
-    for (let n = shownUpTo + 1; n <= to; n++) out.push(line("same", `  ${b.line(n).text}\n`));
+    for (let n = shownUpTo + 1; n <= to; n++) put("same", () => `  ${b.line(n).text}\n`);
     shownUpTo = to;
   }
+  if (more > 0) out.push(line("note", `… ${more.toLocaleString("en")} more line${more === 1 ? "" : "s"} of this commit's changes are not shown (at most ${most.toLocaleString("en")}, as GitHub shows of a file).\n`));
   return out;
 }

@@ -225,6 +225,29 @@ for project in webkit chromium firefox restricted; do
     echo "$gurl" >"$d/url"
 done
 
+# Git that never answers (e2e/tests/git.spec.ts; DESIGN, "What a hostile
+# repository can do"): a made-up repository whose .gitignore is a link to
+# a named pipe, so that libgit2's reading waits for good; its budget a
+# second (twenty in use); a note for each engine.
+d="$work/git/stuck"
+mkdir -p "$d/data"
+scripts/git-library "$d/library"
+for project in webkit chromium firefox; do
+    printf '# Stuck\n\nA note of %s.\n' "$project" >"$d/library/Stuck-$project.md"
+done
+mkfifo "$d/pipe"
+ln -sf "$d/pipe" "$d/library/.gitignore"
+PANDA_GIT_BUDGET_MS=1000 "$panda" serve "$d/library" --data "$d/data" --port 0 --ui ui/dist --no-memory \
+    --settings "$work/config/git-stuck-settings.json" --trusted >"$d/log" 2>&1 &
+git_servers+=("$!")
+gurl=$(address_in "$d/log")
+if [ -z "$gurl" ]; then
+    echo "the stuck git library's server did not start:" >&2
+    cat "$d/log" >&2
+    exit 1
+fi
+echo "$gurl" >"$d/url"
+
 # A library's tabs back at a fresh page (e2e/tests/relaunch.spec.ts): a
 # server for each engine that runs it, keeping what the page remembers
 # (the tabs are the library's, for every page of its server), each with a
