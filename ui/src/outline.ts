@@ -321,11 +321,28 @@ export function openFilter(view: EditorView, query?: string): boolean {
   return true;
 }
 
+/** Where the view goes when the filter is taken off (DESIGN, "TaskPaper",
+ * the filter): the cursor's line stays where it is on the screen, or, out
+ * of view, is put in the middle; as an editor's find or search taken off
+ * leaves the view at the cursor (VS Code, Zed). Given always, so that a
+ * scroll to the cursor still waiting from the key before (CodeMirror keeps
+ * it to its next measure) never makes the place depend on timing.
+ * */
+function cursorKept(view: EditorView): StateEffect<unknown> {
+  const head = view.state.selection.main.head;
+  const at = view.coordsAtPos(head);
+  const box = view.scrollDOM.getBoundingClientRect();
+  if (at !== null && at.top >= box.top && at.bottom <= box.bottom) {
+    return EditorView.scrollIntoView(head, { y: "start", yMargin: at.top - box.top });
+  }
+  return EditorView.scrollIntoView(head, { y: "center" });
+}
+
 /** Closes the filter: everything is shown again. */
 export function closeFilter(view: EditorView): boolean {
   const f = view.state.field(filterField, false);
   if (f === undefined || (!f.open && f.query === "")) return false;
-  view.dispatch({ effects: setQuery.of({ query: "", open: false }) });
+  view.dispatch({ effects: [setQuery.of({ query: "", open: false }), ...(filtering(view.state) ? [cursorKept(view)] : [])] });
   view.focus();
   return true;
 }
@@ -365,7 +382,11 @@ function filterPanel(view: EditorView): Panel {
   error.className = "tp-filter-error";
   error.setAttribute("role", "status");
   dom.append(row, error);
-  input.addEventListener("input", () => view.dispatch({ effects: setQuery.of({ query: input.value, open: true }) }));
+  input.addEventListener("input", () => {
+    // (the field emptied shows everything: the view as for Escape)
+    const off = input.value.trim() === "" && filtering(view.state);
+    view.dispatch({ effects: [setQuery.of({ query: input.value, open: true }), ...(off ? [cursorKept(view)] : [])] });
+  });
   input.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       e.preventDefault();

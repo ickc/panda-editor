@@ -271,6 +271,13 @@ test("Save a copy as Markdown: a note beside it with the library's text", async 
   expect(readDoc(`${dir}/copy.md`).toString()).toBe(markdown);
 });
 
+/** The little of CodeMirror's view a test reaches into. */
+type View = {
+  state: { selection: { main: { head: number } } };
+  dispatch: (t: object) => void;
+  contentDOM: HTMLElement;
+};
+
 function frameSummary(gaps: number[]): string {
   const sorted = [...gaps].sort((a, b) => a - b);
   return JSON.stringify({ median: Math.round(sorted[Math.floor(sorted.length / 2)]!), p99: Math.round(sorted[Math.floor(sorted.length * 0.99)]!), max: Math.round(sorted.at(-1)!) });
@@ -374,8 +381,41 @@ test("a large outline opens, types and filters smoothly: 20,000 lines", async ({
   await page.keyboard.type(" x");
   await expect(line(page, "task 900.3 ")).toContainText(" x");
   const filteredKey = Date.now() - t2;
+  // Escape: everything shown again, the line typed in where it was on the
+  // screen: after the key's frame, and with the
+  // key's scroll to the cursor still waiting (Escape in the same task as
+  // the key, the order a loaded machine made once)
+  const place = (text: string) =>
+    page.evaluate((text) => {
+      const box = document.querySelector(".cm-scroller")!.getBoundingClientRect();
+      const el = [...document.querySelectorAll(".cm-content .cm-line")].find((l) => l.textContent!.includes(text));
+      return el === undefined ? null : Math.round(el.getBoundingClientRect().top - box.top);
+    }, text);
+  const kept = async (text: string, before: number) => {
+    await expect.poll(() => editorText(page)).toContain("notes of project 899");
+    // (within 2 px: the line's box and the cursor's differ by a pixel)
+    const off = async () => Math.abs(((await place(text)) ?? Infinity) - before);
+    await expect.poll(off).toBeLessThanOrEqual(2);
+    // (and still there a moment later: nothing waiting moves it)
+    await page.waitForTimeout(300);
+    expect(await off()).toBeLessThanOrEqual(2);
+  };
+  const before1 = (await place("task 900.3 "))!;
   await page.keyboard.press("Escape");
-  await expect.poll(() => editorText(page)).toContain("Project 0:");
+  await kept("task 900.3 ", before1);
+  await page.keyboard.press(`${mod}+Alt+f`);
+  await field.fill("project Project 900//*");
+  await expect.poll(() => editorText(page)).not.toContain("notes of project 899");
+  await line(page, "task 900.4 ").click();
+  await page.keyboard.press("End");
+  const before2 = (await place("task 900.4 "))!;
+  await page.evaluate(() => {
+    const view = (document.querySelector(".cm-content") as unknown as { cmTile: { root: { view: View } } }).cmTile.root.view;
+    const at = view.state.selection.main.head;
+    view.dispatch({ changes: { from: at, insert: "y" }, selection: { anchor: at + 1 }, userEvent: "input.type", scrollIntoView: true });
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true, cancelable: true }));
+  });
+  await kept("task 900.4 ", before2);
   info.annotations.push({ type: "20,000 lines: from the address to its first line styled, ms", description: String(openMs) });
   info.annotations.push({ type: "20,000 lines: a key to its character drawn, ms (preview open)", description: summary(open1.keys) });
   info.annotations.push({ type: "20,000 lines: frames while typing, ms between them (preview open)", description: frameSummary(open1.frames) });
