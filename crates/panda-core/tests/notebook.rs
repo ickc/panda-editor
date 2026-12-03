@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use panda_core::notebook::{Notebook, NotebookError, read_text_notebook, text_to_ipynb};
+use panda_core::notebook::{Notebook, NotebookError, text_to_ipynb};
 use serde_json::Value;
 
 fn cases() -> PathBuf {
@@ -52,6 +52,24 @@ fn without_tool_version(text: &str) -> String {
     }
 }
 
+/// The fixtures whose text Panda writes otherwise than Jupytext, on
+/// purpose (DESIGN.md, "Where Panda differs from Jupytext"): Jupytext's
+/// text of them does not read back as the notebook.
+const TEXT_DIFFERS: &[(&str, &str)] = &[
+    (
+        "blank_lines",
+        "a Markdown cell beginning with a blank line is written in a region (Jupytext's reading takes the blank line for those between cells)",
+    ),
+    (
+        "magics",
+        "a magic marked `# escape` is written as it is (Jupytext comments it, and its reader never takes the comment off)",
+    ),
+    (
+        "random_22",
+        "a raw cell keeps its first line `%%bash` (Jupytext takes it for the cell's language, which `<!-- #raw -->` cannot carry, and drops it)",
+    ),
+];
+
 #[test]
 fn the_text_is_jupytexts() {
     let mut agree = 0;
@@ -60,30 +78,40 @@ fn the_text_is_jupytexts() {
         let bytes = fs::read(cases().join(format!("{name}.ipynb"))).unwrap();
         let want = fs::read_to_string(cases().join(format!("{name}.md"))).unwrap();
         let nb = Notebook::read(bytes.clone()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let differs = TEXT_DIFFERS.iter().any(|(n, _)| *n == name);
         // Jupytext's text but for the one line Panda does not write (its
         // tool's version: `jupytext::JUPYTEXT_VERSION`)
-        if nb.text() == without_tool_version(&want) {
+        if (nb.text() == without_tool_version(&want)) != differs {
             agree += 1;
+        } else if differs {
+            bad.push(format!(
+                "{name}: the same as Jupytext's, listed as differing"
+            ));
         } else {
             bad.push(format!(
                 "{name}: {}",
                 first_difference(nb.text(), &without_tool_version(&want))
             ));
         }
-        // the unedited text, and Jupytext's own, give the file back
+        // the unedited text, and Jupytext's own (where it is Panda's),
+        // give the file back
         assert_eq!(
             nb.with_text(nb.text()).unwrap().notebook.bytes(),
             &bytes[..],
             "{name}"
         );
-        let back = nb.with_text(&want).unwrap();
-        assert_eq!(
-            back.notebook.bytes(),
-            &bytes[..],
-            "{name}: Jupytext's text put back"
-        );
+        if differs {
+            continue;
+        }
+        match nb.with_text(&want) {
+            Ok(back) if back.notebook.bytes() == &bytes[..] => {}
+            _ => bad.push(format!("{name}: Jupytext's text put back is not the file")),
+        }
     }
-    eprintln!("texts: {agree} agree with Jupytext");
+    eprintln!(
+        "texts: {agree} as expected ({} of them differ from Jupytext's on purpose)",
+        TEXT_DIFFERS.len()
+    );
     assert!(
         bad.is_empty(),
         "texts that differ from Jupytext's:\n{}",
@@ -230,15 +258,17 @@ fn updates_agree_with_jupytext() {
         let text = fs::read_to_string(dir.join(format!("{base}.md"))).unwrap();
         let theirs = fs::read(dir.join(format!("{base}.ipynb"))).unwrap();
         let nb = Notebook::read(original.clone()).unwrap();
-        // Jupytext's own round trip of the notebook: when it changes
-        // cells, `--update` changes them too, and Panda by design does not
-        let round = read_text_notebook(nb.text());
-        let faithful = round.cells.len() == nb.len()
-            && round
-                .cells
-                .iter()
-                .enumerate()
-                .all(|(i, c)| nb.cell(i) == Some((c.kind, c.source.as_str())));
+        // Jupytext's own round trip of the notebook (`fromtext/`: its
+        // `--to ipynb` of its own text): when it changes cells, `--update`
+        // changes them too, and Panda by design does not
+        let round = json(&fs::read(cases().join(format!("fromtext/{name}.ipynb"))).unwrap());
+        let round = round["cells"].as_array().unwrap();
+        let faithful = round.len() == nb.len()
+            && round.iter().enumerate().all(|(i, c)| {
+                nb.cell(i).is_some_and(|(k, src)| {
+                    c["cell_type"].as_str() == Some(k.name()) && joined(&c["source"]) == src
+                })
+            });
         let ours = match nb.with_text(&text) {
             Ok(ours) => ours,
             // an edit inside cells the reading merges, which `--update`
@@ -325,6 +355,20 @@ fn updates_agree_with_jupytext() {
     );
 }
 
+/// The texts Panda reads otherwise than Jupytext, on purpose: a code cell
+/// whose string is left open, where Jupytext takes the closing fence for
+/// code.
+const FROM_TEXT_DIFFERS: &[(&str, &str)] = &[
+    (
+        "quotes",
+        "the last cell's closing fence, after an open `'''`",
+    ),
+    (
+        "random_14",
+        "the last cell's closing fence, after an open `'''`",
+    ),
+];
+
 #[test]
 fn texts_to_notebooks_agree_with_jupytext() {
     let dir = cases().join("fromtext");
@@ -341,8 +385,13 @@ fn texts_to_notebooks_agree_with_jupytext() {
             }
             v
         };
-        if strip_ids(&ours) == strip_ids(&theirs) {
+        let differs = FROM_TEXT_DIFFERS.iter().any(|(n, _)| *n == name);
+        if (strip_ids(&ours) == strip_ids(&theirs)) != differs {
             agree += 1;
+        } else if differs {
+            bad.push(format!(
+                "{name}: the same as Jupytext's, listed as differing"
+            ));
         } else {
             bad.push(format!(
                 "{name}:\n ours {}\n theirs {}",
@@ -351,6 +400,9 @@ fn texts_to_notebooks_agree_with_jupytext() {
             ));
         }
     }
-    eprintln!("texts to notebooks: {agree} agree with `jupytext --to ipynb`");
+    eprintln!(
+        "texts to notebooks: {agree} as expected ({} of them read otherwise than `jupytext --to ipynb`, on purpose)",
+        FROM_TEXT_DIFFERS.len()
+    );
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

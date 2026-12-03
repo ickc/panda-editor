@@ -12,7 +12,7 @@
 
 # shellcheck disable=SC2016 # (the backquotes are words, not commands)
 USAGE='usage: panda [PATH...]
-       panda --help | --version
+       panda --help | --version | --install
 
 Opens each PATH in Panda: a folder as a library (its window, or the window
 that shows it already), a note or a file of text in its library when that
@@ -22,6 +22,8 @@ A PATH that is not there is said, and nothing is opened.
 
   -h, --help     this text
   -v, --version  Panda'"'"'s version
+  --install      link ~/.local/bin/panda to this command (a link to a
+                 Panda is replaced; anything else is asked about first)
   --             what follows is a PATH, even if it begins with -'
 
 say() {
@@ -75,6 +77,56 @@ if [ ! -f "$app/Contents/Info.plist" ]; then
     exit 1
 fi
 
+# `panda --install` (Panda > Install Command Line Tool… gives the line):
+# ~/.local/bin/panda made a link to this command.
+# What is there already is replaced only when it is a link to a Panda's
+# command (a copy of Panda moved or another one); anything else (the
+# server build's program, a link elsewhere, a file) is said, and replaced
+# only when the person answers y at the terminal; without a terminal it
+# is left, status 1. (The sandboxed application cannot look there itself.)
+install_link() {
+    dir=$HOME/.local/bin
+    link=$dir/panda
+    want=$app/Contents/Resources/bin/panda
+    if [ -L "$link" ]; then
+        old=$(readlink "$link"; printf x)
+        old=${old%?x}
+        if [ "$old" = "$want" ]; then
+            printf 'panda: %s already links to %s.\n' "$link" "$want"
+            return 0
+        fi
+        case $old in
+            *.app/Contents/Resources/bin/panda) ;;
+            *) ask "$link is a link to $old, not to a Panda's command." || return 1 ;;
+        esac
+    elif [ -e "$link" ]; then
+        ask "$link is already there, and is not a link to a Panda's command." || return 1
+    fi
+    mkdir -p "$dir" || return 1
+    # (-f: what is there goes; -n: a link to a folder is replaced, not
+    # entered)
+    ln -sfn "$want" "$link" || return 1
+    printf 'panda: %s now links to %s.\n' "$link" "$want"
+}
+
+# ask WHAT: said, then a y at the terminal goes on (anything else, or no
+# terminal, leaves it)
+ask() {
+    say "$1"
+    if [ ! -t 0 ]; then
+        say "it is left as it is (remove it, or run panda --install in a terminal to be asked)."
+        return 1
+    fi
+    printf 'panda: replace it with a link to this Panda? [y/N] ' >&2
+    answer=
+    read -r answer || answer=
+    case $answer in
+        y | Y | yes | Yes) return 0 ;;
+    esac
+    say "it is left as it is."
+    return 1
+}
+
 # The options, then each path made whole (relative to the folder the
 # command runs in), checked, and put back in "$@" for `open`. No path
 # given to `open` begins with -: each is absolute.
@@ -100,6 +152,14 @@ while [ "$n" -gt 0 ]; do
             -v | --version)
                 version=$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist") || exit 1
                 printf 'Panda %s\n' "$version"
+                exit 0
+                ;;
+            --install)
+                if [ "$n" -gt 0 ]; then
+                    say "--install takes nothing after it."
+                    exit 2
+                fi
+                install_link || exit 1
                 exit 0
                 ;;
             -?*)

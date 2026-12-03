@@ -1225,7 +1225,8 @@ fn show_file(
     let file = path
         .canonicalize()
         .map_err(|_| format!("{name} could not be opened: Panda may not read it."))?;
-    if !shell::opens_alone(&name) {
+    // (both the name given and the file's own, every link followed)
+    if !shell::opens_alone_at(path, &file) {
         return Err(format!(
             "{name} was not opened: {}.",
             shell::NOT_OPENED_ALONE

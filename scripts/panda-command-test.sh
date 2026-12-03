@@ -120,6 +120,20 @@ check 'by sh and a relative name' 0 "$(opened "$lib/note one.md")" -- sh "../on 
 # what is said: the path as given, on standard error
 check 'the missing path said' 1 '' -- panda 'gone ü.md'
 grep -q "^panda: gone ü.md is not there.$" "$tmp/err" || fail "the missing path: $(cat "$tmp/err")"
+# --install: the link made, kept, a Panda's replaced; anything else
+# left without a terminal (status 1); nothing after it
+mkdir -p "$tmp/home"
+check '--install' 0 '' -- env HOME="$tmp/home" panda --install </dev/null
+[ "$(readlink "$tmp/home/.local/bin/panda")" = "$real_app/Contents/Resources/bin/panda" ] || fail "--install: the link is $(readlink "$tmp/home/.local/bin/panda")"
+check '--install again' 0 '' -- env HOME="$tmp/home" panda --install </dev/null
+ln -sfn "/Old place/Panda.app/Contents/Resources/bin/panda" "$tmp/home/.local/bin/panda"
+check '--install over a Panda moved' 0 '' -- env HOME="$tmp/home" panda --install </dev/null
+[ "$(readlink "$tmp/home/.local/bin/panda")" = "$real_app/Contents/Resources/bin/panda" ] || fail "--install over a Panda: $(readlink "$tmp/home/.local/bin/panda")"
+rm "$tmp/home/.local/bin/panda"
+printf 'server build\n' >"$tmp/home/.local/bin/panda"
+check '--install over another program' 1 '' -- env HOME="$tmp/home" panda --install </dev/null
+[ "$(cat "$tmp/home/.local/bin/panda")" = 'server build' ] || fail '--install replaced another program'
+check '--install with a path' 2 '' -- env HOME="$tmp/home" panda --install .
 # a copy outside any application
 mkdir -p "$tmp/loose"
 cp "$repo/crates/panda-app/bin/panda" "$tmp/loose/panda"

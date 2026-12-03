@@ -614,6 +614,11 @@ proptest! {
                 prop_assert!((0..nb.base.blocks.len()).any(|b| !nb.read_alike(b)));
                 return Ok(());
             }
+            // or where a cell written would not read back as itself:
+            // hostile lines typed in a cell may be read so that no text of
+            // the cell reads as it (a `%%bash` that guesses the main
+            // language)
+            Err(NotebookError::ReadsBack { .. }) => return Ok(()),
             Err(e) => return Err(TestCaseError::fail(e.to_string())),
         };
         let again = Notebook::read(saved.notebook.bytes().to_vec()).unwrap();
@@ -1656,6 +1661,12 @@ fn one_cell_edit_holds(seed: u64) -> Result<bool, TestCaseError> {
                 text
             );
         }
+        // A cell that would not read back as written (a first line
+        // `%%`, `---`, a marker, typed where the text form cannot carry
+        // it): refused rather than written otherwise; rare (2 seeds in
+        // 400,000 cases while it was built), never far from a confusing
+        // line
+        Err(NotebookError::ReadsBack { .. }) => {}
         Err(e) => prop_assert!(false, "{}", e),
     }
     Ok(true)
@@ -1715,4 +1726,221 @@ proptest! {
         prop_assume!(one_cell_edit_holds(seed)?);
     }
 
+}
+
+// ------------------------------------------------- a cell reads back
+
+/// The text with `what` typed at the end of a line that is `line` exactly
+/// (its last such line when `last`, else its first), and the cells' sources
+/// as that edit means them; `None` when no cell holds that line.
+fn typed_at(nb: &Notebook, line: &str, what: &str, last: bool) -> Option<(String, Vec<String>)> {
+    let text = nb.text();
+    let spans = line_spans(text);
+    let mut hits = spans.iter().filter(|&&(a, b)| &text[a..b] == line);
+    let &(_, end) = if last {
+        hits.next_back()?
+    } else {
+        hits.next()?
+    };
+    let mut edited = text.to_string();
+    edited.insert_str(end, what);
+    // the cell: the one whose source holds the line, the same way round
+    let mut sources: Vec<String> = (0..nb.len())
+        .map(|i| nb.cell(i).unwrap().1.to_string())
+        .collect();
+    let order: Vec<usize> = if last {
+        (0..sources.len()).rev().collect()
+    } else {
+        (0..sources.len()).collect()
+    };
+    let k = order
+        .into_iter()
+        .find(|&k| sources[k].lines().any(|l| l == line))?;
+    let mut lines: Vec<String> = sources[k].split('\n').map(str::to_string).collect();
+    let at = if last {
+        lines.iter().rposition(|l| l == line)
+    } else {
+        lines.iter().position(|l| l == line)
+    }?;
+    lines[at].push_str(what);
+    sources[k] = lines.join("\n");
+    Some((edited, sources))
+}
+
+fn kept_notebook(name: &str) -> Vec<u8> {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/notebook/misread")
+        .join(name);
+    std::fs::read(p).unwrap()
+}
+
+/// A written cell reads back as written (rule 10; its proof's six
+/// notebooks and its fuzzer's two kept cases): three saves of a character
+/// typed at the end of a line, the file opened again between them, write
+/// that character and nothing else, and the file shows the text that was
+/// sent. Before: the last cell, ending in an open `'''`, got its closing
+/// fence written into it at each save (three backticks, then four, then
+/// five); a Markdown cell lost its leading `<!-- #md -->` line. A cell
+/// that leaves its string open before another cell is still refused.
+#[test]
+fn misread_notebooks_save_as_typed() {
+    let cases: &[(&str, &str, bool)] = &[
+        ("unclosed.ipynb", "x = 1", false),
+        ("fence-unclosed.ipynb", "x = 1", false),
+        ("fence-in-string.ipynb", "x = 1", false),
+        ("other-cell.ipynb", "y = 2", false),
+        ("quote.ipynb", "print(q)", false),
+        ("nb138.ipynb", "plain one", true),
+        ("nb523.ipynb", "plain two", false),
+    ];
+    for &(name, line, last) in cases {
+        let mut bytes = kept_notebook(name);
+        for n in 1..=3 {
+            let nb = Notebook::read(bytes.clone()).unwrap();
+            // (the line ends in the `!` of the saves before)
+            let line_now = format!("{line}{}", "!".repeat(n - 1));
+            let (edited, want) = typed_at(&nb, &line_now, "!", last)
+                .unwrap_or_else(|| panic!("{name}, save {n}: no line {line_now:?}"));
+            let saved = nb
+                .with_text(&edited)
+                .unwrap_or_else(|e| panic!("{name}, save {n}: {e}"));
+            let back = Notebook::read(saved.notebook.bytes().to_vec()).unwrap();
+            let got: Vec<String> = (0..back.len())
+                .map(|i| back.cell(i).unwrap().1.to_string())
+                .collect();
+            assert_eq!(got, want, "{name}, save {n}: the cells");
+            assert_eq!(
+                back.text(),
+                edited,
+                "{name}, save {n}: the text shown again"
+            );
+            bytes = saved.notebook.bytes().to_vec();
+        }
+    }
+    // the cell that leaves its string open before another: refused
+    let nb = Notebook::read(kept_notebook("not-last.ipynb")).unwrap();
+    let (edited, _) = typed_at(&nb, "x = 1", "!", false).unwrap();
+    assert!(matches!(
+        nb.with_text(&edited),
+        Err(NotebookError::Misread { first: 1, .. })
+    ));
+}
+
+/// Lines a cell may end in (or hold) that the text form has to carry: open
+/// and closed strings, fences of backticks and tildes, blank lines,
+/// Jupytext's markers, magics.
+const ENDINGS: &[&str] = &[
+    "'''",
+    "\"\"\"",
+    "x = '''",
+    "s = \"\"\"",
+    "q = \"'''\"",
+    "```",
+    "````",
+    "`````",
+    "```python",
+    "~~~",
+    "~~~~",
+    "",
+    "",
+    "   ",
+    "<!-- #md -->",
+    "<!-- #region -->",
+    "<!-- #endregion -->",
+    "<!-- #raw -->",
+    "<!-- #endraw -->",
+    "<!--",
+    "-->",
+    "%time x  # escape",
+    "%%bash",
+    "# %%",
+    "\\",
+];
+
+/// A notebook of a few cells, each of plain lines and lines of `ENDINGS`
+/// (often last), each with a plain line to type into; the plain lines.
+fn endings_case(seed: u64) -> (Vec<u8>, Vec<String>) {
+    let mut r = Rng(seed | 1);
+    let mut plain = Vec::new();
+    let cells: Vec<Cell> = (0..1 + r.below(5))
+        .map(|i| {
+            let kind = *r.pick(&[
+                CellType::Code,
+                CellType::Code,
+                CellType::Markdown,
+                CellType::Raw,
+            ]);
+            let mut lines: Vec<String> = (0..r.below(3))
+                .map(|_| r.pick(ENDINGS).to_string())
+                .collect();
+            let p = format!("plain {i}");
+            lines.insert(r.below(lines.len() + 1), p.clone());
+            plain.push(p);
+            for _ in 0..1 + r.below(2) {
+                lines.push(r.pick(ENDINGS).to_string());
+            }
+            Cell {
+                kind,
+                source: lines.join("\n"),
+                metadata: vec![],
+            }
+        })
+        .collect();
+    let st = random_style(&mut r);
+    let kernel = if r.chance(0.8) { Some("python") } else { None };
+    (file_of(&mut r, &cells, kernel, &st), plain)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: cases(400), ..ProptestConfig::default() })]
+
+    /// Cells that end in quotes, backticks, tildes,
+    /// blank lines and markers: a character typed at the end of one of
+    /// their lines either saves as typed (that cell's source has it, no
+    /// other source changes, and the file shows the very text that was
+    /// sent: nothing grows from one save to the next), or is refused,
+    /// and then only because the reading runs that cell into its
+    /// neighbours (a string or region left open before another
+    /// cell). Never a save the text does not show.
+    #[test]
+    fn a_typed_character_saves_as_typed(seed in any::<u64>()) {
+        let (bytes, plain) = endings_case(seed);
+        let nb = Notebook::read(bytes).unwrap();
+        let mut r = Rng(seed.rotate_left(7) | 1);
+        let line = r.pick(&plain).clone();
+        let Some((edited, want)) = typed_at(&nb, &line, "Z", false) else {
+            // the plain line is not a line of the text (a lone `\r` style)
+            return Ok(());
+        };
+        match nb.with_text(&edited) {
+            Ok(saved) => {
+                let back = Notebook::read(saved.notebook.bytes().to_vec()).unwrap();
+                let got: Vec<String> =
+                    (0..back.len()).map(|i| back.cell(i).unwrap().1.to_string()).collect();
+                if (0..nb.base.blocks.len()).all(|b| nb.read_alike(b)) {
+                    prop_assert_eq!(&got, &want, "the cells, for {:?}", edited);
+                    prop_assert_eq!(back.text(), edited.as_str());
+                } else {
+                    // a notebook whose text the reading cannot show cell by
+                    // cell (a cell holding its own `<!-- #endregion -->`):
+                    // no line lost or changed but the one typed in, though
+                    // blank lines at a source's ends may move and such a
+                    // cell may be split where its marker is (DESIGN.md,
+                    // Known limits)
+                    let lines = |v: &[String]| -> Vec<String> {
+                        v.iter()
+                            .flat_map(|x| x.split('\n'))
+                            .filter(|l| !py::is_blank(l))
+                            .map(str::to_string)
+                            .collect()
+                    };
+                    prop_assert_eq!(lines(&got), lines(&want), "the lines, for {:?}", edited);
+                }
+            }
+            Err(NotebookError::Misread { .. }) => {
+                prop_assert!((0..nb.base.blocks.len()).any(|b| !nb.read_alike(b)));
+            }
+            Err(e) => return Err(TestCaseError::fail(format!("{e}\n{edited}"))),
+        }
+    }
 }

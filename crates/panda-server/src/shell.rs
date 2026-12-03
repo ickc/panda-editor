@@ -1022,6 +1022,17 @@ pub fn opens_alone(name: &str) -> bool {
     !name.starts_with('.') && panda_core::kind_of(name).is_some()
 }
 
+/// Whether the file handed in as `given` (the name another application or
+/// the Finder gave) and found at `real` (its canonical path, every link
+/// followed) may be opened alone: both names must (`opens_alone`). A link
+/// named `a.md` to a file of another kind, or to a hidden one (Panda's own
+/// settings or database in its container, say), is not opened
+/// (iOS checked the given name only).
+pub fn opens_alone_at(given: &Path, real: &Path) -> bool {
+    let name = |p: &Path| p.file_name().and_then(|n| n.to_str()).map(str::to_string);
+    name(given).is_some_and(|n| opens_alone(&n)) && name(real).is_some_and(|n| opens_alone(&n))
+}
+
 /// Why a file is not opened alone, for the person.
 pub const NOT_OPENED_ALONE: &str = "only a Markdown file, a Jupyter notebook, a file of code or plain text Panda knows by \
      its extension, or a folder is opened";
@@ -1146,18 +1157,17 @@ pub fn shell_word(text: &str) -> String {
 }
 
 /// The line Panda > Install Command Line Tool… gives for the bundle at
-/// `bundle` (its real place): a link to its `panda` command in
-/// `~/.local/bin`, the folder made first if it is not there. `-f` replaces
-/// a link of an earlier place of the application; `-n` replaces a link to
-/// a folder rather than putting the new one inside it. `None` for a path
-/// that is not UTF-8, which the line could not name.
+/// `bundle` (its real place): the bundle's own `panda` command, run with
+/// `--install`, which links `~/.local/bin/panda` to it. The command
+/// decides what may be replaced (a link to a
+/// Panda's command is; anything else, the server build's `panda` for one,
+/// is asked about at the terminal), as the sandboxed application cannot
+/// look in `~/.local/bin`. One word, so any shell runs it. `None` for a
+/// path that is not UTF-8, which the line could not name.
 pub fn install_line(bundle: &Path) -> Option<String> {
     let command = bundle.join(COMMAND_IN_BUNDLE);
     let command = command.to_str()?;
-    Some(format!(
-        "mkdir -p ~/.local/bin && ln -sfn {} ~/.local/bin/panda",
-        shell_word(command)
-    ))
+    Some(format!("{} --install", shell_word(command)))
 }
 
 /// What the sheet of Panda > Install Command Line Tool… says around the
@@ -1169,8 +1179,11 @@ pub fn install_text(line: &str) -> String {
         "To open folders and notes in Panda from a terminal (`panda .` opens \
          the folder you are in as a library), run this line in a terminal:\n\n\
          {line}\n\n\
-         Copy puts it on the clipboard. It links to this copy of Panda: if \
-         Panda is moved, install again. If ~/.local/bin is not on your PATH, \
+         Copy puts it on the clipboard. It makes ~/.local/bin/panda a link to \
+         this copy of Panda: if Panda is moved, install again. A link to \
+         another Panda there is replaced; anything else there (another \
+         program named panda) is named first and replaced only if you \
+         answer y. If ~/.local/bin is not on your PATH, \
          add it in your shell's startup file (export \
          PATH=\"$HOME/.local/bin:$PATH\")."
     )
@@ -1671,6 +1684,28 @@ mod tests {
         assert_eq!(note_of(&format!("{BASE}#%zz.md")), None);
         assert_eq!(note_of(&format!("{BASE}#%ff.md")), None);
         assert_eq!(note_of(&format!("{BASE}#a%2")), None);
+    }
+
+    #[test]
+    fn a_link_opens_alone_only_to_a_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        std::fs::write(d.join("note.md"), "a\n").unwrap();
+        std::fs::write(d.join(".settings.json"), "{}\n").unwrap();
+        std::fs::write(d.join("state.sqlite"), "x").unwrap();
+        for (link, to, ok) in [
+            ("a.md", "note.md", true),
+            ("b.md", ".settings.json", false),
+            ("c.md", "state.sqlite", false),
+            ("d.sqlite", "note.md", false),
+        ] {
+            let given = d.join(link);
+            std::os::unix::fs::symlink(d.join(to), &given).unwrap();
+            let real = given.canonicalize().unwrap();
+            assert_eq!(opens_alone_at(&given, &real), ok, "{link} -> {to}");
+        }
+        let plain = d.join("note.md");
+        assert!(opens_alone_at(&plain, &plain.canonicalize().unwrap()));
     }
 
     #[test]
@@ -2276,30 +2311,59 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_install_line_makes_the_link() {
+        use std::os::unix::fs::PermissionsExt;
         assert_eq!(shell_word("a b"), "'a b'");
         assert_eq!(shell_word("it's"), r"'it'\''s'");
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         std::fs::create_dir(&home).unwrap();
-        let run = |bundle: &Path| {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../panda-app/bin/panda");
+        let link = home.join(".local/bin/panda");
+        // the line run by `sh`, with no terminal: its status
+        let run = |bundle: &Path| -> bool {
             std::fs::create_dir_all(bundle.join("Contents/Resources/bin")).unwrap();
-            std::fs::write(bundle.join(COMMAND_IN_BUNDLE), "#!/bin/sh\n").unwrap();
+            std::fs::write(bundle.join("Contents/Info.plist"), "<plist/>\n").unwrap();
+            let command = bundle.join(COMMAND_IN_BUNDLE);
+            std::fs::copy(&script, &command).unwrap();
+            std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
             let line = install_line(bundle).unwrap();
-            let status = std::process::Command::new("sh")
+            std::process::Command::new("sh")
                 .arg("-c")
                 .arg(&line)
                 .env("HOME", &home)
+                .stdin(std::process::Stdio::null())
                 .status()
-                .unwrap();
-            assert!(status.success(), "{line}");
-            assert_eq!(
-                std::fs::read_link(home.join(".local/bin/panda")).unwrap(),
-                bundle.join(COMMAND_IN_BUNDLE),
-                "{line}"
-            );
+                .unwrap()
+                .success()
         };
-        run(&dir.path().join("Apps/Pan'da $HOME `x` \"q\" é 日本.app"));
-        run(&dir.path().join("Moved/-Panda.app"));
+        let first = dir.path().join("Apps/Pan'da $HOME `x` \"q\" é 日本.app");
+        assert!(run(&first));
+        assert_eq!(
+            std::fs::read_link(&link).unwrap(),
+            first.join(COMMAND_IN_BUNDLE)
+        );
+        // again: the same link, said and kept
+        assert!(run(&first));
+        // a Panda moved: its link replaced
+        let moved = dir.path().join("Moved/-Panda.app");
+        assert!(run(&moved));
+        assert_eq!(
+            std::fs::read_link(&link).unwrap(),
+            moved.join(COMMAND_IN_BUNDLE)
+        );
+        // the server build's program there (a file): left, status 1
+        std::fs::remove_file(&link).unwrap();
+        std::fs::write(&link, "server build\n").unwrap();
+        assert!(!run(&moved));
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "server build\n");
+        // a link to something else: left too
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("/opt/other/panda", &link).unwrap();
+        assert!(!run(&moved));
+        assert_eq!(
+            std::fs::read_link(&link).unwrap(),
+            Path::new("/opt/other/panda")
+        );
         let text = install_text("LINE");
         assert!(text.contains("\n\nLINE\n\n"));
         assert!(text.contains("PATH"));

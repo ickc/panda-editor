@@ -64,6 +64,11 @@ pub enum NotebookError {
         read_as: usize,
         line: String,
     },
+    /// A cell the save would write does not read back from the written
+    /// notebook's text as itself: a fault of
+    /// Panda's, so nothing is written. `cell` is that cell (from 0), `line`
+    /// its first line that is not blank.
+    ReadsBack { cell: usize, line: String },
 }
 
 impl fmt::Display for NotebookError {
@@ -112,6 +117,11 @@ impl fmt::Display for NotebookError {
                     "Panda reads {which}, because cell {a} (\u{201c}{line}\u{201d}) leaves open something its own text does not close (a `'''` string, a code fence) or holds a stray marker of Jupytext's format. An edit {place} cannot be put back cell by cell without losing or changing cells, so the notebook on disk is unchanged. To edit {them} here, first make cell {a} read as itself (close what it opens, or take the stray marker away), in Jupyter or here: an edit that does only that is saved."
                 )
             }
+            NotebookError::ReadsBack { cell, line } => write!(
+                f,
+                "Panda would read its cell {} (\u{201c}{line}\u{201d}) back, once written, otherwise than this text shows it, so the notebook on disk is unchanged. Unless the cell holds a stray marker of Jupytext's format (`<!-- #endregion -->`, `<!-- #endraw -->`), this is a fault of Panda's, to report.",
+                cell + 1
+            ),
         }
     }
 }
@@ -553,6 +563,33 @@ impl Notebook {
                 "the cells written are not the text's".into(),
             ));
         }
+        // Every cell the save writes, shown in the
+        // written notebook's own text and read again, must be what was
+        // written (its kind and source): else the text the person sees next
+        // is not what the file holds, and the next save puts back something
+        // they never typed (a fence written into a cell, one more each
+        // save). The new notebook has read its own text already (`base`).
+        for (k, o) in outs.iter().enumerate() {
+            // (a cell whose metadata only changed keeps its source's bytes:
+            // a `\r` in it is read as a line break, as before)
+            if !matches!(
+                o,
+                Out::New(_)
+                    | Out::Changed {
+                        source: Some(_),
+                        ..
+                    }
+            ) {
+                continue;
+            }
+            if !notebook.reads_back(k) {
+                let c = &notebook.cells[k].cell;
+                return Err(NotebookError::ReadsBack {
+                    cell: k,
+                    line: first_line(&c.source),
+                });
+            }
+        }
         let changed = notebook.bytes != self.bytes;
         Ok(Saved {
             notebook,
@@ -560,6 +597,32 @@ impl Notebook {
             notes,
             from,
         })
+    }
+
+    /// Whether cell `k` reads back from the notebook's own text as itself
+    /// (its kind and source): in its place when the reading sees it one to
+    /// one, else its own lines read alone under the header (a neighbour
+    /// whose lines the reading runs on into it is not its fault: a run kept
+    /// whole).
+    fn reads_back(&self, k: usize) -> bool {
+        let want = &self.cells[k].cell;
+        let same = |c: &Cell| c.kind == want.kind && c.source == want.source;
+        if let Some(c) = &self.base.own[k] {
+            return same(c);
+        }
+        let Some((_, range)) = self.written.chunks.iter().find(|(i, _)| *i == k) else {
+            return false;
+        };
+        let spans = &self.base.lines;
+        let at = |l: usize| spans.get(l).map_or(self.written.text.len(), |s| s.0);
+        let text = &self.written.text;
+        let alone = format!(
+            "{}{}\n",
+            &text[..at(self.written.header.end)],
+            &text[at(range.start)..spans.get(range.end - 1).map_or(text.len(), |s| s.1)]
+        );
+        let r = jupytext::read(&alone, Some(&self.metadata));
+        r.cells.len() == 1 && same(&r.cells[0].cell)
     }
 
     /// A run of the file's cells that the reading of
@@ -670,6 +733,44 @@ impl Notebook {
                 DiffOp::Delete { .. } => {}
             }
         }
+        let in_run = |c: usize| runs.iter().any(|&b| self.base.blocks[b].1.contains(&c));
+        let new_source = |i: usize| {
+            outs.iter().find_map(|o| match o {
+                Out::Changed {
+                    index,
+                    source: Some(s),
+                    ..
+                } if *index == i => Some(s.as_str()),
+                _ => None,
+            })
+        };
+        let keeps_its_lines = |i: usize, lines: &Range<usize>, still: &[bool]| {
+            let Some(src) = new_source(i) else {
+                return true;
+            };
+            // (a Markdown cell written bare has as many lines as its
+            // source, a marker on its first line its own)
+            let cell = &self.cells[i].cell;
+            let wrapped = lines.len() >= 2
+                && match cell.kind {
+                    CellType::Markdown => {
+                        let n = py::splitlines(&cell.source).len()
+                            + usize::from(cell.source.ends_with('\n'));
+                        lines.len() >= n.max(1) + 2
+                    }
+                    _ => true,
+                };
+            let inner = if wrapped {
+                lines.start + 1..lines.end - 1
+            } else {
+                lines.clone()
+            };
+            // (in order: a subsequence of the new source's lines)
+            let mut have = py::splitlines(src).into_iter();
+            inner
+                .filter(|&l| still[l] && !py::is_blank(old[l]))
+                .all(|l| have.any(|h| h == old[l]))
+        };
         for (c, left_out) in doubtful {
             let (i, lines) = &chunks[c];
             let blank = self.cells[*i].cell.source.trim().is_empty()
@@ -702,7 +803,12 @@ impl Notebook {
                     && !(lines.start + 1..lines.end).any(|l| inserted[l])
             } else {
                 // a line of it gone, or one typed in it or at its ends
-                lines.clone().any(|l| !still[l]) || (lines.start..=lines.end).any(|l| inserted[l])
+                (lines.clone().any(|l| !still[l]) || (lines.start..=lines.end).any(|l| inserted[l]))
+                    // and, in a run, every line of it the edit left is
+                    // still its own (an edit inside a cell holding
+                    // its own closing marker split it, the lines after
+                    // the marker written into a new cell)
+                    && (!in_run(c) || keeps_its_lines(*i, lines, &still))
             };
             if !ok {
                 return Err(near(c));
@@ -731,17 +837,7 @@ impl Notebook {
         let (qs, cs) = &self.base.blocks[block];
         let first = self.written.chunks[cs.start].0;
         let last = self.written.chunks[cs.end - 1].0;
-        let src = &self.cells[first].cell.source;
-        let line = py::splitlines(src)
-            .into_iter()
-            .map(py::strip)
-            .find(|l| !l.is_empty())
-            .unwrap_or("");
-        let mut short: String = line.chars().take(40).collect();
-        if short.len() < line.len() {
-            short.push('\u{2026}');
-        }
-        let line = short;
+        let line = first_line(&self.cells[first].cell.source);
         NotebookError::Misread {
             first,
             last,
@@ -1611,6 +1707,21 @@ struct Plan {
     reading: Reading,
     items: Vec<Item>,
     header_same: bool,
+}
+
+/// A source's first line that is not blank, cut to 40 characters, for a
+/// sentence.
+fn first_line(src: &str) -> String {
+    let line = py::splitlines(src)
+        .into_iter()
+        .map(py::strip)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let mut short: String = line.chars().take(40).collect();
+    if short.len() < line.len() {
+        short.push('\u{2026}');
+    }
+    short
 }
 
 /// The notebook's own text read back, and how its reading lines up with

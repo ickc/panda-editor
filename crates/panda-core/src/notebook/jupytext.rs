@@ -219,9 +219,10 @@ fn cell_language(
             Some((l, a)) => (l.to_string(), a.to_string()),
             None => (magic.to_string(), String::new()),
         };
-        // Jupytext's custom magics are `""` when none are set, which makes
-        // a bare `%%` a language too
-        if meta::is_jupyter_language_exact(&lang) || lang.is_empty() {
+        // (Jupytext's custom magics are `""` when none are set, which makes
+        // a bare `%%` a language too; Panda's difference: not, as no
+        // reader gives the line back, and a save dropped it)
+        if meta::is_jupyter_language_exact(&lang) {
             source.remove(0);
             return (Some(lang), Some(args));
         }
@@ -265,7 +266,23 @@ impl Exporter {
             &opts.cell_metadata_filter,
             &meta::ignore_cell_metadata(),
         );
-        let (language, magic_args) = cell_language(&mut source, default_language);
+        // Panda's difference: only a code cell (or
+        // a raw cell written as code) has its `%%bash` line taken for its
+        // language. Jupytext takes it in a Markdown or raw cell too, where
+        // `<!-- #raw -->` cannot carry it and a region's `language=` is
+        // given back only when it is not the notebook's language (a bare
+        // `%%`, `%%python`), so the line was lost when the cell was read
+        // back
+        let not_code = match cell.kind {
+            CellType::Code => false,
+            CellType::Raw => !meta::is_active(".md", &metadata, false),
+            CellType::Markdown => true,
+        };
+        let (language, magic_args) = if not_code {
+            (None, None)
+        } else {
+            cell_language(&mut source, default_language)
+        };
         if let Some(a) = magic_args.filter(|a| !a.is_empty()) {
             py::set(&mut metadata, "magic_args", Val::Str(a));
         }
@@ -321,25 +338,49 @@ impl Exporter {
             if self.source.is_empty() {
                 self.source.push(String::new());
             }
-            let protect = !self.metadata.is_empty() || {
-                let lines: Vec<&str> = self.source.iter().map(String::as_str).collect();
+            let read_alone = |lines: &[String]| -> Option<Cell> {
+                let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
                 let mut r = CellReader::new(opts, "python");
                 let (cell, pos, _) = r.read(&lines);
-                pos < lines.len() || cell.kind != CellType::Markdown
+                (pos >= lines.len()).then_some(cell)
             };
-            if protect {
-                let mut md = self.metadata.clone();
+            let region = |e: &Exporter| {
+                let mut md = e.metadata.clone();
                 let name = match py::remove(&mut md, "region_name") {
                     Some(Val::Str(s)) => s,
                     _ => "region".into(),
                 };
-                return self.html_comment(&md, &name, opts);
+                e.html_comment(&md, &name, opts)
+            };
+            let bare = read_alone(&self.source);
+            if !self.metadata.is_empty()
+                || bare.as_ref().is_none_or(|c| c.kind != CellType::Markdown)
+            {
+                return region(self);
+            }
+            // Panda's difference: also in a region,
+            // when that reads back as the cell and bare does not, a cell
+            // Jupytext's check passes but its reading changes: a first line
+            // that is a marker (`<!-- #md -->`, read as one and dropped), or
+            // blank (read as the blank lines between cells)
+            let source = self.source.join("\n");
+            let leading_blank =
+                py::is_blank(&self.source[0]) && self.source.iter().any(|l| !py::is_blank(l));
+            if leading_blank || bare.is_some_and(|c| c.source != source) {
+                let r = region(self);
+                if read_alone(&r).is_some_and(|c| c.source == source) {
+                    return r;
+                }
             }
             return self.source.clone();
         }
-        // code_to_text
-        let mut source = self.source.clone();
-        comment_magic(&mut source, &self.language);
+        // code_to_text. Panda's difference:
+        // Jupytext comments a magic marked `# escape` (`%time x  # escape`
+        // becomes `# %time x  # escape`), and its Markdown reader never
+        // takes the comment off, so each round trip adds one (a save
+        // wrote `# ` before the line every time). Panda writes the line as
+        // it is, which both readers read as the cell's source.
+        let source = self.source.clone();
         if matches!(py::get(&self.metadata, "active"), Some(Val::Str(s)) if s.is_empty()) {
             py::remove(&mut self.metadata, "active");
         }
@@ -512,88 +553,6 @@ fn write_as(metadata: &Map, cells: &[Cell], fold: bool) -> Written {
         first_cell_in_header: first_in_header,
         chunks,
     }
-}
-
-// ------------------------------------------------------------ magics
-
-/// `comment_magic(source, language, global_escape_flag=False)`: in
-/// Jupytext's Markdown only a magic marked `# escape` is commented.
-fn comment_magic(source: &mut [String], language: &str) {
-    let usual = meta::usual_language_name(language);
-    if matches!(
-        usual.as_str(),
-        "octave" | "matlab" | "sas" | "SAS" | "jenner" | "logtalk"
-    ) {
-        return;
-    }
-    let Some(comment) = meta::comment_of(&usual) else {
-        return;
-    };
-    let mut parser = StringParser::new(Some(language));
-    let mut next_is_magic = false;
-    for line in source.iter_mut() {
-        if !parser.is_quoted() && (next_is_magic || force_escaped(line, &usual, comment)) {
-            let (indent, rest) = if next_is_magic {
-                (String::new(), line.clone())
-            } else {
-                let rest = py::lstrip(line).to_string();
-                (line[..line.len() - rest.len()].to_string(), rest)
-            };
-            let original = line.clone();
-            *line = format!("{indent}{comment} {rest}");
-            next_is_magic = usual == "python" && py::rstrip(&original).ends_with('\\');
-            parser.read_line(&original);
-        } else {
-            let l = line.clone();
-            parser.read_line(&l);
-        }
-    }
-}
-
-/// `_MAGIC_FORCE_ESC_RE[language]`: a magic with a comment that says
-/// `escape` (for Rust and C#, Jupytext's table has `noescape` there).
-fn force_escaped(line: &str, language: &str, comment: &str) -> bool {
-    let (mut rest, special) = match language {
-        "rust" => (line, Some((":", "noescape"))),
-        "csharp" => (line, Some(("#!", "noescape"))),
-        _ => (py::lstrip(line), None),
-    };
-    while let Some(r) = rest.strip_prefix(comment) {
-        rest = r.strip_prefix(' ').unwrap_or(r);
-    }
-    let (after, word) = match special {
-        Some((start, word)) => match rest.strip_prefix(start) {
-            Some(r) => (r, word),
-            None => return false,
-        },
-        None => {
-            let pct = rest.bytes().take_while(|&c| c == b'%').count();
-            if !(1..=3).contains(&pct) {
-                return false;
-            }
-            (&rest[pct..], "escape")
-        }
-    };
-    if !after
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic())
-    {
-        return false;
-    }
-    let tail = &after[1..];
-    let mut from = 0;
-    while let Some(p) = tail[from..].find(comment) {
-        let at = from + p + comment.len();
-        if py::lstrip(&tail[at..]).starts_with(word) {
-            return true;
-        }
-        from = from + p + 1;
-        while !tail.is_char_boundary(from) {
-            from += 1;
-        }
-    }
-    false
 }
 
 /// Jupytext's `StringParser`: whether a line starts inside a string.
@@ -1187,6 +1146,21 @@ impl<'a> CellReader<'a> {
                     return (i, i + 1, true);
                 }
             }
+            // Panda's one difference in the reading:
+            // a string left open (`x = 1` then `'''`) hides every fence
+            // after it, so the reading runs to the end of the text and
+            // Jupytext takes the cell's own closing fence, its last line
+            // but blank ones, for code. No cell's source can end with its
+            // own closing fence (the writer picks one longer than any run
+            // of backticks in it), so that line is the fence: without it,
+            // a save wrote the fence into the cell, one more each time.
+            if let Some(i) = (1..lines.len())
+                .rev()
+                .find(|&i| !py::is_blank(lines[i]))
+                .filter(|&i| self.end_code.matches(lines[i]))
+            {
+                return (i, i + 1, true);
+            }
         }
         (lines.len(), lines.len(), false)
     }
@@ -1294,9 +1268,21 @@ impl<'a> CellReader<'a> {
 
 /// `set_main_and_cell_language`: a cell in another language than the
 /// notebook's gets its `%%language` magic back.
-fn set_main_and_cell_language(metadata: &mut Map, cells: &mut [&mut Cell]) {
+///
+/// `written_as`: the main language a notebook's text was written with,
+/// when the text is a notebook's (Panda's difference:
+/// for a notebook whose metadata names none, the writer takes Python and
+/// Jupytext's reader guesses from the cells' magics, so a notebook of
+/// `%%bash` cells read its own text back without them, and a save wrote
+/// the cell without its `%%bash`).
+fn set_main_and_cell_language(
+    metadata: &mut Map,
+    cells: &mut [&mut Cell],
+    written_as: Option<&str>,
+) {
     let main = match meta::default_language(metadata, false) {
         Some(m) => m,
+        None if written_as.is_some() => written_as.unwrap_or_default().to_string(),
         None => {
             let mut counts: Vec<(String, f64)> = vec![("python".into(), 0.5)];
             for c in cells.iter() {
@@ -1351,7 +1337,10 @@ fn set_main_and_cell_language(metadata: &mut Map, cells: &mut [&mut Cell]) {
 
 /// Jupytext's reading of a text (`jupytext.reads(text, "md")`): the
 /// notebook's metadata and its cells, each with its lines. `fallback`:
-/// the metadata to take the options from when the header cannot be read.
+/// the metadata of the notebook the text is of, to take the options from
+/// when the header cannot be read (and the main language from when the
+/// text names none: the one its text was written with); `None` for a text
+/// alone.
 pub fn read(text: &str, fallback: Option<&Map>) -> Reading {
     let lines = py::splitlines(text);
     let h = read_header(&lines);
@@ -1395,7 +1384,10 @@ pub fn read(text: &str, fallback: Option<&Map>) -> Reading {
             all.push(&mut f.cell);
         }
         all.extend(cells.iter_mut().map(|c| &mut c.cell));
-        set_main_and_cell_language(&mut metadata, &mut all);
+        let written_as = fallback.map(|m| {
+            meta::default_language(&mut m.clone(), true).unwrap_or_else(|| "python".into())
+        });
+        set_main_and_cell_language(&mut metadata, &mut all, written_as.as_deref());
     }
     let mut keys: Vec<String> = Vec::new();
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
