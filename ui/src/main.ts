@@ -1379,9 +1379,15 @@ let arrivingSince = 0;
  * ms, `explorerView.ts`; DESIGN, "The first opening of a library, shown
  * as it happens"). */
 const LISTING_SAY_MS = 800;
+/** The asking (its `arrivingSince`) whose timer has come: the timer's own
+ * word that the list has taken long. A browser's timer may come before
+ * its clock says the time is up (Firefox's, by a millisecond): the clock
+ * alone then said "not yet", and nothing asked again until the next
+ * message. */
+let arrivingLong = 0;
 /** Whether the status line says the list is still arriving. */
 function listingSaid(): boolean {
-  return !listWhole && arrivingSince > 0 && Date.now() - arrivingSince >= LISTING_SAY_MS;
+  return !listWhole && arrivingSince > 0 && (arrivingLong === arrivingSince || Date.now() - arrivingSince >= LISTING_SAY_MS);
 }
 /** Remembered tabs whose note was not found while the list was not whole:
  * kept (in the tabs remembered too), and opened behind when the note is
@@ -1697,7 +1703,14 @@ async function refreshList(): Promise<void> {
   listWhole = list.arriving !== true;
   arrivingSince = listWhole ? 0 : asked;
   // (the status line says it is still arriving once it has taken long)
-  if (!listWhole) setTimeout(showStatus, Math.max(0, asked + LISTING_SAY_MS - Date.now()));
+  if (!listWhole)
+    setTimeout(
+      () => {
+        arrivingLong = asked;
+        showStatus();
+      },
+      Math.max(0, asked + LISTING_SAY_MS - Date.now()),
+    );
   folders = new Set(list.folders);
   kindOf.clear();
   remoteFiles.clear();
