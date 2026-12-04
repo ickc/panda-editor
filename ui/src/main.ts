@@ -80,6 +80,8 @@ import { Tab } from "./tab";
 import { NUMBERS, rememberedTabs, rememberedTabsOf, savedTabsOf, Tabs } from "./tabs";
 import { FileTree } from "./tree";
 import { Git } from "./git";
+import { Commit } from "./commit";
+import "./commit.css";
 
 function element<T extends HTMLElement>(id: string): T {
   const e = document.getElementById(id);
@@ -429,7 +431,8 @@ function pandaMenu(): MenuItems {
   const gitLine = narrow ? git.menuLine() : null;
   return [
     ...(trust === null ? [] : [{ ...trust, keys: "" }, null]),
-    ...(gitLine === null ? [] : [{ label: gitLine, keys: "", disabled: true, run: () => {} }, null]),
+    // (where Panda may write: Commit…, as the branch in the status line)
+    ...(gitLine === null ? [] : [{ label: git.writes ? `${gitLine}: commit…` : gitLine, keys: "", disabled: !git.writes, run: () => commit.open() }, null]),
     // (a phone's Write / Read is its preview's switch; its words say what
     // it does, Show or Hide, as the Mac's View menu)
     ...(narrow || previewSwitch.isAbsent
@@ -540,6 +543,18 @@ const library = new LibraryTrust(
   element<HTMLDialogElement>("trust-choice"),
   element<HTMLButtonElement>("trust"),
 );
+/** Commit… and a note's changes discarded (commit.ts; DESIGN, "Git in
+ * Panda", "Commit and discard"): only where Panda may write to the
+ * repository. */
+const commit = new Commit(
+  {
+    conn,
+    say: (t) => status.say(t),
+    currentPath: () => current()?.path ?? null,
+  },
+  element<HTMLDialogElement>("commit"),
+  git,
+);
 /** The library switcher (switcher.ts; DESIGN, "The library switcher"):
  * the library's name at the top of the files, a menu of the person's
  * libraries when an application around the server switches them. */
@@ -649,6 +664,7 @@ const app: AppCommands = {
   ...power.commands(),
   ...library.commands(),
   ...switcher.commands(),
+  ...commit.commands(),
   "notebook.live": () => {
     const tab = current();
     if (tab === null || tab.kind !== "notebook") return false;
@@ -872,7 +888,7 @@ function offeredNow(): (name: string) => boolean {
   const kind = current()?.kind ?? "markdown";
   const csvNow = (n: string) =>
     kind !== "csv" || n === "table.open_editor" || (n === "csv.show_text" ? tableEditor.isOpen() : n === "csv.show_table" ? !tableEditor.isOpen() : !n.startsWith("table.") || tableEditor.isOpen());
-  return (n) => availableIn(n, kind) && power.offers(n) && library.offers(n) && switcher.offers(n) && csvNow(n);
+  return (n) => availableIn(n, kind) && power.offers(n) && library.offers(n) && switcher.offers(n) && commit.offers(n) && csvNow(n);
 }
 
 /** The page's now, as the menus' table asks it (menustate.ts, `NEEDS`):
@@ -979,6 +995,10 @@ function runCommand(name: string): boolean {
     }
     if (!library.offers(name)) {
       status.say(library.changeable ? (name === "library.trust" ? "This library is trusted on this device already." : "This library is restricted already.") : library.heldBack());
+      return false;
+    }
+    if (!commit.offers(name)) {
+      status.say(commit.notOffered());
       return false;
     }
     if (!switcher.offers(name)) {
@@ -2652,6 +2672,7 @@ conn.onEvent((e) => {
   }
   if (e.t === "git") {
     git.changed(e);
+    commit.changed();
     for (const t of tabs.all()) gitBaseOf(t);
     // (a commit made or another checked out: the History's commits too)
     const seen = `${e.state} ${e.head?.commit ?? ""}`;

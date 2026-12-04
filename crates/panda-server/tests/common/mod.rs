@@ -105,6 +105,24 @@ pub async fn start_coordinated(coordination: panda_server::Coordination, watch: 
         None,
         None,
         Some(coordination),
+        false,
+    )
+    .await
+}
+
+/// A server that may write to the library's repository (for
+/// Commit…: an application's, or `panda serve --git`).
+pub async fn start_git() -> Server {
+    start_any(
+        Duration::from_millis(50),
+        None,
+        None,
+        None,
+        true,
+        None,
+        None,
+        None,
+        true,
     )
     .await
 }
@@ -127,6 +145,7 @@ async fn start_inner(
         user,
         host,
         None,
+        false,
     )
     .await
 }
@@ -141,6 +160,7 @@ async fn start_any(
     user: Option<PathBuf>,
     host: Option<std::sync::Arc<dyn panda_server::host::Host>>,
     coordination: Option<panda_server::Coordination>,
+    git: bool,
 ) -> Server {
     let library = tempfile::tempdir().unwrap();
     if let Some(text) = settings {
@@ -212,6 +232,7 @@ async fn start_any(
         host,
         coordination,
         read_only: false,
+        git,
     })
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -55,7 +55,7 @@ On a phone the shield is not shown; Panda's menu begins with "Restricted library
 
 ## A library in git
 
-When a library is a git repository, or a folder inside one, Panda shows what git knows, as VS Code does, and changes nothing in it:
+When a library is a git repository, or a folder inside one, Panda shows what git knows, as VS Code does:
 
 - **The branch** is at the top, beside the note's name, with git's branch icon: `main`, then `main*` once something changed since the last commit.
   While another program is in the middle of a rebase or a merge it says so (`main (Rebasing)`), and with no branch checked out it shows the commit (`0a1b2c3d (detached)`).
@@ -70,14 +70,34 @@ When a library is a git repository, or a folder inside one, Panda shows what git
   "More commits…" shows older ones.
   A note larger than 16 MB in a commit (more than Panda opens) shows no marks beside the text, and its changes in that commit are not shown.
 
-Commit, push and the rest are not in Panda yet: use git as you do, and Panda follows within a second.
+### Committing
+
+**Commit…** opens from the branch at the top (click it), from the git line of Panda's menu on a phone, or from the command list ("Git: commit…").
+It lists the files that changed, each with its letter (**D**: removed), and has a box for the message and one button.
+With nothing ticked, Commit takes every change; tick some to commit only those.
+A link is listed with its box off: Panda commits no links, so "every change" leaves it out, and Commit… says so.
+Ctrl-Enter (Cmd-Enter on a Mac) commits from the message box.
+What you typed is committed even if it was not saved yet.
+The commit is by your `user.name` and `user.email`, as git knows them; when git has none, Commit… says how to set them, and Panda makes none up.
+
+**Discarding a note's changes** puts back its text from the last commit: the arrow at the end of its row in Commit…, or "Git: discard this note's changes…" in the command list for the open note.
+Panda asks first.
+What the note held is kept in its History, where Restore brings it back; a new note (not in git yet) goes to the library's trash, and "Removed, renamed…" lists it.
+The arrow is off for a file Panda does not open (an image, a file of data); for a file git would change on its way out (Git LFS, line endings) Panda says so instead of discarding. Use `git restore` for those.
+
+Panda does not commit when it cannot do it safely, and says why: no branch checked out, another git at work or in the middle of a merge or a rebase, a repository that signs its commits, a file that git would change on its way in (Git LFS, line endings), more than 8 GB of files at once.
+Push, pull and the rest are not in Panda yet: use git as you do, and Panda follows within a second.
+
+In the Mac and iPhone applications Panda may commit.
+`panda serve` and `panda open` commit only when started with `--git`: without it they show the repository and change nothing in it, and Commit… is not offered.
 
 If a repository cannot be read to its end (a file in it that never ends, or one libgit2 cannot read), the top says "Git not answering": Panda goes on without git for that library, and tries again only when you quit Panda and open it again.
 When more files changed than Panda marks (100,000), none is marked, and the branch's tooltip says so.
 
 Panda reads git only in a library you trust: a restricted library shows "Git not read" instead, and trusting it shows the branch.
-Panda never runs anything a repository names (hooks, filters, other programs), and never writes to `.git`.
+Panda never runs anything a repository names (hooks, filters, other programs), and writes to `.git` only when you commit.
 A repository that belongs to another user of the computer is not read, as git itself refuses it; the words at the top say how to allow it.
+Nor is a library whose `.git` points to, or shares, the git folder of a repository elsewhere that does not point back to it (a linked worktree or a submodule does), or whose git folder has a link where a commit writes: Panda shows no git there.
 On an iPhone or iPad, a library in iCloud Drive is left alone, and Panda says why.
 
 ## Where things are

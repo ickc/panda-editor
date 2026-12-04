@@ -227,6 +227,28 @@ for project in webkit chromium firefox restricted; do
     echo "$gurl" >"$d/url"
 done
 
+# Git (e2e/tests/commit.spec.ts): Commit…, from a server started
+# with --git; a made-up repository for each engine with a made-up identity
+# of its own, and a home folder of its own, so that no one's git settings
+# are read (their name, their signing).
+for project in webkit chromium firefox; do
+    d="$work/git/commit-$project"
+    mkdir -p "$d/data" "$d/home"
+    scripts/git-library "$d/library"
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$d/library" config user.name "Made Up"
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$d/library" config user.email made-up@example.invalid
+    env -u XDG_CONFIG_HOME HOME="$d/home" "$panda" serve "$d/library" --data "$d/data" --port 0 --ui ui/dist --no-memory \
+        --settings "$work/config/git-commit-$project-settings.json" --trusted --git >"$d/log" 2>&1 &
+    git_servers+=("$!")
+    gurl=$(address_in "$d/log")
+    if [ -z "$gurl" ]; then
+        echo "the commit library's server for $project did not start:" >&2
+        cat "$d/log" >&2
+        exit 1
+    fi
+    echo "$gurl" >"$d/url"
+done
+
 # Git that never answers (e2e/tests/git.spec.ts; DESIGN, "What a hostile
 # repository can do"): a made-up repository whose .gitignore is a link to
 # a named pipe, so that libgit2's reading waits for good; its budget a

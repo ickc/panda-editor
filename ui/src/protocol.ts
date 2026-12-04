@@ -138,6 +138,13 @@ export type Request =
   | { t: "git-base"; path: string }
   | { t: "git-log"; path: string; from?: GitCursor }
   | { t: "git-show"; path: string; commit: string }
+  /** Added 2026-12-04 (DESIGN, "Git in Panda", "Commit
+   * and discard"): what Commit… shows; a commit of `paths` (those listed and
+   * still changed); a note's changes discarded. The last two only where
+   * the server may write to the repository (`--git`, or an application's). */
+  | { t: "git-changes" }
+  | { t: "git-commit"; message: string; paths: string[] }
+  | { t: "git-discard"; path: string }
   | { t: "restore"; path: string; n: number }
   | { t: "merge"; path: string; base: string; text: string }
   /** A file where nothing is (`.md` added, a note, when its name has no
@@ -450,6 +457,38 @@ export interface PullAnswer {
   updates: UpdateJSON[];
 }
 
+/** A file of Commit…'s list: its name in the library and git's letter
+ * (`D`: removed). */
+export interface GitChange {
+  path: string;
+  mark: "M" | "A" | "U" | "T" | "!" | "D";
+  /** A link: Panda commits and discards none. */
+  link?: boolean;
+  /** Its changes are git's to discard (a file Panda does not open, a
+   * link, staged or conflicted). */
+  no_discard?: boolean;
+}
+
+/** What Commit… shows (`git-changes`). */
+export interface GitChanges {
+  files: GitChange[];
+  /** More changed than are listed (the core's bound). */
+  too_many?: boolean;
+  /** The branch a commit goes on. */
+  branch?: string;
+  /** "Name <email>", as git reads them; absent: none. */
+  author?: string;
+  /** Why nothing can be committed or discarded now, in words. */
+  refused?: string;
+}
+
+/** A commit made (`git-commit`). */
+export interface GitCommitted {
+  id: string;
+  count: number;
+  branch: string;
+}
+
 /** A commit that changed a note (`git-log`). */
 export interface CommitInfo {
   id: string;
@@ -584,6 +623,9 @@ export interface Answers {
   "git-log": { commits: CommitInfo[]; next?: GitCursor };
   /** `text`, `before`: absent where the note is not. */
   "git-show": { "git-shown": true; text?: string; before?: string };
+  "git-changes": { "git-changes": GitChanges };
+  "git-commit": { "git-committed": GitCommitted };
+  "git-discard": Record<string, never>;
   restore: Record<string, never>;
   merge: MergeAnswer;
   create: MadeAnswer;

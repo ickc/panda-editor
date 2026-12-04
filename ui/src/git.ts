@@ -15,6 +15,10 @@
 //   (`gitDecoration.*`'s colours: `grounds.css`);
 // - in a restricted library, git is not read at all (VS Code's git is off
 //   in its Restricted Mode): the status line says so in a few words.
+// - commit.ts: where Panda may write to the repository (`writes`:
+//   an application's server, or one started with `--git`), the branch is
+//   a button that opens Commit…, as Zed's branch in its status bar opens
+//   its git panel.
 
 import type { FileTree } from "./tree";
 import { icon } from "./icons";
@@ -47,6 +51,8 @@ export interface GitView {
   head?: GitHead;
   marks?: GitMarks;
   above?: boolean;
+  /** Panda may write to this repository (Commit…). */
+  writes?: boolean;
 }
 
 /** A row's mark: its letter (`I`: ignored), and its words. */
@@ -101,6 +107,9 @@ export class Git {
   /** Each folder holding a mark, with the strongest it holds. */
   private holds = new Map<string, Letter>();
 
+  /** Commit… (commit.ts), opened by the branch where Panda may write. */
+  onCommit: (() => void) | null = null;
+
   constructor(
     /** The status line's place for it (`#git`). */
     private readonly indicator: HTMLElement,
@@ -108,6 +117,28 @@ export class Git {
   ) {
     indicator.hidden = true;
     tree.decorate = (path, kind) => this.decoration(path, kind);
+    const open = () => {
+      if (this.writes) this.onCommit?.();
+    };
+    indicator.addEventListener("click", open);
+    indicator.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault();
+      open();
+    });
+  }
+
+  /** Whether Panda may write to the repository now: Commit… is offered. */
+  get writes(): boolean {
+    return this.view.state === "repository" && this.view.writes === true;
+  }
+
+  /** Whether the note at `path` changed since the last commit (its
+   * changes can be discarded). */
+  changedNote(path: string): boolean {
+    if (this.view.state !== "repository") return false;
+    const l = this.files.get(path);
+    return l === "M" || l === "U" || l === "T" || (l === undefined && [path, ...above(path)].some((f) => this.untracked.has(f)));
   }
 
   /** What the core said last. */
@@ -230,7 +261,16 @@ export class Git {
     const words = document.createElement("span");
     words.textContent = l.text;
     this.indicator.replaceChildren(icon(l.icon), words);
-    this.indicator.title = l.title;
-    this.indicator.setAttribute("aria-label", l.title);
+    const title = this.writes ? `${l.title} Click to commit (Commit…).` : l.title;
+    this.indicator.title = title;
+    this.indicator.setAttribute("aria-label", title);
+    // (a button only where it does something)
+    if (this.writes) {
+      this.indicator.setAttribute("role", "button");
+      this.indicator.tabIndex = 0;
+    } else {
+      this.indicator.removeAttribute("role");
+      this.indicator.removeAttribute("tabindex");
+    }
   }
 }

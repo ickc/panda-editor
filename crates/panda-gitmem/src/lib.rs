@@ -11,8 +11,9 @@
 //! `panda_core::git::find`): every build, the server, the Mac's and the
 //! phone's, opens repositories only there.
 //!
-//! The crate's only `unsafe`: the C allocator's three calls and the one
-//! call that hands it to libgit2.
+//! The crate's only `unsafe`: the C allocator's three calls, the one
+//! call that hands it to libgit2, and the one that has libgit2 flush what
+//! it writes in `.git` (`fsync`, for a commit).
 
 use std::cell::Cell;
 use std::ffi::{c_char, c_int, c_void};
@@ -121,6 +122,9 @@ pub fn install(cap: usize) {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         libgit2_sys::init();
+        // (what a commit writes in `.git` on the disk before the branch
+        // is moved: DESIGN, "Git in Panda", "Commit and discard")
+        fsync(true);
         // (`GitAllocator` above is libgit2 1.9's structure, declared here
         // by hand: handed to a libgit2 whose structure is another, it
         // would be read past its end. Any other version is left its own
@@ -143,6 +147,26 @@ pub fn install(cap: usize) {
             eprintln!("panda: libgit2's memory is not bounded (its allocator was refused)");
         }
     });
+}
+
+/// Whether libgit2 flushes what it writes in `.git` (objects, references,
+/// the reflog) to the disk before it says it is written
+/// (`GIT_OPT_ENABLE_FSYNC_GITDIR`, off by libgit2's default): on from
+/// [`install`], so that a commit's objects are on the disk before the
+/// branch names them (a power cut after a commit then leaves the commit,
+/// or the branch where it was, never a branch naming objects that are not
+/// there). Off only for the measurements.
+pub fn fsync(on: bool) {
+    #[allow(unsafe_code)]
+    let rc = unsafe {
+        libgit2_sys::git_libgit2_opts(
+            libgit2_sys::GIT_OPT_ENABLE_FSYNC_GITDIR as c_int,
+            c_int::from(on),
+        )
+    };
+    if rc < 0 {
+        eprintln!("panda: libgit2 does not flush what it writes (the option was refused)");
+    }
 }
 
 /// Whether an allocation was refused on this thread since the last call.

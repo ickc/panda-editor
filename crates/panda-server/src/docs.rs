@@ -2080,6 +2080,75 @@ impl Docs {
         Ok(())
     }
 
+    /// A note's changes since the last commit discarded (DESIGN, "Git in
+    /// Panda", "Commit and discard"), as the git thread planned it: its text
+    /// in the last commit put back as a restore puts a version back (what
+    /// it holds now, unsaved typing included, saved to its history first;
+    /// every page that has it open receives the change; a notebook as a
+    /// notebook); a note not in git removed to the trash, as `remove`; a
+    /// note removed since made again, recorded `restored`. Call it off the
+    /// async threads.
+    pub fn discard(&self, path: &str, plan: panda_core::git::Discard) -> Result<(), Refusal> {
+        use panda_core::git::Discard;
+        self.shared.writable()?;
+        match plan {
+            Discard::Remove => self.remove(path).map(|_| ()),
+            Discard::Revive(bytes, executable) => {
+                self.alone("make a note again")?;
+                let _one = lock(&self.loading);
+                let t = self.library().target(path, None).map_err(refusal)?;
+                self.not_open_at(&t.path, path)?;
+                let key = self.key(path)?;
+                let rel = self.library().create_file(path, &bytes).map_err(refusal)?;
+                // (its mode in the last commit: git's `100755`, executable
+                // where it may be read)
+                #[cfg(unix)]
+                if executable && self.library().coordinated().is_none() {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Ok(m) = fs::metadata(&t.path) {
+                        let mode = m.permissions().mode();
+                        let _ = fs::set_permissions(
+                            &t.path,
+                            fs::Permissions::from_mode(mode | ((mode & 0o444) >> 2)),
+                        );
+                    }
+                }
+                #[cfg(not(unix))]
+                let _ = executable;
+                self.shared.db(|h| {
+                    h.forget(&key)?;
+                    h.record(&key, &bytes, Origin::Restored)
+                });
+                self.tell_made(&rel, vec![]);
+                Ok(())
+            }
+            Discard::Restore(bytes) => {
+                let (file, _) = self.library().resolve_document(path).map_err(|e| {
+                    match e.code() {
+                        ErrorCode::NotMarkdown => (
+                            ErrorCode::NotMarkdown,
+                            format!(
+                                "Panda discards the changes of the files it opens: discard those \
+                                 of {path} with git (git restore)."
+                            ),
+                        ),
+                        code => (code, e.to_string()),
+                    }
+                })?;
+                let doc = {
+                    let _one = lock(&self.loading);
+                    self.loaded(&file)?
+                };
+                let done = doc.restore_bytes(bytes);
+                // (a note no page has open is let go of again once saved)
+                let _ = doc.sync(true);
+                let _one = lock(&self.loading);
+                self.let_go(&doc);
+                done
+            }
+        }
+    }
+
     /// Saves every document with unsaved changes (at shutdown). Call it off
     /// the async threads.
     pub fn flush_all(&self) {
@@ -2602,6 +2671,24 @@ impl Doc {
             .db(|h| h.fetch(&key, n))
             .ok_or_else(db_failed)?
             .ok_or((ErrorCode::NotFound, format!("no version {n} of this file")))?;
+        self.restore_locked(&key, bytes)
+    }
+
+    /// The document's text made `bytes`, as `restore` makes a version's:
+    /// what it holds now saved to the history first, then `bytes` as an
+    /// update from `restore` and recorded `restored` (a note's changes
+    /// discarded: DESIGN, "Git in Panda", "Commit
+    /// and discard").
+    pub fn restore_bytes(&self, bytes: Vec<u8>) -> Result<(), Refusal> {
+        self.shared.writable()?;
+        let _io = lock(&self.io);
+        let key = self.key();
+        self.restore_locked(&key, bytes)
+    }
+
+    /// `restore`'s work, its `io` lock held.
+    fn restore_locked(&self, key: &str, bytes: Vec<u8>) -> Result<(), Refusal> {
+        let key = key.to_string();
         if self.kind() == Kind::Notebook {
             return self.restore_notebook(&key, bytes);
         }

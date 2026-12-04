@@ -175,6 +175,32 @@ pub enum Request {
         path: String,
         commit: String,
     },
+    /// What Commit… shows: the library's changed files, the branch, who
+    /// commits, and why nothing can be committed now if it cannot (added
+    /// 2026-12-04; DESIGN, "Git in Panda", "Commit and discard"). Reads only.
+    #[serde(rename = "git-changes")]
+    GitChanges {
+        id: u64,
+    },
+    /// Commits `paths` (the library's, as `git-changes` listed them; those
+    /// no longer changed are left out) with `message` (added 2026-12-04).
+    /// Refused unless the server was started with `--git` (or is an
+    /// application's).
+    #[serde(rename = "git-commit")]
+    GitCommit {
+        id: u64,
+        message: String,
+        paths: Vec<String>,
+    },
+    /// A note's changes since the last commit discarded: its text there
+    /// (recorded in its history first, as a restore), or a note not in git
+    /// removed to the trash, or a note removed made again (added
+    /// 2026-12-04). Refused unless the server was started with `--git`.
+    #[serde(rename = "git-discard")]
+    GitDiscard {
+        id: u64,
+        path: String,
+    },
     Search {
         id: u64,
         query: String,
@@ -394,6 +420,9 @@ impl Request {
             | Request::GitBase { id, .. }
             | Request::GitLog { id, .. }
             | Request::GitShow { id, .. }
+            | Request::GitChanges { id }
+            | Request::GitCommit { id, .. }
+            | Request::GitDiscard { id, .. }
             | Request::Search { id, .. }
             | Request::Table { id, .. }
             | Request::TaskPaper { id, .. }
@@ -909,6 +938,16 @@ pub enum Answer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<String>,
     },
+    /// `git-changes`: what Commit… shows.
+    GitChanges {
+        #[serde(rename = "git-changes")]
+        changes: crate::git::Changes,
+    },
+    /// `git-commit`: the commit made.
+    GitCommitted {
+        #[serde(rename = "git-committed")]
+        committed: crate::git::Committed,
+    },
     Search {
         hits: Vec<SearchHit>,
         more: bool,
@@ -1387,6 +1426,9 @@ mod tests {
             r#"{"t":"git-log","id":39,"path":"a.md"}"#,
             r#"{"t":"git-log","id":40,"path":"a.md","from":{"after":"0a1b","path":"b.md"}}"#,
             r#"{"t":"git-show","id":41,"path":"a.md","commit":"0a1b"}"#,
+            r#"{"t":"git-changes","id":42}"#,
+            r#"{"t":"git-commit","id":43,"message":"m","paths":["a.md"]}"#,
+            r#"{"t":"git-discard","id":44,"path":"a.md"}"#,
         ];
         for (i, c) in cases.iter().enumerate() {
             let r = parse_request(c).unwrap();
@@ -1712,6 +1754,38 @@ mod tests {
             ),
             Message::ok(
                 16,
+                Answer::GitChanges {
+                    changes: crate::git::Changes {
+                        files: vec![crate::git::Change {
+                            path: "a.md".into(),
+                            mark: crate::git::Mark::Removed,
+                            link: false,
+                            no_discard: true,
+                        }],
+                        branch: Some("main".into()),
+                        author: Some("Made Up <made-up@example.invalid>".into()),
+                        ..crate::git::Changes::default()
+                    },
+                },
+            ),
+            Message::ok(
+                16,
+                Answer::GitChanges {
+                    changes: crate::git::Changes::default(),
+                },
+            ),
+            Message::ok(
+                16,
+                Answer::GitCommitted {
+                    committed: crate::git::Committed {
+                        id: "0a1b".into(),
+                        count: 2,
+                        branch: "main".into(),
+                    },
+                },
+            ),
+            Message::ok(
+                16,
                 Answer::Search {
                     hits: vec![SearchHit {
                         path: "a.md".into(),
@@ -1866,6 +1940,7 @@ mod tests {
                         too_many: false,
                     }),
                     above: true,
+                    writes: true,
                 },
             },
             Message::Git {

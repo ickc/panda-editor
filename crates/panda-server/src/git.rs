@@ -32,6 +32,14 @@
 //!   stays stuck or spinning until Panda is quit (it cannot be stopped
 //!   from outside); it holds nothing of the library's state while it
 //!   works, only its folder's name, so a library stopped is let go.
+//! - **The writes** (DESIGN, "Git in Panda", "Commit and discard"):
+//!   `git-commit` and the plan of a `git-discard` run on the same thread,
+//!   so that nothing else of git is read while a commit writes; neither is
+//!   started unless Panda may write here ([`Git::writes`]: an
+//!   application's server, or `panda serve` and `panda open` started with
+//!   `--git`; the page cannot turn it on). A commit's budget grows with the
+//!   notes it takes and their bytes, once they are checked and sized
+//!   ([`commit_budget`], [`Grant`]).
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -74,6 +82,58 @@ pub const PAGE_TIME: Duration = Duration::from_secs(2);
 
 /// The most requests waiting for a library's git thread.
 pub const JOBS_MAX: usize = 64;
+
+/// What a commit may take for each note, beyond [`REQUEST_BUDGET`]
+/// (DESIGN, "Commit and discard", measured with libgit2 flushing
+/// each object to the disk: 0.86 ms a note in the first commit of 20,000
+/// notes, 1.39 ms in that of 100,000, the most Commit… lists; about
+/// four times that, for a slower disk): an honest commit of many notes is
+/// never taken for one that does not come back.
+pub const COMMIT_PER_NOTE: Duration = Duration::from_millis(5);
+
+/// What a commit may take for each MB it reads and stores (DESIGN, "Commit
+/// and discard", measured with bytes zlib cannot shrink: 10.7 to
+/// 13.3 ms a MB from one file of 64 MB to 128 of them; about four times
+/// that, for a slower disk).
+pub const COMMIT_PER_MB: Duration = Duration::from_millis(60);
+
+/// A commit's budget, once its notes are checked (each a name of the
+/// core's own listing, at most `CHANGES_MAX` of them) and sized (each at
+/// most `COMMIT_FILE_MAX`, together at most `COMMIT_BYTES_MAX`): never
+/// from what a page sent.
+pub fn commit_budget(notes: usize, bytes: u64) -> Duration {
+    let notes = u32::try_from(notes.min(git::CHANGES_MAX)).unwrap_or(u32::MAX);
+    let mb = u32::try_from(bytes.min(git::COMMIT_BYTES_MAX).div_ceil(1 << 20)).unwrap_or(u32::MAX);
+    budget(REQUEST_BUDGET) + COMMIT_PER_NOTE * notes + COMMIT_PER_MB * mb
+}
+
+/// The git thread's work under way, given more time by the work itself
+/// (a commit, once it knows what it takes): the clock counts again from
+/// now, against the new budget.
+pub struct Grant(Weak<Git>);
+
+impl Grant {
+    pub fn renew(&self, within: Duration) {
+        let Some(git) = self.0.upgrade() else {
+            return;
+        };
+        let mut a = lock(&git.asked);
+        if a.busy.is_some() {
+            a.works += 1;
+            let n = a.works;
+            if let Some(b) = a.busy.as_mut() {
+                b.0 = n;
+                b.1 = within;
+            }
+        }
+    }
+}
+
+/// The words for a write asked of a server that may not write to the
+/// repository (decision 5: `--git` at launch).
+pub const NO_WRITES: &str = "This Panda was started without --git, so it changes nothing in a \
+     git repository: it shows the repository only. Whoever starts it can start it with --git to \
+     commit from the page.";
 
 /// The budgets, in milliseconds, for the tests (`set_budget`, or
 /// `PANDA_GIT_BUDGET_MS` for a server started as a program): 0, the
@@ -124,6 +184,10 @@ pub const BUSY: &str = "Git is busy with this library's other requests: try agai
 /// What a request is answered with.
 type Reply = tokio::sync::oneshot::Sender<Result<Answer, Refusal>>;
 
+/// A discard's plan, from the git thread to the connection, which
+/// writes it (`Docs::discard`).
+pub type Planned = tokio::sync::oneshot::Receiver<Result<git::Discard, Refusal>>;
+
 /// A request's work, on the git thread: what it is given of the library.
 pub type Work = Box<dyn FnOnce(&mut Reader, &Snapshot) -> Result<Answer, Refusal> + Send>;
 
@@ -132,7 +196,7 @@ struct Asked {
     /// Something changed since the last reading, and since when.
     again: Option<Instant>,
     /// The requests waiting.
-    jobs: VecDeque<(Work, Reply)>,
+    jobs: VecDeque<(Work, Reply, Duration)>,
     /// The work under way: its number (`works`'), its budget, and the
     /// request's reply (`None`: a reading).
     busy: Option<(u64, Duration, Option<Reply>)>,
@@ -146,6 +210,8 @@ struct Asked {
 pub struct Git {
     /// The library's folder (the latch's key).
     root: PathBuf,
+    /// Panda may write to the repository (decision 5).
+    writes: bool,
     asked: Mutex<Asked>,
     wake: Condvar,
     /// What the pages were last told (`None`: nothing read yet).
@@ -164,16 +230,24 @@ pub struct Snapshot {
     pub lone: bool,
     pub coordinated: bool,
     pub trusted: bool,
+    /// Panda may write to the repository (`Git::writes`), and the library
+    /// is not read only.
+    pub writes: bool,
+    /// More time for the work under way.
+    pub grant: Grant,
 }
 
 impl Snapshot {
-    fn of(shared: &Shared) -> Snapshot {
+    fn of(shared: &Shared, git: &Arc<Git>) -> Snapshot {
+        let writes = git.writes;
         let library = &shared.library;
         Snapshot {
+            grant: Grant(Arc::downgrade(git)),
             root: library.root().to_path_buf(),
             lone: library.lone().is_some(),
             coordinated: library.coordinated().is_some(),
             trusted: shared.trust_now().0.trusted,
+            writes: writes && !library.is_read_only(),
         }
     }
 }
@@ -191,11 +265,13 @@ impl Git {
     /// and a second that only watches the time each piece of work takes).
     /// The threads end when `shared` is gone (but one stuck in libgit2).
     /// A library whose folder's git stopped answering earlier in this
-    /// process starts neither: it is not answering.
-    pub fn start(shared: &Arc<Shared>) -> Arc<Git> {
+    /// process starts neither: it is not answering. `writes`: Panda may
+    /// write to the repository (decision 5).
+    pub fn start(shared: &Arc<Shared>, writes: bool) -> Arc<Git> {
         let root = shared.library.root().to_path_buf();
         let stuck = latched(&root);
         let git = Arc::new(Git {
+            writes,
             asked: Mutex::new(Asked {
                 again: Some(Instant::now()),
                 stuck,
@@ -237,10 +313,25 @@ impl Git {
         lock(&self.view).clone()
     }
 
+    /// Whether Panda may write to this library's repository (decision 5:
+    /// an application's server, or one started with `--git`).
+    pub fn writes(&self) -> bool {
+        self.writes
+    }
+
     /// Hands a request to the git thread; its answer comes on the
     /// returned channel (refused at once when git is not answering or too
     /// many wait).
     pub fn ask(&self, work: Work) -> tokio::sync::oneshot::Receiver<Result<Answer, Refusal>> {
+        self.ask_within(work, budget(REQUEST_BUDGET))
+    }
+
+    /// [`Git::ask`] with a budget of its own.
+    pub fn ask_within(
+        &self,
+        work: Work,
+        within: Duration,
+    ) -> tokio::sync::oneshot::Receiver<Result<Answer, Refusal>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let mut a = lock(&self.asked);
         if a.stuck {
@@ -248,11 +339,34 @@ impl Git {
         } else if a.jobs.len() >= JOBS_MAX {
             let _ = tx.send(Err((ErrorCode::Git, BUSY.to_string())));
         } else {
-            a.jobs.push_back((work, tx));
+            a.jobs.push_back((work, tx, within));
             drop(a);
             self.wake.notify_all();
         }
         rx
+    }
+
+    /// A discard's plan, made on the git thread (`git::Repo::discard`):
+    /// the plan, and the work's own answer (refused at once when git is
+    /// not answering or too many wait; then the plan never comes).
+    pub fn plan_discard(
+        &self,
+        path: String,
+    ) -> (
+        Planned,
+        tokio::sync::oneshot::Receiver<Result<Answer, Refusal>>,
+    ) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let work: Work = Box::new(move |_, snapshot| {
+            let planned = (|| {
+                let repo = for_write(snapshot, &path)?;
+                repo.discard(&path).map_err(|e| (ErrorCode::Git, e))
+            })();
+            let _ = tx.send(planned);
+            Ok(Answer::Done {})
+        });
+        let ran = self.ask(work);
+        (rx, ran)
     }
 
     /// Tells every page `view` if it is not what they were told last.
@@ -280,7 +394,7 @@ impl Git {
             return;
         }
         a.stuck = true;
-        let mut replies: Vec<Reply> = a.jobs.drain(..).map(|(_, r)| r).collect();
+        let mut replies: Vec<Reply> = a.jobs.drain(..).map(|(_, r, _)| r).collect();
         if let Some((_, _, reply)) = a.busy.as_mut()
             && let Some(r) = reply.take()
         {
@@ -310,7 +424,7 @@ pub struct Reader {
 
 /// What the thread does next.
 enum Next {
-    Job(Work, Reply),
+    Job(Work, Reply, Duration),
     Read,
     Wait(Duration),
 }
@@ -325,8 +439,8 @@ fn run(git: &Arc<Git>, shared: &Weak<Shared>) {
                 return;
             }
             let mut a = a;
-            if let Some((work, reply)) = a.jobs.pop_front() {
-                Next::Job(work, reply)
+            if let Some((work, reply, within)) = a.jobs.pop_front() {
+                Next::Job(work, reply, within)
             } else if let Some(since) = a.again {
                 // gathered, and the gap kept
                 let mut ready = since + GATHER;
@@ -347,7 +461,7 @@ fn run(git: &Arc<Git>, shared: &Weak<Shared>) {
         let snapshot = match &next {
             Next::Wait(_) => None,
             _ => match shared.upgrade() {
-                Some(s) => Some(Snapshot::of(&s)),
+                Some(s) => Some(Snapshot::of(&s, git)),
                 None => return,
             },
         };
@@ -365,9 +479,9 @@ fn run(git: &Arc<Git>, shared: &Weak<Shared>) {
                     return;
                 }
             }
-            Next::Job(work, reply) => {
+            Next::Job(work, reply, within) => {
                 let snapshot = snapshot.unwrap_or_else(|| unreachable!());
-                lock(&git.asked).begin(budget(REQUEST_BUDGET), Some(reply));
+                lock(&git.asked).begin(within, Some(reply));
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     work(&mut reader, &snapshot)
                 }))
@@ -527,6 +641,7 @@ impl Reader {
                         head: Some(head),
                         marks: Some(marks),
                         above: repo.above(),
+                        writes: snapshot.writes,
                     };
                 }
                 // (removed, or changed under it: opened again, once)
@@ -682,6 +797,49 @@ pub fn show(path: String, commit: String) -> Work {
                 .map(|b| text(b, "The note's text before that commit"))
                 .transpose()?,
         })
+    })
+}
+
+/// The repository, for a page's write (on the git thread): as
+/// [`for_request`], and Panda may write here.
+fn for_write(snapshot: &Snapshot, path: &str) -> Result<git::Repo, Refusal> {
+    if !snapshot.writes {
+        return Err((ErrorCode::Git, NO_WRITES.to_string()));
+    }
+    for_request(snapshot, path)
+}
+
+/// `git-changes`: what Commit… shows (reads only; `writes` false says so
+/// in `refused`).
+pub fn changes() -> Work {
+    Box::new(move |_, snapshot| {
+        // (any plain name: the library's own folder is asked about)
+        let repo = for_request(snapshot, "x")?;
+        let mut changes = repo.changes().map_err(|e| (ErrorCode::Git, e))?;
+        if !snapshot.writes {
+            changes.refused = Some(NO_WRITES.to_string());
+        }
+        Ok(Answer::GitChanges { changes })
+    })
+}
+
+/// `git-commit`: `paths` committed with `message`.
+pub fn commit(paths: Vec<String>, message: String) -> Work {
+    Box::new(move |_, snapshot| {
+        let repo = for_write(snapshot, "x")?;
+        // (a page's names, each a plain one: the commit takes only those
+        // its own listing has, which are)
+        let paths: Vec<String> = paths.into_iter().filter(|p| git::plain_path(p)).collect();
+        // (its budget from what it takes, once checked and sized)
+        let committed = repo
+            .commit_with(&paths, &message, &mut |step| {
+                if let git::Step::Sized { notes, bytes } = step {
+                    snapshot.grant.renew(commit_budget(notes, bytes));
+                }
+                false
+            })
+            .map_err(|e| (ErrorCode::Git, e))?;
+        Ok(Answer::GitCommitted { committed })
     })
 }
 

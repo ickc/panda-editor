@@ -184,6 +184,12 @@ pub struct Config {
     /// takes no typing. The macOS application's manual; `panda serve
     /// --read-only`. Not with `lone`, `own` or `coordination`.
     pub read_only: bool,
+    /// Panda may write to the library's git repository (DESIGN, "Git in
+    /// Panda", decision 5, and "Commit and discard": Commit…, a note's
+    /// changes discarded): the applications' servers, and `panda serve`
+    /// and `panda open` started with `--git`. Without it the repository is
+    /// shown and nothing is written to it, whatever a page asks.
+    pub git: bool,
 }
 
 pub struct AppState {
@@ -440,8 +446,11 @@ impl AppState {
             gate,
         ));
         // the library's git, read on its own thread (DESIGN, "Git in
-        // Panda"), shown with or without `--git`
-        let _ = docs.shared().git.set(git::Git::start(docs.shared_arc()));
+        // Panda"), shown with or without `--git`, written to only with it
+        let _ = docs
+            .shared()
+            .git
+            .set(git::Git::start(docs.shared_arc(), config.git));
         let user_watcher = match user.path() {
             Some(_) => match user::watch(user.clone(), docs.clone()) {
                 Ok(w) => Some(w),

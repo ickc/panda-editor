@@ -115,6 +115,28 @@ impl Conn {
             return self.refuse(Some(id), ErrorCode::Git, "Git is not read here.");
         };
         let rx = g.ask(work);
+        self.answer_later(id, rx);
+    }
+
+    /// The library's git, when Panda may write to its repository (decision
+    /// 5: `--git` at launch, or an application's server); otherwise the
+    /// request is refused, and `None`.
+    fn writing(&self, id: u64) -> Option<Arc<crate::git::Git>> {
+        match self.state.docs.shared().git.get() {
+            Some(g) if g.writes() && !self.state.docs.library().is_read_only() => Some(g.clone()),
+            _ => {
+                self.refuse(Some(id), ErrorCode::Git, crate::git::NO_WRITES);
+                None
+            }
+        }
+    }
+
+    /// Answers request `id` when the git thread's answer comes.
+    fn answer_later(
+        &self,
+        id: u64,
+        rx: tokio::sync::oneshot::Receiver<Result<Answer, crate::docs::Refusal>>,
+    ) {
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let m = match rx.await {
@@ -403,6 +425,56 @@ impl Conn {
             Request::GitLog { id, path, from } => self.git(id, crate::git::log(path, from)),
             Request::GitShow { id, path, commit } => {
                 self.git(id, crate::git::show(path, commit));
+            }
+            // (DESIGN, "Git in Panda", "Commit and discard"): what
+            // Commit… shows; a commit and a discard only where Panda may
+            // write to the repository (`--git`, or an application's)
+            Request::GitChanges { id } => {
+                // (what the pages show is listed: typing not saved yet is
+                // saved first, as for a commit)
+                let docs = self.state.docs.clone();
+                let _ = blocking(move || {
+                    docs.flush_all();
+                    Ok(())
+                })
+                .await;
+                self.git(id, crate::git::changes());
+            }
+            Request::GitCommit { id, message, paths } => {
+                let Some(g) = self.writing(id) else { return };
+                // what the pages show is on disk first: a commit takes the
+                // files as they are
+                let docs = self.state.docs.clone();
+                let _ = blocking(move || {
+                    docs.flush_all();
+                    Ok(())
+                })
+                .await;
+                // (the budget a request has, until the commit knows what it
+                // takes: `git::commit`)
+                let rx = g.ask(crate::git::commit(paths, message));
+                self.answer_later(id, rx);
+            }
+            Request::GitDiscard { id, path } => {
+                let Some(g) = self.writing(id) else { return };
+                let (plan, ran) = g.plan_discard(path.clone());
+                let (state, tx) = (self.state.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let result = match ran.await {
+                        Ok(Ok(_)) => match plan.await {
+                            Ok(Ok(plan)) => blocking(move || state.docs.discard(&path, plan)).await,
+                            Ok(Err(r)) => Err(r),
+                            Err(_) => Err((ErrorCode::Git, crate::git::STUCK.to_string())),
+                        },
+                        Ok(Err(r)) => Err(r),
+                        Err(_) => Err((ErrorCode::Git, crate::git::STUCK.to_string())),
+                    };
+                    let m = match result {
+                        Ok(()) => Message::ok(id, Answer::Done {}),
+                        Err((code, message)) => Message::error(Some(id), code, &message),
+                    };
+                    tx.send(&m);
+                });
             }
             Request::Search { id, query, fetch } => {
                 // (on the blocking threads: another page's typing does not

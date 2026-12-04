@@ -376,6 +376,13 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 | Notebook: disconnect from the kernel |  |  | `notebook.disconnect` |
 | Notebook: shut the kernel down |  |  | `notebook.shutdown` |
 
+### Git
+
+| Command | Apple keyboard | Other keyboard | Name |
+|---|---|---|---|
+| Git: commit… |  |  | `git.commit` |
+| Git: discard this note's changes… |  |  | `git.discard` |
+
 ### Libraries
 
 | Command | Apple keyboard | Other keyboard | Name |

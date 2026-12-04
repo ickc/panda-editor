@@ -1428,6 +1428,8 @@ export const TITLES: Readonly<Record<string, string>> = {
   "notebook.disconnect": "Notebook: disconnect from the kernel",
   "notebook.shutdown": "Notebook: shut the kernel down",
   "note.copy_notebook": "Save a copy as a notebook",
+  "git.commit": "Git: commit…",
+  "git.discard": "Git: discard this note's changes…",
   "library.trust": "Trust this library",
   "library.restrict": "Restrict this library",
   "library.switch": "Switch library…",
