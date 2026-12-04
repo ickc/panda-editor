@@ -504,6 +504,11 @@ pub enum Message {
         html: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         blocks: Vec<u32>,
+        /// Where blocks inside the pieces begin (`render::Rendered::inner`,
+        /// added 2026-12-04): for each piece, a count, then one number a
+        /// block (`gap << 3 | kind`); absent when no piece has one.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        inner: Vec<u32>,
         /// With `keep`, this is a patch (`render::Patch`) of the `rendered`
         /// of version `base`, which every follower was sent: `keep[0]`
         /// of its pieces, then `html` and `blocks` (the pieces between),
@@ -1439,6 +1444,7 @@ mod tests {
             version: 9,
             html: "<p>x</p>\n".into(),
             blocks: vec![8, 1, 0, 1, 0, 0],
+            inner: Vec::new(),
             base: None,
             keep: None,
             gap: None,
@@ -1725,6 +1731,7 @@ mod tests {
                 version: 3,
                 html: "<p>x</p>\n".into(),
                 blocks: vec![8, 1, 0, 1, 0, 0],
+                inner: Vec::new(),
                 base: None,
                 keep: None,
                 gap: None,
@@ -1734,6 +1741,7 @@ mod tests {
                 version: 4,
                 html: "\n<p>y</p>".into(),
                 blocks: vec![9, 2, 0],
+                inner: vec![1, 8],
                 base: Some(3),
                 keep: Some([1, 1]),
                 gap: Some(0),

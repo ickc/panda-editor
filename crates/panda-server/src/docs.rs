@@ -3673,7 +3673,7 @@ impl Doc {
                 (styling, Some(layout), Some((nb, path, shown)))
             })
             .await;
-            let (styling, layout, now) = match made_now {
+            let (mut styling, layout, now) = match made_now {
                 Ok(m) => m,
                 // the runtime is ending
                 Err(e) if e.is_cancelled() => return,
@@ -3683,6 +3683,8 @@ impl Doc {
                 }
             };
             made = now;
+            // (where the blocks inside blocks begin: for the preview's map)
+            let anchors = std::mem::take(&mut styling.anchors);
             let shown = made.as_ref().map(|(_, _, shown)| shown.clone());
             // (too large to send: neither styling nor preview)
             let size = json_len(&all_tokens(&self.key(), version, &styling));
@@ -3747,26 +3749,29 @@ impl Doc {
                 s.shown = shown.clone();
             }
             let path = self.key();
-            let r = match tokio::task::spawn_blocking(move || match (layout, shown) {
-                (Some(layout), Some(shown)) => {
-                    let mut budget = shown::PREVIEW_BUDGET;
-                    render::render_notebook(
-                        &text,
-                        &layout,
-                        &mut |n| {
-                            let html = shown.preview(n, &path, extensions)?;
-                            if html.len() > budget {
-                                budget = 0;
-                                return Some(shown::NOT_SHOWN.to_string());
-                            }
-                            budget -= html.len();
-                            Some(html.to_string())
-                        },
-                        extensions,
-                    )
-                }
-                _ if outline => render::render_taskpaper(&text),
-                _ => render::render_note(&text, extensions),
+            let r = match tokio::task::spawn_blocking(move || {
+                let r = match (layout, shown) {
+                    (Some(layout), Some(shown)) => {
+                        let mut budget = shown::PREVIEW_BUDGET;
+                        render::render_notebook(
+                            &text,
+                            &layout,
+                            &mut |n| {
+                                let html = shown.preview(n, &path, extensions)?;
+                                if html.len() > budget {
+                                    budget = 0;
+                                    return Some(shown::NOT_SHOWN.to_string());
+                                }
+                                budget -= html.len();
+                                Some(html.to_string())
+                            },
+                            extensions,
+                        )
+                    }
+                    _ if outline => render::render_taskpaper(&text),
+                    _ => render::render_note(&text, extensions),
+                };
+                render::with_inner(r, &anchors)
             })
             .await
             {
@@ -3801,6 +3806,7 @@ impl Doc {
                     version,
                     html: p.html.clone(),
                     blocks: p.blocks.clone(),
+                    inner: p.inner.clone(),
                     base: Some(*base),
                     keep: Some(p.keep),
                     gap: Some(p.gap),
@@ -4181,6 +4187,7 @@ fn whole(path: &str, version: u64, r: &render::Rendered) -> Message {
         version,
         html: r.html.clone(),
         blocks: r.blocks.clone(),
+        inner: r.inner.clone(),
         base: None,
         keep: None,
         gap: None,

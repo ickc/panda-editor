@@ -15,14 +15,19 @@
 //   is placed again from the editor, whose place a change does not move:
 //   so its place survives an edit above it, in every engine.
 // - WebKit runs none of this page's listeners on the frame (it runs no
-//   script), so nothing is heard from inside it: while the preview leads,
-//   or has the focus, this page looks at it once a frame (its scroll
-//   position, its selection) and does nothing otherwise.
+//   script), so nothing is heard from inside it: while the preview has the
+//   focus or the pointer, this page looks at it once a frame (its scroll
+//   position, its selection) and does nothing otherwise. A selection that
+//   a render collapsed (its node replaced) is not a click.
 // - A click in the preview that is not on a link leaves a collapsed
 //   selection where it landed, in the three engines: once the button is up
 //   (the frame's `:active` is gone) and no second click came for a moment,
-//   the editor's cursor goes to the first line of that block, and the
-//   editor takes the focus. A double click selects a word: the editor
+//   the editor's cursor goes to the first line of that block (the
+//   innermost the map knows: a list's item), at the height the block has in
+//   the preview, and the editor takes the focus. The preview does not move
+//   (a click in a pane never scrolls it) until the person acts in the
+//   editor: so the second click of a slow double click (later than that
+//   moment) lands on the word the first did. A double click selects a word: the editor
 //   selects that word (wordpick.ts, wordplace.ts) once no third click came.
 //   It is told from a drag by its event where the frame's events reach
 //   this page (Chromium, Firefox), and in WebKit by the selection: one
@@ -148,6 +153,13 @@ export class Follow {
   private lastLinks = 0;
   /** On a narrow screen: the line the pane being left showed. */
   private leftAt: number | null = null;
+  /** A click in the preview placed the editor: the preview stays where
+   * it is until the person acts in the editor (a key, a click, a wheel),
+   * the preview leads, or anything else moves the cursor or changes the
+   * text (a heading chosen in Contents, a command). */
+  private still = false;
+  /** `select` is dispatching (its own update is not "anything else"). */
+  private selecting = false;
 
   constructor(
     private readonly preview: Preview,
@@ -159,6 +171,7 @@ export class Follow {
     frame.addEventListener("pointerenter", () => {
       this.pointerIn = true;
       this.lead("preview");
+      this.kick();
     });
     frame.addEventListener("pointerleave", () => (this.pointerIn = false));
     // the focus went into the frame (a click, Tab): this page's window
@@ -177,6 +190,7 @@ export class Follow {
 
   /** Turns following on or off (`view.follow`, Panda's menu). */
   switch(): void {
+    this.still = false;
     this.set(!this.on);
     remember("follow", this.on ? "on" : "off");
     if (this.on) this.toPreview(false);
@@ -194,25 +208,32 @@ export class Follow {
     this.view = view;
     this.leader = "editor";
     this.cursorMoved = false;
+    this.still = false;
     const editorLeads = () => this.lead("editor");
+    // the person acts in the editor (the focus given to it does not)
+    const acts = () => {
+      this.still = false;
+      editorLeads();
+    };
     // a wheel or the scroll bar scrolls the editor by itself; a key or a
     // click moves the cursor too (the update says so)
     const scrolledByHand = () => {
+      this.still = false;
       this.lead("editor");
       this.cursorMoved = false;
     };
-    const down = (e: PointerEvent) => (e.target === view.scrollDOM ? scrolledByHand() : editorLeads());
+    const down = (e: PointerEvent) => (e.target === view.scrollDOM ? scrolledByHand() : acts());
     const scrolled = () => {
-      if (this.leader === "editor") this.toPreview(this.cursorMoved);
+      if (this.leader === "editor" && !this.still) this.toPreview(this.cursorMoved);
     };
-    view.dom.addEventListener("keydown", editorLeads);
+    view.dom.addEventListener("keydown", acts);
     view.dom.addEventListener("focusin", editorLeads);
     view.dom.addEventListener("pointerdown", down);
     view.dom.addEventListener("wheel", scrolledByHand, { passive: true });
     view.dom.addEventListener("touchstart", scrolledByHand, { passive: true });
     view.scrollDOM.addEventListener("scroll", scrolled);
     this.unlisten = () => {
-      view.dom.removeEventListener("keydown", editorLeads);
+      view.dom.removeEventListener("keydown", acts);
       view.dom.removeEventListener("focusin", editorLeads);
       view.dom.removeEventListener("pointerdown", down);
       view.dom.removeEventListener("wheel", scrolledByHand);
@@ -246,6 +267,7 @@ export class Follow {
   /** The editor's update: the cursor moved, or the text changed. */
   editorUpdated(u: ViewUpdate): void {
     if (!u.selectionSet && !u.docChanged) return;
+    if (!this.selecting) this.still = false;
     this.preview.mark(this.cursorLine());
     // (a change of the text waits for its preview: placing the old one
     // by the new lines would move it twice)
@@ -332,7 +354,10 @@ export class Follow {
 
   private lead(pane: "editor" | "preview"): void {
     this.leader = pane;
-    if (pane === "preview") this.kick();
+    if (pane === "preview") {
+      this.still = false;
+      this.kick();
+    }
   }
 
   private cursorLine(): number | null {
@@ -398,10 +423,11 @@ export class Follow {
   private tick(): void {
     this.ticking = false;
     const doc = this.preview.shown();
+    const changed = this.dirty;
     if (this.dirty) {
       this.dirty = false;
       this.preview.mark(this.cursorLine());
-      this.toPreview(this.leader === "editor" && this.cursorMoved);
+      if (!this.still) this.toPreview(this.leader === "editor" && this.cursorMoved);
     } else if (doc !== null && this.on && this.leader === "preview") {
       const y = doc.defaultView?.scrollY ?? 0;
       if (y !== this.previewTop) {
@@ -409,13 +435,16 @@ export class Follow {
         this.toEditor(doc);
       }
     }
-    const focused = document.activeElement === this.frame;
-    if (doc !== null && focused) this.clicked(doc);
+    // (looked at while the pointer is on it too: WebKit can select a word
+    // there without moving the focus, the second click of a double click
+    // whose first gave the editor the focus)
+    const looking = document.activeElement === this.frame || this.pointerIn;
+    if (doc !== null && looking) this.clicked(doc, changed);
     else {
       this.seen = "none";
       this.gesture = null;
     }
-    if (focused || (this.on && this.leader === "preview" && this.pointerIn)) this.kick();
+    if (looking) this.kick();
   }
 
   /** The frame's events reach this page (Chromium, Firefox): a double
@@ -438,8 +467,11 @@ export class Follow {
 
   /** A click or a double click in the preview, seen by the selection it
    * left (and, where the engine tells this page, by its events): acted
-   * on once the button is up and no other click came for `CLICKS_MS`. */
-  private clicked(doc: Document): void {
+   * on once the button is up and no other click came for `CLICKS_MS`.
+   * `changed`: the preview's content changed since the last look (a
+   * render): a selection then collapsed is the render's doing (its node
+   * replaced), not a click. */
+  private clicked(doc: Document, changed: boolean): void {
     this.listen(doc);
     const sel = doc.getSelection();
     const node = sel?.anchorNode ?? null;
@@ -458,7 +490,7 @@ export class Follow {
     const key: Seen = [node, sel.anchorOffset, sel.focusNode, sel.focusOffset];
     if (key.some((v, i) => v !== this.lastSeen[i])) {
       this.lastSeen = key;
-      if (sel.isCollapsed) this.gesture = { word: false, link: linked, up: null };
+      if (sel.isCollapsed) this.gesture = changed ? null : { word: false, link: linked, up: null };
       else {
         // one word, all at once (a drag grows a letter at a time, and
         // starts collapsed: that selection is the person's, left alone);
@@ -484,16 +516,18 @@ export class Follow {
     else this.toBlock(node);
   }
 
-  /** A click: the cursor at the first line of its block. */
+  /** A click: the cursor at the first line of its block (the innermost
+   * the map knows: a list's item, not the list), at the block's height. */
   private toBlock(node: Node): void {
-    const lines = this.preview.map()?.linesOf(node) ?? null;
+    const piece = this.preview.map()?.pieceOf(node) ?? null;
     const view = this.view;
-    if (lines === null || view === null) return;
-    this.select(view, view.state.doc.line(Math.min(lines[0], view.state.doc.lines)).from);
+    if (piece === null || view === null) return;
+    const first = piece.nodes.find((n) => n.nodeType === Node.ELEMENT_NODE) as Element | undefined;
+    this.select(view, view.state.doc.line(Math.min(piece.lines[0], view.state.doc.lines)).from, undefined, first?.getBoundingClientRect().top);
   }
 
   /** A double click on a word: that word selected, or the first line of
-   * its block when it is not found in the text. */
+   * its block when it is not found in the text; at the word's height. */
   private toWord(range: Range): void {
     const piece = this.preview.map()?.pieceOf(range.startContainer) ?? null;
     const view = this.view;
@@ -502,16 +536,31 @@ export class Follow {
     const first = text.line(Math.min(piece.lines[0], text.lines));
     const last = text.line(Math.min(piece.lines[1], text.lines));
     const place = wordPlace(range, piece.nodes, text.sliceString(first.from, last.to));
-    if (place === null) this.select(view, first.from);
-    else this.select(view, first.from + place[0], first.from + place[1]);
+    const y = range.getBoundingClientRect().top;
+    if (place === null) this.select(view, first.from, undefined, y);
+    else this.select(view, first.from + place[0], first.from + place[1], y);
   }
 
   /** Puts the editor's selection at `anchor`..`head` and gives it the
-   * focus; a hidden editor (one pane at a time) lands there when shown. */
-  private select(view: EditorView, anchor: number, head = anchor): void {
+   * focus, its head at `y` from the editor's top (the height of what was
+   * clicked in the preview, from the preview's top) when it is in the
+   * editor's view; the preview stays where it is (`still`). A hidden
+   * editor (one pane at a time) lands there when shown. */
+  private select(view: EditorView, anchor: number, head = anchor, y?: number): void {
     this.leader = "editor";
     this.cursorMoved = false;
-    view.dispatch({ selection: { anchor, head }, effects: EditorView.scrollIntoView(head, { y: "nearest" }) });
+    this.still = true;
+    const height = view.scrollDOM.clientHeight;
+    const scroll =
+      y !== undefined && y >= 0 && y < height - 2 * view.defaultLineHeight
+        ? EditorView.scrollIntoView(head, { y: "start", yMargin: y })
+        : EditorView.scrollIntoView(head, { y: "nearest" });
+    this.selecting = true;
+    try {
+      view.dispatch({ selection: { anchor, head }, effects: scroll });
+    } finally {
+      this.selecting = false;
+    }
     if (visible(view.scrollDOM)) view.focus();
     else this.landing = head;
   }

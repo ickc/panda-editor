@@ -70,3 +70,23 @@ test("the rendering is read back whole, as the last one taken made it", () => {
   r.clear();
   assert.equal(r.current, null);
 });
+
+test("the blocks inside the pieces: taken, patched, read back", () => {
+  const r = new Renderings();
+  // the second piece has two blocks inside (an item at its first line, a
+  // row two lines further), the others none
+  const first = r.take({ ...whole, inner: [0, 2, 0, 17, 0, 0] });
+  assert.deepEqual(first.inner, [[], [0, 17], [], []]);
+  // a patch of the third piece, which now has one; the second's kept
+  const next = r.take({ path: "a.md", version: 4, base: 3, keep: [2, 1], gap: 2, html: "\n<p>Four</p>", blocks: [12, 2, 0], inner: [1, 0] });
+  assert.deepEqual(next.inner, [[], [0, 17], [0], []]);
+  assert.deepEqual(r.current, next);
+  // a patch without `inner`: its pieces have none
+  const third = r.take({ path: "a.md", version: 5, base: 4, keep: [1, 2], gap: 2, html: "\n<p>𝑥</p>", blocks: [10, 2, 0] });
+  assert.deepEqual(third.inner, [[], [], [0], []]);
+  // none left: no `inner` at all
+  const fourth = r.take({ path: "a.md", version: 6, base: 5, keep: [2, 1], gap: 2, html: "\n<p>Five</p>", blocks: [12, 2, 0] });
+  assert.equal("inner" in fourth, false);
+  // an `inner` that does not fit its pieces: left out
+  assert.equal("inner" in r.take({ ...whole, version: 9, inner: [5, 1] }), false);
+});

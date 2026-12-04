@@ -25,7 +25,9 @@
 # time to the first formula with each math font (e2e/tests/settings.spec.ts,
 # "by hand: ..."); RELAUNCH_MEASURE=1 a
 # fresh page restoring a library's tabs (e2e/tests/relaunch.spec.ts, "by
-# hand: ..."). E2E_GIT=N makes the main library a git repository of N
+# hand: ..."); LONGLIST_MEASURE=1 where the line typed is in the preview
+# in a long nested list, and LONGLIST_HUNT=1 double clicks throughout one
+# (e2e/tests/longlist.spec.ts, "by hand: ..."). E2E_GIT=N makes the main library a git repository of N
 # made-up notes and 1,000 commits besides its own files, all committed
 # (DESIGN, "Git in Panda", measured), and E2E_GIT_OFF=1 then takes its
 # .git away (the same files, no repository): a key's time
@@ -526,6 +528,7 @@ podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -e PANDA_RESTART_URL="$rurl" -e PANDA_RESTART_LIBRARY="$work/restart/library" -e PANDA_CONTROL="$work/restart/control" \
     -e PANDA_SOAK="$work/soak" -e SOAK_ENGINES="$soak_engines" -e SOAK_SEED="${SOAK_SEED:-}" -e SOAK_SECONDS="${SOAK_SECONDS:-}" -e SOAK_WITHOUT="${SOAK_WITHOUT:-}" -e FIGURES_MEASURE="${FIGURES_MEASURE:-}" -e CSV_MEASURE="${CSV_MEASURE:-}" \
     -e NOTEBOOK_MEASURE="${NOTEBOOK_MEASURE:-}" -e CONTENTS_MEASURE="${CONTENTS_MEASURE:-}" -e LIVE_MEASURE="${LIVE_MEASURE:-}" -e TYPING_MEASURE="${TYPING_MEASURE:-}" \
+    -e LONGLIST_MEASURE="${LONGLIST_MEASURE:-}" -e LONGLIST_HUNT="${LONGLIST_HUNT:-}" \
     -e APP_MEASURE="${APP_MEASURE:-}" -e LIST_SEED="${LIST_SEED:-}" -e LIST_CASES="${LIST_CASES:-}" -e BOUNCE_MEASURE="${BOUNCE_MEASURE:-}" -e BOUNCE_DELAY="${BOUNCE_DELAY:-}" -e CURSORS_MEASURE="${CURSORS_MEASURE:-}" -e MATH_FONT_MEASURE="${MATH_FONT_MEASURE:-}" \
     "$image" npx playwright test "$@" || status=$?
 

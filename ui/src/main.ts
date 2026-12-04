@@ -2715,7 +2715,7 @@ conn.onEvent((e) => {
       const r = tab.renderings.take(e);
       // a patch of a rendering this page does not have: the whole, then
       if (r === null) void conn.request({ t: "render", path: e.path }).catch(() => {});
-      else if (shown) preview.show(e.path, r.html, r.blocks, e.keep);
+      else if (shown) preview.show(e.path, r.html, r.blocks, e.keep, r.inner);
       break;
     }
     case "outputs":

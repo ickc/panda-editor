@@ -35,8 +35,56 @@ pub struct Rendered {
     /// the first), and how many lines it has after its first; `0, 0` for a
     /// piece that has no lines (the end: the footnotes).
     pub blocks: Vec<u32>,
+    /// `rendered`'s `inner` (DESIGN.md, protocol 0): for each piece in
+    /// turn, where the blocks inside it begin that the page finds again
+    /// in its HTML ([`Inner`]: a list's items, a table's rows...): how
+    /// many, then one number each, `gap << 3 | kind`, `gap` being how far
+    /// its line is past the one before (the first: past the piece's first
+    /// line). Empty when no piece has any.
+    pub inner: Vec<u32>,
+    /// Where each piece's part of `inner` ends (empty with `inner`).
+    inner_cuts: Vec<usize>,
     /// Where each piece ends in `html`, in bytes (for [`patch`]).
     cuts: Vec<usize>,
+}
+
+/// A block inside a piece whose first line the preview's map is told
+/// (DESIGN.md, "The panes kept together"), so that a line deep in a long
+/// list is placed by its item, not guessed across the list. Each is an
+/// element of pandoc's HTML that the page finds by its tag, in order, in
+/// the piece: a kind is used in a piece only where as many elements are
+/// found as the reader read blocks (raw HTML can add one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Inner {
+    /// A list's item, `<li>`.
+    Item = 0,
+    /// A table's row, `<tr>`.
+    Row = 1,
+    /// A definition list's term, `<dt>`.
+    Term = 2,
+    /// A definition, `<dd>`.
+    Definition = 3,
+    /// A block quotation, `<blockquote>`.
+    Quote = 4,
+    /// A code block, `<pre>`.
+    Code = 5,
+}
+
+impl Inner {
+    /// The kind of an element span of pandadown's, if it is one.
+    pub fn of(kind: pandadown::SpanKind) -> Option<Inner> {
+        use pandadown::SpanKind as K;
+        Some(match kind {
+            K::ListItem => Inner::Item,
+            K::TableRow => Inner::Row,
+            K::DefinitionTerm => Inner::Term,
+            K::Definition => Inner::Definition,
+            K::BlockQuote => Inner::Quote,
+            K::CodeBlock => Inner::Code,
+            _ => return None,
+        })
+    }
 }
 
 /// What turns one rendering into the next (DESIGN.md, protocol 0:
@@ -52,9 +100,11 @@ pub struct Patch {
     /// (the lines between moved; the pieces after it keep theirs); 0 when
     /// no end piece is kept.
     pub gap: u32,
-    /// The pieces between, as `Rendered`'s `html` and `blocks`.
+    /// The pieces between, as `Rendered`'s `html`, `blocks` and `inner`
+    /// (empty when none of them has an inner block).
     pub html: String,
     pub blocks: Vec<u32>,
+    pub inner: Vec<u32>,
 }
 
 impl Rendered {
@@ -63,15 +113,67 @@ impl Rendered {
     }
 
     /// Piece `i`: its HTML, its distance from the piece before, its lines
-    /// after the first.
-    fn piece(&self, i: usize) -> (&str, u32, u32) {
+    /// after the first, its part of `inner`.
+    fn piece(&self, i: usize) -> (&str, u32, u32, &[u32]) {
         let start = if i == 0 { 0 } else { self.cuts[i - 1] };
         (
             &self.html[start..self.cuts[i]],
             self.blocks[3 * i + 1],
             self.blocks[3 * i + 2],
+            // (its blocks, without their count: none is none however sent)
+            self.inner_of(i).get(1..).unwrap_or_default(),
         )
     }
+
+    /// Piece `i`'s part of `inner`, its count first (nothing when `inner`
+    /// is empty).
+    fn inner_of(&self, i: usize) -> &[u32] {
+        match self.inner_cuts.get(i) {
+            Some(&end) => &self.inner[if i == 0 { 0 } else { self.inner_cuts[i - 1] }..end],
+            None => &[],
+        }
+    }
+}
+
+/// `r` with its pieces' inner blocks (`Rendered::inner`): `anchors`, the
+/// text's (`style::Styling::anchors`, the same text's), each given to the
+/// piece whose lines have it; those of no piece (in a note's definition)
+/// are left out.
+pub fn with_inner(mut r: Rendered, anchors: &[(u32, Inner)]) -> Rendered {
+    r.inner.clear();
+    r.inner_cuts.clear();
+    if anchors.is_empty() {
+        return r;
+    }
+    let mut next = 0;
+    let mut last_line = 0;
+    let mut any = false;
+    for b in r.blocks.chunks(3) {
+        let at = r.inner.len();
+        r.inner.push(0);
+        if b[1] > 0 {
+            let (first, last) = (last_line + b[1], last_line + b[1] + b[2]);
+            last_line = last;
+            while next < anchors.len() && anchors[next].0 < first {
+                next += 1;
+            }
+            let mut before = first;
+            while next < anchors.len() && anchors[next].0 <= last {
+                let (line, kind) = anchors[next];
+                r.inner.push((line - before) << 3 | kind as u32);
+                before = line;
+                r.inner[at] += 1;
+                next += 1;
+            }
+            any |= r.inner[at] > 0;
+        }
+        r.inner_cuts.push(r.inner.len());
+    }
+    if !any {
+        r.inner.clear();
+        r.inner_cuts.clear();
+    }
+    r
 }
 
 /// The patch from `old` to `new`, or `None` when no piece is kept (the
@@ -88,8 +190,8 @@ pub fn patch(old: &Rendered, new: &Rendered) -> Option<Patch> {
     let mut tail = 0;
     while head + tail < most {
         let (o, n) = (old.piece(a - 1 - tail), new.piece(b - 1 - tail));
-        // the same HTML over as many lines
-        if o.0 != n.0 || o.2 != n.2 {
+        // the same HTML over as many lines, the same blocks inside
+        if o.0 != n.0 || o.2 != n.2 || o.3 != n.3 {
             break;
         }
         tail += 1;
@@ -114,6 +216,23 @@ pub fn patch(old: &Rendered, new: &Rendered) -> Option<Patch> {
         },
         html: new.html[from..to.max(from)].to_string(),
         blocks: new.blocks[3 * head..3 * (b - tail)].to_vec(),
+        inner: match new.inner_cuts.is_empty() {
+            true => Vec::new(),
+            false => {
+                let part = (head..b - tail)
+                    .flat_map(|i| new.inner_of(i))
+                    .copied()
+                    .collect::<Vec<_>>();
+                // (none of them has one: sent as nothing)
+                let mut at = 0;
+                let mut any = false;
+                while at < part.len() {
+                    any |= part[at] > 0;
+                    at += 1 + part[at] as usize;
+                }
+                if any { part } else { Vec::new() }
+            }
+        },
     })
 }
 
@@ -377,6 +496,8 @@ fn of_pieces(pieces: &[pandadown::HtmlBlock]) -> Rendered {
     let mut out = Rendered {
         html: String::with_capacity(pieces.iter().map(|p| p.html.len()).sum()),
         blocks: Vec::with_capacity(3 * pieces.len()),
+        inner: Vec::new(),
+        inner_cuts: Vec::new(),
         cuts: Vec::with_capacity(pieces.len()),
     };
     // (a document of more than 4 G lines or characters cannot be opened:
@@ -574,9 +695,26 @@ mod tests {
         assert_eq!(r.blocks[1..9], [1, 0, 11, 2, 1, 9, 3, 0]);
     }
 
+    /// `inner` as each piece's blocks (a page's reading: none for each
+    /// when it is empty).
+    fn groups(inner: &[u32], pieces: usize) -> Vec<Vec<u32>> {
+        if inner.is_empty() {
+            return vec![Vec::new(); pieces];
+        }
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < inner.len() {
+            let n = inner[at] as usize;
+            out.push(inner[at + 1..at + 1 + n].to_vec());
+            at += 1 + n;
+        }
+        assert_eq!(out.len(), pieces);
+        out
+    }
+
     /// A patch applied as a page applies it: in UTF-16 units, from the old
-    /// rendering's `html` and `blocks` alone.
-    fn apply(old: &Rendered, p: &Patch) -> (String, Vec<u32>) {
+    /// rendering's `html`, `blocks` and `inner` alone.
+    fn apply(old: &Rendered, p: &Patch) -> (String, Vec<u32>, Vec<Vec<u32>>) {
         let units: Vec<u16> = old.html.encode_utf16().collect();
         let n = old.blocks.len() / 3;
         let (head, tail) = (p.keep[0] as usize, p.keep[1] as usize);
@@ -595,19 +733,30 @@ mod tests {
         if tail > 0 {
             blocks[at + 1] = p.gap;
         }
-        (html, blocks)
+        let mut inner = groups(&old.inner, n);
+        inner.splice(head..n - tail, groups(&p.inner, p.blocks.len() / 3));
+        (html, blocks, inner)
+    }
+
+    /// A note's rendering with its inner blocks, as the server makes it.
+    fn full(text: &str) -> Rendered {
+        with_inner(
+            render(text, default_extensions()),
+            &crate::style::styling(text, default_extensions()).anchors,
+        )
     }
 
     fn patched(old: &str, new: &str) -> Option<Patch> {
-        let (a, b) = (
-            render(old, default_extensions()),
-            render(new, default_extensions()),
-        );
+        let (a, b) = (full(old), full(new));
         let p = patch(&a, &b);
         if let Some(p) = &p {
             assert_eq!(
                 apply(&a, p),
-                (b.html.clone(), b.blocks.clone()),
+                (
+                    b.html.clone(),
+                    b.blocks.clone(),
+                    groups(&b.inner, b.blocks.len() / 3)
+                ),
                 "{old:?} to {new:?}"
             );
             assert!(p.html.len() < b.html.len() || b.html.is_empty());
@@ -653,6 +802,195 @@ mod tests {
         // (the end's piece is the same in an empty text and in one of a
         // single block: kept)
         assert_eq!(patched("", "a\n").map(|p| p.keep), Some([0, 1]));
+    }
+
+    /// Each piece's inner blocks are the elements of their kinds in its
+    /// HTML, in order, at the lines where the reader read them; those in a
+    /// note's definition are in no piece.
+    #[test]
+    fn inner_blocks_are_the_elements_in_order() {
+        let text = "# A list\n\n- one\n  - two\n\n    > three\n- four\n\n  ```\n  code\n  ```\n\nTerm\n: its definition\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nx[^n]\n\n[^n]: - in a note\n";
+        let r = full(text);
+        let decoded: Vec<Vec<(u32, u32)>> = {
+            pieces(&r.blocks)
+                .iter()
+                .zip(groups(&r.inner, r.blocks.len() / 3))
+                .map(|((_, lines), g)| {
+                    let mut line = lines.map_or(0, |l| l.0);
+                    g.iter()
+                        .map(|&v| {
+                            line += v >> 3;
+                            (line, v & 7)
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+        let (item, row, term, def, quote, code) = (
+            Inner::Item as u32,
+            Inner::Row as u32,
+            Inner::Term as u32,
+            Inner::Definition as u32,
+            Inner::Quote as u32,
+            Inner::Code as u32,
+        );
+        assert_eq!(
+            decoded,
+            [
+                vec![],
+                vec![(3, item), (4, item), (6, quote), (7, item), (9, code)],
+                vec![(13, term), (14, def)],
+                vec![(16, row), (18, row)],
+                vec![],
+                // the note's item is the end's, which has no lines
+                vec![],
+            ]
+        );
+        // as many elements of each kind in each piece
+        for (i, g) in groups(&r.inner, r.blocks.len() / 3).iter().enumerate() {
+            let html = r.piece(i).0;
+            for (kind, tag) in [
+                (item, "<li"),
+                (row, "<tr"),
+                (term, "<dt"),
+                (def, "<dd"),
+                (quote, "<blockquote"),
+                (code, "<pre"),
+            ] {
+                let elements = html.matches(&format!("{tag}>")).count()
+                    + html.matches(&format!("{tag} ")).count();
+                let read = g.iter().filter(|&&v| v & 7 == kind).count();
+                if i + 1 < r.blocks.len() / 3 {
+                    assert_eq!(elements, read, "{tag} in piece {i}: {html}");
+                }
+            }
+        }
+        // a text without any: no `inner`
+        assert!(full("# a\n\nb\n").inner.is_empty());
+        // a word typed in an item: the list's piece is sent, its blocks too
+        let p = patched(text, &text.replace("four", "four and more")).unwrap();
+        assert_eq!(p.keep, [1, 4]);
+        assert_eq!(groups(&p.inner, 1)[0].len(), 5);
+        // a word typed in the heading: the list's blocks are kept
+        let p = patched(text, &text.replace("A list", "The list")).unwrap();
+        assert_eq!(p.keep, [0, 5]);
+        assert!(p.inner.is_empty());
+    }
+
+    /// By hand (`cargo test --release -p panda-core inner_cost -- --ignored
+    /// --nocapture`): what the inner blocks cost the core on large
+    /// documents (DESIGN, "The panes kept together"): the time of
+    /// `with_inner` beside the rendering's and the styling's, and the size
+    /// of `inner` beside `blocks` and the HTML, whole and for a key in the
+    /// middle.
+    #[test]
+    #[ignore]
+    fn inner_cost() {
+        let long = "the quick brown fox jumps over the lazy dog while the five boxing wizards jump quickly";
+        let dense = |kb: usize| {
+            let mut t = String::new();
+            let mut i = 0;
+            while t.len() < kb * 1000 {
+                t.push_str(&format!(
+                    "- item {i} with *emphasis*, a [link](n{i}.md) and `code`\n"
+                ));
+                i += 1;
+            }
+            t
+        };
+        let nested = |kb: usize| {
+            let mut t = String::new();
+            let mut k = 0;
+            while t.len() < kb * 1000 {
+                k += 1;
+                match k % 7 {
+                    0 => t.push_str(&format!("- Item{k} {long}, {long}, {long}.\n")),
+                    2 => t.push_str(&format!("- Item{k} with a formula:\n\n  $$\n  \\sum_{{i=1}}^{{{k}}} i^2\n  $$\n")),
+                    3 => t.push_str(&format!("- Item{k} with code:\n\n  ```\n  code line 1 of {k}\n  code line 2\n  ```\n")),
+                    4 => {
+                        t.push_str(&format!("- Item{k} with children:\n"));
+                        for j in 1..=3 {
+                            t.push_str(&format!("  - Sub{k}x{j} a child with *emphasis* here\n    - Deep{k}x{j} a grandchild\n"));
+                        }
+                    }
+                    _ => t.push_str(&format!("- Item{k} short, the dog.\n")),
+                }
+            }
+            t
+        };
+        let prose = |kb: usize| {
+            let mut t = String::new();
+            let mut i = 0;
+            while t.len() < kb * 1000 {
+                if i % 20 == 0 {
+                    t.push_str(&format!("## Section {i}\n\n"));
+                }
+                t.push_str(&format!("{long} {i}. {long}. {long}. {long}.\n\n"));
+                i += 1;
+            }
+            t
+        };
+        let table = |kb: usize| {
+            let mut t = String::from("| a | b |\n|---|---|\n");
+            let mut i = 0;
+            while t.len() < kb * 1000 {
+                t.push_str(&format!("| row {i} | {long} |\n"));
+                i += 1;
+            }
+            t
+        };
+        let time = |f: &dyn Fn()| {
+            let t = std::time::Instant::now();
+            for _ in 0..5 {
+                f();
+            }
+            t.elapsed().as_secs_f64() * 1000.0 / 5.0
+        };
+        println!(
+            "| document | render ms | styling ms | with_inner ms | html KB | blocks KB | inner KB | a key's inner, bytes |"
+        );
+        let cases: [(&str, &dyn Fn(usize) -> String); 4] = [
+            ("dense list", &dense),
+            ("nested list", &nested),
+            ("prose", &prose),
+            ("table", &table),
+        ];
+        for (name, make) in cases {
+            for kb in [100, 500, 1500] {
+                let text = make(kb);
+                let ext = default_extensions();
+                let r = render_note(&text, ext);
+                let anchors = crate::style::styling(&text, ext).anchors;
+                let t_render = time(&|| {
+                    render_note(&text, ext);
+                });
+                let t_style = time(&|| {
+                    crate::style::styling(&text, ext);
+                });
+                let t_inner = time(&|| {
+                    with_inner(r.clone(), &anchors);
+                });
+                let full = with_inner(r.clone(), &anchors);
+                let json = |v: &[u32]| serde_json::to_string(v).unwrap().len() as f64 / 1000.0;
+                // a key in the middle: a letter typed after the third
+                // character of the middle line
+                let mid = text[..text.len() / 2].rfind('\n').unwrap() + 3;
+                let mut next = text.clone();
+                next.insert(mid, 'z');
+                let new = with_inner(
+                    render_note(&next, ext),
+                    &crate::style::styling(&next, ext).anchors,
+                );
+                let key = patch(&full, &new)
+                    .map_or(0, |p| serde_json::to_string(&p.inner).unwrap().len());
+                println!(
+                    "| {name}, {kb} KB | {t_render:.1} | {t_style:.1} | {t_inner:.2} | {:.0} | {:.1} | {:.1} | {key} |",
+                    full.html.len() as f64 / 1000.0,
+                    json(&full.blocks),
+                    json(&full.inner),
+                );
+            }
+        }
     }
 
     proptest::proptest! {

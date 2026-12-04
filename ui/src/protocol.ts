@@ -626,6 +626,10 @@ export type ServerEvent =
       version: number;
       html: string;
       blocks?: number[];
+      /** Where the blocks inside each piece begin (added 2026-12-04):
+       * for each piece a count, then one number a block, `gap << 3 |
+       * kind`; absent when none has one (rendering.ts, blocks.ts). */
+      inner?: number[];
       /** With `keep`, a patch of the `rendered` of version `base`: `keep[0]`
        * of its pieces, then `html` and `blocks` (the pieces between), then
        * its last `keep[1]` pieces, the first of those at the distance `gap`

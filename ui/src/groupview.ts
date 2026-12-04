@@ -100,7 +100,7 @@ export class GroupView {
     p.power.show(tab);
     const r = tab.renderings.current;
     if (r !== null) {
-      p.preview.show(tab.path, r.html, r.blocks);
+      p.preview.show(tab.path, r.html, r.blocks, undefined, r.inner);
       if (!p.following.isOn && tab.previewLine !== null) p.following.restorePreview(tab.previewLine);
     }
     tab.notices.raiseOn(p.line);
