@@ -41,7 +41,8 @@ While you are still typing in the file, Panda waits for a moment before it says 
   "read": { "ground": "auto", "font": "", "size": 17 },
   "code": { "font": "" },
   "math": { "font": "tex" },
-  "indent": 4
+  "indent": 4,
+  "git": { "name": "Your Name", "email": "you@example.com" }
 }
 ```
 
@@ -78,6 +79,13 @@ Each of the two has three keys:
 : How far Tab moves a line in, in notes and in files of text: a number of spaces from 1 to 8, or `"tab"` for the tab character.
   Panda's own is 4.
   In a list, Tab moves the item under the one before it by this much, and Shift-Tab moves it back out.
+
+**`git.name`** and **`git.email`**
+: Who commits, where git itself has no name and address for you: the Mac and iOS applications cannot read git's global configuration (`~/.gitconfig`), so a name set with `git config --global` is not seen there.
+  Git's own always wins: the repository's, and the global one where Panda can read it.
+  Both are needed; each is plain text without `<`, `>` or a line break, at most 200 characters.
+  Panda never writes them into a repository, and Commit… says when a commit is by them.
+  There is no default.
   Where that much would not make it part of the item before (under `100. `, four spaces are not enough), Panda moves it as far as it must instead; inside a quote, `"tab"` moves an item by four spaces.
   A numbered item that moves is numbered for its new list, and the list it left is counted again.
 

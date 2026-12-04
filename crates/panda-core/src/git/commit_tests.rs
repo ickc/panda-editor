@@ -304,7 +304,143 @@ fn no_identity_is_said() {
     let i = identity_in(&c).unwrap();
     assert_eq!(i.author.0, "Writer");
     assert_eq!(i.committer.0, "Someone");
-    assert!(NO_IDENTITY.contains("user.name"));
+    assert!(no_identity(&Fallback::default()).contains("user.name"));
+}
+
+fn ada() -> Fallback {
+    Fallback {
+        person: Some(crate::user::GitPerson {
+            name: "Ada Lovelace".into(),
+            email: "ada@example.com".into(),
+        }),
+        ..Fallback::default()
+    }
+}
+
+/// The words for no name fit the build:
+/// the server's name git's global configuration first, then Panda's
+/// settings; an application's (which cannot read the global one) Panda's
+/// settings, by the Mac's menu item or Panda's menu's line, then this
+/// repository's own configuration, never `--global`.
+#[test]
+fn the_words_for_no_name_fit_the_build() {
+    let keys = r#""git": {"name": "Your Name", "email": "you@example.com"}"#;
+    let server = no_identity(&Fallback::default());
+    assert!(server.contains("git config --global user.name"), "{server}");
+    assert!(server.contains(keys) && server.contains("Panda's menu says where the file is"));
+    let mac = no_identity(&Fallback {
+        application: true,
+        settings_menu: Some("Panda > Settings…".into()),
+        ..Fallback::default()
+    });
+    assert!(
+        mac.contains("cannot read git's global configuration"),
+        "{mac}"
+    );
+    assert!(
+        mac.contains("(Panda > Settings…)") && mac.contains(keys),
+        "{mac}"
+    );
+    assert!(mac.contains("git config user.name \"Your Name\", then git config user.email"));
+    assert!(!mac.contains("--global"), "{mac}");
+    let ios = no_identity(&Fallback {
+        application: true,
+        ..Fallback::default()
+    });
+    assert!(
+        ios.contains("(Panda's menu says where the file is)"),
+        "{ios}"
+    );
+}
+
+/// Git's name always wins over the settings': the repository's here.
+#[test]
+fn gits_name_wins_over_the_settings() {
+    let t = tempfile::tempdir().unwrap();
+    let repo = repo_at(t.path());
+    write(&t.path().join("a.md"), "a\n");
+    commit_all(&repo, "first");
+    write(&t.path().join("a.md"), "a changed\n");
+    let r = found(t.path());
+    let c = r.changes_as(&ada()).unwrap();
+    assert_eq!(
+        c.author.as_deref(),
+        Some("Made Up <made-up@example.invalid>")
+    );
+    assert!(!c.from_settings);
+    r.commit_as(&paths(&["a.md"]), "m", &ada(), &mut |_| false)
+        .unwrap();
+    let head = repo.head().unwrap().peel_to_commit().unwrap();
+    assert_eq!(head.author().name().ok(), Some("Made Up"));
+    assert_eq!(head.committer().name().ok(), Some("Made Up"));
+}
+
+/// Where git names no one (no global configuration, none in the
+/// repository: the Mac application's sandbox), the settings' name and
+/// address commit, as author and committer, and Commit… says so; without
+/// them, the build's words. Run in a child process whose HOME is empty,
+/// so that the person's own `~/.gitconfig` is not read.
+#[test]
+fn the_settings_name_where_git_has_none() {
+    const ME: &str = "git::commit_tests::the_settings_name_where_git_has_none";
+    if std::env::var_os("PANDA_TEST_NO_GLOBAL").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", ME, "--test-threads=1"])
+            .env("PANDA_TEST_NO_GLOBAL", "1")
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{said}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(said.contains("1 passed"), "{said}");
+        return;
+    }
+    if git2::Config::open_default()
+        .ok()
+        .and_then(|c| identity_in(&c))
+        .is_some()
+    {
+        // (a name in the system's configuration: nothing to prove here)
+        println!("the system's git configuration names someone");
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let repo = init(t.path());
+    write(&t.path().join("a.md"), "a\n");
+    commit_all(&repo, "first");
+    write(&t.path().join("a.md"), "a changed\n");
+    let r = found(t.path());
+    let none = Fallback::default();
+    assert_eq!(
+        r.changes_as(&none).unwrap().refused,
+        Some(no_identity(&none))
+    );
+    assert_eq!(
+        r.commit_as(&paths(&["a.md"]), "m", &none, &mut |_| false),
+        Err(no_identity(&none))
+    );
+    let c = r.changes_as(&ada()).unwrap();
+    assert_eq!(c.author.as_deref(), Some("Ada Lovelace <ada@example.com>"));
+    assert!(c.from_settings);
+    assert_eq!(c.refused, None);
+    r.commit_as(&paths(&["a.md"]), "m", &ada(), &mut |_| false)
+        .unwrap();
+    let head = repo.head().unwrap().peel_to_commit().unwrap();
+    for s in [head.author(), head.committer()] {
+        assert_eq!(
+            (s.name().ok(), s.email().ok()),
+            (Some("Ada Lovelace"), Some("ada@example.com"))
+        );
+    }
+    // nothing of it written to the repository's configuration
+    let config = fs::read_to_string(t.path().join(".git/config")).unwrap();
+    assert!(!config.contains("Ada"), "{config}");
 }
 
 /// Links are never committed, nor anything through a folder that is a

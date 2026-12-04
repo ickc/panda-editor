@@ -12,7 +12,8 @@
 //!   "read": { "ground": "auto", "font": "", "size": 17 },
 //!   "code": { "font": "" },
 //!   "math": { "font": "tex" },
-//!   "indent": 4
+//!   "indent": 4,
+//!   "git": { "name": "Your Name", "email": "you@example.com" }
 //! }
 //! ```
 //!
@@ -113,6 +114,22 @@ impl Default for Math {
     }
 }
 
+/// The longest name, and the longest address, of [`GitPerson`], in
+/// characters (git sets none; a commit's header line stays readable).
+pub const GIT_PERSON_MAX: usize = 200;
+
+/// Who commits where git's configuration, as Panda can read it, names no
+/// one (the Mac application's sandbox
+/// hides `~/.gitconfig`, and iOS has none): `"git": {"name": ...,
+/// "email": ...}`, both or neither. Git's own always wins. The person's,
+/// never a library's or a page's: not sent to the page (`serde(skip)` in
+/// [`UserSettings`]), never written to a repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitPerson {
+    pub name: String,
+    pub email: String,
+}
+
 /// The spaces a level of indentation may be.
 pub const INDENT_SPACES: std::ops::RangeInclusive<u64> = 1..=8;
 
@@ -169,6 +186,9 @@ pub struct UserSettings {
     pub code: Code,
     pub math: Math,
     pub indent: Indent,
+    /// Not in the page's settings: only a commit needs it, on the server.
+    #[serde(skip)]
+    pub git: Option<GitPerson>,
 }
 
 impl Default for UserSettings {
@@ -187,6 +207,7 @@ impl Default for UserSettings {
             code: Code::default(),
             math: Math::default(),
             indent: Indent::default(),
+            git: None,
         }
     }
 }
@@ -292,9 +313,10 @@ pub fn parse(text: &str, last: &UserSettings) -> Loaded {
             "code" => settings.code = code(value, &last.code, &mut notes),
             "math" => settings.math = math(value, &last.math, &mut notes),
             "indent" => settings.indent = indent(value, last.indent, &mut notes),
+            "git" => settings.git = git(value, &mut notes),
             _ => notes.push(format!(
                 "the key \"{key}\" is not known (the keys are \"write\", \"read\", \"code\", \
-                 \"math\" and \"indent\"), so it was left out"
+                 \"math\", \"indent\" and \"git\"), so it was left out"
             )),
         }
     }
@@ -374,6 +396,52 @@ fn math(value: &Value, last: &Math, notes: &mut Vec<String>) -> Math {
             }
         },
     }
+}
+
+/// `git`: a name and an address as git takes them for a commit (not
+/// empty, no `<`, `>` or line break, at most [`GIT_PERSON_MAX`]
+/// characters), both there; anything else is none, said once.
+fn git(value: &Value, notes: &mut Vec<String>) -> Option<GitPerson> {
+    const EXAMPLE: &str = "{\"name\": \"Your Name\", \"email\": \"you@example.com\"}";
+    let Value::Object(m) = value else {
+        notes.push(format!(
+            "\"git\" must be an object such as {EXAMPLE}, so no name is used for commits"
+        ));
+        return None;
+    };
+    for key in m.keys().filter(|k| *k != "name" && *k != "email") {
+        notes.push(format!(
+            "the key \"git.{key}\" is not known (the keys are \"name\" and \"email\"), so it \
+             was left out"
+        ));
+    }
+    let one = |key: &str, notes: &mut Vec<String>| -> Option<String> {
+        let Some(v) = m.get(key) else {
+            notes.push(format!(
+                "\"git.{key}\" is missing: a commit needs both \"git.name\" and \"git.email\", \
+                 so neither is used"
+            ));
+            return None;
+        };
+        let text = v.as_str().map(str::trim).unwrap_or_default();
+        let fits = !text.is_empty()
+            && text.chars().count() <= GIT_PERSON_MAX
+            && !text.contains(['<', '>', '\n', '\r', '\0']);
+        if !fits {
+            notes.push(format!(
+                "\"git.{key}\" is refused: it takes text git accepts for a commit (not empty, no \
+                 <, > or line break, at most {GIT_PERSON_MAX} characters), so no name is used for \
+                 commits"
+            ));
+            return None;
+        }
+        Some(text.to_string())
+    };
+    let (name, email) = (one("name", notes), one("email", notes));
+    Some(GitPerson {
+        name: name?,
+        email: email?,
+    })
 }
 
 fn indent(v: &Value, last: Indent, notes: &mut Vec<String>) -> Indent {
@@ -557,6 +625,62 @@ mod tests {
         assert!(l.notes[1].contains("\"write.colour\""));
         let l = parse(r#"{"write": 3}"#, &UserSettings::default());
         assert_eq!(l.settings, UserSettings::default());
+        assert_eq!(l.notes.len(), 1);
+    }
+
+    #[test]
+    fn a_name_for_commits() {
+        let person = |name: &str, email: &str| {
+            Some(GitPerson {
+                name: name.into(),
+                email: email.into(),
+            })
+        };
+        assert_eq!(UserSettings::default().git, None);
+        assert_eq!(
+            ok(r#"{"git": {"name": "Ada Lovelace", "email": "ada@example.com"}}"#).git,
+            person("Ada Lovelace", "ada@example.com")
+        );
+        // (trimmed, as git trims)
+        assert_eq!(
+            ok(r#"{"git": {"name": "  Ada ", "email": " ada@example.com\t"}}"#).git,
+            person("Ada", "ada@example.com")
+        );
+        // never in what the page gets
+        let json = serde_json::to_string(&ok(
+            r#"{"git": {"name": "Ada", "email": "ada@example.com"}}"#,
+        ))
+        .unwrap();
+        assert!(!json.contains("Ada") && !json.contains("git"), "{json}");
+        // one missing, one refused, not an object: none, said
+        let long = "a".repeat(GIT_PERSON_MAX + 1);
+        for bad in [
+            r#"{"git": {"name": "Ada"}}"#.to_string(),
+            r#"{"git": {"email": "ada@example.com"}}"#.to_string(),
+            r#"{"git": {"name": "", "email": "ada@example.com"}}"#.to_string(),
+            r#"{"git": {"name": "   ", "email": "ada@example.com"}}"#.to_string(),
+            r#"{"git": {"name": "Ada <x>", "email": "ada@example.com"}}"#.to_string(),
+            r#"{"git": {"name": "Ada", "email": "<ada@example.com>"}}"#.to_string(),
+            r#"{"git": {"name": "Ada\nB", "email": "ada@example.com"}}"#.to_string(),
+            r#"{"git": {"name": 7, "email": "ada@example.com"}}"#.to_string(),
+            format!(r#"{{"git": {{"name": "{long}", "email": "ada@example.com"}}}}"#),
+            r#"{"git": "Ada <ada@example.com>"}"#.to_string(),
+        ] {
+            let last = UserSettings {
+                git: person("Last", "last@example.com"),
+                ..UserSettings::default()
+            };
+            let l = parse(&bad, &last);
+            assert_eq!(l.settings.git, None, "{bad}");
+            assert_eq!(l.notes.len(), 1, "{bad}: {:?}", l.notes);
+            assert!(l.notes[0].contains("\"git"), "{:?}", l.notes);
+        }
+        // an unknown key is said; the two still used
+        let l = parse(
+            r#"{"git": {"name": "Ada", "email": "ada@example.com", "signingkey": "x"}}"#,
+            &UserSettings::default(),
+        );
+        assert_eq!(l.settings.git, person("Ada", "ada@example.com"));
         assert_eq!(l.notes.len(), 1);
     }
 

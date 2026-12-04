@@ -78,7 +78,9 @@ With nothing ticked, Commit takes every change; tick some to commit only those.
 A link is listed with its box off: Panda commits no links, so "every change" leaves it out, and Commit… says so.
 Ctrl-Enter (Cmd-Enter on a Mac) commits from the message box.
 What you typed is committed even if it was not saved yet.
-The commit is by your `user.name` and `user.email`, as git knows them; when git has none, Commit… says how to set them, and Panda makes none up.
+The commit is by your `user.name` and `user.email`, as git knows them, and Commit… says so under the list.
+Where git has none, the name and address in Panda's settings file are used instead (`"git"`: see [Settings](settings.md)), and Commit… says they are from Panda's settings; with neither, it says how to set them, and Panda makes none up.
+The Mac and iOS applications cannot read git's global configuration (`~/.gitconfig`): there, put them in Panda's settings, or in the repository's own configuration with `git config user.name "Your Name"` and `git config user.email you@example.com` in its folder.
 
 **Discarding a note's changes** puts back its text from the last commit: the arrow at the end of its row in Commit…, or "Git: discard this note's changes…" in the command list for the open note.
 Panda asks first.

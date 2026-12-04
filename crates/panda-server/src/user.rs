@@ -65,6 +65,13 @@ impl UserFile {
         self.path.as_deref()
     }
 
+    /// Who commits where git names no one (the file's `git`), as read
+    /// last: the person's file only, never a page's word.
+    pub fn git_person(&self) -> Option<user::GitPerson> {
+        let loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
+        loaded.0.settings.git.clone()
+    }
+
     /// The settings and the keys in force, as the page gets them, and what
     /// the two files held that was not used.
     pub fn current(&self) -> (Settings, Vec<String>) {

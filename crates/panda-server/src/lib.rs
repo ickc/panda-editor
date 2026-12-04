@@ -190,6 +190,13 @@ pub struct Config {
     /// and `panda open` started with `--git`. Without it the repository is
     /// shown and nothing is written to it, whatever a page asks.
     pub git: bool,
+    /// An application's server (the Mac's, iOS's), by the shell's word:
+    /// git's global configuration (`~/.gitconfig`) is not read there (the
+    /// Mac's sandbox has its own HOME; iOS has none), so Commit… names
+    /// Panda's settings and the repository's own configuration as the
+    /// places for a name and an address.
+    /// `false`: `panda serve`, `panda open`.
+    pub application: bool,
 }
 
 pub struct AppState {
@@ -218,7 +225,9 @@ pub struct AppState {
     /// What the page remembers, when it is kept here (`Config::memory`).
     pub(crate) memory: Option<std::sync::Mutex<Memory>>,
     /// The person's settings file.
-    user: Arc<user::UserFile>,
+    pub(crate) user: Arc<user::UserFile>,
+    /// `Config::application`.
+    pub(crate) application: bool,
     _user_watcher: Option<user::Watcher>,
     /// Held for the server's life: one server per library and data folder.
     _lock: Option<File>,
@@ -491,6 +500,7 @@ impl AppState {
             ui_files: ui::Cache::default(),
             memory,
             user,
+            application: config.application,
             _user_watcher: user_watcher,
             _lock: lock,
             watcher,

@@ -476,8 +476,11 @@ export interface GitChanges {
   too_many?: boolean;
   /** The branch a commit goes on. */
   branch?: string;
-  /** "Name <email>", as git reads them; absent: none. */
+  /** "Name <email>", as git reads them, or the person's settings' where
+   * git names no one; absent: none. */
   author?: string;
+  /** `author` is from the person's settings file (`git`), git naming no one. */
+  from_settings?: boolean;
   /** Why nothing can be committed or discarded now, in words. */
   refused?: string;
 }

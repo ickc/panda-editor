@@ -311,6 +311,7 @@ async fn serve(args: ServeArgs) -> std::io::Result<()> {
         coordination: None,
         read_only: args.read_only,
         git: args.git && !args.read_only,
+        application: false,
     })?;
     // the loopback address only (DESIGN, "Security rules")
     let listener =
@@ -365,6 +366,7 @@ async fn open_path(args: OpenArgs) -> std::io::Result<()> {
         coordination: None,
         read_only: false,
         git: args.git,
+        application: false,
     })?;
     // the loopback address only (DESIGN, "Security rules")
     let listener =

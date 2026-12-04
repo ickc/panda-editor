@@ -327,6 +327,7 @@ fn run(
                 // (the person is at the device: Commit… by hand;
                 // DESIGN, "Git in Panda", decision 5 is the server build's)
                 git: !read_only,
+                application: true,
             })
         })
         .map_err(StartError::Folder)?;

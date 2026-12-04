@@ -811,11 +811,11 @@ fn for_write(snapshot: &Snapshot, path: &str) -> Result<git::Repo, Refusal> {
 
 /// `git-changes`: what Commit… shows (reads only; `writes` false says so
 /// in `refused`).
-pub fn changes() -> Work {
+pub fn changes(who: git::Fallback) -> Work {
     Box::new(move |_, snapshot| {
         // (any plain name: the library's own folder is asked about)
         let repo = for_request(snapshot, "x")?;
-        let mut changes = repo.changes().map_err(|e| (ErrorCode::Git, e))?;
+        let mut changes = repo.changes_as(&who).map_err(|e| (ErrorCode::Git, e))?;
         if !snapshot.writes {
             changes.refused = Some(NO_WRITES.to_string());
         }
@@ -823,8 +823,9 @@ pub fn changes() -> Work {
     })
 }
 
-/// `git-commit`: `paths` committed with `message`.
-pub fn commit(paths: Vec<String>, message: String) -> Work {
+/// `git-commit`: `paths` committed with `message`; `who` commits where
+/// git names no one (the server's settings, never the page's).
+pub fn commit(paths: Vec<String>, message: String, who: git::Fallback) -> Work {
     Box::new(move |_, snapshot| {
         let repo = for_write(snapshot, "x")?;
         // (a page's names, each a plain one: the commit takes only those
@@ -832,7 +833,7 @@ pub fn commit(paths: Vec<String>, message: String) -> Work {
         let paths: Vec<String> = paths.into_iter().filter(|p| git::plain_path(p)).collect();
         // (its budget from what it takes, once checked and sized)
         let committed = repo
-            .commit_with(&paths, &message, &mut |step| {
+            .commit_as(&paths, &message, &who, &mut |step| {
                 if let git::Step::Sized { notes, bytes } = step {
                     snapshot.grant.renew(commit_budget(notes, bytes));
                 }

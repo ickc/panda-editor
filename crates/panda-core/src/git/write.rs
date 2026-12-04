@@ -73,10 +73,45 @@ fn too_much(total: u64) -> String {
     )
 }
 
-pub const NO_IDENTITY: &str = "Git has no name and email address for your commits here: Panda \
-     uses the ones git uses (user.name and user.email) and makes none up. Set them in a terminal: \
-     git config --global user.name \"Your Name\", then git config --global user.email \
-     you@example.com.";
+/// The words for no name and address, in this build (the
+/// global name is one the sandboxed application
+/// could not read).
+pub fn no_identity(f: &Fallback) -> String {
+    const KEYS: &str = "\"git\": {\"name\": \"Your Name\", \"email\": \"you@example.com\"}";
+    let opener = f
+        .settings_menu
+        .as_deref()
+        .unwrap_or("Panda's menu says where the file is");
+    if f.application {
+        format!(
+            "Git has no name and email address for your commits here, and Panda's application \
+             cannot read git's global configuration. Put them in Panda's settings ({opener}): \
+             {KEYS}. Or set them for this repository only, in a terminal in its folder: git \
+             config user.name \"Your Name\", then git config user.email you@example.com."
+        )
+    } else {
+        format!(
+            "Git has no name and email address for your commits here: Panda uses git's \
+             (user.name and user.email) and makes none up. Set them in a terminal: git config \
+             --global user.name \"Your Name\", then git config --global user.email \
+             you@example.com. Or put them in Panda's settings ({opener}): {KEYS}."
+        )
+    }
+}
+
+/// Who commits where git names no one, and how this build says what to do:
+/// the server's own (its settings file, its build), never a page's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fallback {
+    /// The person's settings' `git` (`crate::user::GitPerson`).
+    pub person: Option<crate::user::GitPerson>,
+    /// An application's server (the Mac's, sandboxed; iOS's): git's global
+    /// configuration is not read there, by the shell's word.
+    pub application: bool,
+    /// The menu item that opens the settings file (the Mac application's
+    /// "Panda > Settings…"); `None`: Panda's menu's line that names it.
+    pub settings_menu: Option<String>,
+}
 pub const LOCKED: &str = "Another git is at work in this repository (its index is locked: \
      .git/index.lock). Panda waits for it: try again when it is done. If no git is running, one \
      was stopped half way: remove .git/index.lock.";
@@ -143,9 +178,13 @@ pub struct Changes {
     /// The branch a commit goes on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
-    /// `Name <email>`, as git reads them; absent: none ([`NO_IDENTITY`]).
+    /// `Name <email>`, as git reads them, or from the person's settings
+    /// where git names no one; absent: none ([`no_identity`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
+    /// `author` is the person's settings', git naming no one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_settings: bool,
     /// Why nothing can be committed or discarded now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
@@ -299,19 +338,43 @@ impl Repo {
             .unwrap_or(false)
     }
 
-    /// What Commit… shows (never writes).
-    pub fn changes(&self) -> Result<Changes> {
-        bounded(|| self.changes_read())
+    /// Who commits: git's identity, or else the person's settings' (then
+    /// `true`); author and committer the same pair from the settings.
+    fn who(&self, f: &Fallback) -> Option<(Identity, bool)> {
+        if let Some(i) = self.identity() {
+            return Some((i, false));
+        }
+        let p = f.person.as_ref()?;
+        let pair = (p.name.clone(), p.email.clone());
+        Some((
+            Identity {
+                author: pair.clone(),
+                committer: pair,
+            },
+            true,
+        ))
     }
 
-    fn changes_read(&self) -> Result<Changes> {
+    /// What Commit… shows (never writes), git's identity only.
+    pub fn changes(&self) -> Result<Changes> {
+        self.changes_as(&Fallback::default())
+    }
+
+    /// [`Repo::changes`], with who commits where git names no one.
+    pub fn changes_as(&self, f: &Fallback) -> Result<Changes> {
+        bounded(|| self.changes_read(f))
+    }
+
+    fn changes_read(&self, f: &Fallback) -> Result<Changes> {
         let (files, too_many) = self.changed_files()?;
+        let who = self.who(f);
         let mut out = Changes {
             files,
             too_many,
-            author: self
-                .identity()
-                .map(|i| format!("{} <{}>", i.author.0, i.author.1)),
+            author: who
+                .as_ref()
+                .map(|(i, _)| format!("{} <{}>", i.author.0, i.author.1)),
+            from_settings: who.is_some_and(|(_, s)| s),
             ..Changes::default()
         };
         if let Ok((b, _)) = self.branch() {
@@ -326,7 +389,7 @@ impl Repo {
         });
         out.refused = refused.err();
         if out.refused.is_none() && out.author.is_none() {
-            out.refused = Some(NO_IDENTITY.to_string());
+            out.refused = Some(no_identity(f));
         }
         if out.refused.is_none() && too_many {
             out.refused = Some(TOO_MANY.to_string());
@@ -413,13 +476,25 @@ impl Repo {
         message: &str,
         kill: &mut dyn FnMut(Step) -> bool,
     ) -> Result<Committed> {
-        bounded(|| self.commit_inner(chosen, message, kill))
+        self.commit_as(chosen, message, &Fallback::default(), kill)
+    }
+
+    /// [`Repo::commit_with`], with who commits where git names no one.
+    pub fn commit_as(
+        &self,
+        chosen: &[String],
+        message: &str,
+        f: &Fallback,
+        kill: &mut dyn FnMut(Step) -> bool,
+    ) -> Result<Committed> {
+        bounded(|| self.commit_inner(chosen, message, f, kill))
     }
 
     fn commit_inner(
         &self,
         chosen: &[String],
         message: &str,
+        f: &Fallback,
         kill: &mut dyn FnMut(Step) -> bool,
     ) -> Result<Committed> {
         const KILLED: &str = "(killed)";
@@ -432,7 +507,7 @@ impl Repo {
         if self.signs() {
             return Err(SIGNED.to_string());
         }
-        let who = self.identity().ok_or_else(|| NO_IDENTITY.to_string())?;
+        let (who, _) = self.who(f).ok_or_else(|| no_identity(f))?;
         let config = self
             .repo
             .config()

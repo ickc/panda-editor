@@ -498,3 +498,94 @@ async fn a_discard_brings_back_only_what_panda_opens_with_its_mode() {
     let st = repo.status_file(Path::new("run.sh")).unwrap();
     assert!(st.is_empty(), "{st:?}");
 }
+
+/// Where git names no one (the Mac application's sandbox: a global
+/// name it cannot read),
+/// the person's settings file's `git` name and address commit, and
+/// Commit… says they are the settings'; a page's request cannot give
+/// another, and nothing is written to the repository's configuration. One
+/// of the two taken away: none, and the server build's words. As a
+/// program whose HOME is empty (the person's own `~/.gitconfig` unread).
+#[tokio::test]
+async fn the_settings_name_commits_where_git_has_none() {
+    let lib = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let settings = home.path().join("settings.json");
+    std::fs::write(
+        &settings,
+        r#"{"git": {"name": "Ada Lovelace", "email": "ada@example.com"}}"#,
+    )
+    .unwrap();
+    std::fs::write(lib.path().join("a.md"), "a\n").unwrap();
+    let repo = Repository::init_opts(
+        lib.path(),
+        git2::RepositoryInitOptions::new().initial_head("main"),
+    )
+    .unwrap();
+    repo.config()
+        .unwrap()
+        .set_bool("commit.gpgsign", false)
+        .unwrap();
+    commit_all(&repo, "first");
+    std::fs::write(lib.path().join("a.md"), "a changed\n").unwrap();
+    let h = home.path().to_str().unwrap();
+    let (mut server, addr) = common::spawn_server_env(
+        lib.path(),
+        data.path(),
+        free_port(),
+        &[
+            "--trusted",
+            "--git",
+            "--settings",
+            settings.to_str().unwrap(),
+        ],
+        &[("HOME", h), ("XDG_CONFIG_HOME", h)],
+    );
+    let mut c = Client::connect_to(addr).await;
+    git_event(&mut c, |e| e["state"] == "repository").await;
+    let a = c.request(json!({"t": "git-changes"})).await;
+    let changes = &a["git-changes"];
+    assert_eq!(changes["author"], "Ada Lovelace <ada@example.com>", "{a}");
+    assert_eq!(changes["from_settings"], true, "{a}");
+    assert!(changes.get("refused").is_none(), "{a}");
+    // a page's request naming someone else: not who commits
+    let a = c
+        .request(json!({"t": "git-commit", "message": "Mine", "paths": ["a.md"],
+            "author": "Mallory <m@example.invalid>", "name": "Mallory",
+            "email": "m@example.invalid", "git": {"name": "Mallory", "email": "m@example.invalid"}}))
+        .await;
+    // (the request's other fields are not the protocol's: left unread)
+    assert_eq!(a["t"], "ok", "{a}");
+    let head = repo.head().unwrap().peel_to_commit().unwrap();
+    assert_eq!(head.message().ok(), Some("Mine\n"));
+    for s in [head.author(), head.committer()] {
+        assert_eq!(
+            (s.name().ok(), s.email().ok()),
+            (Some("Ada Lovelace"), Some("ada@example.com"))
+        );
+    }
+    let config = std::fs::read_to_string(lib.path().join(".git/config")).unwrap();
+    assert!(
+        !config.contains("Ada") && !config.contains("Mallory"),
+        "{config}"
+    );
+    // the address taken away: none, and the words say both ways
+    std::fs::write(&settings, r#"{"git": {"name": "Ada Lovelace"}}"#).unwrap();
+    std::fs::write(lib.path().join("a.md"), "a changed again\n").unwrap();
+    let mut refused = Value::Null;
+    for _ in 0..100 {
+        let a = c.request(json!({"t": "git-changes"})).await;
+        refused = a["git-changes"]["refused"].clone();
+        if refused.is_string() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let words = refused.as_str().unwrap_or_default();
+    assert!(
+        words.contains("git config --global user.name") && words.contains("Panda's settings"),
+        "{refused}"
+    );
+    server.kill();
+}

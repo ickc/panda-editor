@@ -223,6 +223,43 @@ test("Commit…: the focus kept by its row when the list follows, and a link lef
   expect(names).not.toContain("Link.md");
 });
 
+test("Commit…: a name from Panda's settings where git names none", async ({ page }, info) => {
+  test.skip(!desktop(info.project.name), "the desktop engines'");
+  // (the Mac application cannot read ~/.gitconfig; this
+  // server's home has none, and the repository's own name is taken away)
+  const { url, library } = own(`commit-${info.project.name}`);
+  const settings = path.join(path.dirname(process.env.PANDA_SETTINGS ?? ""), `git-commit-${info.project.name}-settings.json`);
+  fs.writeFileSync(settings, JSON.stringify({ git: { name: "Ada Lovelace", email: "ada@example.com" } }));
+  git(library, "config", "--unset", "user.name");
+  git(library, "config", "--unset", "user.email");
+  try {
+    await open(page, url, "Beta.md", "A note that does not change.");
+    await page.locator("#git").click();
+    const dialog = page.locator("#commit");
+    await expect(dialog.locator(".author")).toHaveText("Committed by Ada Lovelace <ada@example.com>, from Panda's settings. No hook runs.", { timeout: 5_000 });
+    await page.keyboard.press("Escape");
+    // the address taken away: none, and the words say where to put them
+    fs.writeFileSync(settings, JSON.stringify({ git: { name: "Ada Lovelace" } }));
+    await expect
+      .poll(
+        async () => {
+          await page.locator("#git").click();
+          // (the dialog asks the list again as it opens: its line comes after)
+          await expect(dialog.locator(".author")).not.toBeEmpty();
+          const t = (await dialog.locator(".author").textContent()) ?? "";
+          await page.keyboard.press("Escape");
+          return t;
+        },
+        { timeout: 10_000 },
+      )
+      .toContain("Panda's settings");
+  } finally {
+    git(library, "config", "user.name", "Made Up");
+    git(library, "config", "user.email", "made-up@example.invalid");
+    fs.writeFileSync(settings, "{}");
+  }
+});
+
 test("a server started without --git offers no commit", async ({ page }, info) => {
   test.skip(!desktop(info.project.name), "the desktop engines'");
   // (this engine's other server: started without --git)

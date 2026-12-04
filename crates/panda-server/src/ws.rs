@@ -121,6 +121,21 @@ impl Conn {
     /// The library's git, when Panda may write to its repository (decision
     /// 5: `--git` at launch, or an application's server); otherwise the
     /// request is refused, and `None`.
+    /// Who commits where git names no one, and how this build says what to
+    /// do: the person's settings file as the server read it, and the
+    /// shell's word; nothing of the page's request.
+    fn who(&self) -> panda_core::git::Fallback {
+        let application = self.state.application;
+        panda_core::git::Fallback {
+            person: self.state.user.git_person(),
+            application,
+            // (the Mac application's menu item; iOS has none, and the
+            // page's own menu names the file everywhere)
+            settings_menu: (application && cfg!(target_os = "macos"))
+                .then(|| "Panda > Settings…".to_string()),
+        }
+    }
+
     fn writing(&self, id: u64) -> Option<Arc<crate::git::Git>> {
         match self.state.docs.shared().git.get() {
             Some(g) if g.writes() && !self.state.docs.library().is_read_only() => Some(g.clone()),
@@ -438,7 +453,7 @@ impl Conn {
                     Ok(())
                 })
                 .await;
-                self.git(id, crate::git::changes());
+                self.git(id, crate::git::changes(self.who()));
             }
             Request::GitCommit { id, message, paths } => {
                 let Some(g) = self.writing(id) else { return };
@@ -452,7 +467,7 @@ impl Conn {
                 .await;
                 // (the budget a request has, until the commit knows what it
                 // takes: `git::commit`)
-                let rx = g.ask(crate::git::commit(paths, message));
+                let rx = g.ask(crate::git::commit(paths, message, self.who()));
                 self.answer_later(id, rx);
             }
             Request::GitDiscard { id, path } => {

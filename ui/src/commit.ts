@@ -193,7 +193,10 @@ export class Commit {
       else this.message.focus();
     }
     if (c.too_many) this.error.textContent = "More files changed than are listed here: commit them with git.";
-    this.author.textContent = c.refused ?? (c.author === undefined ? "" : `Committed by ${c.author}, as git says. No hook runs.`);
+    // (where the name comes from: git's configuration, or the person's
+    // settings where git names no one)
+    const from = c.from_settings === true ? "from Panda's settings" : "as git says";
+    this.author.textContent = c.refused ?? (c.author === undefined ? "" : `Committed by ${c.author}, ${from}. No hook runs.`);
     this.author.classList.toggle("refused", c.refused !== undefined);
     this.showScope();
   }

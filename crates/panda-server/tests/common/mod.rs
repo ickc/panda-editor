@@ -233,6 +233,7 @@ async fn start_any(
         coordination,
         read_only: false,
         git,
+        application: false,
     })
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -441,8 +442,12 @@ pub fn spawn_server_env(
             data.to_str().unwrap(),
         ])
         .args(["--port", &port.to_string(), "--ui", "/nonexistent"])
-        // (never the person's own settings file)
-        .args(["--settings", "/nonexistent/settings.json"])
+        // (never the person's own settings file, unless the test gives one)
+        .args(if more.contains(&"--settings") {
+            &[][..]
+        } else {
+            &["--settings", "/nonexistent/settings.json"][..]
+        })
         .args(more)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

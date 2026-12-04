@@ -1149,12 +1149,12 @@ pub struct Log {
 
 mod write;
 pub use write::{
-    CHANGES_MAX, COMMIT_BYTES_MAX, COMMIT_FILE_MAX, Change, Changes, Committed, Discard, Identity,
-    Step, identity_in,
+    CHANGES_MAX, COMMIT_BYTES_MAX, COMMIT_FILE_MAX, Change, Changes, Committed, Discard, Fallback,
+    Identity, Step, identity_in,
 };
 pub use write::{
-    DETACHED, EMPTY_MESSAGE, LOCKED, MOVED, NO_IDENTITY, NOTHING, SIGNED, STAGED, TOO_MANY,
-    branch_locked,
+    DETACHED, EMPTY_MESSAGE, LOCKED, MOVED, NOTHING, SIGNED, STAGED, TOO_MANY, branch_locked,
+    no_identity,
 };
 
 #[cfg(test)]
