@@ -545,5 +545,45 @@ export function styling(styles: readonly Style[], drawn = true): Extension {
     stepper.of(stepInto),
     tip,
     plugin,
+    selectedHighlights,
   ];
 }
+
+const selected = Decoration.mark({ class: "pd-selected" });
+
+/** The selected stretches of highlighted words, marked:
+ * the selection is drawn behind the text, and a highlight's ground
+ * is the other ground, which no see-through tint can be; style.css draws
+ * the selection over it there. Only where a selection meets a highlight:
+ * no other text is split by it. */
+function selectedIn(state: EditorState): DecorationSet {
+  const ranges = state.selection.ranges.filter((r) => !r.empty);
+  const syntax = ranges.length === 0 ? null : syntaxOf(state);
+  if (syntax === null) return Decoration.none;
+  const out: Range<Decoration>[] = [];
+  for (const i of spansNamed(syntax.table, syntax.names, ["highlight"])) {
+    const from = syntax.startOf(syntax.table.start[i]!);
+    const to = syntax.endOf(syntax.table.end[i]!);
+    for (const r of ranges) {
+      const a = Math.max(from, r.from);
+      const b = Math.min(to, r.to);
+      if (a < b) out.push(selected.range(a, b));
+    }
+  }
+  return Decoration.set(out, true);
+}
+
+const selectedHighlights = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = selectedIn(view.state);
+    }
+    update(u: ViewUpdate): void {
+      if (u.selectionSet || u.docChanged || u.startState.field(styled) !== u.state.field(styled)) {
+        this.decorations = selectedIn(u.state);
+      }
+    }
+  },
+  { decorations: (p) => p.decorations },
+);

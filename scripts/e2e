@@ -105,7 +105,7 @@ cleanup() {
         kill "$jupyter" 2>/dev/null || true
         wait "$jupyter" 2>/dev/null || true
     fi
-    for pid in "$server" "${secret_server:-}" "${first_server:-}" "${readonly_server:-}" "${trust_servers[@]}" "${git_servers[@]}" "${relaunch_servers[@]}" "${switcher_servers[@]}" "${menus_servers[@]}" "${cloud_servers[@]}" "${arriving_servers[@]}"; do
+    for pid in "$server" "${secret_server:-}" "${first_server:-}" "${readonly_server:-}" "${mark_server:-}" "${trust_servers[@]}" "${git_servers[@]}" "${relaunch_servers[@]}" "${switcher_servers[@]}" "${menus_servers[@]}" "${cloud_servers[@]}" "${arriving_servers[@]}"; do
         [ -n "$pid" ] || continue
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
@@ -280,6 +280,21 @@ rourl=$(address_in "$work/readonly/log")
 if [ -z "$rourl" ]; then
     echo "the read-only library's server did not start:" >&2
     cat "$work/readonly/log" >&2
+    exit 1
+fi
+
+# A library read as pfm+mark (e2e/tests/selection.spec.ts: `==words==`
+# highlighted, which pfm alone does not read); one server for every
+# engine, each engine's notes named apart.
+mkdir -p "$work/mark/library/.panda" "$work/mark/data"
+printf 'id = "e2e-mark"\nformat = "pfm+mark"\n' >"$work/mark/library/.panda/library.toml"
+"$panda" serve "$work/mark/library" --data "$work/mark/data" --port 0 --ui ui/dist --no-memory \
+    --settings "$work/config/mark-settings.json" >"$work/mark/log" 2>&1 &
+mark_server=$!
+markurl=$(address_in "$work/mark/log")
+if [ -z "$markurl" ]; then
+    echo "the pfm+mark library's server did not start:" >&2
+    cat "$work/mark/log" >&2
     exit 1
 fi
 
@@ -499,6 +514,7 @@ podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -v "$work/trust:$work/trust" -e PANDA_TRUST="$work/trust" \
     -v "$work/git:$work/git" -e PANDA_GIT="$work/git" \
     -v "$work/readonly:$work/readonly" -e PANDA_READONLY_URL="$rourl" -e PANDA_READONLY="$work/readonly/library" \
+    -v "$work/mark/library:$work/mark/library" -e PANDA_MARK_URL="$markurl" -e PANDA_MARK_LIBRARY="$work/mark/library" \
     -v "$work/switcher:$work/switcher" -e PANDA_SWITCHER="$work/switcher" \
     -v "$work/menus:$work/menus" -e PANDA_MENUS="$work/menus" \
     -v "$work/cloud:$work/cloud" -e PANDA_CLOUD="$work/cloud" \

@@ -1300,21 +1300,33 @@ body[data-kind="text"] #editor {
 #editor .ps-strikeout {
   text-decoration: line-through;
 }
+/* The selection is drawn behind the text (CodeMirror's drawSelection), so
+   no piece of the text has a ground that is not see-through: code and raw
+   pieces are on the raised ground as a tint (grounds.css), and the
+   selection shows through it (DESIGN, "The look:
+   ink and paper"). Highlighted words are the other ground, which no tint
+   can be: their selected stretch is marked (styling.ts) and drawn as the
+   selection over that ground. */
 #editor .ps-highlight {
   color: var(--ground);
   background: var(--text);
+}
+#editor .ps-highlight .pd-selected,
+#editor .pd-selected .ps-highlight,
+#editor .ps-highlight.pd-selected {
+  background: linear-gradient(var(--selection), var(--selection)), var(--text);
 }
 #editor .ps-code,
 #editor .ps-raw-inline {
   font-family: var(--mono);
   border-radius: 4px;
-  background: var(--raised);
+  background: var(--raised-tint);
   box-shadow: inset 0 0 0 1px var(--line);
 }
 #editor .ps-code-block,
 #editor .ps-raw-block {
   font-family: var(--mono);
-  background: var(--raised);
+  background: var(--raised-tint);
 }
 #editor .ps-link-text,
 #editor .ps-autolink {
