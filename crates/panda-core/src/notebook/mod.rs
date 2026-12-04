@@ -69,6 +69,21 @@ pub enum NotebookError {
     /// Panda's, so nothing is written. `cell` is that cell (from 0), `line`
     /// its first line that is not blank.
     ReadsBack { cell: usize, line: String },
+    /// A cell the edit did not touch that the text now reads as part of
+    /// another (a fence left open runs on into it):
+    /// the save would drop it, so nothing is written. `cell` is that cell
+    /// (from 0), `line` its first line that is not blank. While a fence is
+    /// being typed this is a moment's state: the server waits for a long
+    /// pause before telling ([`NotebookError::waits`]).
+    Joined { cell: usize, line: String },
+}
+
+impl NotebookError {
+    /// Whether the refusal may be a moment's typing (a fence opened and not
+    /// yet closed), for a saver to wait on before it tells the person.
+    pub fn waits(&self) -> bool {
+        matches!(self, NotebookError::Joined { .. })
+    }
 }
 
 impl fmt::Display for NotebookError {
@@ -121,6 +136,11 @@ impl fmt::Display for NotebookError {
                 f,
                 "Panda would read its cell {} (\u{201c}{line}\u{201d}) back, once written, otherwise than this text shows it, so the notebook on disk is unchanged. Unless the cell holds a stray marker of Jupytext's format (`<!-- #endregion -->`, `<!-- #endraw -->`), this is a fault of Panda's, to report.",
                 cell + 1
+            ),
+            NotebookError::Joined { cell, line } => write!(
+                f,
+                "Panda reads its cell {n} (\u{201c}{line}\u{201d}) as part of another cell in this text, because something the edit leaves open (a code fence, a `'''` string) runs on into it. Saved, cell {n} would be lost, with its outputs, so the notebook on disk is unchanged. Close what is left open and the text is saved; to join two cells on purpose, remove what separates them.",
+                n = cell + 1
             ),
         }
     }
@@ -516,6 +536,7 @@ impl Notebook {
         }
         // no cell of the file dropped that the person did not remove
         self.misread_loss(&outs, text)?;
+        self.joined_loss(&outs, text)?;
         let unchanged_cells = outs.len() == self.cells.len()
             && outs
                 .iter()
@@ -641,7 +662,8 @@ impl Notebook {
     /// without such a run is not looked at, nor are the cells left out of a
     /// save that keeps every run as it is: removing cells, Jupytext's
     /// matching, and a fence typed and left open (the server's long pause)
-    /// as before.
+    /// as before: [`Notebook::joined_loss`] looks at those, in every
+    /// notebook.
     fn misread_loss(&self, outs: &[Out], text: &str) -> Result<(), NotebookError> {
         let runs: Vec<usize> = (0..self.base.blocks.len())
             .filter(|&b| !self.read_alike(b))
@@ -812,6 +834,86 @@ impl Notebook {
             };
             if !ok {
                 return Err(near(c));
+            }
+        }
+        Ok(())
+    }
+
+    /// In every notebook: a cell the save
+    /// leaves out must have been touched by the edit: a line of it gone or
+    /// changed, or one of the lines between it and its neighbours (the
+    /// person removing a cell, or joining two by removing what separates
+    /// them). A cell the edit did not reach is left out only because the
+    /// reading runs a neighbour on into it: something the edit left open (a
+    /// fence whose opening line was removed, so that a later fence opens
+    /// one instead; a fence typed and not yet closed) reads it as part of
+    /// that neighbour, and the save would drop it with its identifier,
+    /// metadata and outputs. Then nothing is written. A blank cell with no
+    /// outputs may go (it holds nothing: rule 9's exception).
+    fn joined_loss(&self, outs: &[Out], text: &str) -> Result<(), NotebookError> {
+        let mut kept = vec![false; self.cells.len()];
+        for o in outs {
+            if let Out::Keep(i) | Out::Changed { index: i, .. } = o {
+                kept[*i] = true;
+            }
+        }
+        let chunks = &self.written.chunks;
+        let left: Vec<usize> = (0..chunks.len())
+            .filter(|&c| {
+                let i = chunks[c].0;
+                !kept[i]
+                    && !(self.cells[i].cell.source.trim().is_empty()
+                        && self.outputs(i).is_none_or(|o| o.outputs.is_empty()))
+            })
+            .collect();
+        let Some(&first) = left.first() else {
+            return Ok(());
+        };
+        let joined = |c: usize| {
+            let i = chunks[c].0;
+            NotebookError::Joined {
+                cell: i,
+                line: first_line(&self.cells[i].cell.source),
+            }
+        };
+        // which lines of the notebook's own text the edit removed or
+        // replaced (a line diff, rule 9's)
+        let old_text = &self.written.text;
+        let old: Vec<&str> = self
+            .base
+            .lines
+            .iter()
+            .map(|&(a, b)| &old_text[a..b])
+            .collect();
+        let new: Vec<&str> = line_spans(text).iter().map(|&(a, b)| &text[a..b]).collect();
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let ops = capture_diff_slices_deadline(Algorithm::Myers, &old, &new, Some(deadline));
+        // (a diff cut short says lines changed that may not have: refused)
+        if Instant::now() >= deadline {
+            return Err(joined(first));
+        }
+        let mut gone = vec![false; old.len()];
+        for op in ops {
+            match op {
+                DiffOp::Delete {
+                    old_index, old_len, ..
+                }
+                | DiffOp::Replace {
+                    old_index, old_len, ..
+                } => gone[old_index..old_index + old_len].fill(true),
+                DiffOp::Equal { .. } | DiffOp::Insert { .. } => {}
+            }
+        }
+        for c in left {
+            // the cell's lines and those between it and its neighbours
+            let from = if c == 0 {
+                chunks[c].1.start
+            } else {
+                chunks[c - 1].1.end
+            };
+            let to = chunks.get(c + 1).map_or(old.len(), |n| n.1.start);
+            if !gone[from..to.min(old.len())].iter().any(|&g| g) {
+                return Err(joined(c));
             }
         }
         Ok(())

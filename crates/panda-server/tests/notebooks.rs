@@ -582,6 +582,59 @@ async fn a_fence_left_open_a_moment_loses_no_output() {
     );
 }
 
+/// A fence left open past the long pause runs on
+/// into cells the edit did not touch: the save is refused (before, it was
+/// written, the code cell and its outputs gone), and the person is told in
+/// words only then, not while typing; closed, the text is saved with every
+/// cell.
+#[tokio::test]
+async fn a_fence_left_open_past_the_long_pause_is_refused_in_words() {
+    let s = start().await;
+    let bytes = notebook("2");
+    std::fs::write(s.file("n.ipynb"), &bytes).unwrap();
+    let mut c = Client::connect(&s).await;
+    let a = c.request(json!({"t": "open", "path": "n.ipynb"})).await;
+    let text = a["text"].as_str().unwrap().to_string();
+    let v = a["version"].as_u64().unwrap();
+    let typed_at = std::time::Instant::now();
+    push(
+        &mut c,
+        "n.ipynb",
+        v,
+        replace(&text, "Some *text*.", "Some *text*.\n\n```text"),
+    )
+    .await;
+    let e = c
+        .wait(|m| m["t"] == "error" && m["code"] == "notebook")
+        .await;
+    // (the long pause: 30 of the server's 50 ms pauses)
+    assert!(typed_at.elapsed() >= Duration::from_millis(1400), "{e}");
+    let words = e["message"].as_str().unwrap();
+    assert!(
+        words.starts_with("n.ipynb was not saved: Panda reads its cell 2 (")
+            && words.contains("as part of another cell")
+            && words.contains("Your text is kept"),
+        "{words}"
+    );
+    assert_eq!(std::fs::read_to_string(s.file("n.ipynb")).unwrap(), bytes);
+    // the fence closed: saved, the code cell and its outputs kept
+    let typed = text.replace("Some *text*.", "Some *text*.\n\n```text");
+    push(
+        &mut c,
+        "n.ipynb",
+        v + 1,
+        replace(&typed, "```text", "```text\nshown\n```"),
+    )
+    .await;
+    c.saved_after(v + 1).await;
+    let j: Value =
+        serde_json::from_str(&std::fs::read_to_string(s.file("n.ipynb")).unwrap()).unwrap();
+    let cells = j["cells"].as_array().unwrap();
+    assert_eq!(cells.len(), 3, "{j}");
+    assert_eq!(cells[1]["id"], "bb22");
+    assert_eq!(cells[1]["outputs"].as_array().unwrap().len(), 3, "{j}");
+}
+
 #[tokio::test]
 async fn a_change_from_outside_is_followed_or_merged() {
     // saves only when asked: a change from outside meets unsaved typing

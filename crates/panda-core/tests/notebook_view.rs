@@ -5,7 +5,7 @@
 
 use std::borrow::Cow;
 
-use panda_core::notebook::Notebook;
+use panda_core::notebook::{Notebook, NotebookError};
 use panda_core::render::{self, Rendered, default_extensions, render_notebook};
 use panda_core::shown::{self, Shown};
 use panda_core::style::{self, STYLES};
@@ -158,8 +158,21 @@ fn an_open_fence_reaches_only_what_jupytext_reads_with_it() {
     assert_eq!(cells[1], "After *it*");
     assert_eq!(covered(&text, &s, "cell-code"), ["```python\n2 + 2\n```"]);
     assert_eq!(covered(&text, &s, "emphasis"), ["*it*"]);
-    // and the save reads it so too: the text put back has that cell
-    let saved = nb.with_text(&text).unwrap().notebook;
+    // and the save reads it so too: it would drop the first code cell and
+    // the Markdown cell after it, which the edit did not touch, so it is
+    // refused while the fence is open (before, it
+    // was written after the server's long pause)
+    let e = nb.with_text(&text).unwrap_err();
+    assert!(
+        matches!(&e, NotebookError::Joined { cell: 1, line } if line == "1 + 1"),
+        "{e:?}"
+    );
+    assert!(e.waits());
+    // closed, it is saved, every cell kept
+    let closed = text.replacen("open", "open\n```", 1);
+    let saved = nb.with_text(&closed).unwrap().notebook;
+    assert_eq!(saved.len(), 5);
+    assert_eq!(saved.cell(0).unwrap().1, "Text\n\n```text\nopen\n```");
     assert_eq!(saved.cell(saved.len() - 1).unwrap().1, "After *it*");
 }
 

@@ -885,6 +885,21 @@ struct State {
     unshown: Option<Unshown>,
 }
 
+/// A notebook's text that cannot be put back: why, in the library's
+/// words, and whether it may be a moment's typing (a fence opened and not
+/// yet closed: [`panda_core::notebook::NotebookError::waits`]), which a save waits on as on one
+/// that would take outputs away ([`LOSSY_PAUSE`]) before it tells.
+struct Unsaved {
+    why: String,
+    waits: bool,
+}
+
+impl std::fmt::Display for Unsaved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
 /// What a save writes: the file's bytes (in `snapshot`), and for a
 /// notebook its text, for the journal, what putting it back said, the
 /// notebook it makes (the next carrier), and whether it takes away a code
@@ -2903,8 +2918,14 @@ impl Doc {
             Err(why) => {
                 // a notebook's text that cannot be put back: nothing is
                 // written, the text stays (in the journal), the pages are
-                // told once; the next edit tries again
-                self.refuse_save(&mut s, why);
+                // told once; the next edit tries again. A fence being
+                // typed is told only after the long pause.
+                let long = self.shared.debounce * LOSSY_PAUSE;
+                let quiet = s.changed_at.elapsed();
+                if may_hold && why.waits && quiet < long {
+                    return Ok(Some(long - quiet));
+                }
+                self.refuse_save(&mut s, why.why);
                 return Ok(None);
             }
         };
@@ -3012,7 +3033,12 @@ impl Doc {
                 Ok(Some(w)) => w,
                 Ok(None) => return Ok(None),
                 Err(why) => {
-                    self.refuse_save(&mut s, why);
+                    let long = self.shared.debounce * LOSSY_PAUSE;
+                    let quiet = s.changed_at.elapsed();
+                    if may_hold && why.waits && quiet < long {
+                        return Ok(Some(long - quiet));
+                    }
+                    self.refuse_save(&mut s, why.why);
                     return Ok(None);
                 }
             };
@@ -3207,7 +3233,7 @@ impl Doc {
     /// What the file must hold for the document's text now: its bytes; a
     /// notebook's, its text put into its carrier (`with_text`), or why it
     /// could not be (in the library's words).
-    fn to_file(&self, s: &State) -> Result<Write, String> {
+    fn to_file(&self, s: &State) -> Result<Write, Unsaved> {
         let snapshot = s.doc.snapshot();
         let Some(carrier) = &s.carrier else {
             return Ok(Write {
@@ -3223,7 +3249,10 @@ impl Doc {
         // (the text of a document is UTF-8 with `\n` only: its snapshot is
         // the text itself)
         let text = String::from_utf8_lossy(&snapshot.bytes);
-        let saved = carrier.with_text(&text).map_err(|e| e.to_string())?;
+        let saved = carrier.with_text(&text).map_err(|e| Unsaved {
+            why: e.to_string(),
+            waits: e.waits(),
+        })?;
         // the code cells with outputs the text no longer has (a cell
         // removed, or read into another: a fence opened and not closed yet)
         let drops = saved.changed && {
@@ -3256,7 +3285,7 @@ impl Doc {
     /// not hold them, and, for a removed file, only after an edit (it is
     /// not brought back by itself). A notebook's text that cannot be put
     /// back is an error, in words.
-    fn to_write(&self, s: &mut State) -> Result<Option<Write>, String> {
+    fn to_write(&self, s: &mut State) -> Result<Option<Write>, Unsaved> {
         let w = self.to_file(s)?;
         // what putting a notebook's text back said, each once (whether
         // the file then changes or not)

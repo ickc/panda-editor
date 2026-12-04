@@ -619,6 +619,9 @@ proptest! {
             // the cell reads as it (a `%%bash` that guesses the main
             // language)
             Err(NotebookError::ReadsBack { .. }) => return Ok(()),
+            // or where a hostile line typed leaves a fence open that runs on
+            // into a cell the edit did not touch
+            Err(NotebookError::Joined { .. }) => return Ok(()),
             Err(e) => return Err(TestCaseError::fail(e.to_string())),
         };
         let again = Notebook::read(saved.notebook.bytes().to_vec()).unwrap();
@@ -1406,6 +1409,97 @@ fn an_edit_that_repairs_the_cell_is_saved() {
     ));
 }
 
+/// A Markdown cell holding a fence of its own (the
+/// notebook reads as itself), then a code cell with outputs. An edit that
+/// removes the fence's opening line makes its closing line open one, which
+/// the code cell's own closing fence closes: the reading takes the code cell
+/// into the Markdown cell. Before, the save wrote that, the code cell and
+/// its outputs gone (after the server's long pause; at once for a Markdown
+/// cell, the hunt's seed). Now it is refused, in words; removing the code
+/// cell, closing the fence again, or joining two cells by removing the
+/// lines between them still saves.
+#[test]
+fn a_cell_an_edit_runs_into_is_refused() {
+    let cell = |kind, source: &str| Cell {
+        kind,
+        source: source.into(),
+        metadata: vec![],
+    };
+    let cells = vec![
+        cell(CellType::Markdown, "```\nx\n```"),
+        cell(CellType::Code, "y = 1"),
+        cell(CellType::Markdown, "z"),
+        cell(CellType::Markdown, "w"),
+    ];
+    let st = FileStyle {
+        unit: Some(" "),
+        nl: "\n",
+        final_nl: true,
+        shuffle: false,
+        ascii: false,
+        source_string: false,
+        unknown_keys: false,
+        ids: true,
+    };
+    let nb = Notebook::read(file_of(&mut Rng(1), &cells, Some("python"), &st)).unwrap();
+    assert!((0..nb.base.blocks.len()).all(|b| nb.read_alike(b)));
+    assert_eq!(nb.outputs(1).unwrap().outputs.len(), 1);
+    let text = nb.text();
+    // the fence's opening line removed: refused, naming the code cell
+    let opened = text.replacen("```\nx\n", "x\n", 1);
+    let e = nb.with_text(&opened).unwrap_err();
+    assert_eq!(
+        e,
+        NotebookError::Joined {
+            cell: 1,
+            line: "y = 1".into()
+        }
+    );
+    assert!(e.waits());
+    let words = e.to_string();
+    assert!(
+        words.starts_with("Panda reads its cell 2 (\u{201c}y = 1\u{201d}) as part of another cell"),
+        "{words}"
+    );
+    assert!(
+        words.contains("the notebook on disk is unchanged"),
+        "{words}"
+    );
+    // a fence typed and left open at the end of a cell: refused the same way
+    let typed = text.replacen("\nz\n", "\nz\n```\n", 1);
+    assert!(matches!(
+        nb.with_text(&typed),
+        Err(NotebookError::Joined { cell: 3, .. })
+    ));
+    // the code cell removed, with the blank line after it: saved, and
+    // the cell after it joined to the one before, as the text shows (the
+    // edit removed what separated them)
+    let removed = text.replacen("```python\ny = 1\n```\n\n", "", 1);
+    let saved = nb.with_text(&removed).unwrap();
+    assert_eq!(saved.notebook.len(), 2);
+    assert_eq!(saved.notebook.cell(0).unwrap().1, "```\nx\n```\n\nz");
+    assert_eq!(saved.notebook.cell(1).unwrap().1, "w");
+    // that with the fence's opening line removed too: the fence then runs
+    // on to the end of the text, over cells the edit did not reach (which
+    // is named depends on how the line diff pairs the fences): refused
+    let both = removed.replacen("```\nx\n", "x\n", 1);
+    assert!(matches!(
+        nb.with_text(&both),
+        Err(NotebookError::Joined { cell: 2 | 3, .. })
+    ));
+    // the fence closed again in the same edit: saved, every cell kept
+    let closed = opened.replacen("x\n```\n", "x\n```\n\n```\n", 1);
+    let saved = nb.with_text(&closed).unwrap();
+    assert_eq!(saved.notebook.len(), 4);
+    assert!(keeps_cells(&nb, &saved.notebook, &[0]));
+    // two Markdown cells joined by removing the blank lines between them
+    let joined = text.replacen("z\n\n\nw", "z\nw", 1);
+    assert_ne!(joined, text);
+    let saved = nb.with_text(&joined).unwrap();
+    assert_eq!(saved.notebook.len(), 3);
+    assert_eq!(saved.notebook.cell(2).unwrap().1, "z\nw");
+}
+
 /// Lines that make Jupytext's reading take a cell's neighbours into it:
 /// strings and fences left open, region and raw
 /// markers out of place, an HTML comment left open.
@@ -1667,6 +1761,13 @@ fn one_cell_edit_holds(seed: u64) -> Result<bool, TestCaseError> {
         // 400,000 cases while it was built), never far from a confusing
         // line
         Err(NotebookError::ReadsBack { .. }) => {}
+        // The edit leaves a fence open that runs on into a cell it
+        // did not touch (the opening line of a Markdown cell's fence
+        // removed, a later fence then opening one): refused, never another
+        // cell than the edited one
+        Err(NotebookError::Joined { cell, .. }) => {
+            prop_assert!(cell != i, "the edited cell refused as joined\n{}", text);
+        }
         Err(e) => prop_assert!(false, "{}", e),
     }
     Ok(true)
@@ -1680,7 +1781,8 @@ fn one_cell_edit_holds(seed: u64) -> Result<bool, TestCaseError> {
 /// edits the test now leaves out (twins, in the file or in the edited
 /// text's reading; a cell emptied; an edit that brings its own confusion,
 /// even one that keeps the count of cells but joins a neighbour or changes
-/// a kind).
+/// a kind); and a cell dropped by an edit that did not touch it, in
+/// a notebook with no misread run.
 #[test]
 fn the_hunts_counterexamples_hold() {
     for seed in [
@@ -1702,6 +1804,10 @@ fn the_hunts_counterexamples_hold() {
         15302535651905431090,
         2006652474645446403,
         2218314095250086946,
+        // The opening line of a Markdown cell's fence removed, its
+        // closing line then opens one that runs to the end of the text,
+        // into the next cell (dropped by the save before; refused now)
+        5923026724744415115,
     ] {
         if let Err(e) = one_cell_edit_holds(seed) {
             panic!("seed {seed}: {e}");
