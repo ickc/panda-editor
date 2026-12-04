@@ -11,3 +11,5 @@ playwright-report/
 /manual/.quarto/
 # what Panda writes into the manual when it is opened as a library here
 /manual/.panda/
+/manual/output/
+/manual/.para/
