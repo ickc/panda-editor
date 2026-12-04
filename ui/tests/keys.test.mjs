@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { canonicalKeys, nameOfKey, parseKeys, shownKeys, toCodeMirror } from "../src/keys.ts";
-import { entered, leadOf, nextMarker, shift } from "../src/lists.ts";
+import { columnAt, entered, leadOf, nextMarker, reindent, renumber, shift, underMoved } from "../src/lists.ts";
 
 const canon = (text, apple = false) => {
   const strokes = parseKeys(text, apple);
@@ -120,24 +120,102 @@ test("Enter elsewhere is a line break as anywhere", () => {
   assert.deepEqual(entered("* * *", 5), { kind: "plain" });
 });
 
-test("an item goes in under the item before it, and out to its parent's level", () => {
+test("an item goes in under the item before it, by a level, and out to its parent's level", () => {
   const item = (text) => leadOf(text);
-  // in: by the marker of the item before, and the spaces after it
-  assert.equal(shift(item("- b"), ["- a"], true), 2);
-  assert.equal(shift(item("2. b"), ["1. a"], true), 3);
+  // in: by a level (4 spaces by default), kept from the item before's
+  // marker and its spaces to three columns more
+  assert.equal(shift(item("- b"), ["- a"], true), 4);
+  assert.equal(shift(item("- b"), ["- a"], true, 2), 2);
+  assert.equal(shift(item("- b"), ["- a"], true, 1), 2);
+  assert.equal(shift(item("- b"), ["- a"], true, 8), 5);
+  assert.equal(shift(item("- b"), ["- a"], true, "tab"), 4);
+  assert.equal(shift(item("2. b"), ["1. a"], true), 4);
+  assert.equal(shift(item("2. b"), ["1. a"], true, 2), 3);
+  // under a marker wider than the level: its width
+  assert.equal(shift(item("101. b"), ["100. a"], true), 5);
+  assert.equal(shift(item("101. b"), ["100. a"], true, "tab"), 5);
+  assert.equal(shift(item("(10) b"), ["(9) a"], true, 2), 4);
+  // a list in the item before already: it joins that list, at its column
   assert.equal(shift(item("- b"), ["  - deeper", "- a"], true), 2);
-  assert.equal(shift(item("- b"), ["", "- a"], true), 2);
+  assert.equal(shift(item("- b"), ["    - deeper", "- a"], true, 2), 4);
+  assert.equal(shift(item("- b"), ["", "- a"], true), 4);
   // the first item of a list has nothing to go under
   assert.equal(shift(item("- a"), [], true), 0);
   assert.equal(shift(item("- a"), ["a paragraph"], true), 0);
   assert.equal(shift(item("  - b"), ["- a"], true), 0);
-  // out: to the parent's column
+  // out: to the parent's column, in columns (a tab is a stop of 4)
   assert.equal(shift(item("  - b"), ["- a"], false), -2);
   assert.equal(shift(item("   - c"), ["   - b", "1. a"], false), -3);
+  assert.equal(shift(item("\t- b"), ["- a"], false), -4);
+  assert.equal(shift(item("\t\t- c"), ["\t- b", "- a"], false), -4);
   assert.equal(shift(item("- a"), ["- before"], false), 0);
+  // a list beside it at a lesser column is no parent: the item they are in is
+  assert.equal(shift(item("    1) w8"), ["     - [ ] w5", "   - [ ] w4", "2) w2"], false), -4);
   // a quote's items among themselves
-  assert.equal(shift(item("> - b"), ["> - a"], true), 2);
+  assert.equal(shift(item("> - b"), ["> - a"], true), 4);
   assert.equal(shift(item("> - b"), ["- outside"], true), 0);
+});
+
+test("a line moved by columns: a tab where it gives a level, spaces else; out takes back what in gave", () => {
+  assert.equal(columnAt("\t- a", 1), 4);
+  assert.equal(columnAt("  \t- a", 3), 4);
+  assert.equal(reindent("- b", 4), "    - b");
+  assert.equal(reindent("- b", 4, "tab"), "\t- b");
+  assert.equal(reindent("    - c", 4, "tab"), "\t    - c");
+  assert.equal(reindent("    more", 3), "       more");
+  // in a quote a tab would give 2 columns: spaces
+  assert.equal(reindent("> - b", 4, "tab"), ">     - b");
+  assert.equal(reindent("", 4), "");
+  assert.equal(reindent("    - b", -4), "- b");
+  assert.equal(reindent("\t- b", -4, "tab"), "- b");
+  assert.equal(reindent("\t    - c", -4, "tab"), "    - c");
+  // spaces before a tab: the tab's stop is kept
+  assert.equal(reindent("  \t- c", -4), "- c");
+  assert.equal(reindent("\t\t- c", -4), "\t- c");
+  // a line less indented than the move goes as far as it can
+  assert.equal(reindent("  lazy", -4), "lazy");
+  assert.equal(reindent(">     - b", -4), "> - b");
+});
+
+test("the rest of a list an item moved out of goes under the item", () => {
+  // `  - [ ] c` / `    1) d` / `    2) e`: d out to 2 columns, its text at
+  // 5; e, at 4, would be d's neighbour: it goes to 5
+  const lines = ["  - [ ] c", "  1) d", "    2) e", "      more of e", "", "    3) f", "- g"];
+  assert.deepEqual(underMoved(lines, 1, 2, 4), [2, 3, 5]);
+  assert.deepEqual(lines, ["  - [ ] c", "  1) d", "     2) e", "       more of e", "", "     3) f", "- g"]);
+  // into the list the item has: at its column
+  const own = ["- b", "  - x", "    - c", "- d"];
+  assert.deepEqual(underMoved(own, 0, 2, 4), [2]);
+  assert.deepEqual(own, ["- b", "  - x", "  - c", "- d"]);
+  // already under it: nothing
+  const four = ["- a", "- b", "    - c"];
+  assert.deepEqual(underMoved(four, 1, 2, 4), []);
+});
+
+test("the numbered lists an item left and joined are counted again", () => {
+  const all = (lines) => lines.map(() => true);
+  const counted = (before, after) => renumber(before, after, all(before));
+  // a new list in the item before begins at 1; the list left counts on
+  assert.deepEqual(counted(["1. a", "2. b", "3. c"], ["1. a", "    2. b", "3. c"]), ["1. a", "    1. b", "2. c"]);
+  // a list joined: its next number
+  assert.deepEqual(counted(["1. a", "    1. x", "2. b", "3. c"], ["1. a", "    1. x", "    2. b", "3. c"]), ["1. a", "    1. x", "    2. b", "2. c"]);
+  assert.deepEqual(counted(["1. a", "    7. x", "2. b"], ["1. a", "    7. x", "    2. b"]), ["1. a", "    7. x", "    8. b"]);
+  // out: the next number in the parent's list, which counts on; the items
+  // left behind begin a list of their own, at 1
+  assert.deepEqual(counted(["1. a", "    1. b", "    2. c", "2. d"], ["1. a", "1. b", "    2. c", "2. d"]), ["1. a", "2. b", "    1. c", "3. d"]);
+  // a list of one number stays so
+  assert.deepEqual(counted(["1. a", "1. b", "1. c"], ["1. a", "    1. b", "1. c"]), ["1. a", "    1. b", "1. c"]);
+  // a list's own first number is kept; bullets and other lists are left
+  assert.deepEqual(counted(["3. a", "4. b", "5. c"], ["3. a", "    4. b", "5. c"]), ["3. a", "    1. b", "4. c"]);
+  assert.deepEqual(counted(["- a", "- b", "", "1. x"], ["- a", "    - b", "", "1. x"]), ["- a", "    - b", "", "1. x"]);
+  assert.deepEqual(counted(["1) a", "2) b"], ["1) a", "    2) b"]), ["1) a", "    1) b"]);
+  assert.deepEqual(counted(["(1) a", "(2) b"], ["(1) a", "    (2) b"]), ["(1) a", "    (1) b"]);
+  // the text keeps its column where the marker narrows; where it grows,
+  // the item's later lines move with its text
+  assert.deepEqual(counted(["9. a", "10. b", "11. c"], ["9. a", "    10. b", "11. c"]), ["9. a", "    1.  b", "10. c"]);
+  assert.deepEqual(counted(["9. a", "    1. b", "       its text"], ["9. a", "1. b", "   its text"]), ["9. a", "10. b", "    its text"]);
+  // a line the reader says is no item (code) is never counted
+  assert.deepEqual(renumber(["1. a", "2. b", "    3. code"], ["1. a", "    2. b", "    3. code"], [true, true, false]), ["1. a", "    1. b", "    3. code"]);
 });
 
 test("a key as the command list shows it, in an Apple keyboard's words or another's", () => {

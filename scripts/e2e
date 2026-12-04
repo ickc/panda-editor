@@ -526,7 +526,7 @@ podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -e PANDA_RESTART_URL="$rurl" -e PANDA_RESTART_LIBRARY="$work/restart/library" -e PANDA_CONTROL="$work/restart/control" \
     -e PANDA_SOAK="$work/soak" -e SOAK_ENGINES="$soak_engines" -e SOAK_SEED="${SOAK_SEED:-}" -e SOAK_SECONDS="${SOAK_SECONDS:-}" -e SOAK_WITHOUT="${SOAK_WITHOUT:-}" -e FIGURES_MEASURE="${FIGURES_MEASURE:-}" -e CSV_MEASURE="${CSV_MEASURE:-}" \
     -e NOTEBOOK_MEASURE="${NOTEBOOK_MEASURE:-}" -e CONTENTS_MEASURE="${CONTENTS_MEASURE:-}" -e LIVE_MEASURE="${LIVE_MEASURE:-}" -e TYPING_MEASURE="${TYPING_MEASURE:-}" \
-    -e APP_MEASURE="${APP_MEASURE:-}" -e BOUNCE_MEASURE="${BOUNCE_MEASURE:-}" -e BOUNCE_DELAY="${BOUNCE_DELAY:-}" -e CURSORS_MEASURE="${CURSORS_MEASURE:-}" -e MATH_FONT_MEASURE="${MATH_FONT_MEASURE:-}" \
+    -e APP_MEASURE="${APP_MEASURE:-}" -e LIST_SEED="${LIST_SEED:-}" -e LIST_CASES="${LIST_CASES:-}" -e BOUNCE_MEASURE="${BOUNCE_MEASURE:-}" -e BOUNCE_DELAY="${BOUNCE_DELAY:-}" -e CURSORS_MEASURE="${CURSORS_MEASURE:-}" -e MATH_FONT_MEASURE="${MATH_FONT_MEASURE:-}" \
     "$image" npx playwright test "$@" || status=$?
 
 if [ -f e2e/test-results/results.json ]; then

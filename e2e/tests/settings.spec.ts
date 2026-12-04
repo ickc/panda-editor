@@ -10,7 +10,8 @@ import * as fs from "node:fs";
 
 import { expect, type Page } from "@playwright/test";
 
-import { docName, editorText, expectOnDisk, hrefOf, newContext, preview, tableCells, test, writeDoc } from "./helpers";
+import { docName, editorText, expectOnDisk, hrefOf, newContext, openDoc, preview, tableCells, test, writeDoc } from "./helpers";
+import { tabAtRandom } from "./listprop";
 
 test.describe.configure({ mode: "serial" });
 
@@ -173,6 +174,93 @@ test("by hand: the time to the first formula with each math font", async ({ brow
   console.log(said.join("\n"));
   info.annotations.push({ type: "measure", description: said.join(", ") });
 });
+
+test("a level of indentation: 2 spaces, the tab character; Tab in a list, outside it and in a file of text, Shift-Tab back", async ({ page }, info) => {
+  const name = docName(info, "settings-indent");
+  const text = "- a\n- b\n\n1. one\n2. two\n\nplain";
+  writeDoc(name, text);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openDoc(page, name, text);
+  const line = (n: number) => page.locator(".cm-content .cm-line").nth(n);
+  const tab = async (n: number, key = "Tab") => {
+    await line(n).click();
+    await page.keyboard.press("End");
+    await page.keyboard.press(key);
+  };
+  /** Tab on b until the page has the setting (Shift-Tab puts it back
+   * meanwhile): what it gave. */
+  const ready = (want: string) =>
+    expect
+      .poll(async () => {
+        await tab(1);
+        const t = await editorText(page);
+        await tab(1, "Shift+Tab");
+        return t.split("\n")[1];
+      })
+      .toBe(want);
+  settings(JSON.stringify({ indent: 2 }));
+  await ready("  - b");
+  await expectOnDisk(name, text);
+  // outside a list: spaces to the next stop of 2
+  await tab(6);
+  await expectOnDisk(name, "- a\n- b\n\n1. one\n2. two\n\nplain ");
+  await page.keyboard.press("Backspace");
+  await tab(1);
+  await expectOnDisk(name, "- a\n  - b\n\n1. one\n2. two\n\nplain");
+  // under `1. `, 2 is no list in the item: its width, 3
+  await tab(4);
+  await expectOnDisk(name, "- a\n  - b\n\n1. one\n   1. two\n\nplain");
+  await tab(4, "Shift+Tab");
+  await tab(1, "Shift+Tab");
+  await expectOnDisk(name, text);
+  settings(JSON.stringify({ indent: "tab" }));
+  await ready("\t- b");
+  await expectOnDisk(name, text);
+  await tab(4);
+  await expectOnDisk(name, "- a\n- b\n\n1. one\n\t1. two\n\nplain");
+  await tab(4, "Shift+Tab");
+  await expectOnDisk(name, text);
+  // outside a list: the tab character
+  await tab(6);
+  await expectOnDisk(name, "- a\n- b\n\n1. one\n2. two\n\nplain\t");
+  await page.keyboard.press("Backspace");
+  await expectOnDisk(name, text);
+  // a file of text: its lines go in by a tab too
+  const file = docName(info, "settings-indent").replace(/\.md$/, ".txt");
+  writeDoc(file, "one\ntwo");
+  await openDoc(page, file, "one\ntwo");
+  // (a selection over both lines: from the first, a line down)
+  await line(0).click();
+  await page.keyboard.press("Shift+ArrowDown");
+  await page.keyboard.press("Tab");
+  await expectOnDisk(file, "\tone\n\ttwo");
+  await page.keyboard.press("Shift+Tab");
+  await expectOnDisk(file, "one\ntwo");
+  settings("{}");
+});
+
+for (const indent of [2, "tab"] as const) {
+  test(`Tab and Shift-Tab at random items of random lists, a level of ${indent}: the reader still reads every item, the one moved a level in or out`, async ({ page }, info) => {
+    test.setTimeout(180_000);
+    const name = docName(info, `settings-indent-random-${indent}`);
+    writeDoc(name, "- a\n- b");
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await openDoc(page, name, "- a\n- b");
+    settings(JSON.stringify({ indent }));
+    // (the page has it: Tab on the second item goes in by it)
+    await expect
+      .poll(async () => {
+        await page.locator(".cm-content .cm-line").nth(1).click();
+        await page.keyboard.press("Tab");
+        const t = await editorText(page);
+        await page.keyboard.press("Shift+Tab");
+        return t;
+      })
+      .toBe(`- a\n${indent === "tab" ? "\t" : "  "}- b`);
+    await tabAtRandom(page, Number(process.env.LIST_SEED || 1185), Number(process.env.LIST_CASES || 25));
+    settings("{}");
+  });
+}
 
 test("bad JSON: a notice that says so, and the look stays", async ({ page }, info) => {
   settings(JSON.stringify({ write: { size: 20 } }));

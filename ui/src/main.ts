@@ -9,7 +9,7 @@ import { serverAddress } from "./address";
 import "./style.css";
 import "./drawn.css";
 
-import { ALL_EDITOR_COMMANDS, availableIn, commandsOf, notebookOnly, outlineOnly, TITLES } from "./commands";
+import { ALL_EDITOR_COMMANDS, availableIn, commandsOf, indentOf, notebookOnly, outlineOnly, TITLES } from "./commands";
 import { Connection } from "./connection";
 import { Contents } from "./contents";
 import { type Kept, keptIn, keptText, Session, sendKept, setLibraryReadOnly } from "./editor";
@@ -47,6 +47,7 @@ import {
 import { shownKeys } from "./keys";
 import { KEY_COMMANDS, listenToApp } from "./appevent";
 import { Layout, type Pane } from "./layout";
+import { DEFAULT_INDENT, type Indent } from "./lists";
 import { onCodeLoading, retryCode } from "./code";
 import { onMathLoading, retryMath, setMathFont } from "./mathload";
 import { DEFAULT_LOOK, Look } from "./look";
@@ -186,6 +187,8 @@ const look = new Look(layout, preview, {
 });
 /** The person's settings file, for Panda's menu's last line. */
 let settingsPath = "";
+/** Their level of indentation (DESIGN, "The person's settings file"). */
+let indent: Indent = DEFAULT_INDENT;
 /** The menus' state (menustate.ts; DESIGN, "Menus that say their state"):
  * whether the application around the server has menus that follow it
  * (`hello`'s `menus`), what it was told last, and the moment it is looked
@@ -2189,7 +2192,7 @@ function makeTab(path: string, opened: OpenAnswer, parent: HTMLElement | null): 
     styles,
     hidesMarkup,
     checksSpelling,
-    editorKeys(keys, app, apple, kind),
+    [editorKeys(keys, app, apple, kind), indentOf(indent, kind)],
     // links, `[[`, images and tables are a note's (and a notebook's:
     // its Markdown cells are Markdown)
     kind === "markdown" || kind === "notebook"
@@ -2287,7 +2290,8 @@ function applySettings(settings: Settings | undefined): string[] {
   look.set(settings ?? DEFAULT_LOOK);
   setMathFont(settings?.math.font ?? "tex");
   keys = resolve([...defaults(apple), ...(settings?.keymap ?? [])], apple, app);
-  for (const t of tabs.all()) t.session.setKeys(editorKeys(keys, app, apple, t.kind));
+  indent = settings?.indent ?? DEFAULT_INDENT;
+  for (const t of tabs.all()) t.session.setKeys([editorKeys(keys, app, apple, t.kind), indentOf(indent, t.kind)]);
   settingsPath = settings?.file ?? "";
   const rightKey = keyOf("view.right");
   rightToggle.title = `Show or close the right sidebar: Contents, History${rightKey === "" ? "" : ` (${rightKey})`}`;

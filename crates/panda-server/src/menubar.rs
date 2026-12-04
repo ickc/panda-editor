@@ -537,7 +537,8 @@ pub const SETTINGS_TEMPLATE: &str = r#"{
   "write": { "ground": "auto", "font": "", "size": 16 },
   "read": { "ground": "auto", "font": "", "size": 17 },
   "code": { "font": "" },
-  "math": { "font": "tex" }
+  "math": { "font": "tex" },
+  "indent": 4
 }
 "#;
 

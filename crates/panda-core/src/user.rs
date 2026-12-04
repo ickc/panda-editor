@@ -11,7 +11,8 @@
 //!   "write": { "ground": "auto", "font": "", "size": 16 },
 //!   "read": { "ground": "auto", "font": "", "size": 17 },
 //!   "code": { "font": "" },
-//!   "math": { "font": "tex" }
+//!   "math": { "font": "tex" },
+//!   "indent": 4
 //! }
 //! ```
 //!
@@ -112,6 +113,54 @@ impl Default for Math {
     }
 }
 
+/// The spaces a level of indentation may be.
+pub const INDENT_SPACES: std::ops::RangeInclusive<u64> = 1..=8;
+
+/// A level of indentation: what Tab, Shift-Tab and
+/// the other commands that indent move a line or a list item by, in notes
+/// and in files of text. Written as a number of spaces, or `"tab"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "IndentWritten", into = "IndentWritten")]
+pub enum Indent {
+    Spaces(u8),
+    Tab,
+}
+
+impl Default for Indent {
+    /// Four spaces.
+    fn default() -> Self {
+        Indent::Spaces(4)
+    }
+}
+
+/// [`Indent`] as JSON has it: a number, or the word.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum IndentWritten {
+    Spaces(u64),
+    Word(String),
+}
+
+impl From<Indent> for IndentWritten {
+    fn from(i: Indent) -> Self {
+        match i {
+            Indent::Spaces(n) => IndentWritten::Spaces(n.into()),
+            Indent::Tab => IndentWritten::Word("tab".into()),
+        }
+    }
+}
+
+impl TryFrom<IndentWritten> for Indent {
+    type Error = String;
+    fn try_from(w: IndentWritten) -> Result<Self, String> {
+        match w {
+            IndentWritten::Spaces(n) if INDENT_SPACES.contains(&n) => Ok(Indent::Spaces(n as u8)),
+            IndentWritten::Word(w) if w == "tab" => Ok(Indent::Tab),
+            _ => Err("a number of spaces from 1 to 8, or \"tab\"".into()),
+        }
+    }
+}
+
 /// The settings in force.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserSettings {
@@ -119,6 +168,7 @@ pub struct UserSettings {
     pub read: Side,
     pub code: Code,
     pub math: Math,
+    pub indent: Indent,
 }
 
 impl Default for UserSettings {
@@ -136,6 +186,7 @@ impl Default for UserSettings {
             },
             code: Code::default(),
             math: Math::default(),
+            indent: Indent::default(),
         }
     }
 }
@@ -240,9 +291,10 @@ pub fn parse(text: &str, last: &UserSettings) -> Loaded {
             "read" => settings.read = side("read", value, &defaults.read, &last.read, &mut notes),
             "code" => settings.code = code(value, &last.code, &mut notes),
             "math" => settings.math = math(value, &last.math, &mut notes),
+            "indent" => settings.indent = indent(value, last.indent, &mut notes),
             _ => notes.push(format!(
-                "the key \"{key}\" is not known (the keys are \"write\", \"read\", \"code\" and \
-                 \"math\"), so it was left out"
+                "the key \"{key}\" is not known (the keys are \"write\", \"read\", \"code\", \
+                 \"math\" and \"indent\"), so it was left out"
             )),
         }
     }
@@ -321,6 +373,22 @@ fn math(value: &Value, last: &Math, notes: &mut Vec<String>) -> Math {
                 last.clone()
             }
         },
+    }
+}
+
+fn indent(v: &Value, last: Indent, notes: &mut Vec<String>) -> Indent {
+    match serde_json::from_value::<Indent>(v.clone()) {
+        Ok(i) => i,
+        Err(_) => {
+            notes.push(format!(
+                "\"indent\" is {v}; it takes a number of spaces from {} to {}, or \"tab\", so it \
+                 stays {}",
+                INDENT_SPACES.start(),
+                INDENT_SPACES.end(),
+                serde_json::to_string(&last).unwrap_or_default()
+            ));
+            last
+        }
     }
 }
 
@@ -596,10 +664,42 @@ mod tests {
     }
 
     #[test]
+    fn a_level_of_indentation() {
+        assert_eq!(UserSettings::default().indent, Indent::Spaces(4));
+        assert_eq!(ok(r#"{"indent": 2}"#).indent, Indent::Spaces(2));
+        assert_eq!(ok(r#"{"indent": 8}"#).indent, Indent::Spaces(8));
+        assert_eq!(ok(r#"{"indent": "tab"}"#).indent, Indent::Tab);
+        let last = UserSettings {
+            indent: Indent::Tab,
+            ..UserSettings::default()
+        };
+        for bad in [
+            r#"0"#,
+            r#"9"#,
+            r#"-1"#,
+            r#"2.5"#,
+            r#""tabs""#,
+            r#""4""#,
+            r#"true"#,
+            r#"null"#,
+        ] {
+            let l = parse(&format!(r#"{{"indent": {bad}}}"#), &last);
+            assert_eq!(l.settings.indent, Indent::Tab, "{bad}");
+            assert_eq!(l.notes.len(), 1, "{bad}");
+            assert!(l.notes[0].contains("stays \"tab\""), "{:?}", l.notes);
+        }
+        assert_eq!(serde_json::to_string(&Indent::Tab).unwrap(), r#""tab""#);
+        assert_eq!(
+            serde_json::from_str::<Indent>("3").unwrap(),
+            Indent::Spaces(3)
+        );
+    }
+
+    #[test]
     fn written_as_the_protocol_sends_it() {
         assert_eq!(
             serde_json::to_string(&UserSettings::default()).unwrap(),
-            r#"{"write":{"ground":"auto","font":"","size":16},"read":{"ground":"auto","font":"","size":17},"code":{"font":""},"math":{"font":"tex"}}"#
+            r#"{"write":{"ground":"auto","font":"","size":16},"read":{"ground":"auto","font":"","size":17},"code":{"font":""},"math":{"font":"tex"},"indent":4}"#
         );
     }
 }

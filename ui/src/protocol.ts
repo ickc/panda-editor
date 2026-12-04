@@ -415,6 +415,9 @@ export interface Trust {
  * "Commands and keys"). */
 export interface Settings extends LookSettings {
   file: string;
+  /** A level of indentation (added 2026-12-04):
+   * a number of spaces, or "tab". */
+  indent?: number | "tab";
   keymap?: KeyBlock[];
 }
 /** A block of a keymap: keystrokes to commands' names (null: to nothing),

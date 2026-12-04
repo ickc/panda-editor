@@ -276,7 +276,7 @@ test("Panda's commands at several cursors: Enter in lists, Tab, strong, a link, 
   await expectOnDisk(name, "- a\n- n\n- b\n- n\n\nx y\nx y");
   // Tab at the two new items: each goes under the item before it
   await page.keyboard.press("Tab");
-  await expectOnDisk(name, "- a\n  - n\n- b\n  - n\n\nx y\nx y");
+  await expectOnDisk(name, "- a\n    - n\n- b\n    - n\n\nx y\nx y");
   await page.keyboard.press("Shift+Tab");
   await expectOnDisk(name, "- a\n- n\n- b\n- n\n\nx y\nx y");
   // strong around two selections, and off again
