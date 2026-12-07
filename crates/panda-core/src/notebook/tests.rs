@@ -464,68 +464,7 @@ proptest! {
     /// the same, and (d) the file is JSON whose cells are the text's.
     #[test]
     fn cells_inserted_removed_moved(seed in any::<u64>(), what in 0..3u8) {
-        let c = random_case(seed, true);
-        let nb = Notebook::read(c.bytes.clone()).unwrap();
-        let mut r = Rng(seed.rotate_left(29) | 1);
-        let mut cells = logical(&nb);
-        let header_cell = nb.written.first_cell_in_header;
-        let lo = usize::from(header_cell);
-        let mut origin: Vec<Option<usize>> = (0..cells.len()).map(Some).collect();
-        match what {
-            0 => {
-                let at = lo + r.below(cells.len() + 1 - lo);
-                let mut new = random_cell(&mut r, true);
-                new.metadata.clear();
-                cells.insert(at, new);
-                origin.insert(at, None);
-            }
-            1 => {
-                prop_assume!(cells.len() > lo);
-                let at = lo + r.below(cells.len() - lo);
-                cells.remove(at);
-                origin.remove(at);
-            }
-            _ => {
-                prop_assume!(cells.len() >= lo + 2);
-                let from = lo + r.below(cells.len() - lo);
-                let to = lo + r.below(cells.len() - lo);
-                let cell = cells.remove(from);
-                cells.insert(to, cell);
-                let o = origin.remove(from);
-                origin.insert(to, o);
-            }
-        }
-        prop_assume!(faithful(&nb.metadata, &logical(&nb)) && faithful(&nb.metadata, &cells));
-        // a duplicate's twin may take its place (Jupytext's matching)
-        let mut sources: Vec<String> = cells.iter().chain(c.cells.iter()).map(|c| black_invariant(&c.source)).collect();
-        sources.sort();
-        sources.dedup();
-        prop_assume!(sources.len() == distinct_count(&c.cells, &cells));
-        let saved = nb.with_text(&text_for(&nb, &cells)).unwrap();
-        let new = &saved.notebook;
-        let got: Vec<(CellType, &str)> = new.cells.iter().map(|c| (c.cell.kind, c.cell.source.as_str())).collect();
-        let want: Vec<(CellType, &str)> = cells.iter().map(|c| (c.kind, c.source.as_str())).collect();
-        prop_assert_eq!(got, want);
-        // each cell followed to where it went, a new one to none
-        prop_assert_eq!(&saved.from, &origin);
-        let (old_b, new_b) = (cell_bytes(&nb), cell_bytes(new));
-        for (k, o) in origin.iter().enumerate() {
-            if let Some(o) = o {
-                same_bytes!(old_b[*o], new_b[k], "cell {} (was {})", k, o);
-            }
-        }
-        // what is outside the cells is the same
-        let (oa, na) = (nb.root.get("cells").unwrap(), new.root.get("cells").unwrap());
-        same_bytes!(&c.bytes[..oa.start], &new.bytes[..na.start]);
-        same_bytes!(&c.bytes[oa.end..], &new.bytes[na.end..]);
-        if c.style.ids {
-            let ids: Vec<&str> = (0..new.len()).filter_map(|k| new.cell_id(k)).collect();
-            prop_assert_eq!(ids.len(), new.len());
-            let mut sorted = ids.clone();
-            sorted.sort();
-            sorted.dedup();
-            prop_assert_eq!(sorted.len(), ids.len());
-        }
+        moved_holds(seed, what)?;
     }
 
     /// In a notebook Jupytext cannot read back (hostile cells), an edit
@@ -1723,6 +1662,157 @@ fn one_cell_edit(seed: u64, nb: &Notebook) -> Option<(usize, String)> {
         return None;
     }
     Some((i, text))
+}
+
+/// The property `cells_inserted_removed_moved` for one seed (rejected when
+/// the seed gives no case to try).
+fn moved_holds(seed: u64, what: u8) -> Result<(), TestCaseError> {
+    let c = random_case(seed, true);
+    let nb = Notebook::read(c.bytes.clone()).unwrap();
+    let mut r = Rng(seed.rotate_left(29) | 1);
+    let mut cells = logical(&nb);
+    let header_cell = nb.written.first_cell_in_header;
+    let lo = usize::from(header_cell);
+    let mut origin: Vec<Option<usize>> = (0..cells.len()).map(Some).collect();
+    match what {
+        0 => {
+            let at = lo + r.below(cells.len() + 1 - lo);
+            let mut new = random_cell(&mut r, true);
+            new.metadata.clear();
+            cells.insert(at, new);
+            origin.insert(at, None);
+        }
+        1 => {
+            prop_assume!(cells.len() > lo);
+            let at = lo + r.below(cells.len() - lo);
+            cells.remove(at);
+            origin.remove(at);
+        }
+        _ => {
+            prop_assume!(cells.len() >= lo + 2);
+            let from = lo + r.below(cells.len() - lo);
+            let to = lo + r.below(cells.len() - lo);
+            let cell = cells.remove(from);
+            cells.insert(to, cell);
+            let o = origin.remove(from);
+            origin.insert(to, o);
+        }
+    }
+    prop_assume!(faithful(&nb.metadata, &logical(&nb)) && faithful(&nb.metadata, &cells));
+    // a duplicate's twin may take its place (Jupytext's matching)
+    let mut sources: Vec<String> = cells
+        .iter()
+        .chain(c.cells.iter())
+        .map(|c| black_invariant(&c.source))
+        .collect();
+    sources.sort();
+    sources.dedup();
+    prop_assume!(sources.len() == distinct_count(&c.cells, &cells));
+    let saved = nb.with_text(&text_for(&nb, &cells)).unwrap();
+    let new = &saved.notebook;
+    let got: Vec<(CellType, &str)> = new
+        .cells
+        .iter()
+        .map(|c| (c.cell.kind, c.cell.source.as_str()))
+        .collect();
+    let want: Vec<(CellType, &str)> = cells.iter().map(|c| (c.kind, c.source.as_str())).collect();
+    prop_assert_eq!(got, want);
+    // each cell followed to where it went, a new one to none
+    prop_assert_eq!(&saved.from, &origin);
+    let (old_b, new_b) = (cell_bytes(&nb), cell_bytes(new));
+    for (k, o) in origin.iter().enumerate() {
+        if let Some(o) = o {
+            same_bytes!(old_b[*o], new_b[k], "cell {} (was {})", k, o);
+        }
+    }
+    // what is outside the cells is the same
+    let (oa, na) = (
+        nb.root.get("cells").unwrap(),
+        new.root.get("cells").unwrap(),
+    );
+    same_bytes!(&c.bytes[..oa.start], &new.bytes[..na.start]);
+    same_bytes!(&c.bytes[oa.end..], &new.bytes[na.end..]);
+    if c.style.ids {
+        let ids: Vec<&str> = (0..new.len()).filter_map(|k| new.cell_id(k)).collect();
+        prop_assert_eq!(ids.len(), new.len());
+        let mut sorted = ids.clone();
+        sorted.sort();
+        sorted.dedup();
+        prop_assert_eq!(sorted.len(), ids.len());
+    }
+    Ok(())
+}
+
+/// Seeds the property failed on: the first cell
+/// removed before a raw cell that is a YAML block with `tags`: the text
+/// put that cell into the header, which cannot carry its metadata, and
+/// the save wrote it without its `tags`.
+#[test]
+fn the_moved_hunts_counterexamples_hold() {
+    for (seed, what) in [(4535338463940166068, 1)] {
+        if let Err(TestCaseError::Fail(e)) = moved_holds(seed, what) {
+            panic!("seed {seed}, what {what}: {e}");
+        }
+    }
+}
+
+/// A raw cell that is a YAML block
+/// (`---`, `a: 1`, `---`) with `tags`, after a Markdown cell. The text of
+/// the notebook without the Markdown cell (removed), or with the raw cell
+/// moved first, put it into the header, which has no place for a cell's
+/// metadata, and the save wrote it without its `tags`. Now such a cell is
+/// written as a raw cell with its tags on its marker, first or not, and
+/// keeps them; one without metadata still goes into the header.
+#[test]
+fn a_raw_front_matter_with_metadata_keeps_it() {
+    let st = FileStyle {
+        unit: Some(" "),
+        nl: "\n",
+        final_nl: true,
+        shuffle: false,
+        ascii: false,
+        source_string: false,
+        unknown_keys: false,
+        ids: true,
+    };
+    let cell = |kind, source: &str, metadata: Map| Cell {
+        kind,
+        source: source.into(),
+        metadata,
+    };
+    let tags = vec![("tags".to_string(), Val::List(vec![s("a")]))];
+    let cells = vec![
+        cell(CellType::Markdown, "intro", vec![]),
+        cell(CellType::Raw, "---\na: 1\n---", tags.clone()),
+        cell(CellType::Code, "x = 1", vec![]),
+    ];
+    let nb = Notebook::read(file_of(&mut Rng(1), &cells, Some("python"), &st)).unwrap();
+    let removed = cells[1..].to_vec();
+    let moved = vec![cells[1].clone(), cells[0].clone(), cells[2].clone()];
+    for (what, want) in [("removed", removed), ("moved", moved)] {
+        let text = text_for(&nb, &want);
+        assert!(
+            text.contains("<!-- #raw tags=[\"a\"] -->\n---\na: 1\n---"),
+            "{what}: {text}"
+        );
+        let saved = nb.with_text(&text).unwrap();
+        let got: Vec<Cell> = logical(&saved.notebook);
+        assert_eq!(got, want, "{what}");
+    }
+    // first from the start: the text shows its tags, and an edit keeps them
+    let nb = Notebook::read(file_of(&mut Rng(1), &cells[1..], Some("python"), &st)).unwrap();
+    assert!(!nb.written.first_cell_in_header);
+    let saved = nb.with_text(&nb.text().replace("a: 1", "a: 2")).unwrap();
+    assert_eq!(saved.notebook.cells[0].cell.metadata, tags);
+    assert_eq!(saved.notebook.cell(0).unwrap().1, "---\na: 2\n---");
+    // without metadata: in the header, as Jupytext writes it
+    let bare = vec![
+        cell(CellType::Raw, "---\na: 1\n---", vec![]),
+        cell(CellType::Code, "x = 1", vec![]),
+    ];
+    let nb = Notebook::read(file_of(&mut Rng(1), &bare, Some("python"), &st)).unwrap();
+    assert!(nb.written.first_cell_in_header);
+    assert!(nb.text().starts_with("---\na: 1\njupyter:"));
 }
 
 /// The property `hostile_cells_far_from_an_edit_are_kept` for one seed
