@@ -32,6 +32,12 @@ tokio-tungstenite = { workspace = true, optional = true }
 
 [features]
 default = ["jupyter"]
+# Panda's own SSH (DESIGN, "Git in Panda", "Panda's own SSH"): the
+# applications' sync (shell.rs), chosen by the application's build
+# (panda-app's `features`). Not a default: `panda serve --git` syncs
+# through the system's `ssh` and carries no SSH client of its own; the
+# restricted build has none either.
+own-ssh = ["panda-core/own-ssh"]
 # Power mode (DESIGN, "Power mode: a Jupyter server"): a notebook's cells
 # run through a Jupyter server the person names. Without it, the build has
 # no network client at all and answers the kernel requests with a sentence
@@ -52,6 +58,17 @@ git2.workspace = true
 tokio-tungstenite.workspace = true
 native-tls.workspace = true
 tokio-native-tls.workspace = true
+# the tests' own SSH server (panda-core's git/test_sshd.rs, by `#[path]`):
+# Panda's own SSH through the server (tests/git_own_ssh.rs), and the
+# example `own_ssh_host` of the browser tests
+russh.workspace = true
+tokio = { workspace = true, features = ["process", "io-util"] }
+
+# Panda's own SSH's made-up application (the browser tests and the Mac
+# bench): only where it is built in
+[[example]]
+name = "own_ssh_host"
+required-features = ["own-ssh"]
 
 [lints]
 workspace = true

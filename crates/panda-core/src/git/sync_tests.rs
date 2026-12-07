@@ -4,7 +4,7 @@
 //! repository, or plays a failure). Needs `git` and `bash`, as the other
 //! git tests that ask git itself.
 
-use super::ssh::{Ended, Limits, Ssh};
+use super::ssh::{Connect, Ended, Limits, Ssh};
 use super::sync::{Failed, SyncError, SyncStep, Synced};
 use super::*;
 use git2::{ObjectType, Oid};
@@ -67,11 +67,9 @@ pub(crate) enum Mode {
     Refuse,
 }
 
-pub(crate) fn stand_in(dir: &Path, mode: Mode) -> Ssh {
-    let bin = dir.join(format!("bin-{mode:?}"));
-    fs::create_dir_all(&bin).unwrap();
-    let log = dir.join("ssh.log");
-    let body = match mode {
+/// The stand-in's body for `mode` (the remote's command in `$last`).
+fn body(mode: Mode) -> &'static str {
+    match mode {
         Mode::Ok => "exec sh -c \"$last\"",
         Mode::Passphrase => "echo 'git@test: Permission denied (publickey).' >&2; exit 255",
         Mode::HostKey => {
@@ -91,7 +89,14 @@ pub(crate) fn stand_in(dir: &Path, mode: Mode) -> Ssh {
             "eval \"set -- $last\"; git upload-pack --advertise-refs \"$2\"; printf '0008NAK\\n'; while :; do printf '0006\\002.'; sleep 0.5; done"
         }
         Mode::Refuse => "echo \"fatal: '/x' does not appear to be a git repository\" >&2; exit 128",
-    };
+    }
+}
+
+pub(crate) fn stand_in(dir: &Path, mode: Mode) -> Ssh {
+    let bin = dir.join(format!("bin-{mode:?}"));
+    fs::create_dir_all(&bin).unwrap();
+    let log = dir.join("ssh.log");
+    let body = body(mode);
     let script = format!(
         "#!/bin/bash\nprintf '%s\\n' \"$*\" >> '{}'\nfor a; do last=$a; done\n{body}\n",
         log.display()
@@ -139,10 +144,68 @@ pub(crate) fn install(p: &Path, script: &str) {
 
 /// A remote (a bare repository) and the people syncing with it.
 pub(crate) struct World {
-    _dir: tempfile::TempDir,
     pub root: PathBuf,
     pub bare: PathBuf,
     pub limits: Limits,
+    /// Panda's own SSH and the tests' SSH server (`None`: the system's
+    /// `ssh`, a stand-in).
+    #[cfg(feature = "own-ssh")]
+    pub own: Option<OwnSide>,
+    // (last: the folder removed after the server ended)
+    _dir: tempfile::TempDir,
+}
+
+/// Panda's own SSH, its key and known hosts in `root/data/ssh`, and the
+/// tests' SSH server serving `root`.
+#[cfg(feature = "own-ssh")]
+pub(crate) struct OwnSide {
+    pub sshd: super::test_sshd::Sshd,
+    pub own: std::sync::Arc<super::own::Own>,
+}
+
+#[cfg(feature = "own-ssh")]
+impl OwnSide {
+    pub fn new(root: &Path) -> OwnSide {
+        let folder = root.join("data").join(super::own::FOLDER);
+        let store = std::sync::Arc::new(super::key::FileStore::new(&folder));
+        let own = std::sync::Arc::new(super::own::Own::new(store, &folder, "panda".into()));
+        let public = own.key().public().unwrap();
+        let sshd = super::test_sshd::Sshd::start(root, vec![public], &root.join("ssh.log"));
+        own.hosts()
+            .add("127.0.0.1", sshd.port, &sshd.host_key())
+            .unwrap();
+        OwnSide { sshd, own }
+    }
+}
+
+thread_local! {
+    /// The transport this test's worlds sync by ([`both!`]).
+    static OWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A test run twice, through each transport: `name::system` (the system's
+/// `ssh`, a stand-in) and `name::own` (Panda's own SSH and the tests' SSH
+/// server).
+macro_rules! both {
+    ($(#[$m:meta])* fn $name:ident() $body:block) => {
+        mod $name {
+            #[allow(unused_imports)]
+            use super::*;
+            fn run() $body
+            $(#[$m])*
+            #[test]
+            fn system() {
+                run()
+            }
+            $(#[$m])*
+            #[cfg(feature = "own-ssh")]
+            #[test]
+            fn own() {
+                OWN.with(|o| o.set(true));
+                run()
+            }
+        }
+    };
 }
 
 pub(crate) const QUICK: Limits = Limits {
@@ -173,11 +236,35 @@ impl World {
             git(&seed, &["push", "-q", bare.to_str().unwrap(), "main"]);
         }
         World {
-            _dir: dir,
+            #[cfg(feature = "own-ssh")]
+            own: OWN.with(|o| o.get()).then(|| OwnSide::new(&root)),
             root,
             bare,
             limits: QUICK,
+            _dir: dir,
         }
+    }
+
+    /// How a sync connects, the stand-in or the server playing `mode`.
+    pub fn connect(&self, mode: Mode) -> Connect {
+        #[cfg(feature = "own-ssh")]
+        if let Some(o) = &self.own {
+            use super::test_sshd::Serve;
+            o.sshd.serve(match mode {
+                Mode::Ok => Serve::Git,
+                Mode::Passphrase => Serve::RefuseAuth,
+                Mode::HostKey => {
+                    let name = super::hosts::name("127.0.0.1", o.sshd.port);
+                    let _ = o.own.hosts().forget(&name);
+                    Serve::Git
+                }
+                Mode::Offline => panic!("the stand-in's only"),
+                Mode::Silent => Serve::Script("exec sleep 600".into()),
+                m => Serve::Script(body(m).into()),
+            });
+            return Connect::Own(o.own.clone());
+        }
+        Connect::System(stand_in(&self.root, mode))
     }
 
     /// A person's clone, its remote's address the ssh form Panda takes.
@@ -202,6 +289,10 @@ impl World {
     }
 
     pub fn url(&self) -> String {
+        #[cfg(feature = "own-ssh")]
+        if let Some(o) = &self.own {
+            return format!("ssh://127.0.0.1:{}{}", o.sshd.port, self.bare.display());
+        }
         format!("ssh://test{}", self.bare.display())
     }
 
@@ -217,7 +308,7 @@ impl World {
     ) -> std::result::Result<Synced, SyncError> {
         let repo = found(who);
         repo.sync_with(
-            &stand_in(&self.root, mode),
+            &self.connect(mode),
             &journal(who),
             self.limits,
             &Fallback::default(),
@@ -385,7 +476,7 @@ fn ssh_s_words_reach_the_person_and_each_failure_has_its_state() {
     assert_eq!(status(&a), "");
 }
 
-#[test]
+both! {
 fn a_banner_s_control_characters_never_reach_the_person() {
     let w = World::new(true);
     let a = w.person("a");
@@ -401,8 +492,9 @@ fn a_banner_s_control_characters_never_reach_the_person() {
         "{o:?}"
     );
 }
+}
 
-#[test]
+both! {
 fn a_pack_that_never_ends_is_ended_by_its_size_and_one_that_trickles_by_its_rate() {
     let w = World::new(true);
     let a = w.person("a");
@@ -439,10 +531,11 @@ fn a_pack_that_never_ends_is_ended_by_its_size_and_one_that_trickles_by_its_rate
     assert_ne!(tracking.trim(), w2.remote_head().unwrap());
     let _ = Ended::Idle;
 }
+}
 
 // --- the address and the configuration ---
 
-#[test]
+both! {
 fn only_ssh_addresses_of_the_two_forms_are_synced() {
     let w = World::new(true);
     let a = w.person("a");
@@ -466,8 +559,9 @@ fn only_ssh_addresses_of_the_two_forms_are_synced() {
     assert!(!witness.exists());
     assert!(!w.root.join("ssh.log").exists(), "ssh ran");
 }
+}
 
-#[test]
+both! {
 fn a_configuration_that_would_change_what_runs_or_where_is_refused() {
     let w = World::new(true);
     let witness = w.root.join("witness");
@@ -481,7 +575,7 @@ fn a_configuration_that_would_change_what_runs_or_where_is_refused() {
         ("url.file:///elsewhere.insteadOf", w.url(), "insteadOf"),
         (
             "url.ssh://other/x.pushInsteadOf",
-            "ssh://test".to_string(),
+            "ssh://".to_string(),
             "insteadOf",
         ),
     ]
@@ -497,8 +591,9 @@ fn a_configuration_that_would_change_what_runs_or_where_is_refused() {
     }
     assert!(!witness.exists());
 }
+}
 
-#[test]
+both! {
 fn a_rewriting_that_matches_panda_s_own_url_is_caught_too() {
     // libgit2 applies insteadOf to the remote it is given: a rewriting of
     // Panda's own fixed URL into a local path is seen and refused
@@ -516,8 +611,9 @@ fn a_rewriting_that_matches_panda_s_own_url_is_caught_too() {
     assert!(e.message.contains("rewrites"), "{}", e.message);
     assert!(!w.root.join("ssh.log").exists());
 }
+}
 
-#[test]
+both! {
 fn no_upstream_and_a_library_inside_the_repository_are_said() {
     let w = World::new(true);
     let a = w.person("a");
@@ -536,7 +632,7 @@ fn no_upstream_and_a_library_inside_the_repository_are_said() {
     };
     let e = inner
         .sync_with(
-            &stand_in(&w.root, Mode::Ok),
+            &w.connect(Mode::Ok),
             &journal(&a),
             QUICK,
             &Fallback::default(),
@@ -549,10 +645,11 @@ fn no_upstream_and_a_library_inside_the_repository_are_said() {
         .unwrap_err();
     assert_eq!(e.message, sync::ABOVE);
 }
+}
 
 // --- bringing in, and the conflict rule ---
 
-#[test]
+both! {
 fn a_first_push_to_an_empty_remote_then_a_fast_forward_elsewhere() {
     let w = World::new(false);
     let a = w.person("a");
@@ -578,8 +675,9 @@ fn a_first_push_to_an_empty_remote_then_a_fast_forward_elsewhere() {
     assert_eq!(status(&c), "");
     assert_eq!(head(&c), head(&a));
 }
+}
 
-#[test]
+both! {
 fn changes_on_different_lines_are_merged() {
     let w = World::new(true);
     let a = w.person("a");
@@ -598,14 +696,16 @@ fn changes_on_different_lines_are_merged() {
     let parents = git(&b, &["log", "-1", "--format=%P"]);
     assert_eq!(parents.split_whitespace().count(), 2);
     assert!(
-        git(&b, &["log", "-1", "--format=%s"]).starts_with("Merge branch 'main' of ssh://test")
+        git(&b, &["log", "-1", "--format=%s"])
+            .starts_with(&format!("Merge branch 'main' of {}", w.url()))
     );
     w.sync(&a).unwrap();
     assert_eq!(files(&a), files(&b));
     assert_eq!(head(&a), head(&b));
 }
+}
 
-#[test]
+both! {
 fn the_same_lines_changed_keep_both_beside_each_other() {
     let w = World::new(true);
     let a = w.person("a");
@@ -634,8 +734,9 @@ fn the_same_lines_changed_keep_both_beside_each_other() {
     w.sync(&a).unwrap();
     assert_eq!(files(&a), files(&b));
 }
+}
 
-#[test]
+both! {
 fn not_text_and_added_on_both_sides_keep_both() {
     let w = World::new(true);
     let a = w.person("a");
@@ -664,8 +765,9 @@ fn not_text_and_added_on_both_sides_keep_both() {
     );
     no_markers(&b);
 }
+}
 
-#[test]
+both! {
 fn removed_on_one_side_and_changed_on_the_other_the_changed_one_is_kept() {
     let w = World::new(true);
     let a = w.person("a");
@@ -704,8 +806,9 @@ fn removed_on_one_side_and_changed_on_the_other_the_changed_one_is_kept() {
     assert_eq!(read(&b.join("y.md")), "y changed by a\n");
     assert_eq!(status(&b), "");
 }
+}
 
-#[test]
+both! {
 fn a_change_not_committed_where_one_comes_is_refused_and_one_elsewhere_stays() {
     let w = World::new(true);
     let a = w.person("a");
@@ -735,6 +838,7 @@ fn a_change_not_committed_where_one_comes_is_refused_and_one_elsewhere_stays() {
     assert_eq!(read(&b.join("n.md")), "n by a\n");
     assert_eq!(read(&b.join("m.md")), "m typed in b\n");
     assert_eq!(status(&b), " M m.md\n");
+}
 }
 
 // --- what comes back, hostile ---
@@ -807,7 +911,7 @@ fn raw_folder(w: &World, name: &str, bytes: &[u8]) -> git2::Oid {
 /// A hostile tree's case: its name, and what pushes it.
 type Case = (&'static str, Box<dyn Fn(&World)>);
 
-#[test]
+both! {
 fn a_tree_with_names_panda_does_not_write_is_refused_whole() {
     let cases: Vec<Case> = vec![
         (
@@ -909,8 +1013,9 @@ fn a_tree_with_names_panda_does_not_write_is_refused_whole() {
         );
     }
 }
+}
 
-#[test]
+both! {
 fn an_unrelated_history_is_refused() {
     let w = World::new(true);
     let a = w.person("a");
@@ -930,8 +1035,9 @@ fn an_unrelated_history_is_refused() {
     let e = w.sync(&a).unwrap_err();
     assert!(e.message.contains("nothing in common"), "{}", e.message);
 }
+}
 
-#[test]
+both! {
 fn a_file_too_large_to_write_is_refused() {
     let w = World::new(true);
     let a = w.person("a");
@@ -945,11 +1051,12 @@ fn a_file_too_large_to_write_is_refused() {
     );
     assert!(!a.join("big.md").exists());
 }
+}
 
+both! {
 /// A file git would change on its way out of a commit (a filter, as Git
 /// LFS's; line endings made CRLF): Panda writes bytes as they are, so it
 /// is git's to bring in. Refused whole, nothing written.
-#[test]
 fn a_file_git_would_change_on_its_way_out_is_refused() {
     for (attributes, what) in [
         ("*.md filter=lfs\n", "a filter"),
@@ -974,10 +1081,11 @@ fn a_file_git_would_change_on_its_way_out_is_refused() {
         assert_eq!(files(&b), before, "{attributes}");
     }
 }
+}
 
 // --- sending ---
 
-#[test]
+both! {
 fn a_remote_that_moved_between_the_fetch_and_the_push_is_brought_in_again() {
     let w = World::new(true);
     let a = w.person("a");
@@ -1000,8 +1108,9 @@ fn a_remote_that_moved_between_the_fetch_and_the_push_is_brought_in_again() {
     assert_eq!(w.remote_head(), Some(head(&a)));
     assert_eq!(status(&a), "");
 }
+}
 
-#[test]
+both! {
 fn nothing_but_the_branch_is_sent_and_never_forced() {
     let w = World::new(true);
     let a = w.person("a");
@@ -1012,10 +1121,11 @@ fn nothing_but_the_branch_is_sent_and_never_forced() {
     let refs = git(&w.bare, &["for-each-ref", "--format=%(refname)"]);
     assert_eq!(refs.trim(), "refs/heads/main");
 }
+}
 
 // --- half way ---
 
-#[test]
+both! {
 fn a_sync_killed_at_any_step_finishes_at_the_next_or_changed_nothing() {
     for stop in [
         SyncStep::Downloaded,
@@ -1074,8 +1184,9 @@ fn a_sync_killed_at_any_step_finishes_at_the_next_or_changed_nothing() {
         assert_eq!(files(&a), files(&b), "{stop:?}");
     }
 }
+}
 
-#[test]
+both! {
 fn another_git_at_work_is_refused_as_a_commit_refuses_it() {
     let w = World::new(true);
     let a = w.person("a");
@@ -1091,6 +1202,7 @@ fn another_git_at_work_is_refused_as_a_commit_refuses_it() {
         e.message
     );
     assert!(!w.root.join("ssh.log").exists());
+}
 }
 
 // --- two people ---
@@ -1170,11 +1282,12 @@ fn two_people(seed: u64, rounds: usize) {
     assert_eq!(status(&people[1]), "");
 }
 
-#[test]
+both! {
 fn two_people_syncing_in_a_random_order_lose_nothing() {
     for seed in 1..=4u64 {
         two_people(seed * 7919, 24);
     }
+}
 }
 
 /// Run large once: `cargo test -p panda-core --lib two_people_large --
@@ -1225,7 +1338,7 @@ impl World {
     fn sync_through(
         &self,
         who: &Path,
-        ssh: &Ssh,
+        ssh: &Connect,
         stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
         kill: &mut dyn FnMut(SyncStep) -> bool,
     ) -> std::result::Result<Synced, SyncError> {
@@ -1291,11 +1404,11 @@ fn two_notes_changed_there(w: &World) -> (PathBuf, PathBuf) {
     (a, b)
 }
 
+both! {
 /// A note saved while the sync writes (the editor's autosave
 /// between two files written) is not skipped: the conflict rule, with
 /// what it held before as the base. Lines apart: merged, the index saying
 /// what came, so the note shows as changed and not committed.
-#[test]
 fn a_note_saved_while_the_sync_writes_is_merged_not_skipped() {
     let w = World::new(true);
     let (_, b) = two_notes_changed_there(&w);
@@ -1320,10 +1433,11 @@ fn a_note_saved_while_the_sync_writes_is_merged_not_skipped() {
     assert_eq!(status(&b), " M z.md\n");
     assert!(!journal(&b).exists());
 }
+}
 
+both! {
 /// A: the same lines saved while the sync writes: what came keeps the
 /// name, the person's text beside it as a conflict copy, said.
-#[test]
 fn the_same_lines_saved_while_the_sync_writes_keep_both() {
     let w = World::new(true);
     let (_, b) = two_notes_changed_there(&w);
@@ -1352,6 +1466,7 @@ fn the_same_lines_saved_while_the_sync_writes_keep_both() {
         "{st}"
     );
 }
+}
 
 /// With a real kill: the process syncing is killed (SIGKILL: no
 /// drop runs, no lock removed by Rust) at a step of the writing, the
@@ -1365,7 +1480,7 @@ fn a_real_kill_then_a_save_then_sync_now_keeps_both() {
         let root = PathBuf::from(std::env::var("PANDA_TEST_KILL_ROOT").unwrap());
         let at = std::env::var("PANDA_TEST_KILL_AT").unwrap();
         let _ = found(Path::new(&lib)).sync_with(
-            &stand_in(&root, Mode::Ok),
+            &Connect::System(stand_in(&root, Mode::Ok)),
             &journal(Path::new(&lib)),
             QUICK,
             &Fallback::default(),
@@ -1464,7 +1579,9 @@ fn a_pack_with_a_hole_is_not_believed() {
         .collect();
         let ssh = serving_only(&w, &list);
         let (head_before, tracking_before) = (head(&b), git(&b, &["rev-parse", "origin/main"]));
-        let e = w.sync_through(&b, &ssh, None, &mut |_| false).unwrap_err();
+        let e = w
+            .sync_through(&b, &Connect::System(ssh), None, &mut |_| false)
+            .unwrap_err();
         assert!(
             e.message.contains("cannot be read whole"),
             "{case}: {}",
@@ -1595,7 +1712,9 @@ fn an_object_of_another_kind_is_not_believed() {
         let list: String = sent.iter().map(|id| format!("{id}\n")).collect();
         let ssh = serving_only(&w, &list);
         let (head_before, tracking_before) = (head(&b), git(&b, &["rev-parse", "origin/main"]));
-        let e = w.sync_through(&b, &ssh, None, &mut |_| false).unwrap_err();
+        let e = w
+            .sync_through(&b, &Connect::System(ssh), None, &mut |_| false)
+            .unwrap_err();
         assert!(
             e.message.contains("cannot be read whole") || e.message.contains("not a commit"),
             "{case}: {}",
@@ -1616,9 +1735,9 @@ fn an_object_of_another_kind_is_not_believed() {
     }
 }
 
+both! {
 /// What `put` and `remove` would refuse is refused before the
 /// journal: nothing written, no sync left half way.
-#[test]
 fn what_cannot_be_written_is_refused_before_anything_is() {
     // an untracked file where a folder comes
     let w = World::new(true);
@@ -1679,14 +1798,15 @@ fn what_cannot_be_written_is_refused_before_anything_is() {
     assert!(!b.join("a.md").exists());
     assert!(!found(&b).half_way(&journal(&b)));
 }
+}
 
+both! {
 /// A journal planted in the git folder is not a
 /// journal: nothing of it is done, whatever commit it names (one nothing
 /// refers to; a merge of `from` and a commit the remote-tracking branch
 /// reaches; one the remote-tracking branch, planted too, names), the sync
 /// goes on as if it were not there, and the file is left where it is
 /// (not Panda's to remove).
-#[test]
 fn a_journal_planted_in_the_git_folder_is_not_acted_on() {
     for case in [
         "p6 nothing refers to it",
@@ -1767,11 +1887,12 @@ fn a_journal_planted_in_the_git_folder_is_not_acted_on() {
         assert!(!journal(&b).exists(), "{case}");
     }
 }
+}
 
+both! {
 /// D: a journal in Panda's data folder that cannot be read, or whose form
 /// is not Panda's (damage), is set aside beside it and said once; the
 /// next sync goes on.
-#[test]
 fn a_damaged_journal_is_set_aside_and_said() {
     let w = World::new(true);
     let b = w.person("b");
@@ -1792,6 +1913,7 @@ fn a_damaged_journal_is_set_aside_and_said() {
         assert_eq!(read(&aside), text, "{what}");
         w.sync(&b).unwrap();
     }
+}
 }
 
 /// D, a journal lost (the data folder wiped, the library moved to another
@@ -1840,11 +1962,11 @@ fn a_journal_lost_after_a_real_kill_heals_at_the_next_sync() {
     }
 }
 
+both! {
 /// A journal whose branch is already at its `to` (killed after the
 /// branch moved, before the journal was removed) is finished: nothing
 /// written again; one whose branch another git or another Panda moved
 /// elsewhere since is dropped, nothing of it done.
-#[test]
 fn a_stale_journal_is_finished_or_dropped() {
     // the branch at `to`
     let w = World::new(true);
@@ -1885,12 +2007,13 @@ fn a_stale_journal_is_finished_or_dropped() {
     );
     assert_eq!(status(&b), "");
 }
+}
 
+both! {
 /// A folder become a note at the remote, and a note become a
 /// folder, are brought in as git brings them (the removals first); a
 /// folder holding a file not committed where a note comes is refused in
 /// its own words.
-#[test]
 fn a_folder_become_a_note_and_back_are_brought_in() {
     let w = World::new(true);
     let a = w.person("a");
@@ -1925,11 +2048,12 @@ fn a_folder_become_a_note_and_back_are_brought_in() {
     );
     assert_eq!(read(&b.join("Ideas/two.md")), "two\n");
 }
+}
 
+both! {
 /// A conflict on a note with a long name: the copy's name is
 /// shortened (by whole characters of its stem) to what the disk takes,
 /// and the sync goes on.
-#[test]
 fn a_long_name_s_conflict_copy_is_shortened_to_fit() {
     let w = World::new(true);
     let a = w.person("a");
@@ -1957,10 +2081,11 @@ fn a_long_name_s_conflict_copy_is_shortened_to_fit() {
     let n = sync::copy_name("ééééé.md", "d", "t", 25, &|_| false);
     assert_eq!(n, "éé (conflict, d, t).md");
 }
+}
 
+both! {
 /// The remote's branch removed or renamed is said plainly, and
 /// no push is tried against what was seen before.
-#[test]
 fn a_remote_branch_removed_is_said_plainly() {
     let w = World::new(true);
     let b = w.person("b");
@@ -1978,12 +2103,13 @@ fn a_remote_branch_removed_is_said_plainly() {
     let refs = git(&w.bare, &["for-each-ref", "--format=%(refname)"]);
     assert_eq!(refs.trim(), "refs/heads/trunk");
 }
+}
 
+both! {
 /// At every door: attributes that come in the same sync (the
 /// root's file, a folder's, a macro of the root's used in a folder), and
 /// those of the repository's own (`info/attributes`,
 /// `core.attributesFile`).
-#[test]
 fn attributes_are_read_at_every_door() {
     type Door = (&'static str, Vec<(&'static str, &'static str)>);
     let coming: Vec<Door> = vec![
@@ -2047,11 +2173,12 @@ fn attributes_are_read_at_every_door() {
         assert!(!b.join("Report.md").exists(), "{door}");
     }
 }
+}
 
+both! {
 /// Where git would fetch or push elsewhere (several addresses,
 /// a push remote of the branch's or the repository's), refused in words;
 /// a push remote that is the same remote is git's own place.
-#[test]
 fn another_place_git_would_push_to_is_refused_in_words() {
     let w = World::new(true);
     let b = w.person("b");
@@ -2081,11 +2208,12 @@ fn another_place_git_would_push_to_is_refused_in_words() {
         git(&b, &["config", "--unset", key]);
     }
 }
+}
 
+both! {
 /// J: the person's stop ends a sync at once, in its own words: on the
 /// network (a server that trickles for good), nothing believed; while it
 /// writes, as a kill: the next Sync now finishes it.
-#[test]
 fn the_person_s_stop_ends_a_sync_at_once() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -2103,7 +2231,7 @@ fn the_person_s_stop_ends_a_sync_at_once() {
     let e = w
         .sync_through(
             &b,
-            &stand_in(&w.root, Mode::Silent),
+            &w.connect(Mode::Silent),
             Some(stop),
             &mut |_| false,
         )
@@ -2124,7 +2252,7 @@ fn the_person_s_stop_ends_a_sync_at_once() {
         let stop = Arc::new(AtomicBool::new(false));
         let s3 = stop.clone();
         let e = w2
-            .sync_through(&p.1, &stand_in(&w2.root, Mode::Ok), Some(stop), &mut |s| {
+            .sync_through(&p.1, &w2.connect(Mode::Ok), Some(stop), &mut |s| {
                 if s == SyncStep::Wrote(1) {
                     s3.store(true, Ordering::Relaxed);
                 }
@@ -2144,10 +2272,11 @@ fn the_person_s_stop_ends_a_sync_at_once() {
     };
     let _ = b2;
 }
+}
 
+both! {
 /// Two syncs at once (two Pandas on one library): the loser is
 /// refused in Panda's words, not libgit2's.
-#[test]
 fn a_sync_under_way_elsewhere_is_said_in_words() {
     let w = World::new(true);
     let a = w.person("a");
@@ -2166,10 +2295,11 @@ fn a_sync_under_way_elsewhere_is_said_in_words() {
     fs::remove_file(b.join(".git/refs/remotes/origin/main.lock")).unwrap();
     w.sync(&b).unwrap();
 }
+}
 
+both! {
 /// A link in the library where a file comes (p17): its own words.
 #[cfg(unix)]
-#[test]
 fn a_link_where_a_file_comes_is_said_as_a_link() {
     let w = World::new(true);
     let a = w.person("a");
@@ -2187,6 +2317,7 @@ fn a_link_where_a_file_comes_is_said_as_a_link() {
     let e = w.sync(&b).unwrap_err();
     assert!(e.message.contains("notes is a link here"), "{}", e.message);
     assert_eq!(read(&outside.join("x.md")), "x\n");
+}
 }
 
 /// A link made in the git folder while the fetch runs (by a local
@@ -2213,7 +2344,69 @@ fn a_link_made_in_the_git_folder_during_the_fetch_is_found_before_the_write() {
             o = outside.display()
         ),
     );
-    let e = w.sync_through(&b, &ssh, None, &mut |_| false).unwrap_err();
+    let e = w
+        .sync_through(&b, &Connect::System(ssh), None, &mut |_| false)
+        .unwrap_err();
     assert!(e.message.contains("link"), "{}", e.message);
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+}
+
+/// Panda's own SSH's failures, each in words that say what happened and
+/// what to do; a changed key never offers to trust it, and GitHub's says
+/// where GitHub lists its keys.
+#[cfg(feature = "own-ssh")]
+#[test]
+fn own_ssh_s_failures_say_what_happened_and_what_to_do() {
+    use super::ssh::{Failure, HostKey, Outcome};
+    let o = Outcome {
+        ended: None,
+        code: None,
+        stderr: String::new(),
+        received: 0,
+        sent: 0,
+        started: true,
+        failure: None,
+        own: true,
+    };
+    let key = HostKey {
+        host: "github.com".into(),
+        port: 22,
+        kind: "ssh-ed25519".into(),
+        fingerprint: "SHA256:abc".into(),
+        key: "ssh-ed25519 AAAA".into(),
+    };
+    let say = |f: Failure| sync::own_error("github.com", &o, &f);
+    let e = say(Failure::Changed {
+        seen: key.clone(),
+        known: vec!["SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU".into()],
+        built_in: true,
+    });
+    assert_eq!(e.kind, Failed::Refused);
+    for w in [
+        "not one of the keys Panda knows",
+        "Someone may be between",
+        "nothing was sent",
+        "docs.github.com",
+        "a newer Panda",
+    ] {
+        assert!(e.message.contains(w), "{w}: {}", e.message);
+    }
+    assert!(!e.message.to_lowercase().contains("trust"), "{}", e.message);
+    let e = say(Failure::NewHost(key.clone()));
+    assert_eq!((e.kind, e.host), (Failed::NewHost, Some(Box::new(key))));
+    let e = say(Failure::Offline("x".into()));
+    assert_eq!(e.kind, Failed::Offline);
+    let e = say(Failure::Key(
+        "The Keychain did not give Panda its key.".into(),
+    ));
+    assert!(e.message.contains("Keychain"), "{}", e.message);
+    let e = say(Failure::Weak {
+        what: "cipher".into(),
+        theirs: "aes128-cbc".into(),
+    });
+    assert!(
+        e.message.contains("no cipher that Panda accepts"),
+        "{}",
+        e.message
+    );
 }

@@ -181,17 +181,58 @@ pub const STUCK: &str = "Git is not answering for this library: reading its repo
 /// The words for a request refused because too many wait.
 pub const BUSY: &str = "Git is busy with this library's other requests: try again.";
 
-/// How this server syncs: the system's `ssh` (`None`: none found).
+/// How this server syncs, chosen by the build that starts it (never by a
+/// library or a page): the system's `ssh` (`panda serve --git`; `None`:
+/// none found), or Panda's own SSH (the applications, `shell.rs`).
 #[derive(Clone, Debug)]
-pub struct SyncBy {
-    pub ssh: Option<git::ssh::Ssh>,
+pub enum SyncBy {
+    System(Option<git::ssh::Ssh>),
+    #[cfg(feature = "own-ssh")]
+    Own(Arc<git::own::Own>),
 }
 
 impl SyncBy {
     /// The process's own `ssh` and environment (`panda serve --git`).
     pub fn of_process() -> SyncBy {
-        SyncBy {
-            ssh: git::ssh::Ssh::of_process(),
+        SyncBy::System(git::ssh::Ssh::of_process())
+    }
+
+    /// Panda's own SSH: its key in `store`, its known hosts in Panda's data
+    /// folder (`DATA/ssh`), the local user's name when an address names
+    /// none (the applications).
+    #[cfg(feature = "own-ssh")]
+    pub fn own(data: &Path, store: Arc<dyn git::key::KeyStore>) -> SyncBy {
+        SyncBy::Own(Arc::new(git::own::Own::new(
+            store,
+            &data.join(git::own::FOLDER),
+            git::own::local_user(),
+        )))
+    }
+
+    /// Panda's own SSH with its key in a file of Panda's data folder
+    /// (`DATA/ssh/ed25519`, mode 0600): a build with no Keychain (the
+    /// Mac's bench build, the tests).
+    #[cfg(feature = "own-ssh")]
+    pub fn own_in_file(data: &Path) -> SyncBy {
+        let store = git::key::FileStore::new(&data.join(git::own::FOLDER));
+        SyncBy::own(data, Arc::new(store))
+    }
+
+    /// How a sync connects (`None`: no `ssh` found).
+    fn connect(&self) -> Option<git::ssh::Connect> {
+        match self {
+            SyncBy::System(ssh) => ssh.clone().map(git::ssh::Connect::System),
+            #[cfg(feature = "own-ssh")]
+            SyncBy::Own(o) => Some(git::ssh::Connect::Own(o.clone())),
+        }
+    }
+
+    /// Panda's own SSH, where this server syncs with it.
+    #[cfg(feature = "own-ssh")]
+    pub fn own_ssh(&self) -> Option<&Arc<git::own::Own>> {
+        match self {
+            SyncBy::Own(o) => Some(o),
+            SyncBy::System(_) => None,
         }
     }
 }
@@ -203,6 +244,9 @@ struct Memory {
     failed: Option<(git::sync::Failed, i64, String)>,
     copies: Vec<git::sync::Copy>,
     kept: Vec<git::sync::Kept>,
+    /// A host the last sync met for the first time (Panda's own SSH): the
+    /// key the person may trust, and only that one (`git-host-trust`).
+    new_host: Option<git::ssh::HostKey>,
 }
 
 /// The words for Sync now in a build that does not sync (the
@@ -218,7 +262,16 @@ pub const NO_JOURNAL: &str = "Panda's data folder cannot be used (said when Pand
      finished: Panda does not sync without it. Sync with git, or start Panda again once the data \
      folder can be used.";
 
-pub const NO_SYNC: &str = "This Panda does not sync: Sync now is in `panda serve` and `panda open` started with --git (the applications' sync is to come).";
+/// Git in a restricted library: not read, not synced, and nothing of
+/// Panda's own SSH answered (its key, its hosts).
+pub const RESTRICTED: &str = "This library is restricted on this device: Panda does not read its \
+     git. Trust it to see its commits.";
+
+pub const NO_SYNC: &str = "This Panda does not sync: Sync now is in the Mac application, and in `panda serve` and `panda open` started with --git.";
+
+/// The words for the key's place where Panda does not sync with its own
+/// SSH.
+pub const NO_OWN_KEY: &str = "Panda's own SSH key is not used for this library: only the Mac application syncs with it, in a trusted git repository not opened read only.";
 
 /// The most notices kept (the oldest let go).
 pub const NOTICES_MAX: usize = 200;
@@ -459,6 +512,50 @@ impl Git {
                 m.failed = Some((e.kind, since, e.message.clone()));
             }
         }
+        // (only the last sync's new host may be trusted)
+        m.new_host = match r {
+            Err(e) if e.kind == git::sync::Failed::NewHost => e.host.as_deref().cloned(),
+            _ => None,
+        };
+    }
+
+    /// The host the last sync met for the first time, if any.
+    pub fn new_host(&self) -> Option<git::ssh::HostKey> {
+        lock(&self.synced).new_host.clone()
+    }
+
+    /// The new host's key kept, if `fingerprint` is the one the last sync
+    /// met (the person's act after it was shown); the pages told.
+    #[cfg(feature = "own-ssh")]
+    pub fn trust_new_host(&self, host: &str, port: u16, fingerprint: &str) -> Result<(), String> {
+        let Some(own) = self.sync.as_ref().and_then(SyncBy::own_ssh).cloned() else {
+            return Err(NO_OWN_KEY.to_string());
+        };
+        let mut m = lock(&self.synced);
+        // (the answer counts only for the host and key it was about)
+        let Some(k) = m
+            .new_host
+            .clone()
+            .filter(|k| k.host == host && k.port == port && k.fingerprint == fingerprint)
+        else {
+            return Err(
+                "That is not the key of the host the last sync met: sync again to be asked."
+                    .to_string(),
+            );
+        };
+        let key = russh_key(&k.key)?;
+        own.hosts().add(&k.host, k.port, &key)?;
+        m.new_host = None;
+        m.failed = None;
+        drop(m);
+        self.poke();
+        Ok(())
+    }
+
+    /// Panda's own SSH, where this server syncs with it.
+    #[cfg(feature = "own-ssh")]
+    pub fn own(&self) -> Option<Arc<git::own::Own>> {
+        self.sync.as_ref().and_then(SyncBy::own_ssh).cloned()
     }
 
     /// The status line's sync, for a repository read.
@@ -475,8 +572,12 @@ impl Git {
             }
             Err(why) => v.refused = Some(why),
         }
-        if by.ssh.is_none() && v.refused.is_none() {
+        if by.connect().is_none() && v.refused.is_none() {
             v.refused = Some(git::sync::NO_SSH.to_string());
+        }
+        #[cfg(feature = "own-ssh")]
+        {
+            v.own = by.own_ssh().is_some();
         }
         match &self.journal {
             Some(j) => v.half_way = repo.half_way(j),
@@ -495,6 +596,7 @@ impl Git {
         }
         v.copies = m.copies.clone();
         v.kept = m.kept.clone();
+        v.new_host = m.new_host.clone();
         v
     }
 
@@ -911,12 +1013,7 @@ fn for_request(snapshot: &Snapshot, path: &str) -> Result<git::Repo, Refusal> {
         return Err(not(COORDINATED));
     }
     if !snapshot.trusted {
-        return Err((
-            ErrorCode::Restricted,
-            "This library is restricted on this device: Panda does not read its git. Trust it to \
-             see its commits."
-                .to_string(),
-        ));
+        return Err((ErrorCode::Restricted, RESTRICTED.to_string()));
     }
     match git::find(&snapshot.root) {
         Found::Repository(r) => Ok(r),
@@ -1047,7 +1144,7 @@ pub fn sync(who: git::Fallback, stop: Arc<AtomicBool>) -> Work {
             ));
         };
         let repo = for_write(snapshot, "x")?;
-        let Some(ssh) = by.ssh else {
+        let Some(ssh) = by.connect() else {
             return Err((ErrorCode::Git, git::sync::NO_SSH.to_string()));
         };
         let Some(journal) = snapshot.journal.clone() else {
@@ -1079,6 +1176,27 @@ pub fn sync(who: git::Fallback, stop: Arc<AtomicBool>) -> Work {
             Ok(synced) => Ok(Answer::GitSynced { synced }),
             Err(e) => Err((ErrorCode::Git, e.message)),
         }
+    })
+}
+
+/// A public key of OpenSSH's one line.
+#[cfg(feature = "own-ssh")]
+fn russh_key(line: &str) -> Result<git::own::PublicKey, String> {
+    git::own::PublicKey::from_openssh(line)
+        .map_err(|e| format!("The host's key cannot be read: {e}."))
+}
+
+/// `git-key`: Panda's own key (made on its first use), its place, the line
+/// for `authorized_keys`, and the known hosts.
+#[cfg(feature = "own-ssh")]
+pub fn key_view(own: &git::own::Own) -> Result<git::sync::KeyView, String> {
+    let public = own.key().public()?;
+    Ok(git::sync::KeyView {
+        public: git::key::openssh(&public),
+        fingerprint: git::hosts::fingerprint(&public),
+        place: own.key().place(),
+        authorized: git::key::authorized_line(&public),
+        hosts: own.hosts().list(),
     })
 }
 

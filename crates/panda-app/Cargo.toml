@@ -28,8 +28,12 @@ bench = []
 tauri-build = { version = "2.5", default-features = false }
 
 [dependencies]
-panda-server = { path = "../panda-server" }
+# (Panda's own SSH: the application syncs with it, its key in the
+# Keychain; DESIGN, "Git in Panda", "Panda's own SSH")
+panda-server = { path = "../panda-server", features = ["own-ssh"] }
 panda-core = { path = "../panda-core" }
+# Panda's SSH key in the Keychain (src/keychain.rs)
+panda-keychain = { path = "../panda-keychain" }
 # no default features: no `dynamic-acl` (capabilities added at run time),
 # none of Linux's or Windows's
 tauri = { version = "2.12", default-features = false, features = ["wry"] }
@@ -48,6 +52,13 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # alert's OK clicked at Esc; NSPasteboard: the install sheet's Copy)
 block2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSGraphics", "NSAlert", "NSButton", "NSControl", "NSResponder", "NSWindow", "NSWorkspace", "NSWindowTab", "NSWindowTabGroup", "NSApplication", "NSEvent", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSPasteboard", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSView"] }
+
+[dev-dependencies]
+# the launch check's SSH server (examples/test_sshd.rs, panda-core's tests'
+# own): built only for the bench, never in the bundle
+russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-gcm", "kex-mlkem", "key-rsa"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "process", "io-util", "macros"] }
+getrandom = "0.4"
 
 [lints.rust]
 # `forbid` in the other crates; here `deny`, so that one module

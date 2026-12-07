@@ -1156,8 +1156,16 @@ pub struct Log {
     pub next: Option<Cursor>,
 }
 
+#[cfg(feature = "own-ssh")]
+pub mod hosts;
+#[cfg(feature = "own-ssh")]
+pub mod key;
+#[cfg(feature = "own-ssh")]
+pub mod own;
 pub mod ssh;
 pub mod sync;
+#[cfg(all(test, feature = "own-ssh"))]
+mod test_sshd;
 mod write;
 pub use write::{
     CHANGES_MAX, COMMIT_BYTES_MAX, COMMIT_FILE_MAX, Change, Changes, Committed, Discard, Fallback,

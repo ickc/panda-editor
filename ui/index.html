@@ -228,6 +228,37 @@
         </div>
       </form>
     </dialog>
+    <!-- Git (sshkey.ts): Panda's own SSH key, where Panda
+         syncs with it (the applications); its public half only. -->
+    <dialog id="ssh-key" aria-labelledby="ssh-key-title" aria-describedby="ssh-key-place">
+      <h2 id="ssh-key-title">Panda's SSH key</h2>
+      <p id="ssh-key-place" class="place summary"></p>
+      <div class="line"><code class="public" aria-label="Public key"></code><button type="button" class="copy public" title="Copy" aria-label="Copy the public key"></button></div>
+      <p class="fingerprint summary" aria-label="Fingerprint"></p>
+      <div class="choices start"><button type="button" class="github" title="GitHub's page of your account's SSH keys: New SSH key, then paste">Add on GitHub</button></div>
+      <h3>On a computer of your own</h3>
+      <p class="summary">Add this line to <code>~/.ssh/authorized_keys</code> of your account there: this key may then run git's commands for your repositories, and nothing else (no shell, no forwarding).</p>
+      <div class="line"><code class="authorized" aria-label="The line for authorized_keys"></code><button type="button" class="copy authorized" title="Copy" aria-label="Copy the line"></button></div>
+      <h3>Known hosts</h3>
+      <ul class="hosts" aria-label="Known hosts"></ul>
+      <p class="error" role="status"></p>
+      <div class="choices"><button type="button" class="close">Close</button></div>
+    </dialog>
+    <!-- A host met for the first time (sshkey.ts): asked after Sync now
+         by hand; Cancel the default. -->
+    <dialog id="new-host" aria-labelledby="new-host-title">
+      <form method="dialog">
+        <h2 id="new-host-title">First connection</h2>
+        <p>Panda has not connected to <span class="host"></span> before, so it cannot yet tell it from another computer posing as it. Its key’s fingerprint:</p>
+        <p class="print"><code class="fingerprint"></code> <span class="kind summary"></span></p>
+        <p class="summary">Trust it only if it is the one <span class="host"></span>’s owner publishes (on a computer of your own: <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code> there). Panda then remembers it, and refuses <span class="host"></span> if its key changes.</p>
+        <p class="error" role="status"></p>
+        <div class="choices">
+          <button type="button" class="trust">Trust and Sync</button>
+          <button type="button" class="cancel prominent">Cancel</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="compare" aria-labelledby="compare-title">
       <h2 id="compare-title">Compare</h2>
       <div class="sides">

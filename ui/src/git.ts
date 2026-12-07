@@ -69,13 +69,29 @@ export interface SyncView {
   refused?: string;
   /** The last sync that ended well, in ms since 1970. */
   synced_at?: number;
-  failed?: "offline" | "not-answering" | "refused" | "stopped";
+  failed?: "offline" | "not-answering" | "refused" | "stopped" | "new-host";
   failed_since?: number;
   message?: string;
   /** A sync stopped half way: the next Sync now finishes it. */
   half_way?: boolean;
   copies?: SyncCopy[];
   kept?: SyncKept[];
+  /** This Panda syncs with its own SSH (the applications): its key's
+   * place is offered (sshkey.ts). */
+  own?: boolean;
+  /** A host the last sync met for the first time (Panda's own SSH). */
+  new_host?: HostKey;
+}
+
+/** A host's key, as the person is shown it (sshkey.ts). */
+export interface HostKey {
+  host: string;
+  port: number;
+  /** `ssh-ed25519`, `ssh-rsa`. */
+  kind: string;
+  /** `SHA256:` and unpadded base64, as OpenSSH writes it. */
+  fingerprint: string;
+  key: string;
 }
 
 /** A row's mark: its letter (`I`: ignored), and its words. */

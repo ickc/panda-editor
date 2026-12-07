@@ -226,6 +226,41 @@ pub enum Request {
         id: u64,
         path: String,
     },
+    /// Panda's own SSH key's place (added 2026-12-08; DESIGN, "Panda's
+    /// own SSH"): the public half, where the private half is, the line
+    /// for a computer's `authorized_keys`, the known hosts. The key is made
+    /// on its first use (this, or the first sync). Refused unless this
+    /// Panda syncs with its own SSH (the applications).
+    #[serde(rename = "git-key")]
+    GitKey {
+        id: u64,
+    },
+    /// The host the last sync met for the first time, if any: its key's
+    /// fingerprint for the person's question. Refused as `git-key` is.
+    #[serde(rename = "git-host")]
+    GitHost {
+        id: u64,
+    },
+    /// The person trusts the new host they were asked about: its name,
+    /// port and key's fingerprint as `git-host` gave them, kept in Panda's
+    /// known hosts. Refused unless all three are the host the last sync
+    /// met (an answer counts only for what was asked), and as `git-key`
+    /// is.
+    #[serde(rename = "git-host-trust")]
+    GitHostTrust {
+        id: u64,
+        host: String,
+        port: u16,
+        fingerprint: String,
+    },
+    /// A known host forgotten, by its name as `git-key` lists it: its next
+    /// connection asks again. GitHub's, built in, are not forgotten.
+    /// Refused as `git-key` is.
+    #[serde(rename = "git-host-forget")]
+    GitHostForget {
+        id: u64,
+        name: String,
+    },
     Search {
         id: u64,
         query: String,
@@ -451,6 +486,10 @@ impl Request {
             | Request::GitSync { id }
             | Request::GitSyncStop { id }
             | Request::GitSyncDismiss { id, .. }
+            | Request::GitKey { id }
+            | Request::GitHost { id }
+            | Request::GitHostTrust { id, .. }
+            | Request::GitHostForget { id, .. }
             | Request::Search { id, .. }
             | Request::Table { id, .. }
             | Request::TaskPaper { id, .. }
@@ -980,6 +1019,16 @@ pub enum Answer {
     GitSynced {
         #[serde(rename = "git-synced")]
         synced: crate::git::sync::Synced,
+    },
+    /// `git-key`: Panda's own SSH key, its public half.
+    GitKey {
+        #[serde(rename = "git-key")]
+        key: crate::git::sync::KeyView,
+    },
+    /// `git-host`: the host waiting for the person's word (`{}`: none).
+    GitHost {
+        #[serde(rename = "git-host")]
+        waiting: crate::git::sync::HostWaiting,
     },
     Search {
         hits: Vec<SearchHit>,

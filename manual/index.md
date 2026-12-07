@@ -98,9 +98,9 @@ In the Mac and iPhone applications Panda may commit.
 `panda serve` and `panda open` started with `--git` also sync: beside the branch at the top is a sync button, as in VS Code.
 Click it, or choose "Git: sync now" in the command list, and Panda fetches the branch's upstream, brings in what came, and sends this branch's commits; it does not commit what you have not committed.
 Beside it are the counts (`1↓ 2↑`: commits to bring in, commits to send) and the last state: "Synced 14:02", "2 changes not sent", "Offline", or "git.example.org does not answer since 14:02". Its tooltip has the rest, ssh's own words after a failure.
-The Mac and iPhone applications do not sync yet.
+The Mac application syncs too, with an SSH of its own and a key of its own (below); the iPhone and iPad application does not sync yet.
 
-Panda syncs through your computer's `ssh`, as `git pull` and `git push` do from a terminal, with your `~/.ssh/config` and your ssh agent; it never asks for a passphrase and never reads or keeps a key.
+`panda serve` and `panda open` sync through your computer's `ssh`, as `git pull` and `git push` do from a terminal, with your `~/.ssh/config` and your ssh agent; it never asks for a passphrase and never reads or keeps a key.
 A key whose passphrase is not in your agent, or a host ssh does not know yet, fails at once with ssh's words: add the key to the agent (`ssh-add`), or connect once with `ssh HOST` in a terminal, then sync again.
 The upstream must be an ssh address (`git@github.com:you/notes.git` or `ssh://host/path`), the library must be the repository's top folder, and the branch must have an upstream (`git push -u origin main` once).
 Panda leaves to git a repository whose configuration changes what runs or where (`core.sshCommand`, a `pushurl`, an `insteadOf` for that address, several addresses for the remote, a `pushRemote` or `pushDefault` naming another remote), and says so.
@@ -121,6 +121,30 @@ If it is stopped half way (Panda killed, the computer off), the top says "Sync n
 Panda keeps its record of a sync under way in its own data folder, never in the library; when that folder cannot be used, Panda does not sync, and says so.
 A host that sends nothing for 30 seconds, or sends too slowly, or more than 2 GB at once, is ended, and Panda says so: sync such a library with git.
 Panda believes what came only when every file of the new commits is there: a host that leaves one out is refused, and nothing moves.
+
+### Panda's SSH key (the Mac application)
+
+The Mac application cannot start your computer's `ssh`, so it connects by itself, with **one key of its own** for all your libraries: an Ed25519 key, made the first time you sync or look at it, kept in iCloud Keychain.
+Panda never shows its private half, never writes it into a library, and never reads your `~/.ssh`, your agent or your `~/.ssh/config` (so a name from `~/.ssh/config` is not known to it: use the host's own name in the address).
+
+To see it, choose "Git: Panda's SSH key…" in the command list. There is:
+
+- **the public half**, with a copy button beside it;
+- **Add on GitHub**, which opens GitHub's page of your SSH keys: choose "New SSH key" there and paste;
+- **the line for a computer of your own**, to add to `~/.ssh/authorized_keys` of your account there: `restrict,command="git-shell -c \"$SSH_ORIGINAL_COMMAND\"" ssh-ed25519 … Panda`. With it, Panda's key may run git's commands for your repositories and nothing else: no shell, no forwarding.
+- **the hosts Panda knows**, each with its key's fingerprint, and a button to forget one.
+
+**A host Panda has not connected to before** is asked about after you press Sync now: "First connection to HOST", with its key's fingerprint.
+Trust it only if it is the fingerprint the host's owner publishes (GitHub's are on its page "GitHub's SSH key fingerprints"; on a computer of your own, `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` there shows it).
+Cancel is the default, so Return or Esc trusts nothing; "Trust and Sync" keeps the key in Panda's own data folder and syncs.
+GitHub's keys are built in: syncing with GitHub asks nothing.
+
+**A host whose key changed** is refused, with both fingerprints, and nothing is sent: someone may be between you and it.
+There is no button to accept it there. Ask the host's owner which key is its own; if they did replace it, forget the host in "Git: Panda's SSH key…", then sync again and check the fingerprint you are asked about.
+If GitHub ever replaces its keys, Panda refuses the new ones until you update Panda, and says so.
+
+Panda's SSH asks only for today's ways of securing a connection; a host that offers only older ones is refused, and Panda names what it offered.
+A host that refuses Panda's key is named, with the user Panda signed in as (the one in the address, else your account's name on this Mac): add the key there, then sync again.
 
 If a repository cannot be read to its end (a file in it that never ends, or one libgit2 cannot read), the top says "Git not answering": Panda goes on without git for that library, and tries again only when you quit Panda and open it again.
 When more files changed than Panda marks (100,000), none is marked, and the branch's tooltip says so.

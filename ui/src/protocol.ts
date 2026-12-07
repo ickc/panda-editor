@@ -3,7 +3,7 @@
 // alike.
 
 import type { LookSettings } from "./look";
-import type { GitView } from "./git";
+import type { GitView, HostKey } from "./git";
 
 /** CodeMirror's `ChangeSet.toJSON()`. */
 export type ChangesJSON = unknown;
@@ -154,6 +154,14 @@ export type Request =
   /** A notice of the conflict rule dismissed, by the copy's path or the
    * note's. */
   | { t: "git-sync-dismiss"; path: string }
+  /** Added 2026-12-08 (DESIGN, "Panda's own SSH"): Panda's
+   * own SSH key's place, the host the last sync met for the first time,
+   * that host trusted (by the fingerprint shown), a known host forgotten.
+   * Only where the server syncs with Panda's own SSH (the applications). */
+  | { t: "git-key" }
+  | { t: "git-host" }
+  | { t: "git-host-trust"; host: string; port: number; fingerprint: string }
+  | { t: "git-host-forget"; name: string }
   | { t: "restore"; path: string; n: number }
   | { t: "merge"; path: string; base: string; text: string }
   /** A file where nothing is (`.md` added, a note, when its name has no
@@ -533,6 +541,28 @@ export interface GitSynced {
   counts: { ahead: number; behind: number };
 }
 
+/** Panda's own SSH key, its public half (`git-key`). */
+export interface GitKey {
+  /** OpenSSH's one line: `ssh-ed25519 AAAA… Panda`. */
+  public: string;
+  fingerprint: string;
+  /** Where the private half is kept, in words. */
+  place: string;
+  /** The line for `authorized_keys` on a computer of the person's own. */
+  authorized: string;
+  hosts: KnownHost[];
+}
+
+/** A host Panda's own SSH knows. */
+export interface KnownHost {
+  /** `host`, or `[host]:port`. */
+  name: string;
+  kind: string;
+  fingerprint: string;
+  /** GitHub's, built into Panda: not forgotten. */
+  built_in?: boolean;
+}
+
 /** A commit that changed a note (`git-log`). */
 export interface CommitInfo {
   id: string;
@@ -673,6 +703,10 @@ export interface Answers {
   "git-sync": { "git-synced": GitSynced };
   "git-sync-stop": Record<string, never>;
   "git-sync-dismiss": Record<string, never>;
+  "git-key": { "git-key": GitKey };
+  "git-host": { "git-host": { host?: HostKey } };
+  "git-host-trust": Record<string, never>;
+  "git-host-forget": Record<string, never>;
   restore: Record<string, never>;
   merge: MergeAnswer;
   create: MadeAnswer;

@@ -69,6 +69,18 @@ impl std::fmt::Display for StartError {
 
 impl std::error::Error for StartError {}
 
+/// How the applications' libraries sync (DESIGN, "Git in Panda", "Panda's
+/// own SSH"), chosen once by the application at its start: Panda's
+/// own SSH, one for the process (its key, its known hosts), shared by
+/// every library's server. Not chosen: the libraries do not sync.
+static SYNC: std::sync::OnceLock<crate::git::SyncBy> = std::sync::OnceLock::new();
+
+/// The applications' choice of how their libraries sync ([`SYNC`]): the
+/// first call holds.
+pub fn sync_by(by: crate::git::SyncBy) {
+    let _ = SYNC.set(by);
+}
+
 /// Starts a server for `path` (a folder, or a note of one: as `panda
 /// open`), on 127.0.0.1 and a free port, under a secret path of 128 random
 /// bits made for this run. `ui` is the built interface; `settings` the
@@ -328,8 +340,9 @@ fn run(
                 // DESIGN, "Git in Panda", decision 5 is the server build's)
                 git: !read_only,
                 application: true,
-                // (the applications do not sync yet)
-                sync: None,
+                // (as the application chose at its start: Panda's own SSH;
+                // none chosen, none)
+                sync: if read_only { None } else { SYNC.get().cloned() },
             })
         })
         .map_err(StartError::Folder)?;

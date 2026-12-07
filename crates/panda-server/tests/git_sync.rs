@@ -67,16 +67,14 @@ fn stand_in(dir: &Path, name: &str, body: &str) -> PathBuf {
 const WORKS: &str = "exec sh -c \"$last\"";
 
 fn by(program: PathBuf) -> SyncBy {
-    SyncBy {
-        ssh: Some(Ssh {
-            program,
-            env: vec![
-                ("PATH".into(), std::env::var_os("PATH").unwrap_or_default()),
-                ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-                ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
-            ],
-        }),
-    }
+    SyncBy::System(Some(Ssh {
+        program,
+        env: vec![
+            ("PATH".into(), std::env::var_os("PATH").unwrap_or_default()),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+        ],
+    }))
 }
 
 /// A remote holding the server's library's files (as committed by

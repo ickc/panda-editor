@@ -50,7 +50,7 @@ use std::time::Duration;
 use git2::{ErrorCode, ObjectType, Oid};
 use serde::{Deserialize, Serialize};
 
-use super::ssh::{self, Address, Ended, Limits, Session, Ssh};
+use super::ssh::{self, Address, Connect, Ended, Failure, Limits, Session};
 use super::write::{Fallback, Lock, entry_of};
 use super::{Repo, Result, bounded, words};
 use crate::library;
@@ -105,6 +105,9 @@ pub enum Failed {
     Refused,
     /// Stopped by the person.
     Stopped,
+    /// A host Panda's own SSH has never connected to: the person is
+    /// asked whether to trust its key ([`SyncError::host`]).
+    NewHost,
 }
 
 /// A sync that did not end, in words, and its kind.
@@ -112,13 +115,21 @@ pub enum Failed {
 pub struct SyncError {
     pub kind: Failed,
     pub message: String,
+    /// The host's key Panda's own SSH asks the person about
+    /// ([`Failed::NewHost`]) or refused as changed.
+    pub host: Option<Box<ssh::HostKey>>,
 }
 
 impl SyncError {
     fn refused(m: impl Into<String>) -> SyncError {
+        SyncError::of(Failed::Refused, m)
+    }
+
+    fn of(kind: Failed, m: impl Into<String>) -> SyncError {
         SyncError {
-            kind: Failed::Refused,
+            kind,
             message: m.into(),
+            host: None,
         }
     }
 }
@@ -244,6 +255,49 @@ pub struct SyncView {
     pub copies: Vec<Copy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<Kept>,
+    /// This Panda syncs with its own SSH (the applications): its key's
+    /// place is offered ("Git: Panda's SSH key").
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
+    /// A host the last sync met for the first time: its key, for the
+    /// person's question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_host: Option<ssh::HostKey>,
+}
+
+/// Panda's own SSH key, as its place shows it (`git-key`): the public
+/// half only.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyView {
+    /// OpenSSH's one line: `ssh-ed25519 AAAA… Panda`.
+    pub public: String,
+    /// `SHA256:…`.
+    pub fingerprint: String,
+    /// Where the private half is kept, in words.
+    pub place: String,
+    /// The line for `authorized_keys` on a computer of the person's own.
+    pub authorized: String,
+    /// The hosts Panda knows.
+    pub hosts: Vec<KnownHost>,
+}
+
+/// The host waiting for the person's word (`git-host`), if any.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostWaiting {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<ssh::HostKey>,
+}
+
+/// A host Panda's own SSH knows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownHost {
+    /// `host`, or `[host]:port` (OpenSSH's form).
+    pub name: String,
+    pub kind: String,
+    pub fingerprint: String,
+    /// GitHub's, built in: not forgotten.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub built_in: bool,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -917,7 +971,7 @@ impl Repo {
     /// a conflict copy's name, `date` the time (`YYYY-MM-DD HH-MM`).
     pub fn sync(
         &self,
-        ssh: &Ssh,
+        ssh: &Connect,
         journal: &Path,
         who: &Fallback,
         device: &str,
@@ -945,7 +999,7 @@ impl Repo {
     #[allow(clippy::too_many_arguments)]
     pub fn sync_with(
         &self,
-        ssh: &Ssh,
+        ssh: &Connect,
         journal: &Path,
         limits: Limits,
         who: &Fallback,
@@ -972,7 +1026,7 @@ impl Repo {
 
     fn sync_inner(
         &self,
-        ssh: &Ssh,
+        ssh: &Connect,
         limits: Limits,
         who: &Fallback,
         alive: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -988,27 +1042,27 @@ impl Repo {
             out.kept.extend(f.kept);
             out.resumed = true;
         }
-        let stop = run.stop.clone();
-        let session = |alive: &Option<Arc<dyn Fn() + Send + Sync>>| {
-            let alive = alive.clone();
-            Session::new(
-                ssh.clone(),
-                up.address.clone(),
-                limits,
-                alive.map(|a| Box::new(move || a()) as Box<dyn Fn() + Send + Sync>),
-                stop.clone(),
-            )
-        };
+        // one session for the whole sync: with Panda's own SSH, one
+        // connection carries the fetch, the push and a second round (measured:
+        // 0.69 s of each operation was connecting); with the
+        // system's `ssh`, each operation is an `ssh` of its own, as before
+        let session = Session::new(
+            ssh.clone(),
+            up.address.clone(),
+            limits,
+            alive.map(|a| Box::new(move || a()) as Box<dyn Fn() + Send + Sync>),
+            run.stop.clone(),
+        );
         for attempt in 0..2 {
             run.at(SyncStep::Started)?;
-            let fetched = self.fetch(&up, &session(&alive), run)?;
+            let fetched = self.fetch(&up, &session, run)?;
             let b = self.bring_in(&up, fetched, who, run)?;
             out.brought += b.brought;
             out.written.extend(b.written);
             out.copies.extend(b.copies);
             out.kept.extend(b.kept);
             run.at(SyncStep::Brought)?;
-            match self.push(&up, fetched, &session(&alive)) {
+            match self.push(&up, fetched, &session) {
                 Ok(n) => {
                     out.sent += n;
                     run.at(SyncStep::Pushed)?;
@@ -2341,14 +2395,10 @@ const REWRITTEN: &str = "the remote's address was rewritten by the repository's 
 /// A sync stopped by the person: while it was writing what came (then
 /// the next Sync now finishes it), or before (nothing of it believed).
 fn stopped(writing: bool) -> SyncError {
-    SyncError {
-        kind: Failed::Stopped,
-        message: if writing {
-            STOPPED_WRITING.to_string()
-        } else {
-            STOPPED.to_string()
-        },
-    }
+    SyncError::of(
+        Failed::Stopped,
+        if writing { STOPPED_WRITING } else { STOPPED },
+    )
 }
 
 /// The words for a sync the person stopped before it wrote anything.
@@ -2514,25 +2564,25 @@ fn network_error(host: &str, o: &ssh::Outcome, e: &git2::Error) -> SyncError {
     let has = |needles: &[&str]| needles.iter().any(|n| o.stderr.contains(n));
     match o.ended {
         Some(Ended::Idle) => {
-            return SyncError {
-                kind: Failed::NotAnswering,
-                message: format!(
+            return SyncError::of(
+                Failed::NotAnswering,
+                format!(
                     "{host} does not answer: nothing came for {} s, and Panda ended the \
                      connection.",
                     IDLE.as_secs()
                 ),
-            };
+            );
         }
         Some(Ended::Slow) => {
-            return SyncError {
-                kind: Failed::NotAnswering,
-                message: format!(
+            return SyncError::of(
+                Failed::NotAnswering,
+                format!(
                     "{host} answers too slowly (less than {} KB a second after {} minutes): \
                      Panda ended the connection. Sync this library with git once.",
                     RATE >> 10,
                     GRACE.as_secs() / 60
                 ),
-            };
+            );
         }
         Some(Ended::TooLarge) => {
             return SyncError::refused(format!(
@@ -2543,6 +2593,22 @@ fn network_error(host: &str, o: &ssh::Outcome, e: &git2::Error) -> SyncError {
         }
         Some(Ended::Stopped) => return stopped(false),
         None => {}
+    }
+    if let Some(f) = &o.failure {
+        return own_error(host, o, f);
+    }
+    if o.own && o.started {
+        // (the host's own words, never read as ssh's: a host could write
+        // anything there)
+        let said = if o.stderr.is_empty() {
+            String::new()
+        } else {
+            format!(" {host} said: {}", o.stderr)
+        };
+        return SyncError::refused(format!(
+            "Sync with {host} failed ({}).{said}",
+            ssh::clean(e.message(), 200)
+        ));
     }
     if !o.started {
         if e.message() == REWRITTEN {
@@ -2564,10 +2630,10 @@ fn network_error(host: &str, o: &ssh::Outcome, e: &git2::Error) -> SyncError {
         "Network is unreachable",
         "No route to host",
     ]) {
-        return SyncError {
-            kind: Failed::Offline,
-            message: format!("{host} cannot be reached: this device seems offline.{said}"),
-        };
+        return SyncError::of(
+            Failed::Offline,
+            format!("{host} cannot be reached: this device seems offline.{said}"),
+        );
     }
     if has(&[
         "Connection timed out",
@@ -2577,10 +2643,10 @@ fn network_error(host: &str, o: &ssh::Outcome, e: &git2::Error) -> SyncError {
         "Connection closed by",
         "timed out during banner exchange",
     ]) {
-        return SyncError {
-            kind: Failed::NotAnswering,
-            message: format!("{host} does not answer.{said}"),
-        };
+        return SyncError::of(
+            Failed::NotAnswering,
+            format!("{host} does not answer.{said}"),
+        );
     }
     if has(&["Host key verification failed", "IDENTIFICATION HAS CHANGED"]) {
         return SyncError::refused(format!(
@@ -2601,4 +2667,84 @@ fn network_error(host: &str, o: &ssh::Outcome, e: &git2::Error) -> SyncError {
         "Sync with {host} failed: {}.",
         ssh::clean(e.message().trim_end_matches('.'), ssh::WORDS_SHOWN)
     ))
+}
+
+/// GitHub's page of its SSH keys' fingerprints.
+pub const GITHUB_KEYS_PAGE: &str = "https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints";
+
+/// Panda's own SSH's failure, in words: what happened, what it may mean,
+/// what to do (DESIGN, "Panda's own SSH").
+pub(crate) fn own_error(host: &str, o: &ssh::Outcome, f: &Failure) -> SyncError {
+    let said = if o.stderr.is_empty() {
+        String::new()
+    } else {
+        format!(" {host} said: {}", o.stderr)
+    };
+    match f {
+        Failure::Offline(why) => SyncError::of(
+            Failed::Offline,
+            format!("{host} cannot be reached: this device seems offline ({why})."),
+        ),
+        Failure::NotAnswering(why) => SyncError::of(
+            Failed::NotAnswering,
+            format!("{host} does not answer ({why})."),
+        ),
+        Failure::NewHost(k) => SyncError {
+            kind: Failed::NewHost,
+            message: format!(
+                "Panda has not connected to {host} before. Its key's fingerprint is {} ({}): \
+                 trust it only if it is the one {host}'s owner publishes, then sync again.",
+                k.fingerprint, k.kind
+            ),
+            host: Some(Box::new(k.clone())),
+        },
+        Failure::Changed {
+            seen,
+            known,
+            built_in: true,
+        } => SyncError {
+            kind: Failed::Refused,
+            message: format!(
+                "{host}'s key is not one of the keys Panda knows for it (it sent {}; Panda knows \
+                 {}). Someone may be between this device and {host}: nothing was sent. If GitHub \
+                 has replaced its keys (it announces it, and lists them at {}), a newer Panda \
+                 knows the new ones.",
+                seen.fingerprint,
+                known.join(", "),
+                GITHUB_KEYS_PAGE
+            ),
+            host: Some(Box::new(seen.clone())),
+        },
+        Failure::Changed { seen, known, .. } => SyncError {
+            kind: Failed::Refused,
+            message: format!(
+                "{host}'s key has changed: it sent {}, and Panda knows {}. Someone may be \
+                 between this device and {host}, or {host}'s owner replaced its key. Nothing \
+                 was sent. Ask {host}'s owner which key is its own before anything else; if \
+                 they replaced it, forget {host} in Panda's SSH key (the command list's \"Git: \
+                 Panda's SSH key\"), then sync again.",
+                seen.fingerprint,
+                known.join(", ")
+            ),
+            host: Some(Box::new(seen.clone())),
+        },
+        Failure::Weak { what, theirs } => SyncError::refused(format!(
+            "{host} offers no {what} that Panda accepts (it offers: {theirs}): Panda accepts \
+             only today's ways of securing a connection, and does not sync with it. Its owner \
+             can update its SSH server; or sync this library with git."
+        )),
+        Failure::AuthRefused { user } => SyncError::refused(format!(
+            "{host} refused Panda's key (as {user}). Add Panda's key to your account on \
+             {host}: the command list's \"Git: Panda's SSH key\" shows it, with Copy and the \
+             way to add it; then sync again.{said}"
+        )),
+        Failure::Key(why) => SyncError::refused(format!("Panda's key could not be used: {why}")),
+        Failure::ExecRefused => SyncError::refused(format!(
+            "{host} refused to run git for this repository: it may not be there, or your \
+             account may not reach it.{said}"
+        )),
+        Failure::Protocol(why) => SyncError::refused(format!(
+            "The connection to {host} failed ({why}): nothing of it was believed.{said}"
+        )),
+    }
 }

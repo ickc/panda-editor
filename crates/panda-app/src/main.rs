@@ -12,6 +12,7 @@
 
 #![deny(unsafe_code)]
 
+mod keychain;
 #[cfg(target_os = "macos")]
 mod macos;
 mod switcher;
@@ -194,6 +195,17 @@ fn main() {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
+    // Sync now with Panda's own SSH (DESIGN, "Git in Panda", "Panda's
+    // own SSH"), its key in the Keychain; the bench's build, signed ad
+    // hoc, keeps it in a file of the data folder (`ssh/ed25519`, 0600) and
+    // never calls the Keychain
+    #[cfg(not(feature = "bench"))]
+    shell::sync_by(panda_server::git::SyncBy::own(
+        &data,
+        Arc::new(keychain::Keychain),
+    ));
+    #[cfg(feature = "bench")]
+    shell::sync_by(panda_server::git::SyncBy::own_in_file(&data));
     let recent = shell::recent(&data);
     let last = shell::last(&data);
     let zoom = menubar::zoom(&data);

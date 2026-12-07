@@ -1573,6 +1573,7 @@ export const TITLES: Readonly<Record<string, string>> = {
   "git.discard": "Git: discard this note's changes…",
   "git.sync": "Git: sync now",
   "git.stop": "Git: stop syncing",
+  "git.key": "Git: Panda's SSH key…",
   "library.trust": "Trust this library",
   "library.restrict": "Restrict this library",
   "library.switch": "Switch library…",

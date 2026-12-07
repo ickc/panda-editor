@@ -146,6 +146,27 @@ impl Conn {
         }
     }
 
+    /// Panda's own SSH, when this server syncs with it (the
+    /// applications) and the library is trusted now (its list read
+    /// again, as `git-sync`'s work reads it); otherwise the request is
+    /// refused, and `None`.
+    #[cfg(feature = "own-ssh")]
+    async fn own_ssh(&self, id: u64) -> Option<Arc<panda_core::git::own::Own>> {
+        let state = self.state.clone();
+        let trusted = blocking(move || Ok(state.docs.shared().trust_now().0.trusted))
+            .await
+            .unwrap_or(false);
+        if !trusted {
+            self.refuse(Some(id), ErrorCode::Restricted, crate::git::RESTRICTED);
+            return None;
+        }
+        let own = self.state.docs.shared().git.get().and_then(|g| g.own());
+        if own.is_none() {
+            self.refuse(Some(id), ErrorCode::Git, crate::git::NO_OWN_KEY);
+        }
+        own
+    }
+
     /// Answers request `id` when the git thread's answer comes.
     fn answer_later(
         &self,
@@ -527,6 +548,82 @@ impl Conn {
                 }
                 g.dismiss(&path);
                 self.send(Message::ok(id, Answer::Done {}));
+            }
+            // (DESIGN, "Panda's own SSH"): Panda's own SSH
+            // key's place and a new host's question, only where this
+            // server syncs with Panda's own SSH (the applications)
+            #[cfg(feature = "own-ssh")]
+            Request::GitKey { id } => {
+                let Some(own) = self.own_ssh(id).await else {
+                    return;
+                };
+                self.run(
+                    id,
+                    move |_| crate::git::key_view(&own).map_err(|m| (ErrorCode::Git, m)),
+                    |key| Answer::GitKey { key },
+                )
+                .await;
+            }
+            #[cfg(feature = "own-ssh")]
+            Request::GitHost { id } => {
+                if self.own_ssh(id).await.is_none() {
+                    return;
+                }
+                let Some(g) = self.writing(id) else { return };
+                let host = g.new_host();
+                self.send(Message::ok(
+                    id,
+                    Answer::GitHost {
+                        waiting: panda_core::git::sync::HostWaiting { host },
+                    },
+                ));
+            }
+            #[cfg(feature = "own-ssh")]
+            Request::GitHostTrust {
+                id,
+                host,
+                port,
+                fingerprint,
+            } => {
+                if self.own_ssh(id).await.is_none() {
+                    return;
+                }
+                let Some(g) = self.writing(id) else { return };
+                self.run(
+                    id,
+                    move |_| {
+                        g.trust_new_host(&host, port, &fingerprint)
+                            .map_err(|m| (ErrorCode::Git, m))
+                    },
+                    |()| Answer::Done {},
+                )
+                .await;
+            }
+            #[cfg(feature = "own-ssh")]
+            Request::GitHostForget { id, name } => {
+                let Some(own) = self.own_ssh(id).await else {
+                    return;
+                };
+                self.run(
+                    id,
+                    move |_| match own.hosts().forget(&name) {
+                        Ok(true) => Ok(()),
+                        Ok(false) => Err((
+                            ErrorCode::Git,
+                            format!("Panda does not know {name}, or it is built in."),
+                        )),
+                        Err(m) => Err((ErrorCode::Git, m)),
+                    },
+                    |()| Answer::Done {},
+                )
+                .await;
+            }
+            #[cfg(not(feature = "own-ssh"))]
+            Request::GitKey { id }
+            | Request::GitHost { id }
+            | Request::GitHostTrust { id, .. }
+            | Request::GitHostForget { id, .. } => {
+                self.refuse(Some(id), ErrorCode::Git, crate::git::NO_OWN_KEY);
             }
             Request::Search { id, query, fetch } => {
                 // (on the blocking threads: another page's typing does not

@@ -386,6 +386,7 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 | Git: discard this note's changes… |  |  | `git.discard` |
 | Git: sync now |  |  | `git.sync` |
 | Git: stop syncing |  |  | `git.stop` |
+| Git: Panda's SSH key… |  |  | `git.key` |
 
 ### Libraries
 

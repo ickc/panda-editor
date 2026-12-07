@@ -83,6 +83,7 @@ import { FileTree } from "./tree";
 import { Git } from "./git";
 import { Commit } from "./commit";
 import { Sync } from "./sync";
+import { SshKey } from "./sshkey";
 import "./commit.css";
 
 function element<T extends HTMLElement>(id: string): T {
@@ -562,14 +563,24 @@ const commit = new Commit(
   element<HTMLDialogElement>("commit"),
   git,
 );
+/** Panda's own SSH key and a new host's question (sshkey.ts; DESIGN,
+ * "Panda's own SSH"): only where this Panda syncs with its own SSH
+ * (the applications). */
+const sshKey = new SshKey(
+  { conn, say: (t) => status.say(t), openTab: (url) => openTab(url) },
+  git,
+  element<HTMLDialogElement>("ssh-key"),
+  element<HTMLDialogElement>("new-host"),
+);
 /** Sync now (sync.ts; DESIGN, "Git in Panda", "Sync"):
- * only where this Panda syncs (`--git`). */
+ * only where this Panda syncs (`--git`, the applications). */
 const sync = new Sync(
   {
     conn,
     say: (t) => status.say(t),
     raise: (k, t, d, a) => status.raise(k, t, d, a),
     clear: (k) => status.clear(k),
+    askNewHost: () => sshKey.askNewHost(),
   },
   element("git-sync"),
   git,
@@ -686,6 +697,7 @@ const app: AppCommands = {
   ...switcher.commands(),
   ...commit.commands(),
   ...sync.commands(),
+  ...sshKey.commands(),
   "notebook.live": () => {
     const tab = current();
     if (tab === null || tab.kind !== "notebook") return false;
@@ -909,7 +921,7 @@ function offeredNow(): (name: string) => boolean {
   const kind = current()?.kind ?? "markdown";
   const csvNow = (n: string) =>
     kind !== "csv" || n === "table.open_editor" || (n === "csv.show_text" ? tableEditor.isOpen() : n === "csv.show_table" ? !tableEditor.isOpen() : !n.startsWith("table.") || tableEditor.isOpen());
-  return (n) => availableIn(n, kind) && power.offers(n) && library.offers(n) && switcher.offers(n) && commit.offers(n) && sync.offers(n) && csvNow(n);
+  return (n) => availableIn(n, kind) && power.offers(n) && library.offers(n) && switcher.offers(n) && commit.offers(n) && sync.offers(n) && sshKey.offers(n) && csvNow(n);
 }
 
 /** The page's now, as the menus' table asks it (menustate.ts, `NEEDS`):
@@ -1046,6 +1058,10 @@ function runCommand(name: string): boolean {
     }
     if (!sync.offers(name)) {
       status.say(sync.notOffered());
+      return false;
+    }
+    if (!sshKey.offers(name)) {
+      status.say(sshKey.notOffered());
       return false;
     }
     if (!switcher.offers(name)) {

@@ -36,6 +36,12 @@ export const NAMES = [
   "git-commit",
   // Sync now (sync.ts), VS Code's sync in its status bar
   "refresh",
+  // Panda's SSH key (sshkey.ts): the key, Copy (VS Code's copy), GitHub's
+  // page for an account's keys, a known host forgotten
+  "key",
+  "copy",
+  "brand-github",
+  "trash",
   "layout-sidebar",
   "layout-sidebar-right",
   "list-tree",

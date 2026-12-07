@@ -20,7 +20,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use panda_core::git::ssh::{Limits, Ssh};
+use panda_core::git::ssh::{Connect, Limits, Ssh};
 use panda_core::git::{self, Fallback, Found};
 
 fn git(dir: &Path, args: &[&str]) {
@@ -81,14 +81,14 @@ fn main() {
     let _ = Command::new("chmod")
         .args(["755", bin.join("ssh").to_str().unwrap()])
         .status();
-    let ssh = Ssh {
+    let ssh = Connect::System(Ssh {
         program: bin.join("ssh"),
         env: vec![
             ("PATH".into(), std::env::var_os("PATH").unwrap()),
             ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
             ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
         ],
-    };
+    });
     let limits = Limits {
         bytes: u64::MAX,
         ..git::sync::LIMITS

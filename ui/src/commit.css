@@ -129,3 +129,121 @@
 #git[role="button"]:hover {
   color: var(--text);
 }
+
+/* Panda's SSH key and a new host (sshkey.ts; DESIGN, "Panda's
+   own SSH"): the dialogs' look (#commit's) */
+#ssh-key,
+#new-host {
+  width: min(36rem, calc(100vw - 2rem));
+  max-height: calc(var(--app-height, 100dvh) - 4rem);
+  margin: 4rem auto auto;
+  padding: 0.75rem;
+  overflow: auto;
+}
+#new-host form,
+#ssh-key {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+#ssh-key:not([open]) {
+  display: none;
+}
+#ssh-key h2,
+#new-host h2 {
+  margin: 0;
+  font-size: 1.1em;
+}
+#ssh-key h3 {
+  margin: 0.5rem 0 0;
+  font-size: 1em;
+}
+#ssh-key p,
+#new-host p {
+  margin: 0;
+}
+#ssh-key p:empty,
+#new-host p:empty {
+  display: none;
+}
+#ssh-key .summary,
+#new-host .summary {
+  color: var(--muted);
+  font-size: 0.9em;
+}
+#ssh-key .error,
+#new-host .error {
+  color: var(--seal);
+}
+#ssh-key .line {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.25rem;
+}
+/* a key is one word: broken anywhere, selectable whole */
+#ssh-key .line code,
+#new-host code.fingerprint,
+#ssh-key ul.hosts code {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  user-select: all;
+  -webkit-user-select: all;
+  font-size: 0.85em;
+}
+#ssh-key .line code {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.3rem 0.4rem;
+}
+#ssh-key button.copy,
+#ssh-key button.forget {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+#ssh-key ul.hosts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+#ssh-key ul.hosts li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.15rem 0;
+}
+#ssh-key ul.hosts .name {
+  flex: none;
+}
+#ssh-key ul.hosts .built-in {
+  flex: none;
+  color: var(--muted);
+  font-size: 0.85em;
+}
+#ssh-key .choices,
+#new-host .choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+#ssh-key .choices button,
+#new-host .choices button {
+  flex: 1 1 auto;
+}
+#ssh-key .choices.start button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+#new-host .prominent {
+  color: var(--ground);
+  background: var(--text);
+  border-color: var(--text);
+  font-weight: 650;
+}
+#new-host .prominent:focus-visible {
+  outline-color: var(--ground);
+  outline-offset: -4px;
+}

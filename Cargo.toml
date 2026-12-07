@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/panda-core", "crates/panda-server", "crates/panda-gitmem"]
+members = ["crates/panda-core", "crates/panda-server", "crates/panda-gitmem", "crates/panda-keychain"]
 # the macOS and iOS applications: workspaces of their own, built on the Mac
 # only
 exclude = ["crates/panda-app", "crates/panda-ios"]
@@ -17,8 +17,9 @@ repository = "https://github.com/ickc/panda-editor"
 unsafe_code = "forbid"
 
 [workspace.dependencies]
-panda-core = { path = "crates/panda-core" }
+panda-core = { path = "crates/panda-core", default-features = false }
 panda-gitmem = { path = "crates/panda-gitmem" }
+panda-keychain = { path = "crates/panda-keychain" }
 ropey = "1.6.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -58,3 +59,14 @@ tokio-native-tls = "0.3"
 # no network (no HTTPS, no SSH: nothing of OpenSSL or
 # libssh2 compiled); every call is in `panda_core::git`
 git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
+# Panda's own SSH (DESIGN, "Git in Panda", "Panda's own SSH"): the
+# Mac application's and the phone's transport, under libgit2 (decision 3).
+# Its cryptography by ring (smaller than aws-lc-rs, no
+# C build of its own to keep for iOS); only what the algorithms Panda
+# accepts need: AES-GCM (ChaCha20-Poly1305 is always in), ML-KEM's hybrid
+# key exchange (curve25519's is always in), RSA host keys with SHA-2
+# signatures (Ed25519's are always in). No compression, no CBC or CTR
+# ciphers, no Diffie-Hellman groups, no SHA-1.
+russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-gcm", "kex-mlkem", "key-rsa"] }
+# the key's seed wiped from memory when dropped
+zeroize = "1"

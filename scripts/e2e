@@ -60,10 +60,12 @@ image=mcr.microsoft.com/playwright:v1.65.1-noble
 cargo build --release --quiet -p panda-server
 cargo build --release --quiet -p panda-server --example switcher_host
 cargo build --release --quiet -p panda-server --example cloud_host
+cargo build --release --quiet -p panda-server --features own-ssh --example own_ssh_host
 # (where cargo built it: a working copy may build into a folder of its own)
 panda=${CARGO_TARGET_DIR:-target}/release/panda
 switcher_host=${CARGO_TARGET_DIR:-target}/release/examples/switcher_host
 cloud_host=${CARGO_TARGET_DIR:-target}/release/examples/cloud_host
+own_ssh_host=${CARGO_TARGET_DIR:-target}/release/examples/own_ssh_host
 # (packages installed again when the lock file changed since: scripts/ci-local)
 npm_ready() {
     { [ -d node_modules ] && [ ! package-lock.json -nt node_modules/.package-lock.json ]; } || npm ci --no-audit --no-fund
@@ -303,6 +305,44 @@ STANDIN
         exit 1
     fi
     echo "$gurl" >"$d/url"
+done
+
+# Git (e2e/tests/git-own-ssh.spec.ts): Sync now with Panda's
+# own SSH, as the applications sync, for each engine: a server started as
+# an application starts its own (the example `own_ssh_host`:
+# `shell::sync_by`, then `shell::start`; restricted until the page trusts
+# it), its key made in a file of its data folder, and the tests' own SSH
+# server on the loopback serving a bare repository beside it, taking only
+# that key (it writes DIR/url and DIR/host-fingerprint). No ssh program,
+# no real host, no key of anyone's.
+for project in webkit chromium firefox; do
+    d="$work/git/own-$project"
+    mkdir -p "$d/data" "$d/home"
+    scripts/git-library "$d/seed"
+    (
+        export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+        git -C "$d/seed" add -A
+        git -C "$d/seed" -c user.name="Made Up" -c user.email=made-up@example.invalid -c commit.gpgsign=false commit -q -m "The rest"
+        git init -q --bare -b main "$d/remote.git"
+        git -C "$d/seed" push -q "$d/remote.git" main
+        git clone -q "$d/remote.git" "$d/library"
+        git -C "$d/library" config user.name "Made Up"
+        git -C "$d/library" config user.email made-up@example.invalid
+        git -C "$d/library" config commit.gpgsign false
+    )
+    env -u XDG_CONFIG_HOME HOME="$d/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+        "$own_ssh_host" "$d/library" --data "$d/data" --ui ui/dist --remote "$d/remote.git" \
+        --settings "$work/config/git-own-$project-settings.json" >"$d/log" 2>&1 &
+    git_servers+=("$!")
+    for _ in $(seq 100); do
+        [ -s "$d/url" ] && curl -fsS "$(cat "$d/url")healthz" >/dev/null 2>&1 && break
+        sleep 0.1
+    done
+    if ! [ -s "$d/url" ]; then
+        echo "the own SSH library's server for $project did not start:" >&2
+        cat "$d/log" >&2
+        exit 1
+    fi
 done
 
 # Git that never answers (e2e/tests/git.spec.ts; DESIGN, "What a hostile

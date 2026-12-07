@@ -35,6 +35,9 @@ export interface SyncHost {
   /** A state that stays (status.ts), with a × and one action. */
   raise(key: string, text: string, dismiss?: () => void, action?: { words: string; run: () => void }): void;
   clear(key: string): void;
+  /** After a sync by hand that failed: a new host's question (sshkey.ts);
+   * true when the person trusted it. */
+  askNewHost?(): Promise<boolean>;
 }
 
 export const SYNC_COMMANDS = ["git.sync", "git.stop"] as const;
@@ -79,7 +82,14 @@ export function syncLine(v: SyncView | undefined, busy: boolean): { text: string
     if (v.failed === "stopped") {
       return { text: with_("Sync stopped"), title: `${v.message ?? "Sync stopped by you."} ${known} ${click}`.trim(), state: "ready" };
     }
-    const words = v.failed === "offline" ? "Offline" : v.failed === "not-answering" ? `${host} does not answer${since}` : "Not synced";
+    const words =
+      v.failed === "offline"
+        ? "Offline"
+        : v.failed === "not-answering"
+          ? `${host} does not answer${since}`
+          : v.failed === "new-host"
+            ? `New host: ${host}`
+            : "Not synced";
     return { text: with_(words), title: `${v.message ?? words} ${known} ${click}`.trim(), state: "failed" };
   }
   const words = ahead > 0 ? `${plural(ahead, "change", "changes")} not sent` : v.synced_at !== undefined ? `Synced ${clock(v.synced_at)}` : "";
@@ -202,16 +212,23 @@ export class Sync {
     }
     this.busy = true;
     this.changed();
+    let again = false;
     try {
       const a = await this.host.conn.request({ t: "git-sync" });
       this.host.say(syncedWords(a["git-synced"]));
     } catch (e) {
       const w = why(e);
-      this.host.say(w.startsWith("Sync stopped by you") ? w : `Not synced: ${w}`);
+      this.busy = false;
+      this.changed();
+      // (Panda's own SSH: a host met for the first time is asked about,
+      // and synced with once the person trusts it)
+      again = (await this.host.askNewHost?.()) === true;
+      if (!again) this.host.say(w.startsWith("Sync stopped by you") ? w : `Not synced: ${w}`);
     } finally {
       this.busy = false;
       this.changed();
     }
+    if (again) await this.now();
   }
 
   /** The core's `git` event (after git.ts took it). */

@@ -352,6 +352,21 @@ async fn a_restricted_library_is_never_written() {
         let a = c.request(r).await;
         assert_eq!(a["code"], "restricted", "{a}");
     }
+    // Panda's own SSH's key and hosts:
+    // refused first for the library's trust, in the words
+    // `git-sync`'s work says it in, before anything of the key or the
+    // hosts is read or made
+    #[cfg(feature = "own-ssh")]
+    for r in [
+        json!({"t": "git-key"}),
+        json!({"t": "git-host"}),
+        json!({"t": "git-host-trust", "host": "github.com", "port": 22, "fingerprint": "SHA256:x"}),
+        json!({"t": "git-host-forget", "name": "github.com"}),
+    ] {
+        let a = c.request(r.clone()).await;
+        assert_eq!(a["code"], "restricted", "{r}: {a}");
+        assert_eq!(a["message"], panda_server::git::RESTRICTED, "{r}: {a}");
+    }
     assert_eq!(snapshot(&s.library.path().join(".git")), before);
     assert_eq!(repo.head().unwrap().target().unwrap(), head);
     assert_eq!(

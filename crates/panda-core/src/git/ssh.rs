@@ -267,6 +267,75 @@ impl Ssh {
     }
 }
 
+/// How a sync reaches its remote: the system's `ssh` started by Panda (the
+/// server build), or Panda's own SSH (the applications:
+/// `own.rs`). Chosen by the build that calls, never by a library or
+/// a page.
+#[derive(Clone)]
+pub enum Connect {
+    System(Ssh),
+    #[cfg(feature = "own-ssh")]
+    Own(Arc<super::own::Own>),
+}
+
+impl std::fmt::Debug for Connect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Connect::System(s) => f.debug_tuple("System").field(&s.program).finish(),
+            #[cfg(feature = "own-ssh")]
+            Connect::Own(_) => f.write_str("Own"),
+        }
+    }
+}
+
+/// A host's key as the person is shown it (Panda's own SSH: a new host's
+/// question, a changed key's refusal).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HostKey {
+    /// The host as the address names it.
+    pub host: String,
+    pub port: u16,
+    /// The key's type (`ssh-ed25519`, `ssh-rsa`).
+    pub kind: String,
+    /// OpenSSH's fingerprint: `SHA256:` and unpadded base64.
+    pub fingerprint: String,
+    /// The key itself, OpenSSH's one line (a public key).
+    pub key: String,
+}
+
+/// What went wrong in Panda's own SSH, for the person's words (the
+/// system's `ssh` says its own, in [`Outcome::stderr`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The host's name not found, no route: this device seems offline.
+    Offline(String),
+    /// Refused, reset, or no answer in time.
+    NotAnswering(String),
+    /// A host Panda has never connected to: the person is asked.
+    NewHost(HostKey),
+    /// A host whose key is not the one Panda knows.
+    Changed {
+        seen: HostKey,
+        known: Vec<String>,
+        built_in: bool,
+    },
+    /// No algorithm in common with the ones Panda accepts.
+    Weak {
+        /// What kind: the key exchange, the host's key, the cipher.
+        what: String,
+        /// What the host offers (cleaned).
+        theirs: String,
+    },
+    /// The host refused Panda's key.
+    AuthRefused { user: String },
+    /// Panda's key could not be made or read (the words).
+    Key(String),
+    /// The host refused to run git's command.
+    ExecRefused,
+    /// Anything else of the protocol, in words.
+    Protocol(String),
+}
+
 /// A connection's bounds.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -308,13 +377,22 @@ pub struct Outcome {
     pub stderr: String,
     pub received: u64,
     pub sent: u64,
-    /// Whether `ssh` was started at all.
+    /// Whether `ssh` was started at all (Panda's own SSH: whether a
+    /// connection was tried).
     pub started: bool,
+    /// What Panda's own SSH saw go wrong (`None` with the system's `ssh`).
+    pub failure: Option<Failure>,
+    /// Through Panda's own SSH: `stderr` is the remote command's alone
+    /// (no `ssh` of the device's own to have said anything).
+    pub own: bool,
 }
 
 /// One sync's connections: what the transport needs, and what they left.
+/// One `Session` serves a whole sync (fetch, push, and a second round):
+/// with the system's `ssh`, each operation is an `ssh` of its own; with
+/// Panda's own SSH, one connection carries them all, a channel each.
 pub struct Session {
-    ssh: Ssh,
+    connect: Connect,
     address: Address,
     limits: Limits,
     inner: Mutex<Inner>,
@@ -326,6 +404,9 @@ pub struct Session {
     /// Set by the person's stop: the connection under way is ended at the
     /// watchdog's next look (a tenth of a second), as a bound ends it.
     stop: Option<Arc<AtomicBool>>,
+    /// Panda's own SSH: the connection kept for the sync.
+    #[cfg(feature = "own-ssh")]
+    pub(super) own: super::own::State,
 }
 
 #[derive(Default)]
@@ -349,6 +430,7 @@ struct Inner {
     started: bool,
     /// A connection under way: its number (the watchdog's).
     generation: u64,
+    failure: Option<Failure>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -357,14 +439,14 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl Session {
     pub fn new(
-        ssh: Ssh,
+        connect: Connect,
         address: Address,
         limits: Limits,
         alive: Option<Box<dyn Fn() + Send + Sync>>,
         stop: Option<Arc<AtomicBool>>,
     ) -> Arc<Session> {
         Arc::new(Session {
-            ssh,
+            connect,
             address,
             limits,
             inner: Mutex::new(Inner::default()),
@@ -372,11 +454,27 @@ impl Session {
             sent: AtomicU64::new(0),
             alive,
             stop,
+            #[cfg(feature = "own-ssh")]
+            own: super::own::State::new(limits.bytes),
         })
     }
 
+    fn is_own(&self) -> bool {
+        match &self.connect {
+            Connect::System(_) => false,
+            #[cfg(feature = "own-ssh")]
+            Connect::Own(_) => true,
+        }
+    }
+
+    #[cfg_attr(not(feature = "own-ssh"), allow(dead_code))]
+    pub(super) fn limits(&self) -> Limits {
+        self.limits
+    }
+
+    #[cfg_attr(not(feature = "own-ssh"), allow(dead_code))]
     /// Whether the person stopped the sync.
-    fn stopped(&self) -> bool {
+    pub(super) fn stopped(&self) -> bool {
         self.stop
             .as_ref()
             .is_some_and(|s| s.load(Ordering::Relaxed))
@@ -416,21 +514,146 @@ impl Session {
             received: self.received.load(Ordering::Relaxed),
             sent: self.sent.load(Ordering::Relaxed),
             started: i.started,
+            failure: i.failure.clone(),
+            own: self.is_own(),
+        }
+    }
+
+    /// The stream libgit2 reads and writes for `service`
+    /// (`git-upload-pack`, `git-receive-pack`): a new `ssh`, or a channel
+    /// on the connection Panda's own SSH keeps for the sync.
+    fn start(self: &Arc<Self>, service: &str) -> std::io::Result<Box<dyn SmartSubtransportStream>> {
+        match &self.connect {
+            Connect::System(ssh) => {
+                let ssh = ssh.clone();
+                Ok(Box::new(self.start_ssh(&ssh, service)?))
+            }
+            #[cfg(feature = "own-ssh")]
+            Connect::Own(own) => {
+                let own = own.clone();
+                super::own::start(self, &own, service)
+            }
+        }
+    }
+
+    /// A new operation's counts and state (each operation is bounded on
+    /// its own, as each `ssh` is).
+    pub(super) fn begin(&self) -> u64 {
+        let mut i = lock(&self.inner);
+        let now = Instant::now();
+        self.received.store(0, Ordering::Relaxed);
+        self.sent.store(0, Ordering::Relaxed);
+        i.generation += 1;
+        i.started_at = Some(now);
+        i.last = Some(now);
+        i.wait_start = None;
+        i.waited = Duration::ZERO;
+        i.stderr = Arc::new(Mutex::new(Vec::new()));
+        i.started = true;
+        i.ended = None;
+        i.code = None;
+        i.failure = None;
+        i.generation
+    }
+
+    #[cfg_attr(not(feature = "own-ssh"), allow(dead_code))]
+    /// Panda's own SSH: what went wrong, for the words.
+    pub(super) fn failed(&self, f: Failure) {
+        lock(&self.inner).failure = Some(f);
+    }
+
+    #[cfg_attr(not(feature = "own-ssh"), allow(dead_code))]
+    /// Panda's own SSH: the remote command's exit status.
+    pub(super) fn exited(&self, code: i32) {
+        lock(&self.inner).code = Some(code);
+    }
+
+    #[cfg_attr(not(feature = "own-ssh"), allow(dead_code))]
+    /// Panda's own SSH: the remote command's standard error (its last
+    /// [`STDERR_KEPT`] bytes kept).
+    pub(super) fn said(&self, bytes: &[u8]) {
+        let i = lock(&self.inner);
+        let mut k = lock(&i.stderr);
+        k.extend_from_slice(bytes);
+        if k.len() > STDERR_KEPT {
+            let cut = k.len() - STDERR_KEPT;
+            k.drain(..cut);
+        }
+    }
+
+    #[cfg_attr(not(feature = "own-ssh"), allow(dead_code))]
+    /// Bytes received for the operation under way: past the bound, it is
+    /// ended (`Err`).
+    pub(super) fn received(&self, n: usize) -> std::io::Result<()> {
+        let total = self.received.fetch_add(n as u64, Ordering::Relaxed) + n as u64;
+        if total > self.limits.bytes {
+            lock(&self.inner).ended = Some(Ended::TooLarge);
+            return Err(std::io::Error::other("ended by Panda (TooLarge)"));
+        }
+        if n > 0 {
+            self.moved();
+        }
+        Ok(())
+    }
+
+    #[cfg_attr(not(feature = "own-ssh"), allow(dead_code))]
+    /// Bytes sent for the operation under way.
+    pub(super) fn sent_bytes(&self, n: usize) {
+        self.sent.fetch_add(n as u64, Ordering::Relaxed);
+        self.moved();
+    }
+
+    #[cfg_attr(not(feature = "own-ssh"), allow(dead_code))]
+    /// Whether a bound (or the person's stop) ends the operation under
+    /// way now, and why (kept: [`Session::ended_already`]).
+    pub(super) fn bounds(&self) -> Option<Ended> {
+        let mut i = lock(&self.inner);
+        if let Some(e) = i.ended {
+            return Some(e);
+        }
+        let why = self.bounds_of(&i, Instant::now());
+        if why.is_some() {
+            i.ended = why;
+        }
+        why
+    }
+
+    /// The bounds' verdict on `i` at `now`: the person's stop, nothing
+    /// moved for `idle` while Panda waits, too slow after `grace`.
+    fn bounds_of(&self, i: &Inner, now: Instant) -> Option<Ended> {
+        if self.stopped() {
+            return Some(Ended::Stopped);
+        }
+        let (Some(_), Some(last)) = (i.started_at, i.last) else {
+            return None;
+        };
+        // (not waiting on the connection: libgit2 at work on what came)
+        let waiting = i.wait_start?;
+        let moved = self.received.load(Ordering::Relaxed) + self.sent.load(Ordering::Relaxed);
+        let waited = i.waited + (now - waiting);
+        if now - last.max(waiting) >= self.limits.idle {
+            Some(Ended::Idle)
+        } else if waited >= self.limits.grace
+            && (moved as f64) < self.limits.rate as f64 * waited.as_secs_f64()
+        {
+            Some(Ended::Slow)
+        } else {
+            None
         }
     }
 
     /// Starts `ssh` for `service`, the stream libgit2 reads and writes.
-    fn start(self: &Arc<Self>, service: &str) -> std::io::Result<Pipe> {
+    fn start_ssh(self: &Arc<Self>, ssh: &Ssh, service: &str) -> std::io::Result<Pipe> {
         // (one connection at a time: an earlier one ended first)
         self.finish();
         if self.stopped() {
             lock(&self.inner).ended = Some(Ended::Stopped);
             return Err(std::io::Error::other("stopped by the person"));
         }
-        let mut cmd = Command::new(&self.ssh.program);
-        cmd.args(self.ssh.args(&self.address, service, self.limits.connect))
+        let mut cmd = Command::new(&ssh.program);
+        cmd.args(ssh.args(&self.address, service, self.limits.connect))
             .env_clear()
-            .envs(self.ssh.env.iter().map(|(k, v)| (k, v)))
+            .envs(ssh.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -438,7 +661,7 @@ impl Session {
         // with it, and the terminal's Ctrl-C is not its)
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-        if let Some(home) = self.ssh.env.iter().find(|(k, _)| k == "HOME") {
+        if let Some(home) = ssh.env.iter().find(|(k, _)| k == "HOME") {
             cmd.current_dir(&home.1);
         }
         let mut child = cmd.spawn()?;
@@ -458,24 +681,15 @@ impl Session {
                 })
                 .ok()
         };
-        let generation = {
+        let generation = self.begin();
+        {
             let mut i = lock(&self.inner);
-            let now = Instant::now();
-            i.generation += 1;
             i.child = Some(child);
             i.stdin = stdin;
-            i.started_at = Some(now);
-            i.last = Some(now);
-            i.wait_start = None;
-            i.waited = Duration::ZERO;
             i.stderr = kept;
             i.stderr_thread = reader;
             i.stderr_done = done;
-            i.started = true;
-            i.ended = None;
-            i.code = None;
-            i.generation
-        };
+        }
         let me = Arc::downgrade(self);
         let _ = std::thread::Builder::new()
             .name("ssh-watch".into())
@@ -510,45 +724,27 @@ impl Session {
             i.stderr_done.store(true, Ordering::Relaxed);
             return false;
         }
-        if self.stopped() {
-            i.ended = Some(Ended::Stopped);
-            kill(child);
+        if i.started_at.is_none() || i.last.is_none() {
             return false;
         }
-        let now = Instant::now();
-        let (Some(_), Some(last)) = (i.started_at, i.last) else {
-            return false;
-        };
-        // (not waiting on the connection: libgit2 at work on what came)
-        let Some(waiting) = i.wait_start else {
+        let why = self.bounds_of(i, Instant::now());
+        let Some(w) = why else {
             return true;
         };
-        let moved = self.received.load(Ordering::Relaxed) + self.sent.load(Ordering::Relaxed);
-        let waited = i.waited + (now - waiting);
-        let why = if now - last.max(waiting) >= self.limits.idle {
-            Some(Ended::Idle)
-        } else if waited >= self.limits.grace
-            && (moved as f64) < self.limits.rate as f64 * waited.as_secs_f64()
-        {
-            Some(Ended::Slow)
-        } else {
-            None
-        };
-        if let Some(w) = why {
-            i.ended = Some(w);
+        i.ended = Some(w);
+        if let Some(child) = i.child.as_mut() {
             kill(child);
-            return false;
         }
-        true
+        false
     }
 
     /// Panda begins to wait on the connection (a read, a write).
-    fn wait(&self) {
+    pub(super) fn wait(&self) {
         lock(&self.inner).wait_start = Some(Instant::now());
     }
 
     /// Panda's wait on the connection ended.
-    fn waited(&self) {
+    pub(super) fn waited(&self) {
         let mut i = lock(&self.inner);
         if let Some(w) = i.wait_start.take() {
             i.waited += w.elapsed();
@@ -556,7 +752,7 @@ impl Session {
     }
 
     /// A byte count went up: the connection is alive.
-    fn moved(&self) {
+    pub(super) fn moved(&self) {
         let now = Instant::now();
         let mut i = lock(&self.inner);
         i.last = Some(now);
@@ -618,7 +814,8 @@ impl Session {
         Ok(())
     }
 
-    fn ended(&self, why: Ended) {
+    #[cfg_attr(not(feature = "own-ssh"), allow(dead_code))]
+    pub(super) fn ended(&self, why: Ended) {
         let mut i = lock(&self.inner);
         i.ended = Some(why);
         if let Some(c) = i.child.as_mut() {
@@ -626,7 +823,8 @@ impl Session {
         }
     }
 
-    fn ended_already(&self) -> Option<Ended> {
+    #[cfg_attr(not(feature = "own-ssh"), allow(dead_code))]
+    pub(super) fn ended_already(&self) -> Option<Ended> {
         lock(&self.inner).ended
     }
 }
@@ -765,11 +963,9 @@ impl SmartSubtransport for Sub {
                 return Err(git2::Error::from_str("no connection to go on with"));
             }
         };
-        let pipe = self
-            .session
+        self.session
             .start(service)
-            .map_err(|e| git2::Error::from_str(&format!("ssh could not be started: {e}")))?;
-        Ok(Box::new(pipe))
+            .map_err(|e| git2::Error::from_str(&format!("ssh could not be started: {e}")))
     }
 
     fn close(&self) -> Result<(), git2::Error> {
@@ -887,10 +1083,10 @@ mod tests {
         .unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         let s = Session::new(
-            Ssh {
+            Connect::System(Ssh {
                 program: p,
                 env: vec![("PATH".into(), std::env::var_os("PATH").unwrap_or_default())],
-            },
+            }),
             address("ssh://test/x").unwrap(),
             Limits {
                 idle: Duration::from_secs(5),
