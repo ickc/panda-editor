@@ -536,7 +536,7 @@ impl Notebook {
         }
         // no cell of the file dropped that the person did not remove
         self.misread_loss(&outs, text)?;
-        self.joined_loss(&outs, text)?;
+        self.joined_loss(&outs, text, &plan.reading)?;
         let unchanged_cells = outs.len() == self.cells.len()
             && outs
                 .iter()
@@ -843,14 +843,25 @@ impl Notebook {
     /// leaves out must have been touched by the edit: a line of it gone or
     /// changed, or one of the lines between it and its neighbours (the
     /// person removing a cell, or joining two by removing what separates
-    /// them). A cell the edit did not reach is left out only because the
-    /// reading runs a neighbour on into it: something the edit left open (a
-    /// fence whose opening line was removed, so that a later fence opens
-    /// one instead; a fence typed and not yet closed) reads it as part of
-    /// that neighbour, and the save would drop it with its identifier,
-    /// metadata and outputs. Then nothing is written. A blank cell with no
-    /// outputs may go (it holds nothing: rule 9's exception).
-    fn joined_loss(&self, outs: &[Out], text: &str) -> Result<(), NotebookError> {
+    /// them). A cell the edit did not reach is left out for one of two
+    /// reasons. Either the reading runs a neighbour on into it: something
+    /// the edit left open (a fence whose opening line was removed, so that
+    /// a later fence opens one instead; a fence typed and not yet closed)
+    /// reads it as part of that neighbour, and the save would drop it with
+    /// its identifier, metadata and outputs: then nothing is written. Or
+    /// the reading still sees its lines as a cell of their own, of its
+    /// kind, with no line of another cell, and only Jupytext's matching
+    /// (rule 3) gave that cell to another of the file's cells, a twin of
+    /// the same text (two cells `> quote`, the second
+    /// edited): its text is saved, as Jupytext's `--update` saves it, and
+    /// that is not refused. A blank cell with no outputs may go (it holds
+    /// nothing: rule 9's exception).
+    fn joined_loss(
+        &self,
+        outs: &[Out],
+        text: &str,
+        reading: &Reading,
+    ) -> Result<(), NotebookError> {
         let mut kept = vec![false; self.cells.len()];
         for o in outs {
             if let Out::Keep(i) | Out::Changed { index: i, .. } = o {
@@ -893,6 +904,10 @@ impl Notebook {
             return Err(joined(first));
         }
         let mut gone = vec![false; old.len()];
+        // (where each line of the edited text was in the notebook's own
+        // text, for a line the edit left)
+        let mut was: Vec<Option<usize>> = vec![None; new.len()];
+        let mut now: Vec<Option<usize>> = vec![None; old.len()];
         for op in ops {
             match op {
                 DiffOp::Delete {
@@ -901,7 +916,17 @@ impl Notebook {
                 | DiffOp::Replace {
                     old_index, old_len, ..
                 } => gone[old_index..old_index + old_len].fill(true),
-                DiffOp::Equal { .. } | DiffOp::Insert { .. } => {}
+                DiffOp::Equal {
+                    old_index,
+                    new_index,
+                    len,
+                } => {
+                    for k in 0..len {
+                        was[new_index + k] = Some(old_index + k);
+                        now[old_index + k] = Some(new_index + k);
+                    }
+                }
+                DiffOp::Insert { .. } => {}
             }
         }
         for c in left {
@@ -911,8 +936,33 @@ impl Notebook {
             } else {
                 chunks[c - 1].1.end
             };
-            let to = chunks.get(c + 1).map_or(old.len(), |n| n.1.start);
-            if !gone[from..to.min(old.len())].iter().any(|&g| g) {
+            let to = chunks
+                .get(c + 1)
+                .map_or(old.len(), |n| n.1.start)
+                .min(old.len());
+            if gone[from..to].iter().any(|&g| g) {
+                continue;
+            }
+            // read as a cell of its own still: the reading's cell that holds
+            // its first line that is not blank has its kind and only lines
+            // of its own (or the blank ones around it)
+            let lines = &chunks[c].1;
+            let first = lines
+                .clone()
+                .find(|&l| !py::is_blank(old[l]))
+                .unwrap_or(lines.start);
+            let own = now
+                .get(first)
+                .copied()
+                .flatten()
+                .and_then(|n| reading.cells.iter().find(|r| r.lines.contains(&n)));
+            let alone = own.is_some_and(|r| {
+                r.cell.kind == self.cells[chunks[c].0].cell.kind
+                    && r.lines
+                        .clone()
+                        .all(|n| was[n].is_some_and(|o| (from..to).contains(&o)))
+            });
+            if !alone {
                 return Err(joined(c));
             }
         }
