@@ -11,3 +11,12 @@ declare module "virtual:live-frame" {
   const name: string;
   export default name;
 }
+
+// The GFM plugin of Turndown (pastehtml.ts), which ships no types: the
+// three plugins used.
+declare module "@joplin/turndown-plugin-gfm" {
+  import type TurndownService from "turndown";
+  export const strikethrough: TurndownService.Plugin;
+  export const tables: TurndownService.Plugin;
+  export const taskListItems: TurndownService.Plugin;
+}

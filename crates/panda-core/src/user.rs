@@ -13,6 +13,7 @@
 //!   "code": { "font": "" },
 //!   "math": { "font": "tex" },
 //!   "indent": 4,
+//!   "paste": "markdown",
 //!   "git": { "name": "Your Name", "email": "you@example.com" }
 //! }
 //! ```
@@ -178,6 +179,19 @@ impl TryFrom<IndentWritten> for Indent {
     }
 }
 
+/// What a paste of formatted text (HTML: a web page's selection, a
+/// document's) writes in a note: Markdown, or its
+/// plain text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Paste {
+    /// Its formatting as Markdown.
+    #[default]
+    Markdown,
+    /// Its plain text, as every paste was before.
+    Plain,
+}
+
 /// The settings in force.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserSettings {
@@ -186,6 +200,7 @@ pub struct UserSettings {
     pub code: Code,
     pub math: Math,
     pub indent: Indent,
+    pub paste: Paste,
     /// Not in the page's settings: only a commit needs it, on the server.
     #[serde(skip)]
     pub git: Option<GitPerson>,
@@ -207,6 +222,7 @@ impl Default for UserSettings {
             code: Code::default(),
             math: Math::default(),
             indent: Indent::default(),
+            paste: Paste::default(),
             git: None,
         }
     }
@@ -313,10 +329,11 @@ pub fn parse(text: &str, last: &UserSettings) -> Loaded {
             "code" => settings.code = code(value, &last.code, &mut notes),
             "math" => settings.math = math(value, &last.math, &mut notes),
             "indent" => settings.indent = indent(value, last.indent, &mut notes),
+            "paste" => settings.paste = paste(value, last.paste, &mut notes),
             "git" => settings.git = git(value, &mut notes),
             _ => notes.push(format!(
                 "the key \"{key}\" is not known (the keys are \"write\", \"read\", \"code\", \
-                 \"math\", \"indent\" and \"git\"), so it was left out"
+                 \"math\", \"indent\", \"paste\" and \"git\"), so it was left out"
             )),
         }
     }
@@ -458,6 +475,16 @@ fn indent(v: &Value, last: Indent, notes: &mut Vec<String>) -> Indent {
             last
         }
     }
+}
+
+fn paste(v: &Value, last: Paste, notes: &mut Vec<String>) -> Paste {
+    serde_json::from_value::<Paste>(v.clone()).unwrap_or_else(|_| {
+        notes.push(format!(
+            "\"paste\" is {v}; it takes \"markdown\" or \"plain\", so it stays {}",
+            serde_json::to_string(&last).unwrap_or_default()
+        ));
+        last
+    })
 }
 
 fn ground(name: &str, v: &Value, last: Ground, notes: &mut Vec<String>) -> Ground {
@@ -823,7 +850,24 @@ mod tests {
     fn written_as_the_protocol_sends_it() {
         assert_eq!(
             serde_json::to_string(&UserSettings::default()).unwrap(),
-            r#"{"write":{"ground":"auto","font":"","size":16},"read":{"ground":"auto","font":"","size":17},"code":{"font":""},"math":{"font":"tex"},"indent":4}"#
+            r#"{"write":{"ground":"auto","font":"","size":16},"read":{"ground":"auto","font":"","size":17},"code":{"font":""},"math":{"font":"tex"},"indent":4,"paste":"markdown"}"#
         );
+    }
+
+    #[test]
+    fn what_a_paste_writes() {
+        assert_eq!(UserSettings::default().paste, Paste::Markdown);
+        assert_eq!(ok(r#"{"paste": "plain"}"#).paste, Paste::Plain);
+        assert_eq!(ok(r#"{"paste": "markdown"}"#).paste, Paste::Markdown);
+        let last = UserSettings {
+            paste: Paste::Plain,
+            ..UserSettings::default()
+        };
+        for bad in [r#""html""#, r#"false"#, r#""Plain""#, r#"null"#] {
+            let l = parse(&format!(r#"{{"paste": {bad}}}"#), &last);
+            assert_eq!(l.settings.paste, Paste::Plain, "{bad}");
+            assert_eq!(l.notes.len(), 1, "{bad}");
+            assert!(l.notes[0].contains("stays \"plain\""), "{:?}", l.notes);
+        }
     }
 }

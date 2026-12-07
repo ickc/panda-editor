@@ -87,6 +87,10 @@ const COMMON: Block[] = [
       delete: "delete.right",
       "secondary-shift-k": "delete.line",
       "secondary-z": "edit.undo",
+      // Paste and Match Style: macOS's name and key (Option-Shift-Cmd-V;
+      // Ctrl-Alt-Shift-V elsewhere): Shift-Cmd-V, Obsidian's and
+      // Typora's plain paste, is the preview's here
+      "secondary-alt-shift-v": "edit.paste_plain",
       "secondary-u": "edit.undo_selection",
       enter: "line.new",
       "shift-enter": "line.new_plain",

@@ -895,6 +895,7 @@ const NOT_WORDS = [...OPAQUE, "code", "inline-math", "link-destination", "autoli
 export const linkOnPaste: Extension = EditorView.domEventHandlers({
   paste(event, view) {
     const { state } = view;
+    if (plainPastes.has(event)) return false;
     const address = pastedAddress(event.clipboardData?.getData("text/plain") ?? "");
     if (address === null || state.readOnly) return false;
     const ranges = state.selection.ranges;
@@ -933,6 +934,144 @@ export const linkOnPaste: Extension = EditorView.domEventHandlers({
     return true;
   },
 });
+
+// ---- a paste of formatted text, and Paste and Match Style (DESIGN, "HTML
+// pasted as Markdown")
+
+/** Whether a paste of HTML writes Markdown in a note (the person's
+ * settings file's `paste`: on unless it is "plain"). */
+export const pasteSetting = Facet.define<boolean, boolean>({ combine: (values) => values[0] ?? true });
+
+/** The largest clipboard of HTML converted, in characters (UTF-16 units):
+ * a larger one is pasted plain, and said. Measured (DESIGN, "HTML pasted
+ * as Markdown", its table): where the slowest engine (Firefox) holds the
+ * page a second. */
+export const PASTE_HTML_MAX = 4_000_000;
+
+/** Until when (`performance.now()`) the next paste is a plain one: Paste
+ * and Match Style's key was pressed and the system's own paste follows. */
+let plainUntil = 0;
+/** The paste events that are plain ones (none of ours acts on them). */
+const plainPastes = new WeakSet<Event>();
+
+/** The conversion (pastehtml.ts: Turndown, fetched at the first paste of
+ * HTML, never with the page). */
+let converter: typeof import("./pastehtml") | null = null;
+let converterLoading: Promise<void> | null = null;
+
+/** The kinds of text a paste of HTML is plain in (as an address pasted
+ * over words: code, a formula, an address, markup, front matter). */
+function inCode(state: EditorState, r: SelectionRange): boolean {
+  const syn = syntaxOf(state);
+  if (syn === null) return false;
+  return reaching(syn, r.from, r.to).some((i) => {
+    if (!NOT_WORDS.includes(named(syn, i))) return false;
+    const start = syn.startOf(syn.table.start[i]!);
+    const end = syn.endOf(syn.table.end[i]!);
+    // (a cursor at code's edge is outside it)
+    return r.empty ? start < r.from && end > r.to : start <= r.from && end >= r.to;
+  });
+}
+
+/** Marks a paste of Paste and Match Style as plain: the first of the
+ * paste handlers. */
+export const plainPaste: Extension = EditorView.domEventHandlers({
+  paste(event) {
+    if (performance.now() <= plainUntil) {
+      plainUntil = 0;
+      plainPastes.add(event);
+    }
+    return false;
+  },
+});
+
+/** A paste of HTML (a web page's selection, a document's) in a note's
+ * text: its plain text pasted, then, a step of its own, replaced by the
+ * HTML as Markdown (pastehtml.ts), so that undo once leaves the plain
+ * text. Not over several selections (CodeMirror's paste spreads lines
+ * over them), not in code and the like (`inCode`), not when the
+ * clipboard has no plain text (an image's paste, images.ts) or its HTML
+ * is no more than that text (`htmlToMarkdown` says null, or the same). */
+export const htmlPaste: Extension = EditorView.domEventHandlers({
+  paste(event, view) {
+    const data = event.clipboardData;
+    const { state } = view;
+    if (data === null || plainPastes.has(event) || state.readOnly || !state.facet(pasteSetting) || state.selection.ranges.length > 1) return false;
+    const html = data.getData("text/html");
+    const plain = data.getData("text/plain");
+    if (html === "" || plain === "" || inCode(state, state.selection.main)) return false;
+    event.preventDefault();
+    const from = state.selection.main.from;
+    view.dispatch(state.update(state.replaceSelection(plain), { scrollIntoView: true, userEvent: "input.paste" }));
+    if (html.length > PASTE_HTML_MAX) {
+      state.facet(sayFacet)?.(`Pasted as plain text: its formatting is ${(html.length / 1e6).toFixed(1)} million characters, more than the ${PASTE_HTML_MAX / 1e6} million Panda turns into Markdown.`);
+      return true;
+    }
+    const pasted = view.state.doc;
+    const to = view.state.selection.main.head;
+    const convert = (m: typeof import("./pastehtml")) => {
+      // (typed into or changed meanwhile: the plain text stays)
+      if (view.state.doc !== pasted) return;
+      const md = m.htmlToMarkdown(html, (h) => new DOMParser().parseFromString(h, "text/html"), view.state.facet(indentSetting));
+      if (md === null || md === view.state.sliceDoc(from, to)) return;
+      view.dispatch(
+        view.state.update({
+          changes: { from, to, insert: md },
+          selection: EditorSelection.cursor(from + md.length),
+          scrollIntoView: true,
+          userEvent: "input.paste.markdown",
+          annotations: cm.isolateHistory.of("full"),
+        }),
+      );
+    };
+    if (converter !== null) {
+      convert(converter);
+    } else {
+      converterLoading ??= import("./pastehtml").then(
+        (m) => {
+          converter = m;
+        },
+        () => {
+          converterLoading = null;
+          state.facet(sayFacet)?.("Pasted as plain text: the part of Panda that turns formatting into Markdown could not be fetched.");
+        },
+      );
+      void converterLoading.then(() => {
+        if (converter !== null) convert(converter);
+      });
+    }
+    return true;
+  },
+});
+
+/** Paste and Match Style (`edit.paste_plain`): the clipboard's plain
+ * text. Its key on a Mac, Option-Shift-Cmd-V, is the system's own Paste
+ * and Match Style (Safari's, Chrome's and Firefox's Edit menu, the Mac
+ * application's): the key is left to it and only marks the paste that
+ * follows as plain. Anywhere else (another key, the command list) there
+ * is no paste to follow: the clipboard is read (`readText`), which the
+ * browser may ask the person to allow. */
+function pastePlain(view: EditorView): boolean {
+  const e = window.event;
+  if (e instanceof KeyboardEvent && e.type === "keydown" && e.metaKey && e.altKey && e.shiftKey && !e.ctrlKey && e.code === "KeyV") {
+    plainUntil = performance.now() + 1000;
+    return false;
+  }
+  if (view.state.readOnly) return true;
+  const say = view.state.facet(sayFacet);
+  const refused = "Paste and Match Style: this browser did not let Panda read the clipboard. Paste as usual and undo once: the plain text stays.";
+  if (navigator.clipboard?.readText === undefined) {
+    say?.(refused);
+    return true;
+  }
+  navigator.clipboard.readText().then(
+    (text) => {
+      if (text !== "" && !view.state.readOnly) view.dispatch(view.state.update(view.state.replaceSelection(text), { scrollIntoView: true, userEvent: "input.paste" }));
+    },
+    () => say?.(refused),
+  );
+  return true;
+}
 
 // ---- several cursors and the line keys (DESIGN, "Several cursors")
 
@@ -1097,6 +1236,7 @@ export const EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = {
   "delete.line": { run: orTable({ do: "delete-row" }, cm.deleteLine) },
   // changes
   "edit.undo": { run: cm.undo, prevent: true },
+  "edit.paste_plain": { run: pastePlain },
   "edit.redo": { run: cm.redo, prevent: true },
   "edit.undo_selection": { run: cm.undoSelection, prevent: true },
   "edit.redo_selection": { run: cm.redoSelection, prevent: true },
@@ -1327,6 +1467,7 @@ export const TITLES: Readonly<Record<string, string>> = {
   "delete.line": "Delete: the line (in a grid table, the row)",
   "edit.undo": "Undo",
   "edit.redo": "Redo",
+  "edit.paste_plain": "Paste and Match Style",
   "edit.undo_selection": "Undo the selection's change (the last cursor added)",
   "edit.redo_selection": "Redo the selection's change",
   "edit.split_line": "Split the line at the cursor",

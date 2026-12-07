@@ -1730,8 +1730,9 @@ fn submenu(
                     "minimize" => PredefinedMenuItem::minimize(app, None)?,
                     "zoom" => PredefinedMenuItem::maximize(app, None)?,
                     "bring_all_to_front" => PredefinedMenuItem::bring_all_to_front(app, None)?,
-                    // the Window menu's tab items: AppKit's own actions of
-                    // a window, given afterwards (no id of the menus')
+                    // the Window menu's tab items and Edit's Paste and
+                    // Match Style: AppKit's own actions of a window or its
+                    // web view, given afterwards (no id of the menus')
                     tab => {
                         if let Some(title) = title.as_deref() {
                             plain(made, title, key, false, Some(tab), None)?;

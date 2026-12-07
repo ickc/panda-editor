@@ -42,6 +42,7 @@ While you are still typing in the file, Panda waits for a moment before it says 
   "code": { "font": "" },
   "math": { "font": "tex" },
   "indent": 4,
+  "paste": "markdown",
   "git": { "name": "Your Name", "email": "you@example.com" }
 }
 ```
@@ -79,6 +80,11 @@ Each of the two has three keys:
 : How far Tab moves a line in, in notes and in files of text: a number of spaces from 1 to 8, or `"tab"` for the tab character.
   Panda's own is 4.
   In a list, Tab moves the item under the one before it by this much, and Shift-Tab moves it back out.
+
+**`paste`**
+: What pasting formatted text, such as a web page's, writes in a note: `"markdown"`, the default, keeps its headings, emphasis, links, lists, tables and code as Markdown; `"plain"` pastes only its text.
+  Either way, Paste and Match Style (Option-Shift-Cmd-V on a Mac, Ctrl-Alt-Shift-V elsewhere) pastes only the text.
+  Chosen from the command list, or with the key on Linux or Windows, it reads the clipboard itself, and the browser may first ask you to allow that or show a Paste button to press.
 
 **`git.name`** and **`git.email`**
 : Who commits, where git itself has no name and address for you: the Mac and iOS applications cannot read git's global configuration (`~/.gitconfig`), so a name set with `git config --global` is not seen there.

@@ -9,7 +9,7 @@ import { serverAddress } from "./address";
 import "./style.css";
 import "./drawn.css";
 
-import { ALL_EDITOR_COMMANDS, availableIn, commandsOf, indentOf, notebookOnly, outlineOnly, TITLES } from "./commands";
+import { ALL_EDITOR_COMMANDS, availableIn, commandsOf, indentOf, notebookOnly, outlineOnly, pasteSetting, TITLES } from "./commands";
 import { Connection } from "./connection";
 import { Contents } from "./contents";
 import { type Kept, keptIn, keptText, Session, sendKept, setLibraryReadOnly } from "./editor";
@@ -191,6 +191,8 @@ const look = new Look(layout, preview, {
 let settingsPath = "";
 /** Their level of indentation (DESIGN, "The person's settings file"). */
 let indent: Indent = DEFAULT_INDENT;
+/** Whether a paste of HTML writes Markdown (their `paste`). */
+let pasteMarkdown = true;
 /** The menus' state (menustate.ts; DESIGN, "Menus that say their state"):
  * whether the application around the server has menus that follow it
  * (`hello`'s `menus`), what it was told last, and the moment it is looked
@@ -2225,7 +2227,7 @@ function makeTab(path: string, opened: OpenAnswer, parent: HTMLElement | null): 
     styles,
     hidesMarkup,
     checksSpelling,
-    [editorKeys(keys, app, apple, kind), indentOf(indent, kind)],
+    [editorKeys(keys, app, apple, kind), indentOf(indent, kind), pasteSetting.of(pasteMarkdown)],
     // links, `[[`, images and tables are a note's (and a notebook's:
     // its Markdown cells are Markdown)
     kind === "markdown" || kind === "notebook"
@@ -2324,7 +2326,8 @@ function applySettings(settings: Settings | undefined): string[] {
   setMathFont(settings?.math.font ?? "tex");
   keys = resolve([...defaults(apple), ...(settings?.keymap ?? [])], apple, app);
   indent = settings?.indent ?? DEFAULT_INDENT;
-  for (const t of tabs.all()) t.session.setKeys([editorKeys(keys, app, apple, t.kind), indentOf(indent, t.kind)]);
+  pasteMarkdown = settings?.paste !== "plain";
+  for (const t of tabs.all()) t.session.setKeys([editorKeys(keys, app, apple, t.kind), indentOf(indent, t.kind), pasteSetting.of(pasteMarkdown)]);
   settingsPath = settings?.file ?? "";
   const rightKey = keyOf("view.right");
   rightToggle.title = `Show or close the right sidebar: Contents, History${rightKey === "" ? "" : ` (${rightKey})`}`;

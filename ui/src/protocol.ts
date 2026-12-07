@@ -425,6 +425,9 @@ export interface Settings extends LookSettings {
   /** A level of indentation (added 2026-12-04):
    * a number of spaces, or "tab". */
   indent?: number | "tab";
+  /** What a paste of formatted text writes in a note (added 2026-12-04):
+   * Markdown, or its plain text. */
+  paste?: "markdown" | "plain";
   keymap?: KeyBlock[];
 }
 /** A block of a keymap: keystrokes to commands' names (null: to nothing),

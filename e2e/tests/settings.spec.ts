@@ -239,6 +239,36 @@ test("a level of indentation: 2 spaces, the tab character; Tab in a list, outsid
   settings("{}");
 });
 
+test('"paste": "plain": a paste of HTML is its plain text; back to Markdown without it', async ({ page }, info) => {
+  const name = docName(info, "settings-paste");
+  writeDoc(name, "");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openDoc(page, name, "");
+  /** The note emptied, then a paste event of `<b>bold</b>` in it (as
+   * pastehtml.spec.ts makes one): what the note holds a moment later
+   * (the conversion's code is fetched at the first). */
+  const pasted = () =>
+    page.evaluate(async () => {
+      type View = { dispatch: (spec: unknown) => void; focus: () => void; state: { doc: { length: number; toString: () => string } } };
+      const view = (document.querySelector(".cm-content") as unknown as { cmTile: { root: { view: View } } }).cmTile.root.view;
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length }, selection: { anchor: 0 } });
+      view.focus();
+      const dt = new DataTransfer();
+      dt.setData("text/html", "<b>bold</b>");
+      dt.setData("text/plain", "bold");
+      document.querySelector(".cm-content")!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 500));
+      return view.state.doc.toString();
+    });
+  // (until the page has the setting, a paste is Markdown)
+  settings(JSON.stringify({ paste: "plain" }));
+  await expect.poll(pasted).toBe("bold");
+  await expectOnDisk(name, "bold");
+  settings("{}");
+  await expect.poll(pasted).toBe("**bold**");
+  await expectOnDisk(name, "**bold**");
+});
+
 for (const indent of [2, "tab"] as const) {
   test(`Tab and Shift-Tab at random items of random lists, a level of ${indent}: the reader still reads every item, the one moved a level in or out`, async ({ page }, info) => {
     test.setTimeout(180_000);

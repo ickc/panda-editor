@@ -23,7 +23,7 @@ import { Decoration, drawSelection, EditorView, highlightSpecialChars, tooltips,
 
 import { serverAddress } from "./address";
 import { codeColours } from "./codeblocks";
-import { closePairs, killBuffer, linkOnPaste, noteComments, sayFacet, severalCursors, wrapSelection } from "./commands";
+import { closePairs, htmlPaste, killBuffer, linkOnPaste, noteComments, plainPaste, sayFacet, severalCursors, wrapSelection } from "./commands";
 import type { Connection } from "./connection";
 import { imageBase } from "./drawing";
 import { isApple } from "./keymap";
@@ -286,8 +286,12 @@ export class Session {
           : [
               wrapSelection,
               noteComments,
-              // an address pasted over words: a link
+              // a paste: plain after Paste and Match Style's key; an
+              // address pasted over words, a link; HTML, Markdown (in
+              // that order: DESIGN, "HTML pasted as Markdown")
+              plainPaste,
               linkOnPaste,
+              htmlPaste,
               tableHelpers,
               tableHost.of(this.tables()),
               this.look.of(this.looks()),

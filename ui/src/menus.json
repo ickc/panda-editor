@@ -55,6 +55,7 @@
         { "system": "cut" },
         { "system": "copy" },
         { "system": "paste" },
+        { "system": "paste_plain", "title": "Paste and Match Style", "key": "secondary-alt-shift-v" },
         { "system": "select_all" },
         "-",
         {
