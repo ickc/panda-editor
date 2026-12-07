@@ -491,6 +491,43 @@ impl Conn {
                     tx.send(&m);
                 });
             }
+            // (DESIGN, "Git in Panda", "Sync"): Sync
+            // now, only where Panda may write and this server syncs
+            Request::GitSync { id } => {
+                let Some(g) = self.writing(id) else { return };
+                if !g.syncs() {
+                    return self.refuse(Some(id), ErrorCode::Git, crate::git::NO_SYNC);
+                }
+                // every page's typing saved first (in the history and on
+                // disk): what is brought in then meets the notes as saved
+                let docs = self.state.docs.clone();
+                let _ = blocking(move || {
+                    docs.flush_all();
+                    Ok(())
+                })
+                .await;
+                let work = crate::git::sync(self.who(), g.sync_stop());
+                let rx = g.ask_within(work, crate::git::SYNC_START);
+                self.answer_later(id, rx);
+            }
+            // the person's stop: every sync asked and not ended (each
+            // one's answer says it was stopped)
+            Request::GitSyncStop { id } => {
+                let Some(g) = self.writing(id) else { return };
+                if !g.syncs() {
+                    return self.refuse(Some(id), ErrorCode::Git, crate::git::NO_SYNC);
+                }
+                g.stop_syncs();
+                self.send(Message::ok(id, Answer::Done {}));
+            }
+            Request::GitSyncDismiss { id, path } => {
+                let Some(g) = self.writing(id) else { return };
+                if !g.syncs() {
+                    return self.refuse(Some(id), ErrorCode::Git, crate::git::NO_SYNC);
+                }
+                g.dismiss(&path);
+                self.send(Message::ok(id, Answer::Done {}));
+            }
             Request::Search { id, query, fetch } => {
                 // (on the blocking threads: another page's typing does not
                 // wait for the scan)

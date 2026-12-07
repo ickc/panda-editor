@@ -323,6 +323,96 @@ body[data-sidebar="hidden"] #bar {
 #git[hidden] {
   display: none;
 }
+/* Sync now (sync.ts): VS Code's sync beside the branch, its counts and
+   its state, quiet; a failure in the text's colour */
+#git-sync {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+  max-width: 18rem;
+  margin-left: 0.6rem;
+  white-space: nowrap;
+  color: var(--muted);
+}
+#git-sync > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#git-sync .icon {
+  flex: none;
+  width: 1em;
+  height: 1em;
+}
+#git-sync[data-state="failed"],
+#git-sync[data-state="half-way"] {
+  color: var(--text);
+}
+#git-sync[data-state="syncing"] .icon {
+  animation: spin 1s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  #git-sync[data-state="syncing"] .icon {
+    animation: none;
+  }
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+#git-sync[hidden] {
+  display: none;
+}
+/* Compare (sync.ts): a conflict copy beside the note as it came */
+#compare {
+  width: min(64rem, calc(100vw - 2rem));
+  max-height: calc(var(--app-height, 100dvh) - 4rem);
+  margin: 2rem auto auto;
+  padding: 0.75rem;
+}
+#compare[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+#compare h2 {
+  margin: 0;
+  font-size: 1.1em;
+}
+#compare .sides {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+  min-height: 0;
+  overflow: auto;
+}
+#compare h3 {
+  margin: 0 0 0.25rem;
+  font-size: 0.9em;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+#compare pre {
+  margin: 0;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.5rem;
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#compare pre .changed {
+  display: block;
+  background: var(--raised);
+  box-shadow: inset 3px 0 var(--text);
+}
+#compare .choices {
+  display: flex;
+  justify-content: flex-end;
+}
 /* a note's changes since the last commit, beside the text
    (gitgutter.ts), as VS Code draws them: a bar beside a line added or
    changed, a small wedge where lines were removed; in a layer, in the
@@ -606,6 +696,12 @@ body[data-sidebar="hidden"] #notice {
 #notice button {
   border: 0;
   font-size: 1.2em;
+}
+#notice button.action {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 1em;
+  padding-inline: 0.6rem;
 }
 
 /* "Save a report": the report as it will be saved, then the choices */

@@ -328,6 +328,8 @@ fn run(
                 // DESIGN, "Git in Panda", decision 5 is the server build's)
                 git: !read_only,
                 application: true,
+                // (the applications do not sync yet)
+                sync: None,
             })
         })
         .map_err(StartError::Folder)?;

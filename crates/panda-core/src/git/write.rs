@@ -137,7 +137,7 @@ pub const STAGED: &str = "has changes staged with git that are not the last comm
      not change what git staged. Discard them with git (git restore --staged --worktree).";
 
 /// The words for another git's operation under way.
-fn doing_words(state: git2::RepositoryState) -> Option<&'static str> {
+pub(super) fn doing_words(state: git2::RepositoryState) -> Option<&'static str> {
     use git2::RepositoryState as S;
     Some(match state {
         S::Clean => return None,
@@ -255,9 +255,9 @@ pub enum Step {
 /// `index.lock`, held: removed when dropped unless kept (a commit
 /// finished, the lock renamed over the index) or the process "killed" (a
 /// test's).
-struct Lock {
-    path: std::path::PathBuf,
-    armed: bool,
+pub(super) struct Lock {
+    pub(super) path: std::path::PathBuf,
+    pub(super) armed: bool,
 }
 
 impl Drop for Lock {
@@ -304,7 +304,7 @@ impl Repo {
     /// The branch `HEAD` names (`refs/heads/NAME`) and the commit it is at
     /// (`None`: no commit yet); a detached `HEAD`, or one that names
     /// something else, is refused.
-    fn branch(&self) -> Result<(String, Option<git2::Oid>)> {
+    pub(super) fn branch(&self) -> Result<(String, Option<git2::Oid>)> {
         let head = self.repo.find_reference("HEAD").map_err(|e| words(&e))?;
         let target = match head.symbolic_target() {
             Ok(Some(t)) => t.to_string(),
@@ -330,7 +330,7 @@ impl Repo {
         identity_in(&c.snapshot().ok()?)
     }
 
-    fn signs(&self) -> bool {
+    pub(super) fn signs(&self) -> bool {
         self.repo
             .config()
             .and_then(|mut c| c.snapshot())
@@ -340,7 +340,7 @@ impl Repo {
 
     /// Who commits: git's identity, or else the person's settings' (then
     /// `true`); author and committer the same pair from the settings.
-    fn who(&self, f: &Fallback) -> Option<(Identity, bool)> {
+    pub(super) fn who(&self, f: &Fallback) -> Option<(Identity, bool)> {
         if let Some(i) = self.identity() {
             return Some((i, false));
         }
@@ -847,7 +847,11 @@ impl Repo {
     /// The file at the repository's `path` (`rel` in the library, for the
     /// words), looked at, or `None` when it is not there: every folder on
     /// the way a folder (no link), the file a regular file (no link).
-    fn look(&self, path: &str, rel: &str) -> Result<Option<(std::path::PathBuf, fs::Metadata)>> {
+    pub(super) fn look(
+        &self,
+        path: &str,
+        rel: &str,
+    ) -> Result<Option<(std::path::PathBuf, fs::Metadata)>> {
         let parts: Vec<&str> = path.split('/').collect();
         let mut at = self.workdir.clone();
         for (i, part) in parts.iter().enumerate() {
@@ -1042,7 +1046,13 @@ impl Repo {
                 .config()
                 .and_then(|mut c| c.snapshot())
                 .map_err(|e| words(&e))?;
-            self.check_checkout(&path, rel, &bytes, &config)?;
+            self.check_checkout(
+                &path,
+                rel,
+                &bytes,
+                &config,
+                "discard its changes with git (git restore)",
+            )?;
             Ok(bytes)
         };
         match (on_disk, in_head) {
@@ -1060,17 +1070,58 @@ impl Repo {
     /// be written as the note), `ident`, a `working-tree-encoding`, or line
     /// endings git would make CRLF (`eol=crlf`, `crlf`, `core.autocrlf`,
     /// `core.eol=crlf`) in a text with a line feed.
-    fn check_checkout(
+    pub(super) fn check_checkout(
         &self,
         path: &str,
         rel: &str,
         bytes: &[u8],
         config: &git2::Config,
+        then: &str,
     ) -> Result<()> {
+        self.check_checkout_from(
+            &[(&self.repo, AttrCheckFlags::FILE_THEN_INDEX)],
+            path,
+            rel,
+            bytes,
+            config,
+            then,
+        )
+    }
+
+    /// [`Repo::check_checkout`] by the attributes of each of `sources` (a
+    /// repository, and where libgit2 reads its `.gitattributes`): refused
+    /// when any of them says git would change the file.
+    pub(super) fn check_checkout_from(
+        &self,
+        sources: &[(&git2::Repository, AttrCheckFlags)],
+        path: &str,
+        rel: &str,
+        bytes: &[u8],
+        config: &git2::Config,
+        then: &str,
+    ) -> Result<()> {
+        for (repo, flags) in sources {
+            check_attributes(repo, *flags, path, rel, bytes, config, then)?;
+        }
+        Ok(())
+    }
+}
+
+/// What git would do to a file on its way out of a commit, by the
+/// attributes `repo` reads with `flags`.
+fn check_attributes(
+    repo: &git2::Repository,
+    flags: AttrCheckFlags,
+    path: &str,
+    rel: &str,
+    bytes: &[u8],
+    config: &git2::Config,
+    then: &str,
+) -> Result<()> {
+    {
         let attr = |name: &str| -> Result<AttrValue<'_>> {
-            let v = self
-                .repo
-                .get_attr_bytes(Path::new(path), name, AttrCheckFlags::FILE_THEN_INDEX)
+            let v = repo
+                .get_attr_bytes(Path::new(path), name, flags)
                 .map_err(|e| words(&e))?;
             Ok(AttrValue::from_bytes(v))
         };
@@ -1083,7 +1134,7 @@ impl Repo {
         let git_s = |what: &str| {
             format!(
                 "{rel}: git changes this file on its way out of a commit ({what}), and Panda writes \
-                 files as they are: discard its changes with git (git restore)."
+                 files as they are: {then}."
             )
         };
         if set(&attr("filter")?) {
@@ -1113,8 +1164,8 @@ impl Repo {
                 }
             }
         }
-        Ok(())
     }
+    Ok(())
 }
 
 /// A status's letter for Commit… (`None`: nothing to commit).
@@ -1139,13 +1190,13 @@ fn mark_of(s: Status) -> Option<Mark> {
 }
 
 #[cfg(unix)]
-fn executable(m: &fs::Metadata) -> bool {
+pub(super) fn executable(m: &fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;
     m.permissions().mode() & 0o111 != 0
 }
 
 #[cfg(not(unix))]
-fn executable(_: &fs::Metadata) -> bool {
+pub(super) fn executable(_: &fs::Metadata) -> bool {
     false
 }
 
@@ -1163,7 +1214,7 @@ fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
 /// The index's entry for a file committed: its blob, its mode and what
 /// `fstat` said of it (so that git need not read it again to know it is
 /// unchanged).
-fn entry_of(path: &str, id: git2::Oid, mode: u32, m: &fs::Metadata) -> IndexEntry {
+pub(super) fn entry_of(path: &str, id: git2::Oid, mode: u32, m: &fs::Metadata) -> IndexEntry {
     #[cfg(unix)]
     let (ctime, mtime, dev, ino, uid, gid) = {
         use std::os::unix::fs::MetadataExt;

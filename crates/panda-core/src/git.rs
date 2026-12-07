@@ -86,6 +86,11 @@ fn linked(what: &Path) -> String {
     )
 }
 
+/// [`linked`], for a path of the git folder's.
+pub(crate) fn linked_words(what: &str) -> String {
+    linked(Path::new(what))
+}
+
 /// The words for an index git wrote in a form libgit2 does not read (a
 /// split index, a sparse index).
 pub const INDEX_FORM: &str = "This repository's index is split or sparse (git's split-index or \
@@ -364,6 +369,10 @@ pub struct View {
     /// server started with `--git`. Only with `repository`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub writes: bool,
+    /// Sync, where this server syncs (`panda serve` and `panda
+    /// open` started with `--git`; added 2026-12-07). Only with `writes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<sync::SyncView>,
 }
 
 /// What git is to a library, for the page.
@@ -1147,6 +1156,8 @@ pub struct Log {
     pub next: Option<Cursor>,
 }
 
+pub mod ssh;
+pub mod sync;
 mod write;
 pub use write::{
     CHANGES_MAX, COMMIT_BYTES_MAX, COMMIT_FILE_MAX, Change, Changes, Committed, Discard, Fallback,
@@ -1165,3 +1176,6 @@ mod commit_tests;
 
 #[cfg(test)]
 mod hostile;
+
+#[cfg(test)]
+pub(crate) mod sync_tests;

@@ -63,6 +63,7 @@ async fn serve_manual() -> ReadOnly {
         read_only: true,
         git: false,
         application: false,
+        sync: None,
     })
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

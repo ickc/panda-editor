@@ -454,6 +454,7 @@ async fn temporaries_left_by_a_stopped_save_are_looked_for_in_pandas_folder_only
         read_only: false,
         git: false,
         application: false,
+        sync: None,
     })
     .unwrap();
     // Panda's own folder cleaned; nothing in the library removed or renamed

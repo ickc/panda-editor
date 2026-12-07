@@ -129,6 +129,9 @@ fn every_request(head: &str) -> Vec<Value> {
         json!({"t": "git-discard", "path": "a.md"}),
         json!({"t": "git-discard", "path": "new.md"}),
         json!({"t": "git-discard", "path": "../a.md"}),
+        json!({"t": "git-sync"}),
+        json!({"t": "git-sync", "url": "file:///tmp", "branch": "x", "args": ["-oProxyCommand=x"]}),
+        json!({"t": "git-sync-dismiss", "path": "a.md"}),
         json!({"t": "close", "path": "a.md"}),
     ]
 }
@@ -150,7 +153,7 @@ async fn without_the_flag_nothing_is_written_to_the_repository() {
     for r in every_request(&head) {
         let a = c.request(r.clone()).await;
         let t = r["t"].as_str().unwrap();
-        if t == "git-commit" || t == "git-discard" {
+        if t == "git-commit" || t == "git-discard" || t == "git-sync" {
             assert_eq!(a["t"], "error", "{r} {a}");
             assert_eq!(a["code"], "git");
             assert!(a["message"].as_str().unwrap().contains("--git"), "{a}");

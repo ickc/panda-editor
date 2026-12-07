@@ -34,6 +34,8 @@ export const NAMES = [
   // commit checked out
   "git-branch",
   "git-commit",
+  // Sync now (sync.ts), VS Code's sync in its status bar
+  "refresh",
   "layout-sidebar",
   "layout-sidebar-right",
   "list-tree",

@@ -81,6 +81,7 @@ import { NUMBERS, rememberedTabs, rememberedTabsOf, savedTabsOf, Tabs } from "./
 import { FileTree } from "./tree";
 import { Git } from "./git";
 import { Commit } from "./commit";
+import { Sync } from "./sync";
 import "./commit.css";
 
 function element<T extends HTMLElement>(id: string): T {
@@ -431,10 +432,13 @@ function pandaMenu(): MenuItems {
   // (the branch, or why git is not read: the status line's, which has no
   // room on a phone)
   const gitLine = narrow ? git.menuLine() : null;
+  const syncLine = narrow ? sync.menuLine() : null;
   return [
     ...(trust === null ? [] : [{ ...trust, keys: "" }, null]),
     // (where Panda may write: Commit…, as the branch in the status line)
     ...(gitLine === null ? [] : [{ label: git.writes ? `${gitLine}: commit…` : gitLine, keys: "", disabled: !git.writes, run: () => commit.open() }, null]),
+    // (where this Panda syncs: Sync now, as the sync in the status line)
+    ...(syncLine === null ? [] : [{ ...syncLine, keys: "", run: () => void sync.press() }, null]),
     // (a phone's Write / Read is its preview's switch; its words say what
     // it does, Show or Hide, as the Mac's View menu)
     ...(narrow || previewSwitch.isAbsent
@@ -557,6 +561,19 @@ const commit = new Commit(
   element<HTMLDialogElement>("commit"),
   git,
 );
+/** Sync now (sync.ts; DESIGN, "Git in Panda", "Sync"):
+ * only where this Panda syncs (`--git`). */
+const sync = new Sync(
+  {
+    conn,
+    say: (t) => status.say(t),
+    raise: (k, t, d, a) => status.raise(k, t, d, a),
+    clear: (k) => status.clear(k),
+  },
+  element("git-sync"),
+  git,
+  element<HTMLDialogElement>("compare"),
+);
 /** The library switcher (switcher.ts; DESIGN, "The library switcher"):
  * the library's name at the top of the files, a menu of the person's
  * libraries when an application around the server switches them. */
@@ -667,6 +684,7 @@ const app: AppCommands = {
   ...library.commands(),
   ...switcher.commands(),
   ...commit.commands(),
+  ...sync.commands(),
   "notebook.live": () => {
     const tab = current();
     if (tab === null || tab.kind !== "notebook") return false;
@@ -890,7 +908,7 @@ function offeredNow(): (name: string) => boolean {
   const kind = current()?.kind ?? "markdown";
   const csvNow = (n: string) =>
     kind !== "csv" || n === "table.open_editor" || (n === "csv.show_text" ? tableEditor.isOpen() : n === "csv.show_table" ? !tableEditor.isOpen() : !n.startsWith("table.") || tableEditor.isOpen());
-  return (n) => availableIn(n, kind) && power.offers(n) && library.offers(n) && switcher.offers(n) && commit.offers(n) && csvNow(n);
+  return (n) => availableIn(n, kind) && power.offers(n) && library.offers(n) && switcher.offers(n) && commit.offers(n) && sync.offers(n) && csvNow(n);
 }
 
 /** The page's now, as the menus' table asks it (menustate.ts, `NEEDS`):
@@ -1001,6 +1019,10 @@ function runCommand(name: string): boolean {
     }
     if (!commit.offers(name)) {
       status.say(commit.notOffered());
+      return false;
+    }
+    if (!sync.offers(name)) {
+      status.say(sync.notOffered());
       return false;
     }
     if (!switcher.offers(name)) {
@@ -2520,6 +2542,7 @@ conn.onReady((hello) => {
   library.hello(hello.trust);
   // (the core says what git is after `hello`, if it is anything)
   git.hello();
+  sync.changed();
   for (const t of tabs.all()) t.session.setGitBase(null);
   gitSeen = "";
   status.raise("library", (hello.notes ?? []).join(" "));
@@ -2676,6 +2699,7 @@ conn.onEvent((e) => {
   if (e.t === "git") {
     git.changed(e);
     commit.changed();
+    sync.changed();
     for (const t of tabs.all()) gitBaseOf(t);
     // (a commit made or another checked out: the History's commits too)
     const seen = `${e.state} ${e.head?.commit ?? ""}`;

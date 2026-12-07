@@ -31,14 +31,16 @@ git2.workspace = true
 # for it: crates/panda-gitmem)
 panda-gitmem.workspace = true
 
-# a rename that never replaces what is at the target (save::rename_new)
+# a rename that never replaces what is at the target (save::rename_new);
+# the system's `ssh` and what it starts ended together, its errors read
+# with a time bound (git::ssh); the file system's own limits (git::sync)
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["event", "fs", "process", "system"] }
 
 # whether a process lives, by signal 0 (save::process_alive; macOS's
 # sandbox may not run the setuid `ps`)
 [target.'cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))'.dependencies]
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["event", "fs", "process", "system"] }
 
 # libgit2's zlib built in on Apple's systems (DESIGN, "Git in Panda"):
 # the iOS application links

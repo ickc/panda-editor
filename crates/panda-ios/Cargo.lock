@@ -2493,6 +2493,7 @@ dependencies = [
 name = "panda-gitmem"
 version = "0.1.0"
 dependencies = [
+ "git2",
  "libc",
  "libgit2-sys",
 ]

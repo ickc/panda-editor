@@ -312,6 +312,8 @@ async fn serve(args: ServeArgs) -> std::io::Result<()> {
         read_only: args.read_only,
         git: args.git && !args.read_only,
         application: false,
+        // Sync now through the system's ssh: with --git only
+        sync: (args.git && !args.read_only).then(panda_server::git::SyncBy::of_process),
     })?;
     // the loopback address only (DESIGN, "Security rules")
     let listener =
@@ -367,6 +369,7 @@ async fn open_path(args: OpenArgs) -> std::io::Result<()> {
         read_only: false,
         git: args.git,
         application: false,
+        sync: args.git.then(panda_server::git::SyncBy::of_process),
     })?;
     // the loopback address only (DESIGN, "Security rules")
     let listener =

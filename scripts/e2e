@@ -251,6 +251,60 @@ for project in webkit chromium firefox; do
     echo "$gurl" >"$d/url"
 done
 
+# Git (e2e/tests/git-sync.spec.ts): Sync now, from a server started
+# with --git, for each engine: the library a clone of a bare repository
+# beside it (its upstream `ssh://test/...`), another clone for "another
+# device", and a stand-in `ssh` first on the server's PATH that runs
+# git-upload-pack or git-receive-pack on the bare repository, or plays
+# a host offline (a file `offline` beside it), one whose connection times
+# out (`silent`), or one that answers nothing at all (`hang`: the page's
+# stop ends it, with its group). No real ssh, no real host; a home folder
+# of its own.
+for project in webkit chromium firefox; do
+    d="$work/git/sync-$project"
+    mkdir -p "$d/data" "$d/home" "$d/bin"
+    scripts/git-library "$d/seed"
+    (
+        export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+        git -C "$d/seed" add -A
+        git -C "$d/seed" -c user.name="Made Up" -c user.email=made-up@example.invalid -c commit.gpgsign=false commit -q -m "The rest"
+        git init -q --bare -b main "$d/remote.git"
+        git -C "$d/seed" push -q "$d/remote.git" main
+        git clone -q "$d/remote.git" "$d/library"
+        git clone -q "$d/remote.git" "$d/other"
+        git -C "$d/library" remote set-url origin "ssh://test$d/remote.git"
+        for c in library other; do
+            git -C "$d/$c" config user.name "Made Up"
+            git -C "$d/$c" config user.email made-up@example.invalid
+            git -C "$d/$c" config commit.gpgsign false
+        done
+    )
+    cat >"$d/bin/ssh" <<STANDIN
+#!/bin/bash
+# a stand-in ssh (scripts/e2e): the remote's command, run here
+for a; do last=\$a; done
+if [ -e "$d/offline" ]; then echo "ssh: Could not resolve hostname test: Name or service not known" >&2; exit 255; fi
+if [ -e "$d/silent" ]; then echo "ssh: connect to host test port 22: Connection timed out" >&2; exit 255; fi
+if [ -e "$d/hang" ]; then exec sleep 600; fi
+case "\$last" in
+"git-upload-pack '"*|"git-receive-pack '"*) exec sh -c "\$last" ;;
+esac
+exit 1
+STANDIN
+    chmod 755 "$d/bin/ssh"
+    env -u XDG_CONFIG_HOME HOME="$d/home" PATH="$d/bin:$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+        "$panda" serve "$d/library" --data "$d/data" --port 0 --ui ui/dist --no-memory \
+        --settings "$work/config/git-sync-$project-settings.json" --trusted --git >"$d/log" 2>&1 &
+    git_servers+=("$!")
+    gurl=$(address_in "$d/log")
+    if [ -z "$gurl" ]; then
+        echo "the sync library's server for $project did not start:" >&2
+        cat "$d/log" >&2
+        exit 1
+    fi
+    echo "$gurl" >"$d/url"
+done
+
 # Git that never answers (e2e/tests/git.spec.ts; DESIGN, "What a hostile
 # repository can do"): a made-up repository whose .gitignore is a link to
 # a named pipe, so that libgit2's reading waits for good; its budget a

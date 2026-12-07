@@ -1571,6 +1571,8 @@ export const TITLES: Readonly<Record<string, string>> = {
   "note.copy_notebook": "Save a copy as a notebook",
   "git.commit": "Git: commit…",
   "git.discard": "Git: discard this note's changes…",
+  "git.sync": "Git: sync now",
+  "git.stop": "Git: stop syncing",
   "library.trust": "Trust this library",
   "library.restrict": "Restrict this library",
   "library.switch": "Switch library…",

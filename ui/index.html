@@ -32,6 +32,9 @@
              nothing in a library that is not in a repository. Not read
              out at each change: its title says the rest. -->
         <span id="git" aria-live="off" hidden></span>
+        <!-- Sync now (sync.ts), VS Code's sync beside the branch: the
+             counts and the state; a button where this Panda syncs. -->
+        <span id="git-sync" aria-live="off" hidden></span>
         <!-- Power mode (power.ts): the notebook's kernel, quietly; nothing
              when there is none. Not read out at each change (busy, idle):
              its title says the rest. -->
@@ -224,6 +227,15 @@
           <button type="button" class="cancel">Cancel</button>
         </div>
       </form>
+    </dialog>
+    <dialog id="compare" aria-labelledby="compare-title">
+      <h2 id="compare-title">Compare</h2>
+      <div class="sides">
+        <section><h3 class="mine"></h3><pre class="mine"></pre></section>
+        <section><h3 class="theirs"></h3><pre class="theirs"></pre></section>
+      </div>
+      <p class="error" role="status"></p>
+      <div class="choices"><button type="button" class="close">Close</button></div>
     </dialog>
     <script type="module" src="./src/main.ts"></script>
   </body>

@@ -384,6 +384,8 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 |---|---|---|---|
 | Git: commit… |  |  | `git.commit` |
 | Git: discard this note's changes… |  |  | `git.discard` |
+| Git: sync now |  |  | `git.sync` |
+| Git: stop syncing |  |  | `git.stop` |
 
 ### Libraries
 

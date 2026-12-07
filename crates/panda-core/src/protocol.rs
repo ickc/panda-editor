@@ -201,6 +201,31 @@ pub enum Request {
         id: u64,
         path: String,
     },
+    /// Sync now (added 2026-12-07; DESIGN, "Git in Panda", "Sync
+    /// "): fetch, bring in, push, with the branch's own upstream.
+    /// Nothing of the page's reaches a command line: it has no fields.
+    /// Refused unless the server was started with `--git` (`panda serve`,
+    /// `panda open`; the applications do not sync yet).
+    #[serde(rename = "git-sync")]
+    GitSync {
+        id: u64,
+    },
+    /// Every sync of this library asked and not ended stopped, by the
+    /// person (added 2026-12-08): the connection under way ended, nothing
+    /// of it believed; a sync stopped while it writes is finished by the
+    /// next. Each sync's own answer says it was stopped. Refused as
+    /// `git-sync` is.
+    #[serde(rename = "git-sync-stop")]
+    GitSyncStop {
+        id: u64,
+    },
+    /// A notice of the conflict rule dismissed, by the conflict copy's
+    /// path or the note's (added 2026-12-07). Refused as `git-sync` is.
+    #[serde(rename = "git-sync-dismiss")]
+    GitSyncDismiss {
+        id: u64,
+        path: String,
+    },
     Search {
         id: u64,
         query: String,
@@ -423,6 +448,9 @@ impl Request {
             | Request::GitChanges { id }
             | Request::GitCommit { id, .. }
             | Request::GitDiscard { id, .. }
+            | Request::GitSync { id }
+            | Request::GitSyncStop { id }
+            | Request::GitSyncDismiss { id, .. }
             | Request::Search { id, .. }
             | Request::Table { id, .. }
             | Request::TaskPaper { id, .. }
@@ -947,6 +975,11 @@ pub enum Answer {
     GitCommitted {
         #[serde(rename = "git-committed")]
         committed: crate::git::Committed,
+    },
+    /// `git-sync`: what the sync did.
+    GitSynced {
+        #[serde(rename = "git-synced")]
+        synced: crate::git::sync::Synced,
     },
     Search {
         hits: Vec<SearchHit>,
@@ -1941,6 +1974,25 @@ mod tests {
                     }),
                     above: true,
                     writes: true,
+                    sync: Some(crate::git::sync::SyncView {
+                        upstream: Some("origin/main".into()),
+                        host: Some("box".into()),
+                        ahead: 2,
+                        behind: 1,
+                        failed: Some(crate::git::sync::Failed::NotAnswering),
+                        failed_since: Some(1),
+                        message: Some("x".into()),
+                        copies: vec![crate::git::sync::Copy {
+                            path: "a.md".into(),
+                            copy: "a (conflict, box, 2026-12-07 10-00).md".into(),
+                            commit: "0".repeat(40),
+                        }],
+                        kept: vec![crate::git::sync::Kept {
+                            path: "b.md".into(),
+                            removed_here: true,
+                        }],
+                        ..Default::default()
+                    }),
                 },
             },
             Message::Git {

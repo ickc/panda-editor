@@ -145,6 +145,15 @@ export type Request =
   | { t: "git-changes" }
   | { t: "git-commit"; message: string; paths: string[] }
   | { t: "git-discard"; path: string }
+  /** Sync now (sync.ts): no fields; only where the server syncs
+   * (`--git`). */
+  | { t: "git-sync" }
+  /** Every sync asked and not ended stopped by the person (its own
+   * answer says so). */
+  | { t: "git-sync-stop" }
+  /** A notice of the conflict rule dismissed, by the copy's path or the
+   * note's. */
+  | { t: "git-sync-dismiss"; path: string }
   | { t: "restore"; path: string; n: number }
   | { t: "merge"; path: string; base: string; text: string }
   /** A file where nothing is (`.md` added, a note, when its name has no
@@ -495,6 +504,35 @@ export interface GitCommitted {
   branch: string;
 }
 
+/** A note kept beside another by the conflict rule (sync.ts). */
+export interface SyncCopy {
+  /** The note as it came: it keeps its name. */
+  path: string;
+  /** This device's text, beside it. */
+  copy: string;
+  /** The merge commit that holds both (Compare reads them from it);
+   * empty for a copy of the person's text saved while the sync wrote
+   * (in no commit: no Compare). */
+  commit: string;
+}
+
+/** A note removed on one side and changed on the other: kept, changed. */
+export interface SyncKept {
+  path: string;
+  removed_here: boolean;
+}
+
+/** What a sync did (`git-sync`). */
+export interface GitSynced {
+  brought: number;
+  written: string[];
+  sent: number;
+  copies: SyncCopy[];
+  kept: SyncKept[];
+  resumed?: boolean;
+  counts: { ahead: number; behind: number };
+}
+
 /** A commit that changed a note (`git-log`). */
 export interface CommitInfo {
   id: string;
@@ -632,6 +670,9 @@ export interface Answers {
   "git-changes": { "git-changes": GitChanges };
   "git-commit": { "git-committed": GitCommitted };
   "git-discard": Record<string, never>;
+  "git-sync": { "git-synced": GitSynced };
+  "git-sync-stop": Record<string, never>;
+  "git-sync-dismiss": Record<string, never>;
   restore: Record<string, never>;
   merge: MergeAnswer;
   create: MadeAnswer;

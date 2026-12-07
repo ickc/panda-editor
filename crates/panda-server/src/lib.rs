@@ -197,6 +197,11 @@ pub struct Config {
     /// places for a name and an address.
     /// `false`: `panda serve`, `panda open`.
     pub application: bool,
+    /// Sync now (DESIGN, "Git in Panda", "Sync"): `panda
+    /// serve` and `panda open` started with `--git`, through the system's
+    /// `ssh` found then (`git::SyncBy::of_process`). `None`: no sync (the
+    /// applications, whatever `git` says).
+    pub sync: Option<git::SyncBy>,
 }
 
 pub struct AppState {
@@ -456,10 +461,12 @@ impl AppState {
         ));
         // the library's git, read on its own thread (DESIGN, "Git in
         // Panda"), shown with or without `--git`, written to only with it
-        let _ = docs
-            .shared()
-            .git
-            .set(git::Git::start(docs.shared_arc(), config.git));
+        let _ = docs.shared().git.set(git::Git::start(
+            docs.shared_arc(),
+            config.git,
+            config.sync.clone(),
+            data_dir.as_deref().map(|d| d.join(git::JOURNAL_FILE)),
+        ));
         let user_watcher = match user.path() {
             Some(_) => match user::watch(user.clone(), docs.clone()) {
                 Ok(w) => Some(w),

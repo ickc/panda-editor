@@ -20,6 +20,7 @@
 //   a button that opens Commit…, as Zed's branch in its status bar opens
 //   its git panel.
 
+import type { SyncCopy, SyncKept } from "./protocol";
 import type { FileTree } from "./tree";
 import { icon } from "./icons";
 
@@ -53,6 +54,28 @@ export interface GitView {
   above?: boolean;
   /** Panda may write to this repository (Commit…). */
   writes?: boolean;
+  /** Sync now (sync.ts): only where this server syncs. */
+  sync?: SyncView;
+}
+
+/** The status line's sync (the core's `SyncView`). */
+export interface SyncView {
+  /** "origin/main"; absent: none (`refused` says why). */
+  upstream?: string;
+  host?: string;
+  ahead?: number;
+  behind?: number;
+  /** Why Sync now cannot run here (no upstream, a setting refused). */
+  refused?: string;
+  /** The last sync that ended well, in ms since 1970. */
+  synced_at?: number;
+  failed?: "offline" | "not-answering" | "refused" | "stopped";
+  failed_since?: number;
+  message?: string;
+  /** A sync stopped half way: the next Sync now finishes it. */
+  half_way?: boolean;
+  copies?: SyncCopy[];
+  kept?: SyncKept[];
 }
 
 /** A row's mark: its letter (`I`: ignored), and its words. */

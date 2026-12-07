@@ -13,10 +13,28 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The temporary file of a save of `name` by process `pid`.
+/// The temporary file of a save of `name` by process `pid`: never longer
+/// than `name` once that is longer than [`TEMPORARY_SHORT`] bytes (the
+/// name cut by whole characters), so that a name the system takes has a
+/// temporary it takes too (a save's temporary is removed by its pattern,
+/// [`temporary_owner`], and needs no whole name).
 fn temporary_name(name: &str, pid: u32, n: u64) -> String {
-    format!(".{name}.panda-{pid}-{n}.tmp")
+    let tail = format!(".panda-{pid}-{n}.tmp");
+    let room = name
+        .len()
+        .max(TEMPORARY_SHORT)
+        .saturating_sub(1 + tail.len());
+    let mut cut = name.len().min(room);
+    while !name.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!(".{}{tail}", &name[..cut])
 }
+
+/// Below this many bytes a temporary keeps its whole name: every system
+/// Panda runs on takes a name of 255 bytes, and no file system in use
+/// takes fewer than this.
+const TEMPORARY_SHORT: usize = 64;
 
 /// The temporary name of a file or folder on its way to `name` (a rename
 /// that changes only the case of a name: [`rename_via_temporary`]).
@@ -322,6 +340,31 @@ mod tests {
         assert_eq!(temporary_owner(".x.panda-a-2.tmp"), None);
         assert_eq!(temporary_owner(".x.panda-1.tmp"), None);
         assert_eq!(temporary_owner(".x.panda-1-2.renamed"), None);
+    }
+
+    /// A name near the system's longest (255 bytes on the usual file
+    /// systems) is saved: its temporary is never longer than it.
+    #[test]
+    fn a_long_name_is_saved_through_a_temporary_no_longer_than_it() {
+        let d = tempfile::tempdir().unwrap();
+        for len in [200, 240, 255] {
+            let name = format!(
+                "{}.md",
+                "é".repeat((len - 3) / 2) + &"x".repeat((len - 3) % 2)
+            );
+            assert_eq!(name.len(), len);
+            let t = temporary_name(&name, u32::MAX, u64::MAX);
+            assert!(t.len() <= name.len(), "{len}: {}", t.len());
+            assert_eq!(
+                temporary_owner(&t).map(|(p, _, r)| (p, r)),
+                Some((u32::MAX, false))
+            );
+            let p = d.path().join(&name);
+            write_atomic(&p, b"text").unwrap();
+            assert_eq!(fs::read(&p).unwrap(), b"text");
+        }
+        // (a short name keeps its whole name in its temporary)
+        assert_eq!(temporary_name("a.md", 1, 2), ".a.md.panda-1-2.tmp");
     }
 
     /// The process id of a process that has ended.

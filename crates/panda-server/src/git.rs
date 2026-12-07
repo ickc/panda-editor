@@ -43,7 +43,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -181,6 +181,54 @@ pub const STUCK: &str = "Git is not answering for this library: reading its repo
 /// The words for a request refused because too many wait.
 pub const BUSY: &str = "Git is busy with this library's other requests: try again.";
 
+/// How this server syncs: the system's `ssh` (`None`: none found).
+#[derive(Clone, Debug)]
+pub struct SyncBy {
+    pub ssh: Option<git::ssh::Ssh>,
+}
+
+impl SyncBy {
+    /// The process's own `ssh` and environment (`panda serve --git`).
+    pub fn of_process() -> SyncBy {
+        SyncBy {
+            ssh: git::ssh::Ssh::of_process(),
+        }
+    }
+}
+
+/// What the last syncs left (the status line's state, the notices).
+#[derive(Default)]
+struct Memory {
+    synced_at: Option<i64>,
+    failed: Option<(git::sync::Failed, i64, String)>,
+    copies: Vec<git::sync::Copy>,
+    kept: Vec<git::sync::Kept>,
+}
+
+/// The words for Sync now in a build that does not sync (the
+/// applications).
+/// The journal of a sync's bringing in, in the library's folder of Panda's
+/// data folder (DESIGN, "Sync": never in the library, where
+/// anything that writes the library could plant one).
+pub const JOURNAL_FILE: &str = "git-sync.json";
+
+/// Why a server without a data folder does not sync.
+pub const NO_JOURNAL: &str = "Panda's data folder cannot be used (said when Panda started), and \
+     a sync keeps its record of what it is writing there, so that one stopped half way is \
+     finished: Panda does not sync without it. Sync with git, or start Panda again once the data \
+     folder can be used.";
+
+pub const NO_SYNC: &str = "This Panda does not sync: Sync now is in `panda serve` and `panda open` started with --git (the applications' sync is to come).";
+
+/// The most notices kept (the oldest let go).
+pub const NOTICES_MAX: usize = 200;
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
 /// What a request is answered with.
 type Reply = tokio::sync::oneshot::Sender<Result<Answer, Refusal>>;
 
@@ -212,6 +260,20 @@ pub struct Git {
     root: PathBuf,
     /// Panda may write to the repository (decision 5).
     writes: bool,
+    /// Sync now: where this server syncs (`panda serve` and
+    /// `panda open` started with `--git`), with the system's `ssh` found
+    /// at its start; `None`: it does not (the applications).
+    sync: Option<SyncBy>,
+    /// Where a sync keeps its journal: in this library's folder of
+    /// Panda's data folder ([`JOURNAL_FILE`]), never in the library;
+    /// `None` when there is no data folder (then no sync: [`NO_JOURNAL`]).
+    journal: Option<PathBuf>,
+    /// What the last syncs left, for the status line (this process's
+    /// life).
+    synced: Mutex<Memory>,
+    /// The stop of each sync asked and not ended (its work holds the
+    /// other reference: one held here alone is let go).
+    stops: Mutex<Vec<Arc<AtomicBool>>>,
     asked: Mutex<Asked>,
     wake: Condvar,
     /// What the pages were last told (`None`: nothing read yet).
@@ -233,6 +295,10 @@ pub struct Snapshot {
     /// Panda may write to the repository (`Git::writes`), and the library
     /// is not read only.
     pub writes: bool,
+    /// How this server syncs (`Git::sync`), where it may write.
+    pub sync: Option<SyncBy>,
+    /// Where a sync keeps its journal (`Git::journal`).
+    pub journal: Option<PathBuf>,
     /// More time for the work under way.
     pub grant: Grant,
 }
@@ -248,6 +314,11 @@ impl Snapshot {
             coordinated: library.coordinated().is_some(),
             trusted: shared.trust_now().0.trusted,
             writes: writes && !library.is_read_only(),
+            sync: git
+                .sync
+                .clone()
+                .filter(|_| writes && !library.is_read_only()),
+            journal: git.journal.clone(),
         }
     }
 }
@@ -267,11 +338,22 @@ impl Git {
     /// A library whose folder's git stopped answering earlier in this
     /// process starts neither: it is not answering. `writes`: Panda may
     /// write to the repository (decision 5).
-    pub fn start(shared: &Arc<Shared>, writes: bool) -> Arc<Git> {
+    /// `journal`: where a sync keeps its journal (the library's folder in
+    /// Panda's data folder, joined with [`JOURNAL_FILE`]).
+    pub fn start(
+        shared: &Arc<Shared>,
+        writes: bool,
+        sync: Option<SyncBy>,
+        journal: Option<PathBuf>,
+    ) -> Arc<Git> {
         let root = shared.library.root().to_path_buf();
         let stuck = latched(&root);
         let git = Arc::new(Git {
             writes,
+            sync: sync.filter(|_| writes),
+            journal,
+            synced: Mutex::new(Memory::default()),
+            stops: Mutex::new(Vec::new()),
             asked: Mutex::new(Asked {
                 again: Some(Instant::now()),
                 stuck,
@@ -317,6 +399,103 @@ impl Git {
     /// an application's server, or one started with `--git`).
     pub fn writes(&self) -> bool {
         self.writes
+    }
+
+    /// Whether this server syncs.
+    pub fn syncs(&self) -> bool {
+        self.sync.is_some()
+    }
+
+    /// A new sync's stop, for [`sync`] (set by [`Git::stop_syncs`]).
+    pub fn sync_stop(&self) -> Arc<AtomicBool> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut s = lock(&self.stops);
+        s.retain(|f| Arc::strong_count(f) > 1);
+        s.push(stop.clone());
+        stop
+    }
+
+    /// Every sync asked and not ended stopped by the person (the one
+    /// under way ends at once: its connection killed, or at its next
+    /// step); whether there was one.
+    pub fn stop_syncs(&self) -> bool {
+        let mut s = lock(&self.stops);
+        s.retain(|f| Arc::strong_count(f) > 1);
+        for f in s.iter() {
+            f.store(true, Ordering::Relaxed);
+        }
+        !s.is_empty()
+    }
+
+    /// A notice of the conflict rule dismissed (by the copy's or the
+    /// note's path); the pages told.
+    pub fn dismiss(&self, path: &str) {
+        let mut m = lock(&self.synced);
+        m.copies.retain(|c| c.copy != path && c.path != path);
+        m.kept.retain(|k| k.path != path);
+        drop(m);
+        self.poke();
+    }
+
+    /// What a sync left, kept for the status line and the notices.
+    fn remember(&self, r: &Result<git::sync::Synced, git::sync::SyncError>) {
+        let mut m = lock(&self.synced);
+        match r {
+            Ok(s) => {
+                m.synced_at = Some(now_ms());
+                m.failed = None;
+                m.copies.extend(s.copies.iter().cloned());
+                m.kept.extend(s.kept.iter().cloned());
+                let over = m.copies.len().saturating_sub(NOTICES_MAX);
+                m.copies.drain(..over);
+                let over = m.kept.len().saturating_sub(NOTICES_MAX);
+                m.kept.drain(..over);
+            }
+            Err(e) => {
+                let since = match &m.failed {
+                    Some((k, at, _)) if *k == e.kind => *at,
+                    _ => now_ms(),
+                };
+                m.failed = Some((e.kind, since, e.message.clone()));
+            }
+        }
+    }
+
+    /// The status line's sync, for a repository read.
+    fn sync_view(&self, repo: &git::Repo, by: &SyncBy) -> git::sync::SyncView {
+        let mut v = git::sync::SyncView::default();
+        match repo.upstream() {
+            Ok(up) => {
+                v.upstream = Some(up.name());
+                v.host = Some(up.address.host().to_string());
+                if let Ok(c) = repo.counts(&up) {
+                    v.ahead = c.ahead;
+                    v.behind = c.behind;
+                }
+            }
+            Err(why) => v.refused = Some(why),
+        }
+        if by.ssh.is_none() && v.refused.is_none() {
+            v.refused = Some(git::sync::NO_SSH.to_string());
+        }
+        match &self.journal {
+            Some(j) => v.half_way = repo.half_way(j),
+            None => {
+                if v.refused.is_none() {
+                    v.refused = Some(NO_JOURNAL.to_string());
+                }
+            }
+        }
+        let m = lock(&self.synced);
+        v.synced_at = m.synced_at;
+        if let Some((k, since, message)) = &m.failed {
+            v.failed = Some(*k);
+            v.failed_since = Some(*since);
+            v.message = Some(message.clone());
+        }
+        v.copies = m.copies.clone();
+        v.kept = m.kept.clone();
+        v
     }
 
     /// Hands a request to the git thread; its answer comes on the
@@ -635,6 +814,7 @@ impl Reader {
             let Some(repo) = &self.repo else { continue };
             match repo.head().and_then(|h| repo.marks().map(|m| (h, m))) {
                 Ok((head, marks)) => {
+                    let sync = snapshot.sync.as_ref().map(|by| git.sync_view(repo, by));
                     return View {
                         state: State::Repository,
                         message: None,
@@ -642,6 +822,7 @@ impl Reader {
                         marks: Some(marks),
                         above: repo.above(),
                         writes: snapshot.writes,
+                        sync,
                     };
                 }
                 // (removed, or changed under it: opened again, once)
@@ -841,6 +1022,63 @@ pub fn commit(paths: Vec<String>, message: String, who: git::Fallback) -> Work {
             })
             .map_err(|e| (ErrorCode::Git, e))?;
         Ok(Answer::GitCommitted { committed })
+    })
+}
+
+/// How long the git thread gives a sync before its first byte moves:
+/// `ssh` connecting ([`git::sync::CONNECT`]), then [`git::sync::IDLE`],
+/// and room; then each byte that moves, and each step, renews it
+/// ([`SYNC_ALIVE`]): the connection's own bounds end a connection that
+/// does not move, so the git thread never latches on the network.
+pub const SYNC_START: Duration = Duration::from_secs(20 + 30 + 60);
+
+/// What each sign of life renews a sync's allowance to.
+pub const SYNC_ALIVE: Duration = Duration::from_secs(30 + 60);
+
+/// `git-sync`: Sync now. Nothing of the page's reaches it: no
+/// address, branch or option; who commits a merge is the server's
+/// (`who`), as for a commit. `stop`: the person's ([`Git::stop_syncs`]).
+pub fn sync(who: git::Fallback, stop: Arc<AtomicBool>) -> Work {
+    Box::new(move |_, snapshot| {
+        let Some(by) = snapshot.sync.clone() else {
+            return Err((
+                ErrorCode::Git,
+                if snapshot.writes { NO_SYNC } else { NO_WRITES }.to_string(),
+            ));
+        };
+        let repo = for_write(snapshot, "x")?;
+        let Some(ssh) = by.ssh else {
+            return Err((ErrorCode::Git, git::sync::NO_SSH.to_string()));
+        };
+        let Some(journal) = snapshot.journal.clone() else {
+            return Err((ErrorCode::Git, NO_JOURNAL.to_string()));
+        };
+        let weak = snapshot.grant.0.clone();
+        let alive: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            Grant(weak.clone()).renew(SYNC_ALIVE);
+        });
+        let r = repo.sync_with(
+            &ssh,
+            &journal,
+            git::sync::LIMITS,
+            &who,
+            &git::sync::device(),
+            &git::sync::date_now(),
+            Some(alive),
+            Some(stop),
+            &mut |_| {
+                snapshot.grant.renew(SYNC_ALIVE);
+                false
+            },
+        );
+        if let Some(g) = snapshot.grant.0.upgrade() {
+            g.remember(&r);
+            g.poke();
+        }
+        match r {
+            Ok(synced) => Ok(Answer::GitSynced { synced }),
+            Err(e) => Err((ErrorCode::Git, e.message)),
+        }
     })
 }
 
