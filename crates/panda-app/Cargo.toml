@@ -29,7 +29,7 @@ tauri-build = { version = "2.5", default-features = false }
 
 [dependencies]
 # (Panda's own SSH: the application syncs with it, its key in the
-# Keychain; DESIGN, "Git in Panda", "Panda's own SSH")
+# Keychain, or in a file where the Keychain refuses the build; DESIGN, "Git in Panda", "Panda's own SSH")
 panda-server = { path = "../panda-server", features = ["own-ssh"] }
 panda-core = { path = "../panda-core" }
 # Panda's SSH key in the Keychain (src/keychain.rs)

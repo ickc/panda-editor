@@ -210,12 +210,21 @@ impl SyncBy {
     }
 
     /// Panda's own SSH with its key in a file of Panda's data folder
-    /// (`DATA/ssh/ed25519`, mode 0600): a build with no Keychain (the
-    /// Mac's bench build, the tests).
+    /// (`DATA/ssh/ed25519`, mode 0600): a build that never asks the
+    /// Keychain (the Mac's bench build, the tests).
     #[cfg(feature = "own-ssh")]
     pub fn own_in_file(data: &Path) -> SyncBy {
         let store = git::key::FileStore::new(&data.join(git::own::FOLDER));
         SyncBy::own(data, Arc::new(store))
+    }
+
+    /// Panda's own SSH with its key in `first` (the Keychain) where the
+    /// build has it, else in the file of `own_in_file` (the shipped Mac
+    /// application, signed ad hoc: `git::key::FirstOrFile`).
+    #[cfg(feature = "own-ssh")]
+    pub fn own_first_or_file(data: &Path, first: Arc<dyn git::key::FirstStore>) -> SyncBy {
+        let file = git::key::FileStore::new(&data.join(git::own::FOLDER));
+        SyncBy::own(data, Arc::new(git::key::FirstOrFile::new(first, file)))
     }
 
     /// How a sync connects (`None`: no `ssh` found).

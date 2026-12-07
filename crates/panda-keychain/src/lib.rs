@@ -15,10 +15,11 @@
 //! (the same group on the Mac's and the phone's builds; what is to be done
 //! is in DESIGN).
 //!
-//! A build not signed with that entitlement (the bench's builds, signed ad
-//! hoc) is refused by the Keychain at once (`errSecMissingEntitlement`,
-//! -34018), without a prompt; it does not use this crate (its key is a file
-//! in Panda's data folder).
+//! A build not signed with that entitlement (every Mac build today, signed
+//! ad hoc) is refused by the Keychain at once (`errSecMissingEntitlement`,
+//! -34018), without a prompt; the shipped application then keeps its key
+//! in a file of Panda's data folder (panda-app's `keychain.rs`), and the
+//! bench's build does not call this crate unless asked to.
 //!
 //! The crate's only `unsafe`: the Keychain's two calls and the constants
 //! they take (`apple`). Elsewhere than on Apple's systems there is no

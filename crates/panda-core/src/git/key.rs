@@ -7,12 +7,14 @@
 //! Where it is kept is a [`KeyStore`]: the Apple Keychain, synced by iCloud
 //! Keychain (the applications, `panda-keychain`), or a file of Panda's data
 //! folder ([`FileStore`]: the tests, and a build with no Keychain such as
-//! the Mac's bench build).
+//! the Mac's bench build), or the first of the two that the build has
+//! ([`FirstOrFile`]: the shipped Mac application, whose Keychain refuses a
+//! build not signed for it).
 
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use russh::keys::ssh_key::private::Ed25519Keypair;
 use russh::keys::{PrivateKey, PublicKey};
@@ -268,6 +270,124 @@ impl KeyStore for FileStore {
     }
 }
 
+/// What a store that a build may lack answers instead of a key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// This build has no such store (the Keychain, to a build not signed
+    /// for it): a clause saying why, for the key's place ("this build of
+    /// Panda is not signed for the Keychain").
+    NotInThisBuild(String),
+    /// Any other refusal, in words for the person.
+    Said(String),
+}
+
+/// A store that a build may lack (the Keychain): a [`KeyStore`] whose
+/// refusals say whether the build has it at all.
+pub trait FirstStore: Send + Sync {
+    /// The place, in words for the person ("in iCloud Keychain").
+    fn place(&self) -> String;
+    /// As [`KeyStore::load`].
+    fn load(&self) -> Result<Option<Seed>, Refused>;
+    /// As [`KeyStore::add`].
+    fn add(&self, seed: &Seed) -> Result<Option<Seed>, Refused>;
+}
+
+/// Which of [`FirstOrFile`]'s two holds the key, once a store has said.
+enum Chosen {
+    First,
+    /// The file, and the first's clause saying why.
+    File(String),
+}
+
+/// The first store where the build has it, else the file (DESIGN, "Git in
+/// Panda", "Panda's own SSH": the shipped Mac application, signed ad
+/// hoc, has no Keychain). Only
+/// [`Refused::NotInThisBuild`] chooses the file; every other refusal of the
+/// first is the answer, and no file is made. A first store that says it
+/// has no key yet decides nothing (the Keychain answers a read from a
+/// build not signed for it "not found", and refuses only the addition:
+/// seen on the Mac, 2026-12-07), so the key's first use asks it to add,
+/// and its refusal chooses the file. Once the first has held a key (found,
+/// or added), the file is neither read nor made by this process: a build
+/// with the first store does not use the file, so a key kept there before
+/// is not carried over.
+pub struct FirstOrFile {
+    first: Arc<dyn FirstStore>,
+    file: FileStore,
+    chosen: OnceLock<Chosen>,
+}
+
+impl FirstOrFile {
+    pub fn new(first: Arc<dyn FirstStore>, file: FileStore) -> FirstOrFile {
+        FirstOrFile {
+            first,
+            file,
+            chosen: OnceLock::new(),
+        }
+    }
+
+    /// The file, chosen for `why`; unless the first has held a key, which
+    /// a build's signing cannot change within one process: then a refusal,
+    /// and the file is not touched.
+    fn to_file(&self, why: String) -> Result<&FileStore, String> {
+        let _ = self.chosen.set(Chosen::File(why.clone()));
+        match self.chosen.get() {
+            Some(Chosen::File(_)) => Ok(&self.file),
+            _ => Err(format!("Panda's key cannot be used now: {why}.")),
+        }
+    }
+
+    fn file_chosen(&self) -> Option<&FileStore> {
+        match self.chosen.get() {
+            Some(Chosen::File(_)) => Some(&self.file),
+            _ => None,
+        }
+    }
+}
+
+impl KeyStore for FirstOrFile {
+    /// Where the key is: the first store's place, or the file's and why,
+    /// as the key's first use found (the key's place is shown after the
+    /// key is made: `key_view`). Before that, both, and nothing is asked.
+    fn place(&self) -> String {
+        match self.chosen.get() {
+            Some(Chosen::File(why)) => format!("{}, since {why}", self.file.place()),
+            Some(Chosen::First) => self.first.place(),
+            None => format!("{}, or else {}", self.first.place(), self.file.place()),
+        }
+    }
+
+    fn load(&self) -> Result<Option<Seed>, String> {
+        if let Some(file) = self.file_chosen() {
+            return file.load();
+        }
+        match self.first.load() {
+            Ok(Some(seed)) => {
+                let _ = self.chosen.set(Chosen::First);
+                Ok(Some(seed))
+            }
+            // (none there yet: the addition decides)
+            Ok(None) => Ok(None),
+            Err(Refused::NotInThisBuild(why)) => self.to_file(why)?.load(),
+            Err(Refused::Said(words)) => Err(words),
+        }
+    }
+
+    fn add(&self, seed: &Seed) -> Result<Option<Seed>, String> {
+        if let Some(file) = self.file_chosen() {
+            return file.add(seed);
+        }
+        match self.first.add(seed) {
+            Ok(theirs) => {
+                let _ = self.chosen.set(Chosen::First);
+                Ok(theirs)
+            }
+            Err(Refused::NotInThisBuild(why)) => self.to_file(why)?.add(seed),
+            Err(Refused::Said(words)) => Err(words),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,5 +527,268 @@ mod tests {
         fs::write(&file, [1u8; 64]).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         assert!(store.load().unwrap_err().contains("not a key Panda made"));
+    }
+
+    /// A first store for the tests, as the Keychain answers: none in this
+    /// build (an ad-hoc signature's -34018), another refusal, or a key
+    /// kept in memory, added only if none is there.
+    struct Fake {
+        load: Option<Refused>,
+        add: Option<Refused>,
+        held: Mutex<Option<[u8; 32]>>,
+        loads: std::sync::atomic::AtomicUsize,
+        adds: std::sync::atomic::AtomicUsize,
+    }
+
+    const WHY: &str = "this build of Panda is not signed for the Keychain";
+
+    impl Fake {
+        fn new(load: Option<Refused>, add: Option<Refused>) -> Arc<Fake> {
+            Arc::new(Fake {
+                load,
+                add,
+                held: Mutex::new(None),
+                loads: Default::default(),
+                adds: Default::default(),
+            })
+        }
+        /// As the Keychain answers a build signed ad hoc (seen on the Mac,
+        /// 2026-12-07): a read finds nothing, an addition is refused,
+        /// -34018.
+        fn not_in_this_build() -> Arc<Fake> {
+            Fake::new(None, Some(Refused::NotInThisBuild(WHY.into())))
+        }
+        /// A first store that says so on reading too.
+        fn not_in_this_build_at_all() -> Arc<Fake> {
+            let r = Some(Refused::NotInThisBuild(WHY.into()));
+            Fake::new(r.clone(), r)
+        }
+        fn calls(&self) -> (usize, usize) {
+            use std::sync::atomic::Ordering::SeqCst;
+            (self.loads.load(SeqCst), self.adds.load(SeqCst))
+        }
+    }
+
+    impl FirstStore for Fake {
+        fn place(&self) -> String {
+            "in the fake Keychain".into()
+        }
+        fn load(&self) -> Result<Option<Seed>, Refused> {
+            self.loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(r) = &self.load {
+                return Err(r.clone());
+            }
+            Ok(self.held.lock().unwrap().map(Seed::new))
+        }
+        fn add(&self, seed: &Seed) -> Result<Option<Seed>, Refused> {
+            self.adds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(r) = &self.add {
+                return Err(r.clone());
+            }
+            let mut held = self.held.lock().unwrap();
+            match *held {
+                Some(theirs) => Ok(Some(Seed::new(theirs))),
+                None => {
+                    *held = Some(**seed);
+                    Ok(None)
+                }
+            }
+        }
+    }
+
+    fn first_or_file(first: &Arc<Fake>, folder: &Path) -> Arc<Key> {
+        Arc::new(Key::new(Arc::new(FirstOrFile::new(
+            first.clone(),
+            FileStore::new(folder),
+        ))))
+    }
+
+    /// Eight threads' first uses over two `Key`s (two processes) at once:
+    /// the public keys they got.
+    fn eight_at_once(keys: [Arc<Key>; 2]) -> Vec<PublicKey> {
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        (0..8)
+            .map(|i| {
+                let k = keys[i % 2].clone();
+                let b = barrier.clone();
+                std::thread::spawn(move || {
+                    b.wait();
+                    k.public().unwrap()
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect()
+    }
+
+    /// The Keychain answering that this build has none (-34018), to the
+    /// addition only (as the real one does) or to the reading too: the key
+    /// is the file's, made once however many first uses race (20 rounds
+    /// of 8 threads over two processes' stores), found again by the next
+    /// process, and its place names the file and why.
+    #[test]
+    fn with_no_first_store_in_the_build_the_key_is_one_file() {
+        for round in 0..40 {
+            let d = tempfile::tempdir().unwrap();
+            let folder = d.path().join("ssh");
+            let first = if round % 2 == 0 {
+                Fake::not_in_this_build()
+            } else {
+                Fake::not_in_this_build_at_all()
+            };
+            let got = eight_at_once([
+                first_or_file(&first, &folder),
+                first_or_file(&first, &folder),
+            ]);
+            assert!(
+                got.iter().all(|k| k.key_data() == got[0].key_data()),
+                "round {round}: two keys made"
+            );
+            assert_eq!(fs::read_dir(&folder).unwrap().count(), 1, "round {round}");
+            let again = first_or_file(&first, &folder);
+            assert_eq!(again.public().unwrap().key_data(), got[0].key_data());
+            let file = folder.join(FILE_NAME);
+            assert_eq!(
+                again.place(),
+                format!(
+                    "in a file of Panda's data folder ({}), since {WHY}",
+                    file.display()
+                )
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let m = fs::metadata(&file).unwrap();
+                assert_eq!((m.mode() & 0o777, m.len()), (0o600, 32));
+                assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o777, 0o700);
+            }
+        }
+    }
+
+    /// A first store that answers: the key is its, made once in it however
+    /// many first uses race, and the file is never read nor made, even
+    /// when one is there.
+    #[test]
+    fn a_first_store_that_answers_never_touches_the_file() {
+        for round in 0..20 {
+            let d = tempfile::tempdir().unwrap();
+            let folder = d.path().join("ssh");
+            let first = Fake::new(None, None);
+            let got = eight_at_once([
+                first_or_file(&first, &folder),
+                first_or_file(&first, &folder),
+            ]);
+            assert!(
+                got.iter().all(|k| k.key_data() == got[0].key_data()),
+                "round {round}: two keys made"
+            );
+            assert!(!folder.exists(), "round {round}: a file store made");
+            // the first's key is the one the threads got, made once
+            let k = first_or_file(&first, &folder);
+            assert_eq!(k.public().unwrap().key_data(), got[0].key_data());
+            assert_eq!(k.place(), "in the fake Keychain");
+            assert!(!folder.exists());
+        }
+        // a key file there already (an earlier build's): not read, not used
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().join("ssh");
+        let old = Key::new(Arc::new(FileStore::new(&folder)))
+            .public()
+            .unwrap();
+        let before = fs::read(folder.join(FILE_NAME)).unwrap();
+        let first = Fake::new(None, None);
+        let k = first_or_file(&first, &folder);
+        let new = k.public().unwrap();
+        assert_ne!(new.key_data(), old.key_data());
+        assert!(first.held.lock().unwrap().is_some());
+        assert_eq!(k.place(), "in the fake Keychain");
+        assert_eq!(fs::read(folder.join(FILE_NAME)).unwrap(), before);
+        // a file that Panda would refuse is not even looked at
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(folder.join(FILE_NAME), fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(
+                first_or_file(&first, &folder).public().unwrap().key_data(),
+                new.key_data()
+            );
+        }
+    }
+
+    /// Every other refusal of the first store (locked since the restart,
+    /// cancelled, not a seed, an unknown status), on reading or on adding,
+    /// is the answer, in its words, and no file is made; the place stays
+    /// undecided. So is "none in this build" after the first held a key
+    /// (which a signing cannot change within a process).
+    #[test]
+    fn every_other_refusal_of_the_first_is_said_and_makes_no_file() {
+        let locked = || Some(Refused::Said("unlock it, then sync again".into()));
+        for (load, add) in [(locked(), None), (None, locked())] {
+            let d = tempfile::tempdir().unwrap();
+            let folder = d.path().join("ssh");
+            let first = Fake::new(load, add);
+            let k = first_or_file(&first, &folder);
+            assert_eq!(
+                k.private().unwrap_err(),
+                "unlock it, then sync again",
+                "{:?}",
+                first.calls()
+            );
+            assert!(
+                k.place()
+                    .starts_with("in the fake Keychain, or else in a file")
+            );
+            assert!(!folder.exists());
+            assert!(first.held.lock().unwrap().is_none());
+        }
+        // a first store that held a key, then says this build has none:
+        // refused, the file untouched
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().join("ssh");
+        let first = Fake::not_in_this_build();
+        *first.held.lock().unwrap() = Some([7; 32]);
+        let store = FirstOrFile::new(first.clone(), FileStore::new(&folder));
+        assert!(store.load().unwrap().is_some());
+        assert_eq!(
+            store.add(&Seed::new([8; 32])).unwrap_err(),
+            format!("Panda's key cannot be used now: {WHY}.")
+        );
+        assert_eq!(store.place(), "in the fake Keychain");
+        assert!(!folder.exists());
+    }
+
+    /// Before the key's first use the place names both and asks the first
+    /// store nothing; after it, the store the first use found.
+    #[test]
+    fn the_place_is_the_first_use_s_and_asks_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().join("ssh");
+        let file = folder.join(FILE_NAME);
+        for (first, then) in [
+            (Fake::new(None, None), "in the fake Keychain".to_string()),
+            (
+                Fake::not_in_this_build(),
+                format!(
+                    "in a file of Panda's data folder ({}), since {WHY}",
+                    file.display()
+                ),
+            ),
+        ] {
+            let k = Key::new(Arc::new(FirstOrFile::new(
+                first.clone(),
+                FileStore::new(&folder),
+            )));
+            assert_eq!(
+                k.place(),
+                format!(
+                    "in the fake Keychain, or else in a file of Panda's data folder ({})",
+                    file.display()
+                )
+            );
+            assert_eq!(first.calls(), (0, 0));
+            k.public().unwrap();
+            assert_eq!(k.place(), then);
+        }
     }
 }

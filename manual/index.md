@@ -125,6 +125,7 @@ Panda believes what came only when every file of the new commits is there: a hos
 ### Panda's SSH key (the Mac application)
 
 The Mac application cannot start your computer's `ssh`, so it connects by itself, with **one key of its own** for all your libraries: an Ed25519 key, made the first time you sync or look at it, kept in iCloud Keychain.
+A build of Panda that is not signed for the Keychain, as the Mac application is for now, keeps it instead in a file of its own data folder, readable by you only, and "Git: Panda's SSH key…" says so; a later build that is signed for the Keychain will make a key of its own there, to be added again.
 Panda never shows its private half, never writes it into a library, and never reads your `~/.ssh`, your agent or your `~/.ssh/config` (so a name from `~/.ssh/config` is not known to it: use the host's own name in the address).
 
 To see it, choose "Git: Panda's SSH key…" in the command list. There is:

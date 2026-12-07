@@ -196,16 +196,26 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_default();
     // Sync now with Panda's own SSH (DESIGN, "Git in Panda", "Panda's
-    // own SSH"), its key in the Keychain; the bench's build, signed ad
-    // hoc, keeps it in a file of the data folder (`ssh/ed25519`, 0600) and
-    // never calls the Keychain
+    // own SSH"), its key in the Keychain where this build has one, else
+    // (the Keychain refusing a build signed ad hoc, -34018, and only that)
+    // in a file of the data folder (`ssh/ed25519`, 0600). The bench's
+    // build keeps it in the file and never calls the Keychain, unless the
+    // launch check asks for the shipped build's choice
+    // (`PANDA_BENCH_SHIPPED_KEY=1`, read by the bench build only)
     #[cfg(not(feature = "bench"))]
-    shell::sync_by(panda_server::git::SyncBy::own(
+    shell::sync_by(panda_server::git::SyncBy::own_first_or_file(
         &data,
         Arc::new(keychain::Keychain),
     ));
     #[cfg(feature = "bench")]
-    shell::sync_by(panda_server::git::SyncBy::own_in_file(&data));
+    shell::sync_by(
+        if std::env::var_os("PANDA_BENCH_SHIPPED_KEY").is_some_and(|v| v == "1") {
+            eprintln!("bench: the shipped build's key store");
+            panda_server::git::SyncBy::own_first_or_file(&data, Arc::new(keychain::Keychain))
+        } else {
+            panda_server::git::SyncBy::own_in_file(&data)
+        },
+    );
     let recent = shell::recent(&data);
     let last = shell::last(&data);
     let zoom = menubar::zoom(&data);
