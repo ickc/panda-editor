@@ -3,6 +3,7 @@
 // `#path` (with `#fragment` after it for a place in it), so that reload,
 // back and forward work and an address can be opened on another device.
 
+import { redoDepth, undoDepth } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 
 import { serverAddress } from "./address";
@@ -917,6 +918,12 @@ function offeredNow(): (name: string) => boolean {
 function situation(): Situation {
   const tab = current();
   const state = tab?.view.state;
+  // (Undo and Redo: a field's own list always, the page cannot see it;
+  // else the table editor's steps, or the text's)
+  const field = undoIsTheFields();
+  const steps = (back: boolean) =>
+    field ||
+    (tableEditor.isOpen() ? tableEditor.canStep(back) : state !== undefined && !state.readOnly && (back ? undoDepth(state) : redoDepth(state)) > 0);
   const asText = tab?.session.shownAsText ?? false;
   const markdown = tab !== null && (tab.kind === "markdown" || tab.kind === "notebook");
   return {
@@ -932,7 +939,23 @@ function situation(): Situation {
     "temporary-tab": tab?.temporary === true,
     "closed-tab": closedTabs.some((c) => tabs.find(c.path) === null && fileSet.has(c.path)),
     "file-chosen": actions?.chosen ?? false,
+    undoable: steps(true),
+    redoable: steps(false),
   };
+}
+
+/** Whether Undo and Redo are the web view's own where the focus is, as
+ * Cmd-Z there is (the page takes it only in the text and the table
+ * editor's cells): a field (the find panel's, a dialog's, a cell being
+ * written), something else editable that is not the text, or the
+ * preview's frame. VS Code's rule (`EditorOrNativeTextInputCommand`:
+ * the editor focused, its own undo; an input or a textarea, the
+ * document's; elsewhere, the editor's). */
+function undoIsTheFields(): boolean {
+  const at = document.activeElement;
+  if (!(at instanceof HTMLElement)) return false;
+  if (/^(INPUT|TEXTAREA|IFRAME)$/.test(at.tagName)) return true;
+  return at.isContentEditable && at.closest(".cm-content") === null;
 }
 
 /** Whether each switch of the menus is on (menus.json's `tick` and `on`). */
@@ -2840,12 +2863,16 @@ window.addEventListener("keydown", (e) => {
 // a new tab, the cursor in it (New Note's draft is typed in at once).
 // A command of the menus (menus.json) runs as from the command list, and
 // says why when it cannot act; it is taken (not left to the application)
-// whenever the page has it. New Tab, Close Tab and the tab keys are their
+// whenever the page has it, but for Undo and Redo in a field, which are
+// the web view's own there (`undoIsTheFields`). New Tab, Close Tab and the tab keys are their
 // keys' (left when they do nothing: Close Tab with no tab open, the
 // window closes; Ctrl-Tab with one file tab, the next library shows).
 listenToApp(window, {
   command: (name) => {
     if (KEY_COMMANDS.has(name)) return runCommandNamed(name, () => app[name]?.() ?? false);
+    // Edit > Undo and Redo where the key is the web view's (a field):
+    // left, and the application gives it to the web view's own list
+    if ((name === "edit.undo" || name === "edit.redo") && undoIsTheFields()) return false;
     if (!(name in app) && !(name in ALL_EDITOR_COMMANDS)) return false;
     runCommand(name);
     return true;

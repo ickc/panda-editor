@@ -18,7 +18,7 @@ import {
 } from "./collab";
 import { history } from "@codemirror/commands";
 import { search } from "@codemirror/search";
-import { type ChangeDesc, ChangeSet, Compartment, EditorState, type Extension, StateEffect, StateField, Text, Transaction } from "@codemirror/state";
+import { type ChangeDesc, ChangeSet, Compartment, EditorState, type Extension, Prec, StateEffect, StateField, Text, Transaction } from "@codemirror/state";
 import { Decoration, drawSelection, EditorView, highlightSpecialChars, tooltips, type ViewUpdate } from "@codemirror/view";
 
 import { serverAddress } from "./address";
@@ -152,6 +152,25 @@ const freshTextField = StateField.define<boolean>({
       s.field(f) && s.doc.length > 0 ? Decoration.set(Decoration.mark({ class: "pd-fresh" }).range(0, s.doc.length)) : Decoration.none,
     ),
 });
+
+
+/** WebKit's own undo (Edit > Undo in a field, the system's undo
+ * elsewhere) undoes the text too when its list holds typing the text's
+ * history undid already: it asks the text by a `beforeinput` of
+ * `historyUndo`, which CodeMirror's history takes as its undo, though the
+ * focus is in the find panel's field or a dialog's (seen on the Mac,
+ * 2026-12-07, before and after Edit > Undo became
+ * the page's). Taken and dropped while the text has no focus: the text
+ * is undone only where the person is. */
+const notOthersUndo = Prec.highest(
+  EditorView.domEventHandlers({
+    beforeinput: (e, view) => {
+      if ((e.inputType !== "historyUndo" && e.inputType !== "historyRedo") || view.hasFocus) return false;
+      e.preventDefault();
+      return true;
+    },
+  }),
+);
 
 export class Session {
   readonly view: EditorView;
@@ -308,6 +327,7 @@ export class Session {
         // (every key is the keymap's: nothing is bound here)
         // (CodeMirror's, and two spaces of no width it misses: whitespace.ts)
         highlightSpecialChars(specialChars),
+        notOthersUndo,
         history(),
         drawSelection(),
         // several cursors, as VS Code (DESIGN, "Several cursors")

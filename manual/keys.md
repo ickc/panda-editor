@@ -66,8 +66,8 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 
 ### Edit
 
-- Undo
-- Redo
+- Undo (Cmd-Z)
+- Redo (Shift-Cmd-Z)
 - Cut
 - Copy
 - Paste

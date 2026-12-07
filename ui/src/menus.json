@@ -49,8 +49,8 @@
     {
       "title": "Edit",
       "items": [
-        { "system": "undo" },
-        { "system": "redo" },
+        { "command": "edit.undo", "title": "Undo", "key": "secondary-z", "when": ["undoable"] },
+        { "command": "edit.redo", "title": "Redo", "key": "secondary-shift-z", "when": ["redoable"] },
         "-",
         { "system": "cut" },
         { "system": "copy" },

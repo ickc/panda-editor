@@ -100,8 +100,6 @@ pub const SYSTEM: &[&str] = &[
     "show_all",
     "quit",
     "open_recent",
-    "undo",
-    "redo",
     "cut",
     "copy",
     "paste",
@@ -808,7 +806,10 @@ mod tests {
         assert!(bad(r#"["-"]"#).is_ok());
         assert!(bad(r#"[{"system": "nothing"}]"#).is_err());
         assert!(bad(r#"[{"system": "next_tab"}]"#).is_err());
-        assert!(bad(r#"[{"system": "undo", "title": "Undo"}]"#).is_err());
+        assert!(bad(r#"[{"system": "copy", "title": "Copy"}]"#).is_err());
+        // (Undo and Redo are the page's commands since
+        // Not macOS's items)
+        assert!(bad(r#"[{"system": "undo"}]"#).is_err());
         assert!(bad(r#"[{"app": "format-disk", "title": "Format"}]"#).is_err());
         assert!(bad(r#"[{"app": "save"}]"#).is_err());
         assert!(bad(r#"[{"command": "format.strong"}]"#).is_err());

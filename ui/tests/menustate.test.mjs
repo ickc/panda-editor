@@ -46,6 +46,17 @@ test("each switch takes one convention, as DESIGN's table says", () => {
   assert.equal(isSwitch("nothing"), false);
 });
 
+test("Edit > Undo and Redo are the page's commands, greyed with no step to take", () => {
+  assert.ok(RULES.has("edit.undo") && RULES.has("edit.redo"));
+  assert.equal(RULES.get("edit.undo").title, "Undo");
+  assert.equal(canAct("edit.undo", now()), true);
+  assert.equal(canAct("edit.undo", now("undoable")), false);
+  assert.equal(canAct("edit.undo", now("redoable")), true);
+  assert.equal(canAct("edit.redo", now("redoable")), false);
+  assert.equal(canAct("edit.redo", now("undoable")), true);
+  assert.ok(menuState(now("undoable"), everything, nothingOn).off.includes("edit.undo"));
+});
+
 test("Show Whitespace acts in the text view only; a note's commands with a note; Insert Table outside a table", () => {
   assert.equal(canAct("view.whitespace", now()), true);
   assert.equal(canAct("view.whitespace", now("text-view")), false);

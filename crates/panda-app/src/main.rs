@@ -41,6 +41,9 @@ mod macos {
     }
     pub fn finish_menus(_: &[super::Finish]) {}
     pub fn set_menu_items(_: &[panda_server::menubar::ItemNow]) {}
+    pub fn undo_or_redo(_: bool) -> bool {
+        false
+    }
 }
 
 use std::collections::HashMap;
@@ -1226,6 +1229,9 @@ fn menu_event(app: &AppHandle, id: &str) {
     eprintln!("bench: menu {id}");
     let action = lock(&app.state::<Shell>().menu_actions).get(id).copied();
     match action {
+        Some(Action::Page(name @ ("edit.undo" | "edit.redo"))) => {
+            undo_or_redo(app, name);
+        }
         Some(Action::Page(name)) => {
             // (a command of the page: told to the page in front, which
             // runs it as from the command list, saying why when it cannot
@@ -1253,6 +1259,44 @@ fn menu_event(app: &AppHandle, id: &str) {
             }
         }
     }
+}
+
+/// Edit > Undo or Redo (`edit.undo`, `edit.redo`),
+/// as Cmd-Z and Shift-Cmd-Z do where the focus is: VS Code's rule
+/// (`EditorOrNativeTextInputCommand`). A library's window the key window:
+/// its page's command, the editor's own undo (the text's, the table
+/// editor's), unless the page leaves it (the focus in a field, a cell
+/// being written, the preview's frame), when the web view's own list
+/// undoes, as the key does there. Any other key window (a file opened on
+/// its own, a panel): macOS's own action, as its items sent before. The
+/// application's menu items cannot ask WebKit's list alone: it holds only
+/// what was typed natively, not what the editor writes itself (a converted
+/// paste, a command, an undo made by the key).
+fn undo_or_redo(app: &AppHandle, name: &'static str) {
+    let redo = name == "edit.redo";
+    let key = lock(&app.state::<Shell>().windows)
+        .keys()
+        .cloned()
+        .collect::<Vec<String>>()
+        .into_iter()
+        .filter_map(|l| app.get_webview_window(&l))
+        .find(|w| w.is_focused().unwrap_or(false));
+    let Some(window) = key else {
+        #[cfg(feature = "bench")]
+        eprintln!("bench: {name} to the key window");
+        macos::undo_or_redo(redo);
+        return;
+    };
+    let main = app.clone();
+    tell_page(&window, shell::ToPage::Command(name), move |left| {
+        if left {
+            #[cfg(feature = "bench")]
+            eprintln!("bench: {name} left by the page");
+            let _ = main.run_on_main_thread(move || {
+                macos::undo_or_redo(redo);
+            });
+        }
+    });
 }
 
 /// The application's own action `name` (`menubar::APP`), chosen in a menu.
@@ -1720,8 +1764,6 @@ fn submenu(
                     "hide_others" => PredefinedMenuItem::hide_others(app, None)?,
                     "show_all" => PredefinedMenuItem::show_all(app, None)?,
                     "quit" => PredefinedMenuItem::quit(app, None)?,
-                    "undo" => PredefinedMenuItem::undo(app, None)?,
-                    "redo" => PredefinedMenuItem::redo(app, None)?,
                     "cut" => PredefinedMenuItem::cut(app, None)?,
                     "copy" => PredefinedMenuItem::copy(app, None)?,
                     "paste" => PredefinedMenuItem::paste(app, None)?,

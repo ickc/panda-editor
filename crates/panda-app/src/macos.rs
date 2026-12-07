@@ -450,6 +450,20 @@ pub fn finish_menus(items: &[super::Finish]) {
     }
 }
 
+/// Edit > Undo (or Redo, `redo`) given to the key window as macOS's own
+/// items give theirs: `undo:` (`redo:`) through its responder chain, with
+/// no target. A web view takes it to its own list (what was typed in a
+/// field), a panel to its field. Whether one took it. On the main thread.
+pub fn undo_or_redo(redo: bool) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let action = if redo { sel!(redo:) } else { sel!(undo:) };
+    // SAFETY: no target, no sender: as macOS's own Undo and Redo items
+    // send theirs; a selector every responder may answer or pass on.
+    unsafe { NSApplication::sharedApplication(mtm).sendAction_to_from(action, None, None) }
+}
+
 /// Each item of the menu bar that says its state, as it is to be now
 /// (DESIGN, "Menus that say their state"; `menubar::items_now`): enabled
 /// or greyed, ticked or not (AppKit's `NSControlStateValueOn`, 1), its

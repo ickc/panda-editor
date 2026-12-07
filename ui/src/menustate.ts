@@ -37,6 +37,11 @@ export const NEEDS = [
   // a note or a folder chosen in the files (the note open, unless the
   // person moved in the tree)
   "file-chosen",
+  // a step to undo, or to redo, where Undo and Redo act now (the text's,
+  // the table editor's; a field's own list, which the page cannot see,
+  // always)
+  "undoable",
+  "redoable",
 ] as const;
 
 export type Need = (typeof NEEDS)[number];
