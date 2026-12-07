@@ -506,7 +506,7 @@ proptest! {
             Err(NotebookError::ReadsBack { .. }) => return Ok(()),
             // or where a hostile line typed leaves a fence open that runs on
             // into a cell the edit did not touch
-            Err(NotebookError::Joined { .. }) => return Ok(()),
+            Err(NotebookError::Joined { .. } | NotebookError::Rewritten { .. }) => return Ok(()),
             Err(e) => return Err(TestCaseError::fail(e.to_string())),
         };
         let again = Notebook::read(saved.notebook.bytes().to_vec()).unwrap();
@@ -1453,6 +1453,81 @@ fn a_twin_matched_by_jupytext_is_not_refused_as_joined() {
     ));
 }
 
+/// Two Markdown cells, the second `x` then
+/// an indented line. Removing `x` makes the second begin, after the blank
+/// lines between cells, with an indented line, which Jupytext's reading
+/// takes for an indented code block continuing the first cell. Before, the
+/// save wrote the first cell with the second's text and dropped the
+/// second, in silence; the edit did not touch the first. Now it is
+/// refused, in words; the second cell removed whole, or written in a
+/// region (which holds an indented first line), saves.
+#[test]
+fn a_cell_another_runs_into_is_not_rewritten() {
+    let cell = |kind, source: &str| Cell {
+        kind,
+        source: source.into(),
+        metadata: vec![],
+    };
+    let cells = vec![
+        cell(CellType::Markdown, "a"),
+        cell(CellType::Markdown, "x\n    y"),
+        cell(CellType::Code, "z = 1"),
+    ];
+    let st = FileStyle {
+        unit: Some(" "),
+        nl: "\n",
+        final_nl: true,
+        shuffle: false,
+        ascii: false,
+        source_string: false,
+        unknown_keys: false,
+        ids: true,
+    };
+    let nb = Notebook::read(file_of(&mut Rng(1), &cells, Some("python"), &st)).unwrap();
+    assert!((0..nb.base.blocks.len()).all(|b| nb.read_alike(b)));
+    let text = nb.text();
+    assert!(text.contains("a\n\n\nx\n    y\n"), "{text}");
+    let e = nb
+        .with_text(&text.replacen("x\n    y", "    y", 1))
+        .unwrap_err();
+    assert_eq!(
+        e,
+        NotebookError::Rewritten {
+            cell: 0,
+            line: "a".into()
+        }
+    );
+    assert!(e.waits());
+    let words = e.to_string();
+    assert!(
+        words.starts_with(
+            "Panda reads lines of another cell as part of its cell 1 (\u{201c}a\u{201d})"
+        ),
+        "{words}"
+    );
+    assert!(
+        words.contains("the notebook on disk is unchanged"),
+        "{words}"
+    );
+    // the second cell removed whole: saved
+    let saved = nb.with_text(&text.replacen("\n\nx\n    y", "", 1)).unwrap();
+    assert_eq!(saved.notebook.len(), 2);
+    assert_eq!(saved.notebook.cell(0).unwrap().1.trim(), "a");
+    assert_eq!(saved.notebook.cell(1).unwrap().1, "z = 1");
+    assert_eq!(saved.notebook.outputs(1).unwrap().outputs.len(), 1);
+    // written in a region: saved, as typed
+    let region = text.replacen(
+        "x\n    y",
+        "<!-- #region -->\n    y\n<!-- #endregion -->",
+        1,
+    );
+    let saved = nb.with_text(&region).unwrap();
+    assert_eq!(saved.notebook.len(), 3);
+    assert_eq!(saved.notebook.cell(1).unwrap().1, "    y");
+    assert_eq!(saved.notebook.cell(0).unwrap().1.trim(), "a");
+    assert_eq!(saved.notebook.outputs(2).unwrap().outputs.len(), 1);
+}
+
 /// Lines that make Jupytext's reading take a cell's neighbours into it:
 /// strings and fences left open, region and raw
 /// markers out of place, an HTML comment left open.
@@ -1958,6 +2033,12 @@ fn one_cell_edit_holds(seed: u64) -> Result<bool, TestCaseError> {
         Err(NotebookError::Joined { cell, .. }) => {
             prop_assert!(cell != i, "the edited cell refused as joined\n{}", text);
         }
+        // The edit makes another cell's lines read as part of a cell
+        // it did not touch (an indented line after blank lines continuing
+        // a Markdown cell): refused, never naming the edited cell
+        Err(NotebookError::Rewritten { cell, .. }) => {
+            prop_assert!(cell != i, "the edited cell refused as rewritten\n{}", text);
+        }
         Err(e) => prop_assert!(false, "{}", e),
     }
     Ok(true)
@@ -1994,6 +2075,11 @@ fn the_hunts_counterexamples_hold() {
         15302535651905431090,
         2006652474645446403,
         2218314095250086946,
+        // A Markdown cell's first line removed, so that it begins,
+        // after blank lines, with an indented line, which the reading
+        // takes for code continuing the cell before (that cell rewritten
+        // with it before; refused now)
+        2021038308400812800,
         // The opening line of a Markdown cell's fence removed, its
         // closing line then opens one that runs to the end of the text,
         // into the next cell (dropped by the save before; refused now)

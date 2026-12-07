@@ -76,13 +76,23 @@ pub enum NotebookError {
     /// being typed this is a moment's state: the server waits for a long
     /// pause before telling ([`NotebookError::waits`]).
     Joined { cell: usize, line: String },
+    /// A cell the edit did not touch that the save would rewrite with
+    /// lines of another cell (an edit that makes the
+    /// next cell's text read as part of it, an indented line after blank
+    /// lines continuing a Markdown cell): nothing is written. `cell` is
+    /// that cell (from 0), `line` its first line that is not blank. Waits
+    /// like [`NotebookError::Joined`].
+    Rewritten { cell: usize, line: String },
 }
 
 impl NotebookError {
     /// Whether the refusal may be a moment's typing (a fence opened and not
     /// yet closed), for a saver to wait on before it tells the person.
     pub fn waits(&self) -> bool {
-        matches!(self, NotebookError::Joined { .. })
+        matches!(
+            self,
+            NotebookError::Joined { .. } | NotebookError::Rewritten { .. }
+        )
     }
 }
 
@@ -140,6 +150,11 @@ impl fmt::Display for NotebookError {
             NotebookError::Joined { cell, line } => write!(
                 f,
                 "Panda reads its cell {n} (\u{201c}{line}\u{201d}) as part of another cell in this text, because something the edit leaves open (a code fence, a `'''` string) runs on into it. Saved, cell {n} would be lost, with its outputs, so the notebook on disk is unchanged. Close what is left open and the text is saved; to join two cells on purpose, remove what separates them.",
+                n = cell + 1
+            ),
+            NotebookError::Rewritten { cell, line } => write!(
+                f,
+                "Panda reads lines of another cell as part of its cell {n} (\u{201c}{line}\u{201d}) in this text, though the edit does not touch cell {n}: after blank lines, an indented line continues a Markdown cell, and a fence or marker left open runs on. Saved, cell {n} would be rewritten with them and the other cell lost, so the notebook on disk is unchanged. Undo what joins them (a Markdown cell can hold such lines between `<!-- #region -->` and `<!-- #endregion -->`); to join two cells on purpose, remove what separates them.",
                 n = cell + 1
             ),
         }
@@ -877,7 +892,19 @@ impl Notebook {
                         && self.outputs(i).is_none_or(|o| o.outputs.is_empty()))
             })
             .collect();
-        let Some(&first) = left.first() else {
+        // the cells it rewrites: another source than the file's, not
+        // only blank lines and spaces at its ends (which the reading gives
+        // a cell as its neighbours' markers say)
+        let rewritten: Vec<usize> = (0..chunks.len())
+            .filter(|&c| {
+                let i = chunks[c].0;
+                outs.iter().any(|o| {
+                    matches!(o, Out::Changed { index, source: Some(src), .. }
+                        if *index == i && src.trim() != self.cells[i].cell.source.trim())
+                })
+            })
+            .collect();
+        let Some(&first) = left.first().or(rewritten.first()) else {
             return Ok(());
         };
         let joined = |c: usize| {
@@ -904,6 +931,7 @@ impl Notebook {
             return Err(joined(first));
         }
         let mut gone = vec![false; old.len()];
+        let mut inserted = vec![false; old.len() + 1];
         // (where each line of the edited text was in the notebook's own
         // text, for a line the edit left)
         let mut was: Vec<Option<usize>> = vec![None; new.len()];
@@ -926,11 +954,11 @@ impl Notebook {
                         now[old_index + k] = Some(new_index + k);
                     }
                 }
-                DiffOp::Insert { .. } => {}
+                DiffOp::Insert { old_index, .. } => inserted[old_index] = true,
             }
         }
-        for c in left {
-            // the cell's lines and those between it and its neighbours
+        // the cell's lines and those between it and its neighbours
+        let span = |c: usize| {
             let from = if c == 0 {
                 chunks[c].1.start
             } else {
@@ -940,6 +968,41 @@ impl Notebook {
                 .get(c + 1)
                 .map_or(old.len(), |n| n.1.start)
                 .min(old.len());
+            from..to
+        };
+        // a cell rewritten must have been reached by the edit: a line
+        // of it or around it removed or changed, or one typed there
+        // (a cell removed whole, every line of it that is not blank gone)
+        let removed = |c: usize| {
+            chunks[c]
+                .1
+                .clone()
+                .all(|l| l >= old.len() || gone[l] || py::is_blank(old[l]))
+        };
+        for &c in &rewritten {
+            // with the cells removed next to it: what separated it from its
+            // neighbours then (a cell removed between two Markdown cells
+            // joins them, as the text shows)
+            let (mut a, mut b) = (c, c);
+            while a > 0 && removed(a - 1) {
+                a -= 1;
+            }
+            while b + 1 < chunks.len() && removed(b + 1) {
+                b += 1;
+            }
+            let r = span(a).start..span(b).end;
+            if !gone[r.clone()].iter().any(|&g| g) && !inserted[r.start..=r.end].iter().any(|&t| t)
+            {
+                let i = chunks[c].0;
+                return Err(NotebookError::Rewritten {
+                    cell: i,
+                    line: first_line(&self.cells[i].cell.source),
+                });
+            }
+        }
+        for c in left {
+            let r = span(c);
+            let (from, to) = (r.start, r.end);
             if gone[from..to].iter().any(|&g| g) {
                 continue;
             }
