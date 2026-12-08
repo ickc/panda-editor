@@ -3,13 +3,14 @@
 // `#path` (with `#fragment` after it for a place in it), so that reload,
 // back and forward work and an address can be opened on another device.
 
+import { redoDepth, undoDepth } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 
 import { serverAddress } from "./address";
 import "./style.css";
 import "./drawn.css";
 
-import { ALL_EDITOR_COMMANDS, availableIn, commandsOf, notebookOnly, outlineOnly, TITLES } from "./commands";
+import { ALL_EDITOR_COMMANDS, availableIn, commandsOf, indentOf, notebookOnly, outlineOnly, pasteSetting, TITLES } from "./commands";
 import { Connection } from "./connection";
 import { Contents } from "./contents";
 import { type Kept, keptIn, keptText, Session, sendKept, setLibraryReadOnly } from "./editor";
@@ -47,6 +48,7 @@ import {
 import { shownKeys } from "./keys";
 import { KEY_COMMANDS, listenToApp } from "./appevent";
 import { Layout, type Pane } from "./layout";
+import { DEFAULT_INDENT, type Indent } from "./lists";
 import { onCodeLoading, retryCode } from "./code";
 import { onMathLoading, retryMath, setMathFont } from "./mathload";
 import { DEFAULT_LOOK, Look } from "./look";
@@ -79,6 +81,10 @@ import { Tab } from "./tab";
 import { NUMBERS, rememberedTabs, rememberedTabsOf, savedTabsOf, Tabs } from "./tabs";
 import { FileTree } from "./tree";
 import { Git } from "./git";
+import { Commit } from "./commit";
+import { Sync } from "./sync";
+import { SshKey } from "./sshkey";
+import "./commit.css";
 
 function element<T extends HTMLElement>(id: string): T {
   const e = document.getElementById(id);
@@ -186,6 +192,10 @@ const look = new Look(layout, preview, {
 });
 /** The person's settings file, for Panda's menu's last line. */
 let settingsPath = "";
+/** Their level of indentation (DESIGN, "The person's settings file"). */
+let indent: Indent = DEFAULT_INDENT;
+/** Whether a paste of HTML writes Markdown (their `paste`). */
+let pasteMarkdown = true;
 /** The menus' state (menustate.ts; DESIGN, "Menus that say their state"):
  * whether the application around the server has menus that follow it
  * (`hello`'s `menus`), what it was told last, and the moment it is looked
@@ -424,9 +434,13 @@ function pandaMenu(): MenuItems {
   // (the branch, or why git is not read: the status line's, which has no
   // room on a phone)
   const gitLine = narrow ? git.menuLine() : null;
+  const syncLine = narrow ? sync.menuLine() : null;
   return [
     ...(trust === null ? [] : [{ ...trust, keys: "" }, null]),
-    ...(gitLine === null ? [] : [{ label: gitLine, keys: "", disabled: true, run: () => {} }, null]),
+    // (where Panda may write: Commit…, as the branch in the status line)
+    ...(gitLine === null ? [] : [{ label: git.writes ? `${gitLine}: commit…` : gitLine, keys: "", disabled: !git.writes, run: () => commit.open() }, null]),
+    // (where this Panda syncs: Sync now, as the sync in the status line)
+    ...(syncLine === null ? [] : [{ ...syncLine, keys: "", run: () => void sync.press() }, null]),
     // (a phone's Write / Read is its preview's switch; its words say what
     // it does, Show or Hide, as the Mac's View menu)
     ...(narrow || previewSwitch.isAbsent
@@ -537,6 +551,41 @@ const library = new LibraryTrust(
   element<HTMLDialogElement>("trust-choice"),
   element<HTMLButtonElement>("trust"),
 );
+/** Commit… and a note's changes discarded (commit.ts; DESIGN, "Git in
+ * Panda", "Commit and discard"): only where Panda may write to the
+ * repository. */
+const commit = new Commit(
+  {
+    conn,
+    say: (t) => status.say(t),
+    currentPath: () => current()?.path ?? null,
+  },
+  element<HTMLDialogElement>("commit"),
+  git,
+);
+/** Panda's own SSH key and a new host's question (sshkey.ts; DESIGN,
+ * "Panda's own SSH"): only where this Panda syncs with its own SSH
+ * (the applications). */
+const sshKey = new SshKey(
+  { conn, say: (t) => status.say(t), openTab: (url) => openTab(url) },
+  git,
+  element<HTMLDialogElement>("ssh-key"),
+  element<HTMLDialogElement>("new-host"),
+);
+/** Sync now (sync.ts; DESIGN, "Git in Panda", "Sync"):
+ * only where this Panda syncs (`--git`, the applications). */
+const sync = new Sync(
+  {
+    conn,
+    say: (t) => status.say(t),
+    raise: (k, t, d, a) => status.raise(k, t, d, a),
+    clear: (k) => status.clear(k),
+    askNewHost: () => sshKey.askNewHost(),
+  },
+  element("git-sync"),
+  git,
+  element<HTMLDialogElement>("compare"),
+);
 /** The library switcher (switcher.ts; DESIGN, "The library switcher"):
  * the library's name at the top of the files, a menu of the person's
  * libraries when an application around the server switches them. */
@@ -646,6 +695,9 @@ const app: AppCommands = {
   ...power.commands(),
   ...library.commands(),
   ...switcher.commands(),
+  ...commit.commands(),
+  ...sync.commands(),
+  ...sshKey.commands(),
   "notebook.live": () => {
     const tab = current();
     if (tab === null || tab.kind !== "notebook") return false;
@@ -869,7 +921,7 @@ function offeredNow(): (name: string) => boolean {
   const kind = current()?.kind ?? "markdown";
   const csvNow = (n: string) =>
     kind !== "csv" || n === "table.open_editor" || (n === "csv.show_text" ? tableEditor.isOpen() : n === "csv.show_table" ? !tableEditor.isOpen() : !n.startsWith("table.") || tableEditor.isOpen());
-  return (n) => availableIn(n, kind) && power.offers(n) && library.offers(n) && switcher.offers(n) && csvNow(n);
+  return (n) => availableIn(n, kind) && power.offers(n) && library.offers(n) && switcher.offers(n) && commit.offers(n) && sync.offers(n) && sshKey.offers(n) && csvNow(n);
 }
 
 /** The page's now, as the menus' table asks it (menustate.ts, `NEEDS`):
@@ -878,6 +930,12 @@ function offeredNow(): (name: string) => boolean {
 function situation(): Situation {
   const tab = current();
   const state = tab?.view.state;
+  // (Undo and Redo: a field's own list always, the page cannot see it;
+  // else the table editor's steps, or the text's)
+  const field = undoIsTheFields();
+  const steps = (back: boolean) =>
+    field ||
+    (tableEditor.isOpen() ? tableEditor.canStep(back) : state !== undefined && !state.readOnly && (back ? undoDepth(state) : redoDepth(state)) > 0);
   const asText = tab?.session.shownAsText ?? false;
   const markdown = tab !== null && (tab.kind === "markdown" || tab.kind === "notebook");
   return {
@@ -893,7 +951,23 @@ function situation(): Situation {
     "temporary-tab": tab?.temporary === true,
     "closed-tab": closedTabs.some((c) => tabs.find(c.path) === null && fileSet.has(c.path)),
     "file-chosen": actions?.chosen ?? false,
+    undoable: steps(true),
+    redoable: steps(false),
   };
+}
+
+/** Whether Undo and Redo are the web view's own where the focus is, as
+ * Cmd-Z there is (the page takes it only in the text and the table
+ * editor's cells): a field (the find panel's, a dialog's, a cell being
+ * written), something else editable that is not the text, or the
+ * preview's frame. VS Code's rule (`EditorOrNativeTextInputCommand`:
+ * the editor focused, its own undo; an input or a textarea, the
+ * document's; elsewhere, the editor's). */
+function undoIsTheFields(): boolean {
+  const at = document.activeElement;
+  if (!(at instanceof HTMLElement)) return false;
+  if (/^(INPUT|TEXTAREA|IFRAME)$/.test(at.tagName)) return true;
+  return at.isContentEditable && at.closest(".cm-content") === null;
 }
 
 /** Whether each switch of the menus is on (menus.json's `tick` and `on`). */
@@ -976,6 +1050,18 @@ function runCommand(name: string): boolean {
     }
     if (!library.offers(name)) {
       status.say(library.changeable ? (name === "library.trust" ? "This library is trusted on this device already." : "This library is restricted already.") : library.heldBack());
+      return false;
+    }
+    if (!commit.offers(name)) {
+      status.say(commit.notOffered());
+      return false;
+    }
+    if (!sync.offers(name)) {
+      status.say(sync.notOffered());
+      return false;
+    }
+    if (!sshKey.offers(name)) {
+      status.say(sshKey.notOffered());
       return false;
     }
     if (!switcher.offers(name)) {
@@ -1376,9 +1462,15 @@ let arrivingSince = 0;
  * ms, `explorerView.ts`; DESIGN, "The first opening of a library, shown
  * as it happens"). */
 const LISTING_SAY_MS = 800;
+/** The asking (its `arrivingSince`) whose timer has come: the timer's own
+ * word that the list has taken long. A browser's timer may come before
+ * its clock says the time is up (Firefox's, by a millisecond): the clock
+ * alone then said "not yet", and nothing asked again until the next
+ * message. */
+let arrivingLong = 0;
 /** Whether the status line says the list is still arriving. */
 function listingSaid(): boolean {
-  return !listWhole && arrivingSince > 0 && Date.now() - arrivingSince >= LISTING_SAY_MS;
+  return !listWhole && arrivingSince > 0 && (arrivingLong === arrivingSince || Date.now() - arrivingSince >= LISTING_SAY_MS);
 }
 /** Remembered tabs whose note was not found while the list was not whole:
  * kept (in the tabs remembered too), and opened behind when the note is
@@ -1694,7 +1786,14 @@ async function refreshList(): Promise<void> {
   listWhole = list.arriving !== true;
   arrivingSince = listWhole ? 0 : asked;
   // (the status line says it is still arriving once it has taken long)
-  if (!listWhole) setTimeout(showStatus, Math.max(0, asked + LISTING_SAY_MS - Date.now()));
+  if (!listWhole)
+    setTimeout(
+      () => {
+        arrivingLong = asked;
+        showStatus();
+      },
+      Math.max(0, asked + LISTING_SAY_MS - Date.now()),
+    );
   folders = new Set(list.folders);
   kindOf.clear();
   remoteFiles.clear();
@@ -2189,7 +2288,7 @@ function makeTab(path: string, opened: OpenAnswer, parent: HTMLElement | null): 
     styles,
     hidesMarkup,
     checksSpelling,
-    editorKeys(keys, app, apple, kind),
+    [editorKeys(keys, app, apple, kind), indentOf(indent, kind), pasteSetting.of(pasteMarkdown)],
     // links, `[[`, images and tables are a note's (and a notebook's:
     // its Markdown cells are Markdown)
     kind === "markdown" || kind === "notebook"
@@ -2287,7 +2386,9 @@ function applySettings(settings: Settings | undefined): string[] {
   look.set(settings ?? DEFAULT_LOOK);
   setMathFont(settings?.math.font ?? "tex");
   keys = resolve([...defaults(apple), ...(settings?.keymap ?? [])], apple, app);
-  for (const t of tabs.all()) t.session.setKeys(editorKeys(keys, app, apple, t.kind));
+  indent = settings?.indent ?? DEFAULT_INDENT;
+  pasteMarkdown = settings?.paste !== "plain";
+  for (const t of tabs.all()) t.session.setKeys([editorKeys(keys, app, apple, t.kind), indentOf(indent, t.kind), pasteSetting.of(pasteMarkdown)]);
   settingsPath = settings?.file ?? "";
   const rightKey = keyOf("view.right");
   rightToggle.title = `Show or close the right sidebar: Contents, History${rightKey === "" ? "" : ` (${rightKey})`}`;
@@ -2480,6 +2581,7 @@ conn.onReady((hello) => {
   library.hello(hello.trust);
   // (the core says what git is after `hello`, if it is anything)
   git.hello();
+  sync.changed();
   for (const t of tabs.all()) t.session.setGitBase(null);
   gitSeen = "";
   status.raise("library", (hello.notes ?? []).join(" "));
@@ -2635,6 +2737,8 @@ conn.onEvent((e) => {
   }
   if (e.t === "git") {
     git.changed(e);
+    commit.changed();
+    sync.changed();
     for (const t of tabs.all()) gitBaseOf(t);
     // (a commit made or another checked out: the History's commits too)
     const seen = `${e.state} ${e.head?.commit ?? ""}`;
@@ -2711,7 +2815,7 @@ conn.onEvent((e) => {
       const r = tab.renderings.take(e);
       // a patch of a rendering this page does not have: the whole, then
       if (r === null) void conn.request({ t: "render", path: e.path }).catch(() => {});
-      else if (shown) preview.show(e.path, r.html, r.blocks, e.keep);
+      else if (shown) preview.show(e.path, r.html, r.blocks, e.keep, r.inner);
       break;
     }
     case "outputs":
@@ -2775,12 +2879,16 @@ window.addEventListener("keydown", (e) => {
 // a new tab, the cursor in it (New Note's draft is typed in at once).
 // A command of the menus (menus.json) runs as from the command list, and
 // says why when it cannot act; it is taken (not left to the application)
-// whenever the page has it. New Tab, Close Tab and the tab keys are their
+// whenever the page has it, but for Undo and Redo in a field, which are
+// the web view's own there (`undoIsTheFields`). New Tab, Close Tab and the tab keys are their
 // keys' (left when they do nothing: Close Tab with no tab open, the
 // window closes; Ctrl-Tab with one file tab, the next library shows).
 listenToApp(window, {
   command: (name) => {
     if (KEY_COMMANDS.has(name)) return runCommandNamed(name, () => app[name]?.() ?? false);
+    // Edit > Undo and Redo where the key is the web view's (a field):
+    // left, and the application gives it to the web view's own list
+    if ((name === "edit.undo" || name === "edit.redo") && undoIsTheFields()) return false;
     if (!(name in app) && !(name in ALL_EDITOR_COMMANDS)) return false;
     runCommand(name);
     return true;

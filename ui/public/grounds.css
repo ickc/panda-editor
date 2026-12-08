@@ -11,6 +11,11 @@
    - muted: what is not content (markers, a path's folders, "Saved")
    - text: the text, the focus ring; and "the other ground": selected,
      pressed, highlighted are drawn as `text` on which `ground` is written
+   - raised-tint: the raised ground as a see-through tint, for the pieces
+     of the editor's text that have a ground (code, raw blocks): over the
+     ground it is `raised`; the selection, drawn behind the text, shows
+     through it, dimmed so that code's colours stay at 4.5:1 over it
+     (ui/tests/grounds.test.mjs)
    - seal: trouble only, always with words (a failed save, offline, an
      error)
 
@@ -50,6 +55,7 @@
   color-scheme: dark;
   --ground: #1c1c1c;
   --raised: #272727;
+  --raised-tint: rgb(49 49 49 / 0.51);
   --line: #3a3a3a;
   --muted: #989898;
   --text: #d2d2d2;
@@ -69,6 +75,7 @@
   color-scheme: light;
   --ground: #ffffff;
   --raised: #f4f4f4;
+  --raised-tint: rgb(240 240 240 / 0.73);
   --line: #dcdcdc;
   --muted: #5e5e5e;
   --text: #111111;

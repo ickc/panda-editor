@@ -66,6 +66,8 @@ test("the page tells the application what its menus say, when it changes", async
   // the document view: Show Whitespace greyed, the note's commands not;
   // spelling ticked (on at first), the preview's words Hide
   await expect.poll(() => last(p).off).toContain("view.whitespace");
+  expect(last(p).off).toContain("edit.undo");
+  expect(last(p).off).toContain("edit.redo");
   expect(last(p).off).not.toContain("format.strong");
   expect(last(p).off).not.toContain("find.open");
   expect(last(p).on).toContain("view.spelling");
@@ -82,6 +84,13 @@ test("the page tells the application what its menus say, when it changes", async
   await page.keyboard.type(" and more");
   await page.waitForTimeout(400);
   expect(told(p).length).toBe(before);
+  // Undo greyed until there is a step to undo, Redo until one is undone
+  expect(last(p).off).not.toContain("edit.undo");
+  expect(last(p).off).toContain("edit.redo");
+  await choose(page, "edit.undo");
+  await expect.poll(() => last(p).off).not.toContain("edit.redo");
+  await choose(page, "edit.redo");
+  await expect.poll(() => last(p).off).toContain("edit.redo");
   // the cursor in a table: Insert Table greyed (a new table goes after
   // the block the cursor is in, never in a table); out of it, not
   await at(page, "| 1 | 2 |");

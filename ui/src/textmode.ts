@@ -12,16 +12,13 @@
 // and its indentation only (its `LanguageSupport.language`, not the
 // extras its package adds).
 
-import { indentUnit, type LanguageSupport, syntaxHighlighting } from "@codemirror/language";
+import { type LanguageSupport, syntaxHighlighting } from "@codemirror/language";
 import { Compartment, type Extension, Facet, StateEffect } from "@codemirror/state";
 import { EditorView, highlightTrailingWhitespace, lineNumbers, ViewPlugin } from "@codemirror/view";
 import { classHighlighter } from "@lezer/highlight";
 
 import { onCodeArrived, supportForFile } from "./code";
 import { whitespaceMarks } from "./whitespace";
-
-/** The width of a level of indentation (commands.ts's `INDENT`). */
-const UNIT = "    ";
 
 /** A language's parser arrived: the text is coloured. */
 const arrived = StateEffect.define<null>();
@@ -46,8 +43,8 @@ export const whitespaceShown: Extension = [whitespaceMarks, highlightTrailingWhi
  * `name` is its file's name (a note's text view is given a Markdown
  * file's name: its own may be `.qmd`). The language is set again when its
  * parser arrives (a moment, the first time), and when the file is renamed
- * (`renamed`). `own`: a file of text's (its indentation by four spaces,
- * `data-kind`); a note's or an outline's text view keeps the document's
+ * (`renamed`). `own`: a file of text's (`data-kind`; its indentation is the
+ * person's level); a note's or an outline's text view keeps the document's
  * own. */
 export class TextMode {
   private readonly language = new Compartment();
@@ -66,7 +63,8 @@ export class TextMode {
     const support = supportForFile(this.name);
     this.waiting = support === undefined;
     return [
-      this.own ? [indentUnit.of(UNIT), EditorView.contentAttributes.of({ "data-kind": "text" })] : [],
+      // (its indentation is the person's level: commands.ts's `indentOf`)
+      this.own ? EditorView.contentAttributes.of({ "data-kind": "text" }) : [],
       lineNumbers(),
       syntaxHighlighting(classHighlighter),
       this.language.of(languageOf(support)),

@@ -43,6 +43,9 @@ fn library(library: &Path, data: &Path) -> Arc<AppState> {
         host: None,
         coordination: None,
         read_only: false,
+        git: false,
+        application: false,
+        sync: None,
     })
     .unwrap()
 }

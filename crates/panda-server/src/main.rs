@@ -1,6 +1,6 @@
-//! `panda open PATH [--tailnet PORT] [--data DIR] [--port N] [--ui DIR] [--settings FILE]`
+//! `panda open PATH [--tailnet PORT] [--data DIR] [--port N] [--ui DIR] [--settings FILE] [--git]`
 //! `panda serve FOLDER [--data DIR] [--port 7263] [--ui DIR] [--allow-login NAME --tailnet-name HOST]
-//!     [--secret-file FILE] [--settings FILE] [--no-memory] [--trusted] [--read-only]`
+//!     [--secret-file FILE] [--settings FILE] [--no-memory] [--trusted] [--read-only] [--git]`
 //! `panda export-git FOLDER [--data DIR] [-o FILE] [--author "Name <address>"]`
 
 #![forbid(unsafe_code)]
@@ -16,9 +16,10 @@ use panda_server::{AppState, Config, DEBOUNCE, open, stopped};
 
 const USAGE: &str =
     "usage: panda open PATH [--tailnet PORT] [--data DIR] [--port N] [--ui DIR] [--settings FILE]
+                  [--git]
        panda serve FOLDER [--data DIR] [--port 7263] [--ui DIR]
                    [--allow-login NAME --tailnet-name HOST] [--secret-file FILE]
-                   [--settings FILE] [--no-memory] [--trusted] [--read-only]
+                   [--settings FILE] [--no-memory] [--trusted] [--read-only] [--git]
        panda export-git FOLDER [--data DIR] [-o FILE] [--author \"Name <address>\"]
 
 open: opens a folder of Markdown files, or one note, for editing in a
@@ -57,6 +58,12 @@ once, on this device. --read-only: nothing in FOLDER is written (no edit, no
 note made, renamed, moved or removed, no .panda), as the Mac application's
 manual.
 
+--git (open and serve): the page may commit to the library's git repository
+and discard a note's changes (Commit...). Without it Panda shows the
+repository (the branch, what changed, a note's commits) and writes nothing to
+it, whatever the page asks; the page cannot turn it on. Commits are by
+user.name and user.email as git reads them; no hook runs.
+
 export-git: writes the library's whole history as a `git fast-import` stream,
 one commit for each version, oldest first, on the branch main, to standard
 output or to FILE. It only reads, and may run while a server has the library
@@ -81,6 +88,8 @@ struct ServeArgs {
     trusted: bool,
     /// Nothing written in the folder (`Config::read_only`).
     read_only: bool,
+    /// Git that writes (`Config::git`).
+    git: bool,
 }
 
 struct OpenArgs {
@@ -91,6 +100,8 @@ struct OpenArgs {
     port: u16,
     ui: PathBuf,
     settings: Option<PathBuf>,
+    /// Git that writes (`Config::git`).
+    git: bool,
 }
 
 struct ExportArgs {
@@ -141,6 +152,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut memory = true;
     let mut trusted = false;
     let mut read_only = false;
+    let mut git = false;
     let mut output = None;
     let mut author = git_export::DEFAULT_IDENTITY.to_string();
     while let Some(arg) = args.next() {
@@ -157,6 +169,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--no-memory" if serve => memory = false,
             "--trusted" if serve => trusted = true,
             "--read-only" if serve => read_only = true,
+            "--git" if !export => git = true,
             "--tailnet" if open => {
                 let port: u16 = value()?
                     .parse()
@@ -202,6 +215,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             port,
             ui: ui.unwrap_or_else(default_ui),
             settings,
+            git,
         })
     } else {
         Args::Serve(ServeArgs {
@@ -216,6 +230,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             memory,
             trusted,
             read_only,
+            git,
         })
     })
 }
@@ -295,6 +310,10 @@ async fn serve(args: ServeArgs) -> std::io::Result<()> {
         host: None,
         coordination: None,
         read_only: args.read_only,
+        git: args.git && !args.read_only,
+        application: false,
+        // Sync now through the system's ssh: with --git only
+        sync: (args.git && !args.read_only).then(panda_server::git::SyncBy::of_process),
     })?;
     // the loopback address only (DESIGN, "Security rules")
     let listener =
@@ -348,6 +367,9 @@ async fn open_path(args: OpenArgs) -> std::io::Result<()> {
         host: None,
         coordination: None,
         read_only: false,
+        git: args.git,
+        application: false,
+        sync: args.git.then(panda_server::git::SyncBy::of_process),
     })?;
     // the loopback address only (DESIGN, "Security rules")
     let listener =

@@ -122,6 +122,9 @@ async fn start_alone_by(
             temporary: top.path().join("app/tmp"),
         }),
         read_only: false,
+        git: false,
+        application: false,
+        sync: None,
     })
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

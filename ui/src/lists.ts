@@ -85,35 +85,266 @@ export function entered(text: string, col: number): Entered {
   return { kind: "continue", insert: `\n${lead.before}${nextMarker(lead.marker)}${gap}${lead.task === "" ? "" : "[ ] "}` };
 }
 
-/** How far an item moves in (`delta` > 0) or out (< 0) with Tab, among
- * the lines above it, nearest first: in, under the item before it at its
- * own level, by that item's marker and the spaces after it; out, to its
+/** A level of indentation: the person's `indent` setting (DESIGN, "The
+ * person's settings file"; "Commands and keys"), a number of spaces or the
+ * tab character. */
+export type Indent = number | "tab";
+
+/** Panda's own: four spaces. */
+export const DEFAULT_INDENT: Indent = 4;
+
+/** The reader's tab stop (CommonMark's): a tab goes to the next multiple
+ * of 4 columns. */
+export const TAB_STOP = 4;
+
+/** Whether a line is blank, in a quote or not (`>` alone is a quote's
+ * blank line). */
+export function blankLine(text: string): boolean {
+  return /^[ \t>]*$/.test(text);
+}
+
+/** The column at index `end` of `text` (tabs to the next stop). */
+export function columnAt(text: string, end: number): number {
+  let col = 0;
+  for (let i = 0; i < end; i++) col = text[i] === "\t" ? col + TAB_STOP - (col % TAB_STOP) : col + 1;
+  return col;
+}
+
+/** The columns of a level: a tab is a stop's. */
+export function levelColumns(indent: Indent): number {
+  return indent === "tab" ? TAB_STOP : indent;
+}
+
+/** An item's marker column. */
+export function markerColumn(lead: Lead): number {
+  return columnAt(lead.before, lead.before.length);
+}
+
+/** How far the text of an item is from its marker, as the reader counts
+ * it: the marker and the spaces after it, one when there are none or five
+ * and more (the text is then code that begins a column after one space). */
+export function textWidth(lead: Lead): number {
+  const head = lead.before + lead.marker;
+  const gap = columnAt(head + lead.gap, head.length + lead.gap.length) - columnAt(head, head.length);
+  return lead.marker.length + (gap === 0 || gap > 4 ? 1 : gap);
+}
+
+/** How far an item moves in (> 0) or out (< 0) with Tab, in columns,
+ * among the lines above it, nearest first: in, under the item before it at
+ * its own level, by a level (`indent`), kept where the reader still reads
+ * a list in that item: from that item's marker and the spaces after it to
+ * three columns more (a level of 4 under `100. ` is 5); out, to its
  * parent's level. 0 when there is no such item (the first item of a list
  * has nothing to go under; an item of the outermost list is out already). */
-export function shift(item: Lead, above: Iterable<string>, inward: boolean): number {
+export function shift(item: Lead, above: Iterable<string>, inward: boolean, indent: Indent = DEFAULT_INDENT): number {
+  const at = markerColumn(item);
   let seen = 0;
+  /** The columns of the items met between it and the item before it. */
+  const deeper: number[] = [];
   for (const text of above) {
     // (a list is not looked for far above, nor past a line at the margin
     // that is no item: the list began after it)
     if (++seen > 400) break;
-    if (text.trim() === "") continue;
+    if (blankLine(text)) continue;
     const lead = leadOf(text);
     if (lead === null || lead.marker === "") {
-      const indent = /^[ \t]*/.exec(text.slice(lead?.quote ?? 0))![0].length;
-      if (indent === 0 && (lead?.quote ?? 0) <= item.quote) break;
+      const indentation = /^[ \t]*/.exec(text.slice(lead?.quote ?? 0))![0].length;
+      if (indentation === 0 && (lead?.quote ?? 0) <= item.quote) break;
       continue;
     }
     if (lead.quote !== item.quote) {
       if (lead.quote < item.quote) break;
       continue;
     }
-    if (lead.markerAt === item.markerAt) {
-      if (inward) return lead.marker.length + Math.min(Math.max(lead.gap.length, 1), 4);
-    } else if (lead.markerAt < item.markerAt) {
-      return inward ? 0 : lead.markerAt - item.markerAt;
+    const col = markerColumn(lead);
+    if (col === at) {
+      if (inward) {
+        const least = textWidth(lead);
+        // a list in that item already: the item joins it, at its column
+        // (a level from here could land in that list's last item's text)
+        for (let k = deeper.length - 1; k >= 0; k--) if (deeper[k]! >= col + least && deeper[k]! <= col + least + 3) return deeper[k]! - at;
+        return Math.max(least, Math.min(levelColumns(indent), least + 3));
+      }
+    } else if (col > at) {
+      deeper.push(col);
+    } else if (col < at) {
+      if (inward) return 0;
+      // the parent: an item whose text the item is in (one at a lesser
+      // column whose text begins past it is another list beside it)
+      if (col + textWidth(lead) <= at) return col - at;
     }
   }
   return 0;
+}
+
+/** `text` (one line) moved `delta` columns in or out, its quote's `>`s
+ * kept: in, by a tab where the setting is the tab and a tab gives exactly
+ * that (its indentation begins on a stop), else by spaces before its
+ * marker or text; out, by taking off what a move in gave (a tab, or
+ * spaces), else its indentation written again a level less. A blank line
+ * is left as it is; a line is never moved out past its quote. */
+export function reindent(text: string, delta: number, indent: Indent = DEFAULT_INDENT): string {
+  if (delta === 0 || blankLine(text)) return text;
+  const q = leadOf(text)?.quote ?? 0;
+  const ws = /^[ \t]*/.exec(text.slice(q))![0];
+  const head = text.slice(0, q);
+  const rest = text.slice(q + ws.length);
+  const start = columnAt(head, q);
+  if (delta > 0) {
+    if (indent === "tab" && delta === TAB_STOP && start % TAB_STOP === 0) return head + "\t" + ws + rest;
+    return head + ws + " ".repeat(delta) + rest;
+  }
+  const end = columnAt(head + ws, q + ws.length);
+  const target = Math.max(start, end + delta);
+  const width = (w: string) => columnAt(head + w, q + w.length);
+  // what a move in gave, from the beginning or from the end
+  for (let k = 1; k <= ws.length; k++) {
+    if (width(ws.slice(k)) === target) return head + ws.slice(k) + rest;
+    if (width(ws.slice(0, ws.length - k)) === target) return head + ws.slice(0, ws.length - k) + rest;
+  }
+  // written again: tabs from stop to stop where the setting is the tab
+  let col = start;
+  let out = "";
+  while (indent === "tab" && col % TAB_STOP === 0 && col + TAB_STOP <= target) {
+    out += "\t";
+    col += TAB_STOP;
+  }
+  return head + out + " ".repeat(target - col) + rest;
+}
+
+/** The column a line's text (or marker) begins at, past its quote. */
+export function textColumn(text: string): number {
+  const q = leadOf(text)?.quote ?? 0;
+  return columnAt(text, q + /^[ \t]*/.exec(text.slice(q))![0].length);
+}
+
+/** After an item moved out (Shift-Tab), the rest of the list it left (the
+ * lines from `from` indented at least `at` columns, its marker's old
+ * column, and the blank lines among them) goes under the item, line
+ * `item` now: into the list the item has in it, at that list's column, or
+ * else at the column of its text (where the rest is not already within
+ * three columns of it), so that the reader reads those items as the
+ * moved item's, not as its neighbours or code. `lines` is changed in
+ * place; returns the lines changed. */
+export function underMoved(lines: string[], item: number, from: number, at: number): number[] {
+  const changed: number[] = [];
+  const lead = leadOf(lines[item]!);
+  if (lead === null || lead.marker === "") return changed;
+  const col = markerColumn(lead);
+  const text = col + textWidth(lead);
+  let target = at >= text && at <= text + 3 ? at : text;
+  for (let j = item + 1; j < from; j++) {
+    const l = leadOf(lines[j]!);
+    if (l !== null && l.marker !== "" && markerColumn(l) > col) {
+      target = markerColumn(l);
+      break;
+    }
+  }
+  const delta = target - at;
+  if (delta === 0) return changed;
+  for (let j = from; j < lines.length; j++) {
+    const t = lines[j]!;
+    if (blankLine(t)) continue;
+    if (textColumn(t) < at) break;
+    lines[j] = reindent(t, delta, Math.abs(delta));
+    changed.push(j);
+  }
+  return changed;
+}
+
+/** A numbered item's marker: its parenthesis, number and delimiter. */
+const NUMBERED = /^(\(?)(\d{1,9})([.)])$/;
+
+/** The item before `i` in its own list (the same quote, the same column,
+ * the same kind of marker), or -1 where `i` begins its list. */
+function siblingBefore(lines: readonly string[], leads: readonly (Lead | null)[], i: number): number {
+  const me = leads[i]!;
+  const at = markerColumn(me);
+  const kind = (l: Lead) => l.marker.replace(/\d+/, "1");
+  for (let j = i - 1; j >= 0 && j >= i - 400; j--) {
+    const text = lines[j]!;
+    if (blankLine(text)) continue;
+    const lead = leads[j] ?? null;
+    if (lead !== null) {
+      if (lead.quote !== me.quote) {
+        if (lead.quote < me.quote) return -1;
+        continue;
+      }
+      const col = markerColumn(lead);
+      if (col === at) return kind(lead) === kind(me) ? j : -1;
+      if (col < at) return -1;
+      continue;
+    }
+    // a line that begins no item: in an item's text when it is indented
+    // past the marker, or a line that goes on with a paragraph
+    const q = leadOf(text)?.quote ?? 0;
+    const col = columnAt(text, q + /^[ \t]*/.exec(text.slice(q))![0].length);
+    if (col > at) continue;
+    if (j > 0 && !blankLine(lines[j - 1]!)) continue;
+    return -1;
+  }
+  return -1;
+}
+
+/** The numbered items of `after` (lines that were `before`, some moved in
+ * or out; `items[i]`: whether the reader says line `i` begins an item)
+ * counted again where a move changed their lists (as
+ * VS Code's Markdown All in One and Obsidian do): an item that begins
+ * a list now, and did not, is 1 (a numbered list can begin straight under
+ * a line of text only at 1: any other number is read as more text); one
+ * that follows another item than before, or an item whose number changed,
+ * is the next number (the same, in a list of one number: `1. 1. 1.`). A
+ * marker that grows (`9.` to `10.`) keeps its item's text under it: the
+ * item's later lines move with it. */
+export function renumber(before: readonly string[], after: readonly string[], items: readonly boolean[]): string[] {
+  const out = [...after];
+  const lead = (t: string) => {
+    const l = leadOf(t);
+    return l !== null && l.marker !== "" ? l : null;
+  };
+  const old = before.map((t, i) => (items[i] ? lead(t) : null));
+  const now = out.map((t, i) => (items[i] ? lead(t) : null));
+  const changed = new Set<number>();
+  const number = (l: Lead) => Number(NUMBERED.exec(l.marker)?.[2] ?? NaN);
+  for (let i = 0; i < out.length; i++) {
+    const me = now[i];
+    if (me == null || !NUMBERED.test(me.marker)) continue;
+    const was = old[i] == null ? -1 : siblingBefore(before, old, i);
+    const prev = siblingBefore(out, now, i);
+    if (prev === was && !(prev >= 0 && changed.has(prev))) continue;
+    let n: number;
+    if (prev >= 0) {
+      // the next number, or the same in a list of one number: as the list
+      // it is in now counts, else as the one it was in did
+      const p = now[prev]!;
+      const pp = siblingBefore(out, now, prev);
+      const same = pp >= 0 ? number(now[pp]!) === number(p) : was >= 0 && number(old[was]!) === number(old[i]!);
+      n = number(p) + (same ? 0 : 1);
+    } else if (was >= 0) n = 1;
+    else continue;
+    if (n === number(me)) continue;
+    const m = NUMBERED.exec(me.marker)!;
+    const marker = `${m[1]}${n}${m[3]}`;
+    const oldWidth = me.marker.length + me.gap.length;
+    const gap = /^ {1,4}$/.test(me.gap) ? " ".repeat(Math.max(1, oldWidth - marker.length)) : me.gap;
+    const text = out[i]!;
+    out[i] = text.slice(0, me.markerAt) + marker + gap + text.slice(me.markerAt + me.marker.length + me.gap.length);
+    changed.add(i);
+    const grown = marker.length + gap.length - oldWidth;
+    if (grown > 0) {
+      // the item's later lines, to the first that is not in it
+      const at = markerColumn(me);
+      for (let j = i + 1; j < out.length; j++) {
+        const t = out[j]!;
+        if (blankLine(t)) continue;
+        if (textColumn(t) <= at) break;
+        out[j] = reindent(t, grown, grown);
+        now[j] = items[j] ? lead(out[j]!) : null;
+      }
+    }
+    now[i] = lead(out[i]!);
+  }
+  return out;
 }
 
 // ---- the Markdown commands' lines (DESIGN, "Commands and keys", the

@@ -10,6 +10,7 @@
 import { expect, type Page } from "@playwright/test";
 
 import { docName, expectOnDisk, newContext, openDoc, test, toStart, writeDoc } from "./helpers";
+import { tabAtRandom } from "./listprop";
 
 /** The modifier `secondary` is in this page (keymap.ts says which). */
 async function secondary(page: Page): Promise<string> {
@@ -58,8 +59,9 @@ test("Tab moves an item under the one before it, Shift-Tab back out; an empty it
   writeDoc(name, text);
   await openDoc(page, name, text);
   await selectAt(page, 1, 0);
+  // a level: Panda's own, 4 spaces (the settings file's `indent`)
   await page.keyboard.press("Tab");
-  await expectOnDisk(name, "- a\n  - b\n- c\n\nplain");
+  await expectOnDisk(name, "- a\n    - b\n- c\n\nplain");
   // (it is the first of its list now: nothing to go under)
   await page.keyboard.press("Tab");
   await page.keyboard.press("Shift+Tab");
@@ -75,16 +77,41 @@ test("Tab moves an item under the one before it, Shift-Tab back out; an empty it
   await selectAt(page, 1, 0);
   await page.keyboard.press("Shift+ArrowDown");
   await page.keyboard.press("Tab");
-  await expectOnDisk(name, "- a!\n  - b\n  - c\n\nplain");
+  await expectOnDisk(name, "- a!\n    - b\n    - c\n\nplain");
   // Enter after the last: a new item; in it, empty: a level out; again: the list ends
   await page.locator(".cm-content .cm-line").nth(2).click();
   await page.keyboard.press("End");
   await page.keyboard.press("Enter");
-  await expectOnDisk(name, "- a!\n  - b\n  - c\n  - \n\nplain");
+  await expectOnDisk(name, "- a!\n    - b\n    - c\n    - \n\nplain");
   await page.keyboard.press("Enter");
-  await expectOnDisk(name, "- a!\n  - b\n  - c\n- \n\nplain");
+  await expectOnDisk(name, "- a!\n    - b\n    - c\n- \n\nplain");
   await page.keyboard.press("Enter");
-  await expectOnDisk(name, "- a!\n  - b\n  - c\n\n\nplain");
+  await expectOnDisk(name, "- a!\n    - b\n    - c\n\n\nplain");
+});
+
+test("Tab on a numbered item: numbered for the list it goes into, the list it left counted again; under a wide number, that number's width", async ({ page }, info) => {
+  const name = docName(info, "keys-tab-numbers");
+  const text = "1. a\n2. b\n3. c\n\nAnd:\n\n99. x\n100. y\n101. z";
+  writeDoc(name, text);
+  await openDoc(page, name, text);
+  await selectAt(page, 1, 0);
+  await page.keyboard.press("Tab");
+  // (`   2. b` under `1. a` would be read as more of a's text)
+  await expectOnDisk(name, "1. a\n    1. b\n2. c\n\nAnd:\n\n99. x\n100. y\n101. z");
+  await page.keyboard.press("Shift+Tab");
+  await expectOnDisk(name, text);
+  // under `100. `, 4 spaces is no list in the item: 5
+  await selectAt(page, 8, 0);
+  await page.keyboard.press("Tab");
+  await expectOnDisk(name, "1. a\n2. b\n3. c\n\nAnd:\n\n99. x\n100. y\n     1.   z");
+});
+
+test("Tab and Shift-Tab at random items of random lists: the reader still reads every item, the one moved a level in or out", async ({ page }, info) => {
+  test.setTimeout(120_000);
+  const name = docName(info, "keys-tab-random");
+  writeDoc(name, "");
+  await openDoc(page, name, "");
+  await tabAtRandom(page, Number(process.env.LIST_SEED || 185), Number(process.env.LIST_CASES || 25));
 });
 
 test("strong and emphasis by their keys, on and off, around a selection and while typing", async ({ page }, info) => {

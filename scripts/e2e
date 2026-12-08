@@ -21,11 +21,15 @@
 # APP_MEASURE=1 the gaps behind the Drafts rule's idle time (e2e/tests/
 # appevent.spec.ts, "by hand: how long the server goes without a page
 # following its notes ..."); CURSORS_MEASURE=1 how many cursors stay
-# usable (e2e/tests/cursors.spec.ts, "by hand: ..."); MATH_FONT_MEASURE=1 the
+# usable (e2e/tests/cursors.spec.ts, "by hand: ..."); PASTE_MEASURE=1 a
+# paste of HTML's time to its Markdown (e2e/tests/pastehtml.spec.ts, "by
+# hand: ..."); MATH_FONT_MEASURE=1 the
 # time to the first formula with each math font (e2e/tests/settings.spec.ts,
 # "by hand: ..."); RELAUNCH_MEASURE=1 a
 # fresh page restoring a library's tabs (e2e/tests/relaunch.spec.ts, "by
-# hand: ..."). E2E_GIT=N makes the main library a git repository of N
+# hand: ..."); LONGLIST_MEASURE=1 where the line typed is in the preview
+# in a long nested list, and LONGLIST_HUNT=1 double clicks throughout one
+# (e2e/tests/longlist.spec.ts, "by hand: ..."). E2E_GIT=N makes the main library a git repository of N
 # made-up notes and 1,000 commits besides its own files, all committed
 # (DESIGN, "Git in Panda", measured), and E2E_GIT_OFF=1 then takes its
 # .git away (the same files, no repository): a key's time
@@ -56,10 +60,12 @@ image=mcr.microsoft.com/playwright:v1.65.1-noble
 cargo build --release --quiet -p panda-server
 cargo build --release --quiet -p panda-server --example switcher_host
 cargo build --release --quiet -p panda-server --example cloud_host
+cargo build --release --quiet -p panda-server --features own-ssh --example own_ssh_host
 # (where cargo built it: a working copy may build into a folder of its own)
 panda=${CARGO_TARGET_DIR:-target}/release/panda
 switcher_host=${CARGO_TARGET_DIR:-target}/release/examples/switcher_host
 cloud_host=${CARGO_TARGET_DIR:-target}/release/examples/cloud_host
+own_ssh_host=${CARGO_TARGET_DIR:-target}/release/examples/own_ssh_host
 # (packages installed again when the lock file changed since: scripts/ci-local)
 npm_ready() {
     { [ -d node_modules ] && [ ! package-lock.json -nt node_modules/.package-lock.json ]; } || npm ci --no-audit --no-fund
@@ -105,7 +111,7 @@ cleanup() {
         kill "$jupyter" 2>/dev/null || true
         wait "$jupyter" 2>/dev/null || true
     fi
-    for pid in "$server" "${secret_server:-}" "${first_server:-}" "${readonly_server:-}" "${trust_servers[@]}" "${git_servers[@]}" "${relaunch_servers[@]}" "${switcher_servers[@]}" "${menus_servers[@]}" "${cloud_servers[@]}" "${arriving_servers[@]}"; do
+    for pid in "$server" "${secret_server:-}" "${first_server:-}" "${readonly_server:-}" "${mark_server:-}" "${trust_servers[@]}" "${git_servers[@]}" "${relaunch_servers[@]}" "${switcher_servers[@]}" "${menus_servers[@]}" "${cloud_servers[@]}" "${arriving_servers[@]}"; do
         [ -n "$pid" ] || continue
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
@@ -225,6 +231,120 @@ for project in webkit chromium firefox restricted; do
     echo "$gurl" >"$d/url"
 done
 
+# Git (e2e/tests/commit.spec.ts): Commit…, from a server started
+# with --git; a made-up repository for each engine with a made-up identity
+# of its own, and a home folder of its own, so that no one's git settings
+# are read (their name, their signing).
+for project in webkit chromium firefox; do
+    d="$work/git/commit-$project"
+    mkdir -p "$d/data" "$d/home"
+    scripts/git-library "$d/library"
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$d/library" config user.name "Made Up"
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$d/library" config user.email made-up@example.invalid
+    env -u XDG_CONFIG_HOME HOME="$d/home" "$panda" serve "$d/library" --data "$d/data" --port 0 --ui ui/dist --no-memory \
+        --settings "$work/config/git-commit-$project-settings.json" --trusted --git >"$d/log" 2>&1 &
+    git_servers+=("$!")
+    gurl=$(address_in "$d/log")
+    if [ -z "$gurl" ]; then
+        echo "the commit library's server for $project did not start:" >&2
+        cat "$d/log" >&2
+        exit 1
+    fi
+    echo "$gurl" >"$d/url"
+done
+
+# Git (e2e/tests/git-sync.spec.ts): Sync now, from a server started
+# with --git, for each engine: the library a clone of a bare repository
+# beside it (its upstream `ssh://test/...`), another clone for "another
+# device", and a stand-in `ssh` first on the server's PATH that runs
+# git-upload-pack or git-receive-pack on the bare repository, or plays
+# a host offline (a file `offline` beside it), one whose connection times
+# out (`silent`), or one that answers nothing at all (`hang`: the page's
+# stop ends it, with its group). No real ssh, no real host; a home folder
+# of its own.
+for project in webkit chromium firefox; do
+    d="$work/git/sync-$project"
+    mkdir -p "$d/data" "$d/home" "$d/bin"
+    scripts/git-library "$d/seed"
+    (
+        export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+        git -C "$d/seed" add -A
+        git -C "$d/seed" -c user.name="Made Up" -c user.email=made-up@example.invalid -c commit.gpgsign=false commit -q -m "The rest"
+        git init -q --bare -b main "$d/remote.git"
+        git -C "$d/seed" push -q "$d/remote.git" main
+        git clone -q "$d/remote.git" "$d/library"
+        git clone -q "$d/remote.git" "$d/other"
+        git -C "$d/library" remote set-url origin "ssh://test$d/remote.git"
+        for c in library other; do
+            git -C "$d/$c" config user.name "Made Up"
+            git -C "$d/$c" config user.email made-up@example.invalid
+            git -C "$d/$c" config commit.gpgsign false
+        done
+    )
+    cat >"$d/bin/ssh" <<STANDIN
+#!/bin/bash
+# a stand-in ssh (scripts/e2e): the remote's command, run here
+for a; do last=\$a; done
+if [ -e "$d/offline" ]; then echo "ssh: Could not resolve hostname test: Name or service not known" >&2; exit 255; fi
+if [ -e "$d/silent" ]; then echo "ssh: connect to host test port 22: Connection timed out" >&2; exit 255; fi
+if [ -e "$d/hang" ]; then exec sleep 600; fi
+case "\$last" in
+"git-upload-pack '"*|"git-receive-pack '"*) exec sh -c "\$last" ;;
+esac
+exit 1
+STANDIN
+    chmod 755 "$d/bin/ssh"
+    env -u XDG_CONFIG_HOME HOME="$d/home" PATH="$d/bin:$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+        "$panda" serve "$d/library" --data "$d/data" --port 0 --ui ui/dist --no-memory \
+        --settings "$work/config/git-sync-$project-settings.json" --trusted --git >"$d/log" 2>&1 &
+    git_servers+=("$!")
+    gurl=$(address_in "$d/log")
+    if [ -z "$gurl" ]; then
+        echo "the sync library's server for $project did not start:" >&2
+        cat "$d/log" >&2
+        exit 1
+    fi
+    echo "$gurl" >"$d/url"
+done
+
+# Git (e2e/tests/git-own-ssh.spec.ts): Sync now with Panda's
+# own SSH, as the applications sync, for each engine: a server started as
+# an application starts its own (the example `own_ssh_host`:
+# `shell::sync_by`, then `shell::start`; restricted until the page trusts
+# it), its key made in a file of its data folder, and the tests' own SSH
+# server on the loopback serving a bare repository beside it, taking only
+# that key (it writes DIR/url and DIR/host-fingerprint). No ssh program,
+# no real host, no key of anyone's.
+for project in webkit chromium firefox; do
+    d="$work/git/own-$project"
+    mkdir -p "$d/data" "$d/home"
+    scripts/git-library "$d/seed"
+    (
+        export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+        git -C "$d/seed" add -A
+        git -C "$d/seed" -c user.name="Made Up" -c user.email=made-up@example.invalid -c commit.gpgsign=false commit -q -m "The rest"
+        git init -q --bare -b main "$d/remote.git"
+        git -C "$d/seed" push -q "$d/remote.git" main
+        git clone -q "$d/remote.git" "$d/library"
+        git -C "$d/library" config user.name "Made Up"
+        git -C "$d/library" config user.email made-up@example.invalid
+        git -C "$d/library" config commit.gpgsign false
+    )
+    env -u XDG_CONFIG_HOME HOME="$d/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+        "$own_ssh_host" "$d/library" --data "$d/data" --ui ui/dist --remote "$d/remote.git" \
+        --settings "$work/config/git-own-$project-settings.json" >"$d/log" 2>&1 &
+    git_servers+=("$!")
+    for _ in $(seq 100); do
+        [ -s "$d/url" ] && curl -fsS "$(cat "$d/url")healthz" >/dev/null 2>&1 && break
+        sleep 0.1
+    done
+    if ! [ -s "$d/url" ]; then
+        echo "the own SSH library's server for $project did not start:" >&2
+        cat "$d/log" >&2
+        exit 1
+    fi
+done
+
 # Git that never answers (e2e/tests/git.spec.ts; DESIGN, "What a hostile
 # repository can do"): a made-up repository whose .gitignore is a link to
 # a named pipe, so that libgit2's reading waits for good; its budget a
@@ -280,6 +400,21 @@ rourl=$(address_in "$work/readonly/log")
 if [ -z "$rourl" ]; then
     echo "the read-only library's server did not start:" >&2
     cat "$work/readonly/log" >&2
+    exit 1
+fi
+
+# A library read as pfm+mark (e2e/tests/selection.spec.ts: `==words==`
+# highlighted, which pfm alone does not read); one server for every
+# engine, each engine's notes named apart.
+mkdir -p "$work/mark/library/.panda" "$work/mark/data"
+printf 'id = "e2e-mark"\nformat = "pfm+mark"\n' >"$work/mark/library/.panda/library.toml"
+"$panda" serve "$work/mark/library" --data "$work/mark/data" --port 0 --ui ui/dist --no-memory \
+    --settings "$work/config/mark-settings.json" >"$work/mark/log" 2>&1 &
+mark_server=$!
+markurl=$(address_in "$work/mark/log")
+if [ -z "$markurl" ]; then
+    echo "the pfm+mark library's server did not start:" >&2
+    cat "$work/mark/log" >&2
     exit 1
 fi
 
@@ -499,6 +634,7 @@ podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -v "$work/trust:$work/trust" -e PANDA_TRUST="$work/trust" \
     -v "$work/git:$work/git" -e PANDA_GIT="$work/git" \
     -v "$work/readonly:$work/readonly" -e PANDA_READONLY_URL="$rourl" -e PANDA_READONLY="$work/readonly/library" \
+    -v "$work/mark/library:$work/mark/library" -e PANDA_MARK_URL="$markurl" -e PANDA_MARK_LIBRARY="$work/mark/library" \
     -v "$work/switcher:$work/switcher" -e PANDA_SWITCHER="$work/switcher" \
     -v "$work/menus:$work/menus" -e PANDA_MENUS="$work/menus" \
     -v "$work/cloud:$work/cloud" -e PANDA_CLOUD="$work/cloud" \
@@ -510,7 +646,8 @@ podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -e PANDA_RESTART_URL="$rurl" -e PANDA_RESTART_LIBRARY="$work/restart/library" -e PANDA_CONTROL="$work/restart/control" \
     -e PANDA_SOAK="$work/soak" -e SOAK_ENGINES="$soak_engines" -e SOAK_SEED="${SOAK_SEED:-}" -e SOAK_SECONDS="${SOAK_SECONDS:-}" -e SOAK_WITHOUT="${SOAK_WITHOUT:-}" -e FIGURES_MEASURE="${FIGURES_MEASURE:-}" -e CSV_MEASURE="${CSV_MEASURE:-}" \
     -e NOTEBOOK_MEASURE="${NOTEBOOK_MEASURE:-}" -e CONTENTS_MEASURE="${CONTENTS_MEASURE:-}" -e LIVE_MEASURE="${LIVE_MEASURE:-}" -e TYPING_MEASURE="${TYPING_MEASURE:-}" \
-    -e APP_MEASURE="${APP_MEASURE:-}" -e BOUNCE_MEASURE="${BOUNCE_MEASURE:-}" -e BOUNCE_DELAY="${BOUNCE_DELAY:-}" -e CURSORS_MEASURE="${CURSORS_MEASURE:-}" -e MATH_FONT_MEASURE="${MATH_FONT_MEASURE:-}" \
+    -e LONGLIST_MEASURE="${LONGLIST_MEASURE:-}" -e LONGLIST_HUNT="${LONGLIST_HUNT:-}" \
+    -e APP_MEASURE="${APP_MEASURE:-}" -e LIST_SEED="${LIST_SEED:-}" -e LIST_CASES="${LIST_CASES:-}" -e BOUNCE_MEASURE="${BOUNCE_MEASURE:-}" -e BOUNCE_DELAY="${BOUNCE_DELAY:-}" -e CURSORS_MEASURE="${CURSORS_MEASURE:-}" -e MATH_FONT_MEASURE="${MATH_FONT_MEASURE:-}" -e PASTE_MEASURE="${PASTE_MEASURE:-}" \
     "$image" npx playwright test "$@" || status=$?
 
 if [ -f e2e/test-results/results.json ]; then

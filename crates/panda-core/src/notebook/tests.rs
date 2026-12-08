@@ -464,129 +464,14 @@ proptest! {
     /// the same, and (d) the file is JSON whose cells are the text's.
     #[test]
     fn cells_inserted_removed_moved(seed in any::<u64>(), what in 0..3u8) {
-        let c = random_case(seed, true);
-        let nb = Notebook::read(c.bytes.clone()).unwrap();
-        let mut r = Rng(seed.rotate_left(29) | 1);
-        let mut cells = logical(&nb);
-        let header_cell = nb.written.first_cell_in_header;
-        let lo = usize::from(header_cell);
-        let mut origin: Vec<Option<usize>> = (0..cells.len()).map(Some).collect();
-        match what {
-            0 => {
-                let at = lo + r.below(cells.len() + 1 - lo);
-                let mut new = random_cell(&mut r, true);
-                new.metadata.clear();
-                cells.insert(at, new);
-                origin.insert(at, None);
-            }
-            1 => {
-                prop_assume!(cells.len() > lo);
-                let at = lo + r.below(cells.len() - lo);
-                cells.remove(at);
-                origin.remove(at);
-            }
-            _ => {
-                prop_assume!(cells.len() >= lo + 2);
-                let from = lo + r.below(cells.len() - lo);
-                let to = lo + r.below(cells.len() - lo);
-                let cell = cells.remove(from);
-                cells.insert(to, cell);
-                let o = origin.remove(from);
-                origin.insert(to, o);
-            }
-        }
-        prop_assume!(faithful(&nb.metadata, &logical(&nb)) && faithful(&nb.metadata, &cells));
-        // a duplicate's twin may take its place (Jupytext's matching)
-        let mut sources: Vec<String> = cells.iter().chain(c.cells.iter()).map(|c| black_invariant(&c.source)).collect();
-        sources.sort();
-        sources.dedup();
-        prop_assume!(sources.len() == distinct_count(&c.cells, &cells));
-        let saved = nb.with_text(&text_for(&nb, &cells)).unwrap();
-        let new = &saved.notebook;
-        let got: Vec<(CellType, &str)> = new.cells.iter().map(|c| (c.cell.kind, c.cell.source.as_str())).collect();
-        let want: Vec<(CellType, &str)> = cells.iter().map(|c| (c.kind, c.source.as_str())).collect();
-        prop_assert_eq!(got, want);
-        // each cell followed to where it went, a new one to none
-        prop_assert_eq!(&saved.from, &origin);
-        let (old_b, new_b) = (cell_bytes(&nb), cell_bytes(new));
-        for (k, o) in origin.iter().enumerate() {
-            if let Some(o) = o {
-                same_bytes!(old_b[*o], new_b[k], "cell {} (was {})", k, o);
-            }
-        }
-        // what is outside the cells is the same
-        let (oa, na) = (nb.root.get("cells").unwrap(), new.root.get("cells").unwrap());
-        same_bytes!(&c.bytes[..oa.start], &new.bytes[..na.start]);
-        same_bytes!(&c.bytes[oa.end..], &new.bytes[na.end..]);
-        if c.style.ids {
-            let ids: Vec<&str> = (0..new.len()).filter_map(|k| new.cell_id(k)).collect();
-            prop_assert_eq!(ids.len(), new.len());
-            let mut sorted = ids.clone();
-            sorted.sort();
-            sorted.dedup();
-            prop_assert_eq!(sorted.len(), ids.len());
-        }
+        moved_holds(seed, what)?;
     }
 
     /// In a notebook Jupytext cannot read back (hostile cells), an edit
     /// to a cell far from them leaves them as they were.
     #[test]
     fn hostile_cells_far_from_an_edit_are_kept(seed in any::<u64>()) {
-        let c = random_case(seed, false);
-        prop_assume!(c.cells.len() >= 2);
-        let nb = Notebook::read(c.bytes.clone()).unwrap();
-        prop_assume!(!faithful(&nb.metadata, &logical(&nb)));
-        let mut r = Rng(seed.rotate_left(7) | 1);
-        let i = r.below(c.cells.len());
-        let own = |k: usize| nb.base.own.get(k).cloned().flatten().is_some_and(|o| o.source == nb.cells[k].cell.source && o.kind == nb.cells[k].cell.kind);
-        prop_assume!(own(i) && (i == 0 || own(i - 1)) && (i + 1 >= nb.len() || own(i + 1)));
-        prop_assume!(!(i == 0 && nb.written.first_cell_in_header));
-        // the edited cell's text, changed in place (the rest of the text
-        // as it was)
-        let range = nb.written.chunks.iter().find(|(k, _)| *k == i).unwrap().1.clone();
-        let lines = py::splitlines(nb.text());
-        let mut edited: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
-        let kind = nb.cells[i].cell.kind;
-        let new_src = clean_source(&mut r);
-        let replacement: Vec<String> = match kind {
-            CellType::Code => {
-                let first = lines[range.start].to_string();
-                let last = lines[range.end - 1].to_string();
-                let mut v = vec![first];
-                v.extend(new_src.lines().map(str::to_string));
-                v.push(last);
-                v
-            }
-            CellType::Raw => {
-                let mut v = vec!["<!-- #raw -->".to_string()];
-                v.extend(new_src.lines().map(str::to_string));
-                v.push("<!-- #endraw -->".into());
-                v
-            }
-            CellType::Markdown => {
-                let mut v = vec!["<!-- #region -->".to_string()];
-                v.extend(new_src.lines().map(str::to_string));
-                v.push("<!-- #endregion -->".into());
-                v
-            }
-        };
-        edited.splice(range.clone(), replacement);
-        let mut text = edited.join("\n");
-        text.push('\n');
-        let saved = nb.with_text(&text).unwrap();
-        let new = &saved.notebook;
-        let old_b = cell_bytes(&nb);
-        let new_b = cell_bytes(new);
-        // every cell not next to the edit is in the new file, in order
-        let mut at = 0;
-        for (k, b) in old_b.iter().enumerate() {
-            if k + 1 >= i && k <= i + 1 {
-                continue;
-            }
-            let found = new_b[at..].iter().position(|x| x == b);
-            prop_assert!(found.is_some(), "cell {} lost", k);
-            at += found.unwrap() + 1;
-        }
+        hostile_far_holds(seed)?;
     }
 
     /// Any text at all is put back without error, as JSON that reads back.
@@ -619,6 +504,9 @@ proptest! {
             // the cell reads as it (a `%%bash` that guesses the main
             // language)
             Err(NotebookError::ReadsBack { .. }) => return Ok(()),
+            // or where a hostile line typed leaves a fence open that runs on
+            // into a cell the edit did not touch
+            Err(NotebookError::Joined { .. } | NotebookError::Rewritten { .. }) => return Ok(()),
             Err(e) => return Err(TestCaseError::fail(e.to_string())),
         };
         let again = Notebook::read(saved.notebook.bytes().to_vec()).unwrap();
@@ -1406,6 +1294,240 @@ fn an_edit_that_repairs_the_cell_is_saved() {
     ));
 }
 
+/// A Markdown cell holding a fence of its own (the
+/// notebook reads as itself), then a code cell with outputs. An edit that
+/// removes the fence's opening line makes its closing line open one, which
+/// the code cell's own closing fence closes: the reading takes the code cell
+/// into the Markdown cell. Before, the save wrote that, the code cell and
+/// its outputs gone (after the server's long pause; at once for a Markdown
+/// cell, the hunt's seed). Now it is refused, in words; removing the code
+/// cell, closing the fence again, or joining two cells by removing the
+/// lines between them still saves.
+#[test]
+fn a_cell_an_edit_runs_into_is_refused() {
+    let cell = |kind, source: &str| Cell {
+        kind,
+        source: source.into(),
+        metadata: vec![],
+    };
+    let cells = vec![
+        cell(CellType::Markdown, "```\nx\n```"),
+        cell(CellType::Code, "y = 1"),
+        cell(CellType::Markdown, "z"),
+        cell(CellType::Markdown, "w"),
+    ];
+    let st = FileStyle {
+        unit: Some(" "),
+        nl: "\n",
+        final_nl: true,
+        shuffle: false,
+        ascii: false,
+        source_string: false,
+        unknown_keys: false,
+        ids: true,
+    };
+    let nb = Notebook::read(file_of(&mut Rng(1), &cells, Some("python"), &st)).unwrap();
+    assert!((0..nb.base.blocks.len()).all(|b| nb.read_alike(b)));
+    assert_eq!(nb.outputs(1).unwrap().outputs.len(), 1);
+    let text = nb.text();
+    // the fence's opening line removed: refused, naming the code cell
+    let opened = text.replacen("```\nx\n", "x\n", 1);
+    let e = nb.with_text(&opened).unwrap_err();
+    assert_eq!(
+        e,
+        NotebookError::Joined {
+            cell: 1,
+            line: "y = 1".into()
+        }
+    );
+    assert!(e.waits());
+    let words = e.to_string();
+    assert!(
+        words.starts_with("Panda reads its cell 2 (\u{201c}y = 1\u{201d}) as part of another cell"),
+        "{words}"
+    );
+    assert!(
+        words.contains("the notebook on disk is unchanged"),
+        "{words}"
+    );
+    // a fence typed and left open at the end of a cell: refused the same way
+    let typed = text.replacen("\nz\n", "\nz\n```\n", 1);
+    assert!(matches!(
+        nb.with_text(&typed),
+        Err(NotebookError::Joined { cell: 3, .. })
+    ));
+    // the code cell removed, with the blank line after it: saved, and
+    // the cell after it joined to the one before, as the text shows (the
+    // edit removed what separated them)
+    let removed = text.replacen("```python\ny = 1\n```\n\n", "", 1);
+    let saved = nb.with_text(&removed).unwrap();
+    assert_eq!(saved.notebook.len(), 2);
+    assert_eq!(saved.notebook.cell(0).unwrap().1, "```\nx\n```\n\nz");
+    assert_eq!(saved.notebook.cell(1).unwrap().1, "w");
+    // that with the fence's opening line removed too: the fence then runs
+    // on to the end of the text, over cells the edit did not reach (which
+    // is named depends on how the line diff pairs the fences): refused
+    let both = removed.replacen("```\nx\n", "x\n", 1);
+    assert!(matches!(
+        nb.with_text(&both),
+        Err(NotebookError::Joined { cell: 2 | 3, .. })
+    ));
+    // the fence closed again in the same edit: saved, every cell kept
+    let closed = opened.replacen("x\n```\n", "x\n```\n\n```\n", 1);
+    let saved = nb.with_text(&closed).unwrap();
+    assert_eq!(saved.notebook.len(), 4);
+    assert!(keeps_cells(&nb, &saved.notebook, &[0]));
+    // two Markdown cells joined by removing the blank lines between them
+    let joined = text.replacen("z\n\n\nw", "z\nw", 1);
+    assert_ne!(joined, text);
+    let saved = nb.with_text(&joined).unwrap();
+    assert_eq!(saved.notebook.len(), 3);
+    assert_eq!(saved.notebook.cell(2).unwrap().1, "z\nw");
+}
+
+/// A seed, reduced: two Markdown cells `> quote` (the second
+/// with a line break at its end), the second's text replaced by a region.
+/// The first's lines now read as `> quote` with a line break, the second's
+/// source exactly, so Jupytext's matching gives them to the second cell and
+/// leaves the first out; its text is saved all the same (as `--update`
+/// would), so the save is not refused: no fence is open. Rule 11 as first
+/// built refused it, telling the person to close what was not open.
+#[test]
+fn a_twin_matched_by_jupytext_is_not_refused_as_joined() {
+    let cell = |kind, source: &str| Cell {
+        kind,
+        source: source.into(),
+        metadata: vec![],
+    };
+    let cells = vec![
+        cell(CellType::Code, "x = 1"),
+        cell(CellType::Markdown, "> quote"),
+        cell(CellType::Markdown, "> quote\n"),
+        cell(CellType::Raw, "r"),
+    ];
+    let st = FileStyle {
+        unit: Some(" "),
+        nl: "\n",
+        final_nl: true,
+        shuffle: false,
+        ascii: false,
+        source_string: false,
+        unknown_keys: false,
+        ids: true,
+    };
+    let nb = Notebook::read(file_of(&mut Rng(1), &cells, Some("python"), &st)).unwrap();
+    let range = nb.written.chunks[2].1.clone();
+    let mut lines: Vec<String> = py::splitlines(nb.text())
+        .iter()
+        .map(|l| l.to_string())
+        .collect();
+    lines.splice(
+        range,
+        ["<!-- #region -->", "print(beta)", "<!-- #endregion -->"].map(String::from),
+    );
+    let text = lines.join("\n") + "\n";
+    let saved = nb.with_text(&text).unwrap();
+    let got: Vec<(CellType, String)> = (0..saved.notebook.len())
+        .map(|k| {
+            let (kind, src) = saved.notebook.cell(k).unwrap();
+            (kind, src.trim().to_string())
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (CellType::Code, "x = 1".to_string()),
+            (CellType::Markdown, "> quote".to_string()),
+            (CellType::Markdown, "print(beta)".to_string()),
+            (CellType::Raw, "r".to_string()),
+        ]
+    );
+    assert_eq!(saved.from[0], Some(0));
+    assert_eq!(saved.from[3], Some(3));
+    // the same edit and a fence typed after it, left open: refused, the
+    // raw cell read into it
+    let open = text.replacen("<!-- #endregion -->\n", "<!-- #endregion -->\n\n```\n", 1);
+    assert!(matches!(
+        nb.with_text(&open),
+        Err(NotebookError::Joined { cell: 3, .. })
+    ));
+}
+
+/// Two Markdown cells, the second `x` then
+/// an indented line. Removing `x` makes the second begin, after the blank
+/// lines between cells, with an indented line, which Jupytext's reading
+/// takes for an indented code block continuing the first cell. Before, the
+/// save wrote the first cell with the second's text and dropped the
+/// second, in silence; the edit did not touch the first. Now it is
+/// refused, in words; the second cell removed whole, or written in a
+/// region (which holds an indented first line), saves.
+#[test]
+fn a_cell_another_runs_into_is_not_rewritten() {
+    let cell = |kind, source: &str| Cell {
+        kind,
+        source: source.into(),
+        metadata: vec![],
+    };
+    let cells = vec![
+        cell(CellType::Markdown, "a"),
+        cell(CellType::Markdown, "x\n    y"),
+        cell(CellType::Code, "z = 1"),
+    ];
+    let st = FileStyle {
+        unit: Some(" "),
+        nl: "\n",
+        final_nl: true,
+        shuffle: false,
+        ascii: false,
+        source_string: false,
+        unknown_keys: false,
+        ids: true,
+    };
+    let nb = Notebook::read(file_of(&mut Rng(1), &cells, Some("python"), &st)).unwrap();
+    assert!((0..nb.base.blocks.len()).all(|b| nb.read_alike(b)));
+    let text = nb.text();
+    assert!(text.contains("a\n\n\nx\n    y\n"), "{text}");
+    let e = nb
+        .with_text(&text.replacen("x\n    y", "    y", 1))
+        .unwrap_err();
+    assert_eq!(
+        e,
+        NotebookError::Rewritten {
+            cell: 0,
+            line: "a".into()
+        }
+    );
+    assert!(e.waits());
+    let words = e.to_string();
+    assert!(
+        words.starts_with(
+            "Panda reads lines of another cell as part of its cell 1 (\u{201c}a\u{201d})"
+        ),
+        "{words}"
+    );
+    assert!(
+        words.contains("the notebook on disk is unchanged"),
+        "{words}"
+    );
+    // the second cell removed whole: saved
+    let saved = nb.with_text(&text.replacen("\n\nx\n    y", "", 1)).unwrap();
+    assert_eq!(saved.notebook.len(), 2);
+    assert_eq!(saved.notebook.cell(0).unwrap().1.trim(), "a");
+    assert_eq!(saved.notebook.cell(1).unwrap().1, "z = 1");
+    assert_eq!(saved.notebook.outputs(1).unwrap().outputs.len(), 1);
+    // written in a region: saved, as typed
+    let region = text.replacen(
+        "x\n    y",
+        "<!-- #region -->\n    y\n<!-- #endregion -->",
+        1,
+    );
+    let saved = nb.with_text(&region).unwrap();
+    assert_eq!(saved.notebook.len(), 3);
+    assert_eq!(saved.notebook.cell(1).unwrap().1, "    y");
+    assert_eq!(saved.notebook.cell(0).unwrap().1.trim(), "a");
+    assert_eq!(saved.notebook.outputs(2).unwrap().outputs.len(), 1);
+}
+
 /// Lines that make Jupytext's reading take a cell's neighbours into it:
 /// strings and fences left open, region and raw
 /// markers out of place, an HTML comment left open.
@@ -1617,6 +1739,243 @@ fn one_cell_edit(seed: u64, nb: &Notebook) -> Option<(usize, String)> {
     Some((i, text))
 }
 
+/// The property `cells_inserted_removed_moved` for one seed (rejected when
+/// the seed gives no case to try).
+fn moved_holds(seed: u64, what: u8) -> Result<(), TestCaseError> {
+    let c = random_case(seed, true);
+    let nb = Notebook::read(c.bytes.clone()).unwrap();
+    let mut r = Rng(seed.rotate_left(29) | 1);
+    let mut cells = logical(&nb);
+    let header_cell = nb.written.first_cell_in_header;
+    let lo = usize::from(header_cell);
+    let mut origin: Vec<Option<usize>> = (0..cells.len()).map(Some).collect();
+    match what {
+        0 => {
+            let at = lo + r.below(cells.len() + 1 - lo);
+            let mut new = random_cell(&mut r, true);
+            new.metadata.clear();
+            cells.insert(at, new);
+            origin.insert(at, None);
+        }
+        1 => {
+            prop_assume!(cells.len() > lo);
+            let at = lo + r.below(cells.len() - lo);
+            cells.remove(at);
+            origin.remove(at);
+        }
+        _ => {
+            prop_assume!(cells.len() >= lo + 2);
+            let from = lo + r.below(cells.len() - lo);
+            let to = lo + r.below(cells.len() - lo);
+            let cell = cells.remove(from);
+            cells.insert(to, cell);
+            let o = origin.remove(from);
+            origin.insert(to, o);
+        }
+    }
+    prop_assume!(faithful(&nb.metadata, &logical(&nb)) && faithful(&nb.metadata, &cells));
+    // a duplicate's twin may take its place (Jupytext's matching)
+    let mut sources: Vec<String> = cells
+        .iter()
+        .chain(c.cells.iter())
+        .map(|c| black_invariant(&c.source))
+        .collect();
+    sources.sort();
+    sources.dedup();
+    prop_assume!(sources.len() == distinct_count(&c.cells, &cells));
+    let saved = nb.with_text(&text_for(&nb, &cells)).unwrap();
+    let new = &saved.notebook;
+    let got: Vec<(CellType, &str)> = new
+        .cells
+        .iter()
+        .map(|c| (c.cell.kind, c.cell.source.as_str()))
+        .collect();
+    let want: Vec<(CellType, &str)> = cells.iter().map(|c| (c.kind, c.source.as_str())).collect();
+    prop_assert_eq!(got, want);
+    // each cell followed to where it went, a new one to none
+    prop_assert_eq!(&saved.from, &origin);
+    let (old_b, new_b) = (cell_bytes(&nb), cell_bytes(new));
+    for (k, o) in origin.iter().enumerate() {
+        if let Some(o) = o {
+            same_bytes!(old_b[*o], new_b[k], "cell {} (was {})", k, o);
+        }
+    }
+    // what is outside the cells is the same
+    let (oa, na) = (
+        nb.root.get("cells").unwrap(),
+        new.root.get("cells").unwrap(),
+    );
+    same_bytes!(&c.bytes[..oa.start], &new.bytes[..na.start]);
+    same_bytes!(&c.bytes[oa.end..], &new.bytes[na.end..]);
+    if c.style.ids {
+        let ids: Vec<&str> = (0..new.len()).filter_map(|k| new.cell_id(k)).collect();
+        prop_assert_eq!(ids.len(), new.len());
+        let mut sorted = ids.clone();
+        sorted.sort();
+        sorted.dedup();
+        prop_assert_eq!(sorted.len(), ids.len());
+    }
+    Ok(())
+}
+
+/// Seeds the property failed on: the first cell
+/// removed before a raw cell that is a YAML block with `tags`: the text
+/// put that cell into the header, which cannot carry its metadata, and
+/// the save wrote it without its `tags`.
+#[test]
+fn the_moved_hunts_counterexamples_hold() {
+    for (seed, what) in [(4535338463940166068, 1)] {
+        if let Err(TestCaseError::Fail(e)) = moved_holds(seed, what) {
+            panic!("seed {seed}, what {what}: {e}");
+        }
+    }
+}
+
+/// A raw cell that is a YAML block
+/// (`---`, `a: 1`, `---`) with `tags`, after a Markdown cell. The text of
+/// the notebook without the Markdown cell (removed), or with the raw cell
+/// moved first, put it into the header, which has no place for a cell's
+/// metadata, and the save wrote it without its `tags`. Now such a cell is
+/// written as a raw cell with its tags on its marker, first or not, and
+/// keeps them; one without metadata still goes into the header.
+#[test]
+fn a_raw_front_matter_with_metadata_keeps_it() {
+    let st = FileStyle {
+        unit: Some(" "),
+        nl: "\n",
+        final_nl: true,
+        shuffle: false,
+        ascii: false,
+        source_string: false,
+        unknown_keys: false,
+        ids: true,
+    };
+    let cell = |kind, source: &str, metadata: Map| Cell {
+        kind,
+        source: source.into(),
+        metadata,
+    };
+    let tags = vec![("tags".to_string(), Val::List(vec![s("a")]))];
+    let cells = vec![
+        cell(CellType::Markdown, "intro", vec![]),
+        cell(CellType::Raw, "---\na: 1\n---", tags.clone()),
+        cell(CellType::Code, "x = 1", vec![]),
+    ];
+    let nb = Notebook::read(file_of(&mut Rng(1), &cells, Some("python"), &st)).unwrap();
+    let removed = cells[1..].to_vec();
+    let moved = vec![cells[1].clone(), cells[0].clone(), cells[2].clone()];
+    for (what, want) in [("removed", removed), ("moved", moved)] {
+        let text = text_for(&nb, &want);
+        assert!(
+            text.contains("<!-- #raw tags=[\"a\"] -->\n---\na: 1\n---"),
+            "{what}: {text}"
+        );
+        let saved = nb.with_text(&text).unwrap();
+        let got: Vec<Cell> = logical(&saved.notebook);
+        assert_eq!(got, want, "{what}");
+    }
+    // first from the start: the text shows its tags, and an edit keeps them
+    let nb = Notebook::read(file_of(&mut Rng(1), &cells[1..], Some("python"), &st)).unwrap();
+    assert!(!nb.written.first_cell_in_header);
+    let saved = nb.with_text(&nb.text().replace("a: 1", "a: 2")).unwrap();
+    assert_eq!(saved.notebook.cells[0].cell.metadata, tags);
+    assert_eq!(saved.notebook.cell(0).unwrap().1, "---\na: 2\n---");
+    // without metadata: in the header, as Jupytext writes it
+    let bare = vec![
+        cell(CellType::Raw, "---\na: 1\n---", vec![]),
+        cell(CellType::Code, "x = 1", vec![]),
+    ];
+    let nb = Notebook::read(file_of(&mut Rng(1), &bare, Some("python"), &st)).unwrap();
+    assert!(nb.written.first_cell_in_header);
+    assert!(nb.text().starts_with("---\na: 1\njupyter:"));
+}
+
+/// The property `hostile_cells_far_from_an_edit_are_kept` for one seed
+/// (rejected when the seed gives no case to try).
+fn hostile_far_holds(seed: u64) -> Result<(), TestCaseError> {
+    let c = random_case(seed, false);
+    prop_assume!(c.cells.len() >= 2);
+    let nb = Notebook::read(c.bytes.clone()).unwrap();
+    prop_assume!(!faithful(&nb.metadata, &logical(&nb)));
+    let mut r = Rng(seed.rotate_left(7) | 1);
+    let i = r.below(c.cells.len());
+    let own =
+        |k: usize| {
+            nb.base.own.get(k).cloned().flatten().is_some_and(|o| {
+                o.source == nb.cells[k].cell.source && o.kind == nb.cells[k].cell.kind
+            })
+        };
+    prop_assume!(own(i) && (i == 0 || own(i - 1)) && (i + 1 >= nb.len() || own(i + 1)));
+    prop_assume!(!(i == 0 && nb.written.first_cell_in_header));
+    // the edited cell's text, changed in place (the rest of the text
+    // as it was)
+    let range = nb
+        .written
+        .chunks
+        .iter()
+        .find(|(k, _)| *k == i)
+        .unwrap()
+        .1
+        .clone();
+    let lines = py::splitlines(nb.text());
+    let mut edited: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
+    let kind = nb.cells[i].cell.kind;
+    let new_src = clean_source(&mut r);
+    let replacement: Vec<String> = match kind {
+        CellType::Code => {
+            let first = lines[range.start].to_string();
+            let last = lines[range.end - 1].to_string();
+            let mut v = vec![first];
+            v.extend(new_src.lines().map(str::to_string));
+            v.push(last);
+            v
+        }
+        CellType::Raw => {
+            let mut v = vec!["<!-- #raw -->".to_string()];
+            v.extend(new_src.lines().map(str::to_string));
+            v.push("<!-- #endraw -->".into());
+            v
+        }
+        CellType::Markdown => {
+            let mut v = vec!["<!-- #region -->".to_string()];
+            v.extend(new_src.lines().map(str::to_string));
+            v.push("<!-- #endregion -->".into());
+            v
+        }
+    };
+    edited.splice(range.clone(), replacement);
+    let mut text = edited.join("\n");
+    text.push('\n');
+    let saved = nb.with_text(&text).unwrap();
+    let new = &saved.notebook;
+    let old_b = cell_bytes(&nb);
+    let new_b = cell_bytes(new);
+    // every cell not next to the edit is in the new file, in order
+    let mut at = 0;
+    for (k, b) in old_b.iter().enumerate() {
+        if k + 1 >= i && k <= i + 1 {
+            continue;
+        }
+        let found = new_b[at..].iter().position(|x| x == b);
+        prop_assert!(found.is_some(), "cell {} lost", k);
+        at += found.unwrap() + 1;
+    }
+    Ok(())
+}
+
+/// Seeds the property failed on: two Markdown cells
+/// `> quote` and the second edited, where Jupytext's matching gives the
+/// first's text to the second cell and rule 11 (as first built) refused,
+/// saying a fence was left open where none was.
+#[test]
+fn the_hostile_hunts_counterexamples_hold() {
+    for seed in [18218763159767937038] {
+        if let Err(TestCaseError::Fail(e)) = hostile_far_holds(seed) {
+            panic!("seed {seed}: {e}");
+        }
+    }
+}
+
 /// The property below for one seed: `Ok(false)` when the seed gives no
 /// edit to try.
 fn one_cell_edit_holds(seed: u64) -> Result<bool, TestCaseError> {
@@ -1667,6 +2026,19 @@ fn one_cell_edit_holds(seed: u64) -> Result<bool, TestCaseError> {
         // 400,000 cases while it was built), never far from a confusing
         // line
         Err(NotebookError::ReadsBack { .. }) => {}
+        // The edit leaves a fence open that runs on into a cell it
+        // did not touch (the opening line of a Markdown cell's fence
+        // removed, a later fence then opening one): refused, never another
+        // cell than the edited one
+        Err(NotebookError::Joined { cell, .. }) => {
+            prop_assert!(cell != i, "the edited cell refused as joined\n{}", text);
+        }
+        // The edit makes another cell's lines read as part of a cell
+        // it did not touch (an indented line after blank lines continuing
+        // a Markdown cell): refused, never naming the edited cell
+        Err(NotebookError::Rewritten { cell, .. }) => {
+            prop_assert!(cell != i, "the edited cell refused as rewritten\n{}", text);
+        }
         Err(e) => prop_assert!(false, "{}", e),
     }
     Ok(true)
@@ -1680,7 +2052,8 @@ fn one_cell_edit_holds(seed: u64) -> Result<bool, TestCaseError> {
 /// edits the test now leaves out (twins, in the file or in the edited
 /// text's reading; a cell emptied; an edit that brings its own confusion,
 /// even one that keeps the count of cells but joins a neighbour or changes
-/// a kind).
+/// a kind); and a cell dropped by an edit that did not touch it, in
+/// a notebook with no misread run.
 #[test]
 fn the_hunts_counterexamples_hold() {
     for seed in [
@@ -1702,6 +2075,15 @@ fn the_hunts_counterexamples_hold() {
         15302535651905431090,
         2006652474645446403,
         2218314095250086946,
+        // A Markdown cell's first line removed, so that it begins,
+        // after blank lines, with an indented line, which the reading
+        // takes for code continuing the cell before (that cell rewritten
+        // with it before; refused now)
+        2021038308400812800,
+        // The opening line of a Markdown cell's fence removed, its
+        // closing line then opens one that runs to the end of the text,
+        // into the next cell (dropped by the save before; refused now)
+        5923026724744415115,
     ] {
         if let Err(e) = one_cell_edit_holds(seed) {
             panic!("seed {seed}: {e}");

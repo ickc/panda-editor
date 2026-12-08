@@ -145,15 +145,29 @@ export class StatusLine {
    * replaced. With `dismiss`, the person may take it away (its ×, or
    * Escape: `dismissNewest`), and `dismiss` is told: something else on
    * the page still says it. */
-  raise(key: string, text: string, dismiss?: () => void): void {
+  raise(key: string, text: string, dismiss?: () => void, action?: { words: string; run: () => void }): void {
     if (text === "") return this.clear(key);
     const was = this.stateOf(key);
-    if (was !== null && was.querySelector("p")?.textContent === text && this.dismissals.has(was) === (dismiss !== undefined)) {
+    if (
+      was !== null &&
+      was.querySelector("p")?.textContent === text &&
+      this.dismissals.has(was) === (dismiss !== undefined) &&
+      (was.querySelector("button.action")?.textContent ?? null) === (action?.words ?? null)
+    ) {
       if (dismiss !== undefined) this.dismissals.set(was, dismiss);
       return;
     }
     const m = message("state", text);
     m.dataset["key"] = key;
+    // (a state's one action, in words: the conflict rule's Compare)
+    if (action !== undefined) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "action";
+      b.textContent = action.words;
+      b.addEventListener("click", action.run);
+      m.append(b);
+    }
     if (dismiss !== undefined) {
       this.dismissals.set(m, dismiss);
       m.append(this.dismissButton(m));

@@ -69,6 +69,31 @@ pub enum NotebookError {
     /// Panda's, so nothing is written. `cell` is that cell (from 0), `line`
     /// its first line that is not blank.
     ReadsBack { cell: usize, line: String },
+    /// A cell the edit did not touch that the text now reads as part of
+    /// another (a fence left open runs on into it):
+    /// the save would drop it, so nothing is written. `cell` is that cell
+    /// (from 0), `line` its first line that is not blank. While a fence is
+    /// being typed this is a moment's state: the server waits for a long
+    /// pause before telling ([`NotebookError::waits`]).
+    Joined { cell: usize, line: String },
+    /// A cell the edit did not touch that the save would rewrite with
+    /// lines of another cell (an edit that makes the
+    /// next cell's text read as part of it, an indented line after blank
+    /// lines continuing a Markdown cell): nothing is written. `cell` is
+    /// that cell (from 0), `line` its first line that is not blank. Waits
+    /// like [`NotebookError::Joined`].
+    Rewritten { cell: usize, line: String },
+}
+
+impl NotebookError {
+    /// Whether the refusal may be a moment's typing (a fence opened and not
+    /// yet closed), for a saver to wait on before it tells the person.
+    pub fn waits(&self) -> bool {
+        matches!(
+            self,
+            NotebookError::Joined { .. } | NotebookError::Rewritten { .. }
+        )
+    }
 }
 
 impl fmt::Display for NotebookError {
@@ -121,6 +146,16 @@ impl fmt::Display for NotebookError {
                 f,
                 "Panda would read its cell {} (\u{201c}{line}\u{201d}) back, once written, otherwise than this text shows it, so the notebook on disk is unchanged. Unless the cell holds a stray marker of Jupytext's format (`<!-- #endregion -->`, `<!-- #endraw -->`), this is a fault of Panda's, to report.",
                 cell + 1
+            ),
+            NotebookError::Joined { cell, line } => write!(
+                f,
+                "Panda reads its cell {n} (\u{201c}{line}\u{201d}) as part of another cell in this text, because something the edit leaves open (a code fence, a `'''` string) runs on into it. Saved, cell {n} would be lost, with its outputs, so the notebook on disk is unchanged. Close what is left open and the text is saved; to join two cells on purpose, remove what separates them.",
+                n = cell + 1
+            ),
+            NotebookError::Rewritten { cell, line } => write!(
+                f,
+                "Panda reads lines of another cell as part of its cell {n} (\u{201c}{line}\u{201d}) in this text, though the edit does not touch cell {n}: after blank lines, an indented line continues a Markdown cell, and a fence or marker left open runs on. Saved, cell {n} would be rewritten with them and the other cell lost, so the notebook on disk is unchanged. Undo what joins them (a Markdown cell can hold such lines between `<!-- #region -->` and `<!-- #endregion -->`); to join two cells on purpose, remove what separates them.",
+                n = cell + 1
             ),
         }
     }
@@ -516,6 +551,7 @@ impl Notebook {
         }
         // no cell of the file dropped that the person did not remove
         self.misread_loss(&outs, text)?;
+        self.joined_loss(&outs, text, &plan.reading)?;
         let unchanged_cells = outs.len() == self.cells.len()
             && outs
                 .iter()
@@ -641,7 +677,8 @@ impl Notebook {
     /// without such a run is not looked at, nor are the cells left out of a
     /// save that keeps every run as it is: removing cells, Jupytext's
     /// matching, and a fence typed and left open (the server's long pause)
-    /// as before.
+    /// as before: [`Notebook::joined_loss`] looks at those, in every
+    /// notebook.
     fn misread_loss(&self, outs: &[Out], text: &str) -> Result<(), NotebookError> {
         let runs: Vec<usize> = (0..self.base.blocks.len())
             .filter(|&b| !self.read_alike(b))
@@ -812,6 +849,184 @@ impl Notebook {
             };
             if !ok {
                 return Err(near(c));
+            }
+        }
+        Ok(())
+    }
+
+    /// In every notebook: a cell the save
+    /// leaves out must have been touched by the edit: a line of it gone or
+    /// changed, or one of the lines between it and its neighbours (the
+    /// person removing a cell, or joining two by removing what separates
+    /// them). A cell the edit did not reach is left out for one of two
+    /// reasons. Either the reading runs a neighbour on into it: something
+    /// the edit left open (a fence whose opening line was removed, so that
+    /// a later fence opens one instead; a fence typed and not yet closed)
+    /// reads it as part of that neighbour, and the save would drop it with
+    /// its identifier, metadata and outputs: then nothing is written. Or
+    /// the reading still sees its lines as a cell of their own, of its
+    /// kind, with no line of another cell, and only Jupytext's matching
+    /// (rule 3) gave that cell to another of the file's cells, a twin of
+    /// the same text (two cells `> quote`, the second
+    /// edited): its text is saved, as Jupytext's `--update` saves it, and
+    /// that is not refused. A blank cell with no outputs may go (it holds
+    /// nothing: rule 9's exception).
+    fn joined_loss(
+        &self,
+        outs: &[Out],
+        text: &str,
+        reading: &Reading,
+    ) -> Result<(), NotebookError> {
+        let mut kept = vec![false; self.cells.len()];
+        for o in outs {
+            if let Out::Keep(i) | Out::Changed { index: i, .. } = o {
+                kept[*i] = true;
+            }
+        }
+        let chunks = &self.written.chunks;
+        let left: Vec<usize> = (0..chunks.len())
+            .filter(|&c| {
+                let i = chunks[c].0;
+                !kept[i]
+                    && !(self.cells[i].cell.source.trim().is_empty()
+                        && self.outputs(i).is_none_or(|o| o.outputs.is_empty()))
+            })
+            .collect();
+        // the cells it rewrites: another source than the file's, not
+        // only blank lines and spaces at its ends (which the reading gives
+        // a cell as its neighbours' markers say)
+        let rewritten: Vec<usize> = (0..chunks.len())
+            .filter(|&c| {
+                let i = chunks[c].0;
+                outs.iter().any(|o| {
+                    matches!(o, Out::Changed { index, source: Some(src), .. }
+                        if *index == i && src.trim() != self.cells[i].cell.source.trim())
+                })
+            })
+            .collect();
+        let Some(&first) = left.first().or(rewritten.first()) else {
+            return Ok(());
+        };
+        let joined = |c: usize| {
+            let i = chunks[c].0;
+            NotebookError::Joined {
+                cell: i,
+                line: first_line(&self.cells[i].cell.source),
+            }
+        };
+        // which lines of the notebook's own text the edit removed or
+        // replaced (a line diff, rule 9's)
+        let old_text = &self.written.text;
+        let old: Vec<&str> = self
+            .base
+            .lines
+            .iter()
+            .map(|&(a, b)| &old_text[a..b])
+            .collect();
+        let new: Vec<&str> = line_spans(text).iter().map(|&(a, b)| &text[a..b]).collect();
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let ops = capture_diff_slices_deadline(Algorithm::Myers, &old, &new, Some(deadline));
+        // (a diff cut short says lines changed that may not have: refused)
+        if Instant::now() >= deadline {
+            return Err(joined(first));
+        }
+        let mut gone = vec![false; old.len()];
+        let mut inserted = vec![false; old.len() + 1];
+        // (where each line of the edited text was in the notebook's own
+        // text, for a line the edit left)
+        let mut was: Vec<Option<usize>> = vec![None; new.len()];
+        let mut now: Vec<Option<usize>> = vec![None; old.len()];
+        for op in ops {
+            match op {
+                DiffOp::Delete {
+                    old_index, old_len, ..
+                }
+                | DiffOp::Replace {
+                    old_index, old_len, ..
+                } => gone[old_index..old_index + old_len].fill(true),
+                DiffOp::Equal {
+                    old_index,
+                    new_index,
+                    len,
+                } => {
+                    for k in 0..len {
+                        was[new_index + k] = Some(old_index + k);
+                        now[old_index + k] = Some(new_index + k);
+                    }
+                }
+                DiffOp::Insert { old_index, .. } => inserted[old_index] = true,
+            }
+        }
+        // the cell's lines and those between it and its neighbours
+        let span = |c: usize| {
+            let from = if c == 0 {
+                chunks[c].1.start
+            } else {
+                chunks[c - 1].1.end
+            };
+            let to = chunks
+                .get(c + 1)
+                .map_or(old.len(), |n| n.1.start)
+                .min(old.len());
+            from..to
+        };
+        // a cell rewritten must have been reached by the edit: a line
+        // of it or around it removed or changed, or one typed there
+        // (a cell removed whole, every line of it that is not blank gone)
+        let removed = |c: usize| {
+            chunks[c]
+                .1
+                .clone()
+                .all(|l| l >= old.len() || gone[l] || py::is_blank(old[l]))
+        };
+        for &c in &rewritten {
+            // with the cells removed next to it: what separated it from its
+            // neighbours then (a cell removed between two Markdown cells
+            // joins them, as the text shows)
+            let (mut a, mut b) = (c, c);
+            while a > 0 && removed(a - 1) {
+                a -= 1;
+            }
+            while b + 1 < chunks.len() && removed(b + 1) {
+                b += 1;
+            }
+            let r = span(a).start..span(b).end;
+            if !gone[r.clone()].iter().any(|&g| g) && !inserted[r.start..=r.end].iter().any(|&t| t)
+            {
+                let i = chunks[c].0;
+                return Err(NotebookError::Rewritten {
+                    cell: i,
+                    line: first_line(&self.cells[i].cell.source),
+                });
+            }
+        }
+        for c in left {
+            let r = span(c);
+            let (from, to) = (r.start, r.end);
+            if gone[from..to].iter().any(|&g| g) {
+                continue;
+            }
+            // read as a cell of its own still: the reading's cell that holds
+            // its first line that is not blank has its kind and only lines
+            // of its own (or the blank ones around it)
+            let lines = &chunks[c].1;
+            let first = lines
+                .clone()
+                .find(|&l| !py::is_blank(old[l]))
+                .unwrap_or(lines.start);
+            let own = now
+                .get(first)
+                .copied()
+                .flatten()
+                .and_then(|n| reading.cells.iter().find(|r| r.lines.contains(&n)));
+            let alone = own.is_some_and(|r| {
+                r.cell.kind == self.cells[chunks[c].0].cell.kind
+                    && r.lines
+                        .clone()
+                        .all(|n| was[n].is_some_and(|o| (from..to).contains(&o)))
+            });
+            if !alone {
+                return Err(joined(c));
             }
         }
         Ok(())

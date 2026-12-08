@@ -66,11 +66,12 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 
 ### Edit
 
-- Undo
-- Redo
+- Undo (Cmd-Z)
+- Redo (Shift-Cmd-Z)
 - Cut
 - Copy
 - Paste
+- Paste and Match Style (Option-Shift-Cmd-V)
 - Select All
 - Find
     - Find… (Cmd-F)
@@ -206,6 +207,7 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 |---|---|---|---|
 | Undo | Cmd-Z | Ctrl-Z | `edit.undo` |
 | Redo | Shift-Cmd-Z | Ctrl-Y, Ctrl-Shift-Z | `edit.redo` |
+| Paste and Match Style | Option-Shift-Cmd-V | Ctrl-Alt-Shift-V | `edit.paste_plain` |
 | Undo the selection's change (the last cursor added) | Cmd-U | Ctrl-U | `edit.undo_selection` |
 | Redo the selection's change | Shift-Cmd-U | Alt-U | `edit.redo_selection` |
 | Split the line at the cursor | Ctrl-O |  | `edit.split_line` |
@@ -375,6 +377,16 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 | Notebook: restart the kernel |  |  | `notebook.restart` |
 | Notebook: disconnect from the kernel |  |  | `notebook.disconnect` |
 | Notebook: shut the kernel down |  |  | `notebook.shutdown` |
+
+### Git
+
+| Command | Apple keyboard | Other keyboard | Name |
+|---|---|---|---|
+| Git: commit… |  |  | `git.commit` |
+| Git: discard this note's changes… |  |  | `git.discard` |
+| Git: sync now |  |  | `git.sync` |
+| Git: stop syncing |  |  | `git.stop` |
+| Git: Panda's SSH key… |  |  | `git.key` |
 
 ### Libraries
 

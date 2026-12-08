@@ -1,9 +1,11 @@
 //! Git in Panda (DESIGN, "Git in Panda", "Reading a repository"): the
-//! repository around a library, seen and never changed. This module owns
-//! every call to `git2` (libgit2, built in, with no network at all); the
-//! rest of the core and the server speak in its types.
+//! repository around a library, seen. This module owns every call to
+//! `git2` (libgit2, built in, with no network at all); the rest of the core
+//! and the server speak in its types. The writes, Commit… and a
+//! note's changes discarded, are `write.rs`'s, the only place anything is
+//! written to a repository.
 //!
-//! **Read only.** Nothing here writes to the repository: no index written
+//! **Read only** here. Nothing in this file writes to the repository: no index written
 //! back (libgit2's status refreshes it only when asked, and it is never
 //! asked: `update_index(false)`), no lock taken, no reference moved, no
 //! file of `.git` made, changed or removed. The tests check `.git` byte for
@@ -65,6 +67,37 @@ pub const OWNER: &str = "This repository belongs to another user of this compute
 pub const WORKTREE: &str = "This repository's configuration names a working tree elsewhere \
      (`core.worktree`): Panda does not read it.";
 
+/// The words when the library's `.git` is not its own:
+/// a `.git` file, or a link, naming a git folder
+/// that does not name this working tree back.
+pub const ELSEWHERE: &str = "This folder's .git points to, or shares, the git folder of a \
+     repository elsewhere, which does not name this folder back (it is not a linked worktree or a \
+     submodule of it): Panda neither reads nor changes that repository here. Open the \
+     repository's own folder, or use git.";
+
+/// The words for a git folder with a link (or a second name) where a
+/// commit writes.
+fn linked(what: &Path) -> String {
+    format!(
+        "This repository's git folder has a link where a commit writes ({}): a commit would \
+         write through it, outside this repository. Panda neither reads nor changes it here; use \
+         git.",
+        what.display()
+    )
+}
+
+/// [`linked`], for a path of the git folder's.
+pub(crate) fn linked_words(what: &str) -> String {
+    linked(Path::new(what))
+}
+
+/// The words for an index git wrote in a form libgit2 does not read (a
+/// split index, a sparse index).
+pub const INDEX_FORM: &str = "This repository's index is split or sparse (git's split-index or \
+     sparse-index), which Panda's git does not read: Panda neither reads nor changes it. Use \
+     git, or turn them off (git update-index --no-split-index; git sparse-checkout init \
+     --no-sparse-index).";
+
 /// The folder holding the `.git` around `root` (the library's folder, or
 /// one of the folders above it), looked for by its name only: nothing in
 /// it is read. For a restricted library, where git is not read at all, so
@@ -123,6 +156,18 @@ pub fn find(root: &Path) -> Found {
         (Ok(w), Ok(h)) if w == h => {}
         _ => return Found::Refused(WORKTREE.to_string()),
     }
+    // and the git folder must be the working tree's own: its `.git`
+    // folder, or one that names it back (a linked worktree, a submodule);
+    // a `.git` file or link naming another repository's would have its
+    // files shown as removed here, and a commit written into it
+    if !own_gitdir(&holder, &repo) {
+        return Found::Refused(ELSEWHERE.to_string());
+    }
+    // and nothing a commit writes in it reached through a link:
+    // the same rule as before each write
+    if let Err(why) = confined(repo.path(), repo.commondir(), &repo) {
+        return Found::Refused(why);
+    }
     let workdir = holder;
     let Ok(rel) = root.strip_prefix(&workdir) else {
         return Found::Refused(WORKTREE.to_string());
@@ -145,6 +190,145 @@ pub fn find(root: &Path) -> Found {
         prefix,
         repo,
     })
+}
+
+/// Whether the repository's git folder is the working tree's own:
+///
+/// - `holder/.git` is a folder (not a link to one), the git folder
+///   itself, and its own common folder (no `commondir` naming another's
+///   refs and objects);
+/// - or `holder/.git` is a file naming a git folder outside this working
+///   tree (a folder inside it is the library's own to make, and could
+///   name anything back) that names this working tree back: a linked
+///   worktree's, which lies where git puts it, at
+///   `<common>/worktrees/<name>`, its `gitdir` file naming this `.git`; or
+///   a submodule's, its own common folder, its configuration's
+///   `core.worktree` naming this folder.
+///
+/// Read without following anything the repository names but those two
+/// small files.
+fn own_gitdir(holder: &Path, repo: &Repository) -> bool {
+    let dot = holder.join(".git");
+    let Ok(m) = fs::symlink_metadata(&dot) else {
+        return false;
+    };
+    let canon = |p: &Path| p.canonicalize().ok();
+    let (Some(gitdir), Some(common), Some(tree)) =
+        (canon(repo.path()), canon(repo.commondir()), canon(holder))
+    else {
+        return false;
+    };
+    if m.is_dir() {
+        return canon(&dot) == Some(gitdir.clone()) && common == gitdir;
+    }
+    if !m.is_file() || gitdir.starts_with(&tree) {
+        return false;
+    }
+    // (a small text file, plainly read: a named pipe is not waited on)
+    let small = |p: &Path| -> Option<String> {
+        let m = fs::symlink_metadata(p).ok()?;
+        if !m.is_file() || m.len() > 4096 {
+            return None;
+        }
+        fs::read_to_string(p).ok()
+    };
+    if common != gitdir {
+        // a linked worktree: its git folder in the common folder's
+        // `worktrees`, and its `gitdir` file holding this `.git` file's
+        // path (absolute, or relative to the git folder)
+        return gitdir.parent() == Some(common.join("worktrees").as_path())
+            && small(&gitdir.join("gitdir"))
+                .is_some_and(|back| canon(&gitdir.join(back.trim())) == canon(&dot));
+    }
+    // a submodule: the git folder's own configuration names this folder
+    // as its working tree
+    let worktree = repo
+        .config()
+        .and_then(|c| c.open_level(git2::ConfigLevel::Local))
+        .and_then(|c| c.get_string("core.worktree"));
+    worktree.is_ok_and(|w| canon(&gitdir.join(w)) == Some(tree))
+}
+
+/// Whether everything a commit writes under the git folder is reached
+/// without a link (DESIGN, "Commit
+/// and discard", lists what libgit2 writes, traced): below the git folder
+/// `HEAD`, `index` and `logs/HEAD` (appended to); below the common folder
+/// `objects` and each of its 256 folders, the branch's file under
+/// `refs/heads` and its log under `logs/refs/heads` (appended to), and
+/// every folder on the way. What is not there yet is made by libgit2, a
+/// folder, not a link. A file appended to must have no second name (a
+/// hard link would append to another repository's log). Called when the
+/// repository is found and again before each write.
+pub(crate) fn confined(gitdir: &Path, common: &Path, repo: &Repository) -> Result<()> {
+    // (the branch HEAD names, when it names a valid one: a detached HEAD
+    // writes no branch, and a commit refuses it)
+    let branch = repo
+        .find_reference("HEAD")
+        .ok()
+        .and_then(|h| h.symbolic_target().ok().flatten().map(str::to_string))
+        .filter(|t| t.starts_with("refs/heads/") && git2::Reference::is_valid_name(t));
+    let mut paths: Vec<(&Path, String, bool)> = vec![
+        (gitdir, "HEAD".into(), false),
+        (gitdir, "index".into(), false),
+        (gitdir, "logs/HEAD".into(), true),
+    ];
+    for i in 0..=255u8 {
+        paths.push((common, format!("objects/{i:02x}"), false));
+    }
+    if let Some(b) = &branch {
+        paths.push((common, b.clone(), false));
+        paths.push((common, format!("logs/{b}"), true));
+    }
+    for (base, rel, appended) in paths {
+        let mut at = base.to_path_buf();
+        let parts: Vec<&str> = rel.split('/').collect();
+        for (i, part) in parts.iter().enumerate() {
+            at.push(part);
+            let Ok(m) = fs::symlink_metadata(&at) else {
+                break;
+            };
+            if m.file_type().is_symlink() {
+                return Err(linked(at.strip_prefix(base).unwrap_or(&at)));
+            }
+            #[cfg(unix)]
+            if appended && i + 1 == parts.len() && std::os::unix::fs::MetadataExt::nlink(&m) > 1 {
+                return Err(linked(at.strip_prefix(base).unwrap_or(&at)));
+            }
+            let _ = (i, appended);
+        }
+    }
+    Ok(())
+}
+
+/// A sparse checkout's index (`None` when no entry has the
+/// skip-worktree bit, the usual case).
+struct Sparse(Option<git2::Index>);
+
+impl Sparse {
+    /// Whether the repository's `path` is one git did not check out.
+    fn skipped(&self, path: &[u8]) -> bool {
+        let Some(index) = &self.0 else {
+            return false;
+        };
+        let Ok(p) = std::str::from_utf8(path) else {
+            return false;
+        };
+        index.get_path(Path::new(p), 0).is_some_and(|e| {
+            git2::IndexEntryExtendedFlag::from_bits_truncate(e.flags_extended)
+                .contains(git2::IndexEntryExtendedFlag::SKIP_WORKTREE)
+        })
+    }
+
+    /// An entry's status as git says it: a file
+    /// git did not check out is absent on purpose, not removed.
+    fn status(&self, e: &git2::StatusEntry<'_>) -> Status {
+        let s = e.status();
+        if s.contains(Status::WT_DELETED) && self.skipped(e.path_bytes()) {
+            s - Status::WT_DELETED
+        } else {
+            s
+        }
+    }
 }
 
 /// A repository around a library, read only. Not shared between threads
@@ -180,6 +364,15 @@ pub struct View {
     /// The repository's root is a folder above the library's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub above: bool,
+    /// Panda may write to this repository (Commit…, a note's changes
+    /// discarded; added 2026-12-04): the applications, and a
+    /// server started with `--git`. Only with `repository`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub writes: bool,
+    /// Sync, where this server syncs (`panda serve` and `panda
+    /// open` started with `--git`; added 2026-12-07). Only with `writes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<sync::SyncView>,
 }
 
 /// What git is to a library, for the page.
@@ -257,6 +450,10 @@ pub enum Mark {
     /// Conflicted (a merge or a rebase stopped on it).
     #[serde(rename = "!")]
     Conflicted,
+    /// Removed since the last commit (Commit…'s list only: the marks
+    /// count them; added 2026-12-04).
+    #[serde(rename = "D")]
+    Removed,
 }
 
 /// The files' marks: what changed since the last commit, in the library
@@ -341,6 +538,9 @@ pub const NOT_FILES: &str = "This repository's HEAD or index is not a file git w
 pub type Result<T> = std::result::Result<T, String>;
 
 fn words(e: &git2::Error) -> String {
+    if e.message().contains("unsupported mandatory extension") {
+        return INDEX_FORM.to_string();
+    }
     e.message().trim_end_matches('.').to_string()
 }
 
@@ -512,6 +712,7 @@ impl Repo {
                 .disable_pathspec_match(true);
         }
         let statuses = self.repo.statuses(Some(&mut o)).map_err(|e| words(&e))?;
+        let sparse = self.sparse()?;
         let mut m = Marks::default();
         for e in statuses.iter() {
             let Ok(path) = std::str::from_utf8(e.path_bytes()) else {
@@ -525,7 +726,7 @@ impl Repo {
             if rel.split('/').any(|c| c.starts_with('.')) {
                 continue;
             }
-            let s = e.status();
+            let s = sparse.status(&e);
             let folder = rel.is_empty() || rel.ends_with('/');
             let rel = rel.trim_end_matches('/').to_string();
             if s.contains(Status::IGNORED) {
@@ -556,6 +757,17 @@ impl Repo {
         m.untracked.sort();
         m.ignored.sort();
         Ok(m.bounded())
+    }
+
+    /// The index's entries git did not check out (a sparse checkout's
+    /// skip-worktree bit), for statuses to be read as git reads them.
+    fn sparse(&self) -> Result<Sparse> {
+        let index = self.repo.index().map_err(|e| words(&e))?;
+        let any = index.iter().any(|e| {
+            git2::IndexEntryExtendedFlag::from_bits_truncate(e.flags_extended)
+                .contains(git2::IndexEntryExtendedFlag::SKIP_WORKTREE)
+        });
+        Ok(Sparse(any.then_some(index)))
     }
 
     /// `HEAD` and the index are regular files, if there (one `lstat`
@@ -944,8 +1156,34 @@ pub struct Log {
     pub next: Option<Cursor>,
 }
 
+#[cfg(feature = "own-ssh")]
+pub mod hosts;
+#[cfg(feature = "own-ssh")]
+pub mod key;
+#[cfg(feature = "own-ssh")]
+pub mod own;
+pub mod ssh;
+pub mod sync;
+#[cfg(all(test, feature = "own-ssh"))]
+mod test_sshd;
+mod write;
+pub use write::{
+    CHANGES_MAX, COMMIT_BYTES_MAX, COMMIT_FILE_MAX, Change, Changes, Committed, Discard, Fallback,
+    Identity, Step, identity_in,
+};
+pub use write::{
+    DETACHED, EMPTY_MESSAGE, LOCKED, MOVED, NOTHING, SIGNED, STAGED, TOO_MANY, branch_locked,
+    no_identity,
+};
+
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
+mod commit_tests;
+
+#[cfg(test)]
 mod hostile;
+
+#[cfg(test)]
+pub(crate) mod sync_tests;

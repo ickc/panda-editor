@@ -115,3 +115,31 @@ test("a slow listing fills as it comes, says so with a count, and keeps a rememb
   await expect(dialog.locator("[role=option]").first()).toHaveAttribute("data-path", "slow/s2.md");
   await page.keyboard.press("Escape");
 });
+
+// The timer's own word (main.ts, `arrivingLong`). A browser's timer may
+// come before its clock says the time is up: Firefox's does by a
+// millisecond, about one time in six (68 of 400 measured in the
+// container; Chromium's and WebKit's 0 of 400). The clock alone then said
+// "not yet" and the status line stayed on Saved until the next message
+// (the test above failed so, alone, 2 times in 30). Here the timer comes
+// early in every engine.
+test("the list still arriving is said when its timer comes, though the clock says a moment less", async ({ page }, info) => {
+  const o = own(info.project.name);
+  note(o.library, "top.md", "# Top\n\nAt the top.\n");
+  note(o.library, "slow/s2.md", "# S2\n");
+  fs.writeFileSync(o.hold, "slow\n");
+  await page.addInitScript(() => {
+    const real = window.setTimeout.bind(window);
+    const early = (f: TimerHandler, ms?: number, ...rest: unknown[]) => real(f, ms !== undefined && ms > 600 && ms <= 800 ? ms - 20 : ms, ...rest);
+    window.setTimeout = early as typeof window.setTimeout;
+  });
+  await page.goto(`${o.url}/#top.md`);
+  await expect(page.locator(".cm-content .cm-line", { hasText: "At the top." })).toBeVisible();
+  await expect(item(page, "slow")).toHaveCount(0);
+  await expect(page.locator("#status")).toHaveAttribute("data-state", "listing");
+  await expect(page.locator("#status")).toHaveText(/^Reading folders: \d+ so far…$/);
+  // the folder read: whole, Saved again
+  fs.writeFileSync(o.hold, "");
+  await expect(item(page, "slow")).toBeAttached();
+  await expect(page.locator("#status")).toHaveAttribute("data-state", "saved");
+});

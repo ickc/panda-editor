@@ -12,6 +12,7 @@
 
 #![deny(unsafe_code)]
 
+mod keychain;
 #[cfg(target_os = "macos")]
 mod macos;
 mod switcher;
@@ -41,6 +42,9 @@ mod macos {
     }
     pub fn finish_menus(_: &[super::Finish]) {}
     pub fn set_menu_items(_: &[panda_server::menubar::ItemNow]) {}
+    pub fn undo_or_redo(_: bool) -> bool {
+        false
+    }
 }
 
 use std::collections::HashMap;
@@ -191,6 +195,27 @@ fn main() {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
+    // Sync now with Panda's own SSH (DESIGN, "Git in Panda", "Panda's
+    // own SSH"), its key in the Keychain where this build has one, else
+    // (the Keychain refusing a build signed ad hoc, -34018, and only that)
+    // in a file of the data folder (`ssh/ed25519`, 0600). The bench's
+    // build keeps it in the file and never calls the Keychain, unless the
+    // launch check asks for the shipped build's choice
+    // (`PANDA_BENCH_SHIPPED_KEY=1`, read by the bench build only)
+    #[cfg(not(feature = "bench"))]
+    shell::sync_by(panda_server::git::SyncBy::own_first_or_file(
+        &data,
+        Arc::new(keychain::Keychain),
+    ));
+    #[cfg(feature = "bench")]
+    shell::sync_by(
+        if std::env::var_os("PANDA_BENCH_SHIPPED_KEY").is_some_and(|v| v == "1") {
+            eprintln!("bench: the shipped build's key store");
+            panda_server::git::SyncBy::own_first_or_file(&data, Arc::new(keychain::Keychain))
+        } else {
+            panda_server::git::SyncBy::own_in_file(&data)
+        },
+    );
     let recent = shell::recent(&data);
     let last = shell::last(&data);
     let zoom = menubar::zoom(&data);
@@ -1226,6 +1251,9 @@ fn menu_event(app: &AppHandle, id: &str) {
     eprintln!("bench: menu {id}");
     let action = lock(&app.state::<Shell>().menu_actions).get(id).copied();
     match action {
+        Some(Action::Page(name @ ("edit.undo" | "edit.redo"))) => {
+            undo_or_redo(app, name);
+        }
         Some(Action::Page(name)) => {
             // (a command of the page: told to the page in front, which
             // runs it as from the command list, saying why when it cannot
@@ -1253,6 +1281,44 @@ fn menu_event(app: &AppHandle, id: &str) {
             }
         }
     }
+}
+
+/// Edit > Undo or Redo (`edit.undo`, `edit.redo`),
+/// as Cmd-Z and Shift-Cmd-Z do where the focus is: VS Code's rule
+/// (`EditorOrNativeTextInputCommand`). A library's window the key window:
+/// its page's command, the editor's own undo (the text's, the table
+/// editor's), unless the page leaves it (the focus in a field, a cell
+/// being written, the preview's frame), when the web view's own list
+/// undoes, as the key does there. Any other key window (a file opened on
+/// its own, a panel): macOS's own action, as its items sent before. The
+/// application's menu items cannot ask WebKit's list alone: it holds only
+/// what was typed natively, not what the editor writes itself (a converted
+/// paste, a command, an undo made by the key).
+fn undo_or_redo(app: &AppHandle, name: &'static str) {
+    let redo = name == "edit.redo";
+    let key = lock(&app.state::<Shell>().windows)
+        .keys()
+        .cloned()
+        .collect::<Vec<String>>()
+        .into_iter()
+        .filter_map(|l| app.get_webview_window(&l))
+        .find(|w| w.is_focused().unwrap_or(false));
+    let Some(window) = key else {
+        #[cfg(feature = "bench")]
+        eprintln!("bench: {name} to the key window");
+        macos::undo_or_redo(redo);
+        return;
+    };
+    let main = app.clone();
+    tell_page(&window, shell::ToPage::Command(name), move |left| {
+        if left {
+            #[cfg(feature = "bench")]
+            eprintln!("bench: {name} left by the page");
+            let _ = main.run_on_main_thread(move || {
+                macos::undo_or_redo(redo);
+            });
+        }
+    });
 }
 
 /// The application's own action `name` (`menubar::APP`), chosen in a menu.
@@ -1720,8 +1786,6 @@ fn submenu(
                     "hide_others" => PredefinedMenuItem::hide_others(app, None)?,
                     "show_all" => PredefinedMenuItem::show_all(app, None)?,
                     "quit" => PredefinedMenuItem::quit(app, None)?,
-                    "undo" => PredefinedMenuItem::undo(app, None)?,
-                    "redo" => PredefinedMenuItem::redo(app, None)?,
                     "cut" => PredefinedMenuItem::cut(app, None)?,
                     "copy" => PredefinedMenuItem::copy(app, None)?,
                     "paste" => PredefinedMenuItem::paste(app, None)?,
@@ -1730,8 +1794,9 @@ fn submenu(
                     "minimize" => PredefinedMenuItem::minimize(app, None)?,
                     "zoom" => PredefinedMenuItem::maximize(app, None)?,
                     "bring_all_to_front" => PredefinedMenuItem::bring_all_to_front(app, None)?,
-                    // the Window menu's tab items: AppKit's own actions of
-                    // a window, given afterwards (no id of the menus')
+                    // the Window menu's tab items and Edit's Paste and
+                    // Match Style: AppKit's own actions of a window or its
+                    // web view, given afterwards (no id of the menus')
                     tab => {
                         if let Some(title) = title.as_deref() {
                             plain(made, title, key, false, Some(tab), None)?;

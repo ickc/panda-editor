@@ -422,13 +422,33 @@ fn is_header_line(line: &str) -> bool {
 /// `jupyter:`, which joins the notebook's own section) make Jupytext's
 /// text lose or change cells when read; Panda then writes that cell as
 /// Jupytext writes any other raw cell (`<!-- #raw -->`), which reads back
-/// as itself.
+/// as itself. Nor does it go into the header
+/// when it has metadata the text shows (`tags`, `active`, …): the header
+/// has no place for a cell's metadata, so Jupytext's text hid it, and an
+/// edit that made such a cell the first (the cell before it removed or
+/// moved) saved it without; it is written as a
+/// raw cell with its metadata on its marker.
 pub fn write(metadata: &Map, cells: &[Cell]) -> Written {
     let w = write_as(metadata, cells, true);
-    if w.first_cell_in_header && !header_reads_back(&w, &cells[0]) {
+    if w.first_cell_in_header
+        && (!header_reads_back(&w, &cells[0]) || shows_metadata(metadata, &cells[0]))
+    {
         return write_as(metadata, cells, false);
     }
     w
+}
+
+/// Whether a cell has metadata its text shows (on a marker, a fence).
+fn shows_metadata(metadata: &Map, c: &Cell) -> bool {
+    let mut m = metadata.clone();
+    rearrange(&mut m);
+    let opts = Options::of(&m);
+    !meta::filter_metadata(
+        &c.metadata,
+        &opts.cell_metadata_filter,
+        &meta::ignore_cell_metadata(),
+    )
+    .is_empty()
 }
 
 /// Whether the header of `w`, which holds the first cell `c0`, is read

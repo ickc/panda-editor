@@ -105,6 +105,68 @@ pub async fn start_coordinated(coordination: panda_server::Coordination, watch: 
         None,
         None,
         Some(coordination),
+        false,
+        None,
+        false,
+    )
+    .await
+}
+
+/// A server that may write to the library's repository (for
+/// Commit…: an application's, or `panda serve --git`).
+pub async fn start_git() -> Server {
+    start_any(
+        Duration::from_millis(50),
+        None,
+        None,
+        None,
+        true,
+        None,
+        None,
+        None,
+        true,
+        None,
+        false,
+    )
+    .await
+}
+
+/// A server that may write to the repository and syncs (`panda
+/// serve --git`) through `sync`'s `ssh`; `git` false: one started
+/// without `--git` but given a way to sync all the same (the gate's test).
+/// [`start_sync`] with no data folder (it cannot be made), the library
+/// trusted by the shell (the data folder's list of trusted libraries is
+/// gone with it).
+pub async fn start_sync_without_data(sync: panda_server::git::SyncBy) -> Server {
+    start_any(
+        Duration::from_millis(50),
+        None,
+        None,
+        None,
+        true,
+        None,
+        None,
+        None,
+        true,
+        Some(sync),
+        true,
+    )
+    .await
+}
+
+pub async fn start_sync(git: bool, sync: panda_server::git::SyncBy) -> Server {
+    start_any(
+        Duration::from_millis(50),
+        None,
+        None,
+        None,
+        true,
+        None,
+        None,
+        None,
+        git,
+        Some(sync),
+        false,
     )
     .await
 }
@@ -127,6 +189,9 @@ async fn start_inner(
         user,
         host,
         None,
+        false,
+        None,
+        false,
     )
     .await
 }
@@ -141,6 +206,9 @@ async fn start_any(
     user: Option<PathBuf>,
     host: Option<std::sync::Arc<dyn panda_server::host::Host>>,
     coordination: Option<panda_server::Coordination>,
+    git: bool,
+    sync: Option<panda_server::git::SyncBy>,
+    no_data: bool,
 ) -> Server {
     let library = tempfile::tempdir().unwrap();
     if let Some(text) = settings {
@@ -193,9 +261,17 @@ async fn start_any(
     )
     .unwrap();
     let data = tempfile::tempdir().unwrap();
+    // (`no_data`: a data folder that cannot be made, below a file: the
+    // server runs without one, as when the person's cannot be used)
+    let data_at = if no_data {
+        std::fs::write(data.path().join("a-file"), "").unwrap();
+        data.path().join("a-file/data")
+    } else {
+        data.path().to_path_buf()
+    };
     let state = AppState::new(Config {
         library: library.path().to_path_buf(),
-        data: data.path().to_path_buf(),
+        data: data_at,
         ui: ui.path().to_path_buf(),
         allow_login: allow_login.map(str::to_string),
         // (the name Tailscale's requests carry, in the tests)
@@ -208,10 +284,14 @@ async fn start_any(
         shell_keys: Vec::new(),
         lone: None,
         own: None,
-        trusted: false,
+        // (without a data folder, the shell's trust: its list is there)
+        trusted: no_data,
         host,
         coordination,
         read_only: false,
+        git,
+        application: false,
+        sync,
     })
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -420,8 +500,12 @@ pub fn spawn_server_env(
             data.to_str().unwrap(),
         ])
         .args(["--port", &port.to_string(), "--ui", "/nonexistent"])
-        // (never the person's own settings file)
-        .args(["--settings", "/nonexistent/settings.json"])
+        // (never the person's own settings file, unless the test gives one)
+        .args(if more.contains(&"--settings") {
+            &[][..]
+        } else {
+            &["--settings", "/nonexistent/settings.json"][..]
+        })
         .args(more)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

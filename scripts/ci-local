@@ -16,7 +16,10 @@ npm_ready() {
 
 lint_() {
     cargo fmt --check
-    cargo clippy --workspace --all-targets -- -D warnings
+    # (with Panda's own SSH, the applications' transport, built in)
+    cargo clippy --workspace --all-targets --features panda-server/own-ssh -- -D warnings
+    # the server build as shipped: no SSH client of its own
+    cargo clippy -p panda-server --all-targets -- -D warnings
     # the restricted build (DESIGN, "Power mode: a Jupyter server"): no network client
     cargo clippy -p panda-server --all-targets --no-default-features -- -D warnings
     # the macOS application's `panda` command, POSIX sh (DESIGN, "The
@@ -28,7 +31,7 @@ lint_() {
     fi
 }
 test_() {
-    cargo test --workspace
+    cargo test --workspace --features panda-server/own-ssh
     # the `panda` command with a fake `open`, as far as Linux can
     sh scripts/panda-command-test.sh
 }
@@ -53,6 +56,8 @@ ui_() {
     # what the formatting commands write at lines' beginnings (lists.ts)
     node --experimental-strip-types --test ui/tests/format.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/links.test.mjs >/dev/null
+    # HTML pasted as Markdown: saved clipboards and a hostile set (pastehtml.ts)
+    node --experimental-strip-types --test ui/tests/pastehtml.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/tables.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/record.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/memory.test.mjs >/dev/null

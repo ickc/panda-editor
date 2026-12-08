@@ -12,12 +12,35 @@
 
 import { closeBrackets, deleteBracketPair } from "@codemirror/autocomplete";
 import * as cm from "@codemirror/commands";
+import { indentUnit } from "@codemirror/language";
 import { closeSearchPanel, findNext, findPrevious, gotoLine, openSearchPanel, selectNextOccurrence } from "@codemirror/search";
 import { type ChangeSpec, countColumn, EditorSelection, EditorState, type Extension, Facet, type Line, type SelectionRange } from "@codemirror/state";
 import { EditorView, type MouseSelectionStyle } from "@codemirror/view";
 
 import { allOccurrences, type Column, columnOf, columnSelection, fenceLanguage, lineCommentOf, lineEnds, lineSelection, MAX_CURSORS } from "./cursors";
-import { codeTicks, entered, fenceFor, headingAt, type Lead, leadOf, pastedAddress, relist, setHeading, shift, tickTasks, toggleQuote } from "./lists";
+import {
+  codeTicks,
+  DEFAULT_INDENT,
+  entered,
+  fenceFor,
+  headingAt,
+  type Indent,
+  type Lead,
+  leadOf,
+  levelColumns,
+  markerColumn,
+  pastedAddress,
+  reindent,
+  relist,
+  renumber,
+  setHeading,
+  shift,
+  blankLine,
+  textColumn,
+  tickTasks,
+  underMoved,
+  toggleQuote,
+} from "./lists";
 import { closeFilter, filterByTag, newLine as outlineNewLine, openFilter, outlineOp } from "./outline";
 import type { Kind } from "./protocol";
 import { lineInCell, newTable, tableCommand, toGrid } from "./tables";
@@ -112,56 +135,101 @@ function enterAt(state: EditorState, r: SelectionRange): { changes: ChangeSpec; 
   if (e.kind === "continue") {
     return { changes: { from: r.head, insert: e.insert }, range: EditorSelection.cursor(r.head + e.insert.length), ends: false };
   }
-  const out = lead.marker === "" ? 0 : shift(lead, above(state, line.number), false);
-  const at = line.from + lead.markerAt;
-  const changes = out < 0 ? { from: at + out, to: at } : { from: line.from + e.from, to: line.to };
+  const indent = state.facet(indentSetting);
+  const out = lead.marker === "" ? 0 : shift(lead, above(state, line.number), false, indent);
+  const changes = out < 0 ? lineChange(line.from, line.text, reindent(line.text, out, indent)) : { from: line.from + e.from, to: line.to };
   return { changes, range: EditorSelection.cursor(state.changes(changes).mapPos(r.head, -1)), ends: true };
 }
 
+/** The person's level of indentation (their settings file's `indent`:
+ * DESIGN, "The person's settings file"), for every command that indents
+ * or outdents. */
+export const indentSetting = Facet.define<Indent, Indent>({ combine: (values) => values[0] ?? DEFAULT_INDENT });
+
+/** The level for an editor of `kind`: the commands', and a file of
+ * text's own indentation (CodeMirror's `indentUnit`: what its language
+ * indents a new line by). A note's and an outline's text view keep the
+ * document's own; an outline indents by tabs (outline.ts). */
+export function indentOf(indent: Indent, kind: Kind): Extension {
+  const unit = indent === "tab" ? "\t" : " ".repeat(indent);
+  return [indentSetting.of(indent), kind === "text" || kind === "csv" ? indentUnit.of(unit) : []];
+}
+
+/** The change that makes `old`, the line at `from`, `now`: only what
+ * differs (so that the cursors in the line stay on their text). */
+function lineChange(from: number, old: string, now: string): ChangeSpec {
+  let a = 0;
+  while (a < old.length && a < now.length && old[a] === now[a]) a++;
+  let b = 0;
+  while (b < old.length - a && b < now.length - a && old[old.length - 1 - b] === now[now.length - 1 - b]) b++;
+  return { from: from + a, to: from + old.length - b, insert: now.slice(a, now.length - b) };
+}
+
 /** Tab and Shift-Tab in a list: the items the selection touches go a
- * level in (under the item before them) or out; where they cannot move,
- * nothing happens, and the key is the list's all the same. Not at a list:
- * false. */
+ * level in (under the item before them, by the person's level) or out
+ * (to their parent's level); the numbered lists they left and joined are
+ * counted again (`renumber`). Where they cannot move, nothing happens,
+ * and the key is the list's all the same. Not at a list: false. */
 function shiftItems(inward: boolean): (view: EditorView) => boolean {
   return (view) => {
     const { state } = view;
+    const indent = state.facet(indentSetting);
     // (at several cursors, each one's items, each line once; a cursor in
     // no list is left alone)
     let any = false;
-    const done = new Set<number>();
-    const changes = [];
+    const moved = new Map<number, string>();
+    /** Out: where each range's first item was and is (`underMoved`). */
+    const outs: { last: number; at: number; line: number }[] = [];
     for (const sel of state.selection.ranges) {
       const first = state.doc.lineAt(sel.from).number;
-      const last = state.doc.lineAt(sel.to).number;
+      let last = state.doc.lineAt(sel.to).number;
       let delta: number | null = null;
       for (let n = first; n <= last && delta === null; n++) {
         const line = state.doc.line(n);
         const lead = leadOfLine(state, line);
-        if (lead !== null && lead.marker !== "") delta = shift(lead, above(state, n), inward);
+        if (lead === null || lead.marker === "") continue;
+        delta = shift(lead, above(state, n), inward, indent);
+        // the items move with what is under them (their later lines and
+        // their own lists: the lines after, indented past their marker),
+        // as an outline's do
+        const at = markerColumn(lead);
+        while (last < state.doc.lines) {
+          const t = state.doc.line(last + 1).text;
+          if (!blankLine(t) && textColumn(t) <= at) break;
+          last++;
+        }
+        if (delta < 0) outs.push({ last, at, line: n });
       }
       if (delta === null) continue;
       any = true;
       for (let n = first; n <= last && delta !== 0; n++) {
         const line = state.doc.line(n);
-        if (line.text.trim() === "" || done.has(n)) continue;
-        done.add(n);
-        const at = line.from + (leadOf(line.text)?.quote ?? 0);
-        if (delta > 0) changes.push({ from: at, insert: " ".repeat(delta) });
-        else {
-          const have = /^ */.exec(state.sliceDoc(at, line.to))![0].length;
-          if (have > 0) changes.push({ from: at, to: at + Math.min(-delta, have) });
-        }
+        if (blankLine(line.text) || moved.has(n)) continue;
+        const now = reindent(line.text, delta, indent);
+        if (now !== line.text) moved.set(n, now);
       }
     }
     if (!any) return false;
     // (nowhere to go: the key is the list's all the same)
-    if (changes.length > 0) view.dispatch({ changes, scrollIntoView: true, userEvent: inward ? "input.indent" : "delete.dedent" });
+    if (moved.size === 0) return true;
+    // the lists around, counted again (as far as a list is looked for)
+    const numbers = [...moved.keys()];
+    const lo = Math.max(1, Math.min(...numbers) - 400);
+    const hi = Math.min(state.doc.lines, Math.max(...numbers) + 400);
+    const lines: Line[] = [];
+    for (let n = lo; n <= hi; n++) lines.push(state.doc.line(n));
+    const after = lines.map((l) => moved.get(l.number) ?? l.text);
+    for (const o of outs) underMoved(after, o.line - lo, o.last + 1 - lo, o.at);
+    const counted = renumber(
+      lines.map((l) => l.text),
+      after,
+      lines.map((l) => beginsItem(state, l)),
+    );
+    const changes = lines.flatMap((l, i) => (counted[i] === l.text ? [] : [lineChange(l.from, l.text, counted[i]!)]));
+    view.dispatch({ changes, scrollIntoView: true, userEvent: inward ? "input.indent" : "delete.dedent" });
     return true;
   };
 }
-
-/** The width of a level of indentation, in spaces. */
-const INDENT = 4;
 
 /** The lines the selection's ranges touch, in order, each once (a range
  * that ends at a line's very beginning does not touch that line). */
@@ -180,9 +248,11 @@ function touchedLines(state: EditorState): Line[] {
 function indentLines(view: EditorView): boolean {
   const { state } = view;
   if (state.readOnly) return true;
+  const indent = state.facet(indentSetting);
+  const level = indent === "tab" ? "\t" : " ".repeat(indent);
   const changes = touchedLines(state)
     .filter((l) => l.text.trim() !== "")
-    .map((l) => ({ from: l.from, insert: " ".repeat(INDENT) }));
+    .map((l) => ({ from: l.from, insert: level }));
   if (changes.length > 0) view.dispatch({ changes, scrollIntoView: true, userEvent: "input.indent" });
   return true;
 }
@@ -192,27 +262,29 @@ function indentLines(view: EditorView): boolean {
 function outdentLines(view: EditorView): boolean {
   const { state } = view;
   if (state.readOnly) return true;
+  const columns = levelColumns(state.facet(indentSetting));
   const changes = [];
   for (const l of touchedLines(state)) {
-    const take = l.text.startsWith("\t") ? 1 : Math.min(INDENT, /^ */.exec(l.text)![0].length);
+    const take = l.text.startsWith("\t") ? 1 : Math.min(columns, /^ */.exec(l.text)![0].length);
     if (take > 0) changes.push({ from: l.from, to: l.from + take });
   }
   if (changes.length > 0) view.dispatch({ changes, scrollIntoView: true, userEvent: "delete.dedent" });
   return true;
 }
 
-/** Spaces from each cursor to the next tab stop (every `INDENT` columns);
- * a selection's lines go a level in instead. */
+/** Spaces from each cursor to the next stop of a level (a tab, where
+ * the level is the tab); a selection's lines go a level in instead. */
 function insertIndent(view: EditorView): boolean {
   const { state } = view;
   if (state.readOnly) return true;
   if (state.selection.ranges.some((r) => !r.empty)) return indentLines(view);
+  const indent = state.facet(indentSetting);
   view.dispatch(
     state.update(
       state.changeByRange((r) => {
         const line = state.doc.lineAt(r.head);
         const column = countColumn(line.text, state.tabSize, r.head - line.from);
-        const insert = " ".repeat(INDENT - (column % INDENT));
+        const insert = indent === "tab" ? "\t" : " ".repeat(indent - (column % indent));
         return { changes: { from: r.head, insert }, range: EditorSelection.cursor(r.head + insert.length) };
       }),
       { scrollIntoView: true, userEvent: "input.indent" },
@@ -823,6 +895,7 @@ const NOT_WORDS = [...OPAQUE, "code", "inline-math", "link-destination", "autoli
 export const linkOnPaste: Extension = EditorView.domEventHandlers({
   paste(event, view) {
     const { state } = view;
+    if (plainPastes.has(event)) return false;
     const address = pastedAddress(event.clipboardData?.getData("text/plain") ?? "");
     if (address === null || state.readOnly) return false;
     const ranges = state.selection.ranges;
@@ -861,6 +934,144 @@ export const linkOnPaste: Extension = EditorView.domEventHandlers({
     return true;
   },
 });
+
+// ---- a paste of formatted text, and Paste and Match Style (DESIGN, "HTML
+// pasted as Markdown")
+
+/** Whether a paste of HTML writes Markdown in a note (the person's
+ * settings file's `paste`: on unless it is "plain"). */
+export const pasteSetting = Facet.define<boolean, boolean>({ combine: (values) => values[0] ?? true });
+
+/** The largest clipboard of HTML converted, in characters (UTF-16 units):
+ * a larger one is pasted plain, and said. Measured (DESIGN, "HTML pasted
+ * as Markdown", its table): where the slowest engine (Firefox) holds the
+ * page a second. */
+export const PASTE_HTML_MAX = 4_000_000;
+
+/** Until when (`performance.now()`) the next paste is a plain one: Paste
+ * and Match Style's key was pressed and the system's own paste follows. */
+let plainUntil = 0;
+/** The paste events that are plain ones (none of ours acts on them). */
+const plainPastes = new WeakSet<Event>();
+
+/** The conversion (pastehtml.ts: Turndown, fetched at the first paste of
+ * HTML, never with the page). */
+let converter: typeof import("./pastehtml") | null = null;
+let converterLoading: Promise<void> | null = null;
+
+/** The kinds of text a paste of HTML is plain in (as an address pasted
+ * over words: code, a formula, an address, markup, front matter). */
+function inCode(state: EditorState, r: SelectionRange): boolean {
+  const syn = syntaxOf(state);
+  if (syn === null) return false;
+  return reaching(syn, r.from, r.to).some((i) => {
+    if (!NOT_WORDS.includes(named(syn, i))) return false;
+    const start = syn.startOf(syn.table.start[i]!);
+    const end = syn.endOf(syn.table.end[i]!);
+    // (a cursor at code's edge is outside it)
+    return r.empty ? start < r.from && end > r.to : start <= r.from && end >= r.to;
+  });
+}
+
+/** Marks a paste of Paste and Match Style as plain: the first of the
+ * paste handlers. */
+export const plainPaste: Extension = EditorView.domEventHandlers({
+  paste(event) {
+    if (performance.now() <= plainUntil) {
+      plainUntil = 0;
+      plainPastes.add(event);
+    }
+    return false;
+  },
+});
+
+/** A paste of HTML (a web page's selection, a document's) in a note's
+ * text: its plain text pasted, then, a step of its own, replaced by the
+ * HTML as Markdown (pastehtml.ts), so that undo once leaves the plain
+ * text. Not over several selections (CodeMirror's paste spreads lines
+ * over them), not in code and the like (`inCode`), not when the
+ * clipboard has no plain text (an image's paste, images.ts) or its HTML
+ * is no more than that text (`htmlToMarkdown` says null, or the same). */
+export const htmlPaste: Extension = EditorView.domEventHandlers({
+  paste(event, view) {
+    const data = event.clipboardData;
+    const { state } = view;
+    if (data === null || plainPastes.has(event) || state.readOnly || !state.facet(pasteSetting) || state.selection.ranges.length > 1) return false;
+    const html = data.getData("text/html");
+    const plain = data.getData("text/plain");
+    if (html === "" || plain === "" || inCode(state, state.selection.main)) return false;
+    event.preventDefault();
+    const from = state.selection.main.from;
+    view.dispatch(state.update(state.replaceSelection(plain), { scrollIntoView: true, userEvent: "input.paste" }));
+    if (html.length > PASTE_HTML_MAX) {
+      state.facet(sayFacet)?.(`Pasted as plain text: its formatting is ${(html.length / 1e6).toFixed(1)} million characters, more than the ${PASTE_HTML_MAX / 1e6} million Panda turns into Markdown.`);
+      return true;
+    }
+    const pasted = view.state.doc;
+    const to = view.state.selection.main.head;
+    const convert = (m: typeof import("./pastehtml")) => {
+      // (typed into or changed meanwhile: the plain text stays)
+      if (view.state.doc !== pasted) return;
+      const md = m.htmlToMarkdown(html, (h) => new DOMParser().parseFromString(h, "text/html"), view.state.facet(indentSetting));
+      if (md === null || md === view.state.sliceDoc(from, to)) return;
+      view.dispatch(
+        view.state.update({
+          changes: { from, to, insert: md },
+          selection: EditorSelection.cursor(from + md.length),
+          scrollIntoView: true,
+          userEvent: "input.paste.markdown",
+          annotations: cm.isolateHistory.of("full"),
+        }),
+      );
+    };
+    if (converter !== null) {
+      convert(converter);
+    } else {
+      converterLoading ??= import("./pastehtml").then(
+        (m) => {
+          converter = m;
+        },
+        () => {
+          converterLoading = null;
+          state.facet(sayFacet)?.("Pasted as plain text: the part of Panda that turns formatting into Markdown could not be fetched.");
+        },
+      );
+      void converterLoading.then(() => {
+        if (converter !== null) convert(converter);
+      });
+    }
+    return true;
+  },
+});
+
+/** Paste and Match Style (`edit.paste_plain`): the clipboard's plain
+ * text. Its key on a Mac, Option-Shift-Cmd-V, is the system's own Paste
+ * and Match Style (Safari's, Chrome's and Firefox's Edit menu, the Mac
+ * application's): the key is left to it and only marks the paste that
+ * follows as plain. Anywhere else (another key, the command list) there
+ * is no paste to follow: the clipboard is read (`readText`), which the
+ * browser may ask the person to allow. */
+function pastePlain(view: EditorView): boolean {
+  const e = window.event;
+  if (e instanceof KeyboardEvent && e.type === "keydown" && e.metaKey && e.altKey && e.shiftKey && !e.ctrlKey && e.code === "KeyV") {
+    plainUntil = performance.now() + 1000;
+    return false;
+  }
+  if (view.state.readOnly) return true;
+  const say = view.state.facet(sayFacet);
+  const refused = "Paste and Match Style: this browser did not let Panda read the clipboard. Paste as usual and undo once: the plain text stays.";
+  if (navigator.clipboard?.readText === undefined) {
+    say?.(refused);
+    return true;
+  }
+  navigator.clipboard.readText().then(
+    (text) => {
+      if (text !== "" && !view.state.readOnly) view.dispatch(view.state.update(view.state.replaceSelection(text), { scrollIntoView: true, userEvent: "input.paste" }));
+    },
+    () => say?.(refused),
+  );
+  return true;
+}
 
 // ---- several cursors and the line keys (DESIGN, "Several cursors")
 
@@ -1025,6 +1236,7 @@ export const EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = {
   "delete.line": { run: orTable({ do: "delete-row" }, cm.deleteLine) },
   // changes
   "edit.undo": { run: cm.undo, prevent: true },
+  "edit.paste_plain": { run: pastePlain },
   "edit.redo": { run: cm.redo, prevent: true },
   "edit.undo_selection": { run: cm.undoSelection, prevent: true },
   "edit.redo_selection": { run: cm.redoSelection, prevent: true },
@@ -1255,6 +1467,7 @@ export const TITLES: Readonly<Record<string, string>> = {
   "delete.line": "Delete: the line (in a grid table, the row)",
   "edit.undo": "Undo",
   "edit.redo": "Redo",
+  "edit.paste_plain": "Paste and Match Style",
   "edit.undo_selection": "Undo the selection's change (the last cursor added)",
   "edit.redo_selection": "Redo the selection's change",
   "edit.split_line": "Split the line at the cursor",
@@ -1356,6 +1569,11 @@ export const TITLES: Readonly<Record<string, string>> = {
   "notebook.disconnect": "Notebook: disconnect from the kernel",
   "notebook.shutdown": "Notebook: shut the kernel down",
   "note.copy_notebook": "Save a copy as a notebook",
+  "git.commit": "Git: commit…",
+  "git.discard": "Git: discard this note's changes…",
+  "git.sync": "Git: sync now",
+  "git.stop": "Git: stop syncing",
+  "git.key": "Git: Panda's SSH key…",
   "library.trust": "Trust this library",
   "library.restrict": "Restrict this library",
   "library.switch": "Switch library…",

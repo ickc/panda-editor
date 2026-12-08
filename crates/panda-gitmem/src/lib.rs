@@ -11,8 +11,12 @@
 //! `panda_core::git::find`): every build, the server, the Mac's and the
 //! phone's, opens repositories only there.
 //!
-//! The crate's only `unsafe`: the C allocator's three calls and the one
-//! call that hands it to libgit2.
+//! The crate's only `unsafe`: the C allocator's three calls, the one
+//! call that hands it to libgit2, the one that has libgit2 flush what
+//! it writes in `.git` (`fsync`, for a commit), and the one that
+//! registers Panda's own transport (`register_transport`: the
+//! system's `ssh`, started by Panda; the transport itself is safe Rust in
+//! `panda_core::git::ssh`).
 
 use std::cell::Cell;
 use std::ffi::{c_char, c_int, c_void};
@@ -121,6 +125,9 @@ pub fn install(cap: usize) {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         libgit2_sys::init();
+        // (what a commit writes in `.git` on the disk before the branch
+        // is moved: DESIGN, "Git in Panda", "Commit and discard")
+        fsync(true);
         // (`GitAllocator` above is libgit2 1.9's structure, declared here
         // by hand: handed to a libgit2 whose structure is another, it
         // would be read past its end. Any other version is left its own
@@ -143,6 +150,51 @@ pub fn install(cap: usize) {
             eprintln!("panda: libgit2's memory is not bounded (its allocator was refused)");
         }
     });
+}
+
+/// Whether libgit2 flushes what it writes in `.git` (objects, references,
+/// the reflog) to the disk before it says it is written
+/// (`GIT_OPT_ENABLE_FSYNC_GITDIR`, off by libgit2's default): on from
+/// [`install`], so that a commit's objects are on the disk before the
+/// branch names them (a power cut after a commit then leaves the commit,
+/// or the branch where it was, never a branch naming objects that are not
+/// there). Off only for the measurements.
+pub fn fsync(on: bool) {
+    #[allow(unsafe_code)]
+    let rc = unsafe {
+        libgit2_sys::git_libgit2_opts(
+            libgit2_sys::GIT_OPT_ENABLE_FSYNC_GITDIR as c_int,
+            c_int::from(on),
+        )
+    };
+    if rc < 0 {
+        eprintln!("panda: libgit2 does not flush what it writes (the option was refused)");
+    }
+}
+
+/// Registers a transport for URLs beginning with `prefix`, once for the
+/// process (`git2::transport::register`, unsafe because it must not run
+/// while another transport is being made: here under a `Once`, which every
+/// use of the transport passes first, so nothing makes one meanwhile).
+/// Later calls do nothing. `false`: libgit2 refused it.
+pub fn register_transport<F>(prefix: &'static str, factory: F) -> bool
+where
+    F: Fn(&git2::Remote<'_>) -> Result<git2::transport::Transport, git2::Error>
+        + Send
+        + Sync
+        + 'static,
+{
+    static ONCE: Once = Once::new();
+    static OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    ONCE.call_once(|| {
+        #[allow(unsafe_code)]
+        let r = unsafe { git2::transport::register(prefix, factory) };
+        match r {
+            Ok(()) => OK.store(true, Ordering::SeqCst),
+            Err(e) => eprintln!("panda: Panda's ssh transport was refused by libgit2 ({e})"),
+        }
+    });
+    OK.load(Ordering::SeqCst)
 }
 
 /// Whether an allocation was refused on this thread since the last call.

@@ -430,6 +430,15 @@ export class TableEditor {
     return this.view !== null;
   }
 
+  /** Whether Undo (`back`) or Redo has a step of the editor's own left
+   * (`run`'s rule: the text's steps from before it opened are not its
+   * own), for the menus. */
+  canStep(back: boolean): boolean {
+    const view = this.view;
+    if (view === null || view.state.readOnly) return false;
+    return back ? undoDepth(view.state) > this.undoBase : redoDepth(view.state) > this.redoBase;
+  }
+
   /** Whether what is open is a CSV file's grid. */
   isCsv(): boolean {
     return this.view !== null && this.csv;

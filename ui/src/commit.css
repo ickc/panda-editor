@@ -1,0 +1,249 @@
+/* Commit… (commit.ts; DESIGN, "Git in Panda", "Commit and discard"): the
+   message, the changed files with git's letters in VS Code's colours, who
+   commits, and one button; the dialogs' look (style.css's #trust-choice) */
+#commit {
+  width: min(34rem, calc(100vw - 2rem));
+  max-height: calc(var(--app-height, 100dvh) - 4rem);
+  margin: 4rem auto auto;
+  padding: 0.75rem;
+}
+#commit form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-height: calc(var(--app-height, 100dvh) - 5.5rem);
+}
+#commit h2 {
+  margin: 0;
+  font-size: 1.1em;
+}
+#commit p {
+  margin: 0;
+}
+#commit p:empty {
+  display: none;
+}
+#commit textarea {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.4rem;
+  resize: vertical;
+  min-height: 3.5rem;
+}
+#commit .scope,
+#commit .author {
+  color: var(--muted);
+  font-size: 0.9em;
+}
+#commit .author.refused,
+#commit .error {
+  color: var(--seal);
+}
+#commit ul.changes {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+#commit ul.changes:empty {
+  display: none;
+}
+#commit li {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+#commit li label {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.1rem 0;
+}
+#commit li .name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#commit li .letter {
+  flex: none;
+  width: 1.2em;
+  text-align: center;
+  font-weight: 650;
+}
+#commit li[data-git="M"] .name,
+#commit li[data-git="M"] .letter,
+#commit li[data-git="T"] .name,
+#commit li[data-git="T"] .letter {
+  color: var(--git-modified);
+}
+#commit li[data-git="A"] .name,
+#commit li[data-git="A"] .letter {
+  color: var(--git-added);
+}
+#commit li[data-git="U"] .name,
+#commit li[data-git="U"] .letter {
+  color: var(--git-untracked);
+}
+#commit li[data-git="D"] .name {
+  text-decoration: line-through;
+}
+#commit li[data-git="D"] .letter,
+#commit li[data-git="!"] .name,
+#commit li[data-git="!"] .letter {
+  color: var(--seal);
+}
+#commit li .discard {
+  flex: none;
+}
+#commit .choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+#commit .choices button {
+  flex: 1 1 auto;
+}
+#commit .prominent {
+  color: var(--ground);
+  background: var(--text);
+  border-color: var(--text);
+  font-weight: 650;
+}
+#commit .prominent:focus-visible {
+  outline-color: var(--ground);
+  outline-offset: -4px;
+}
+/* the branch, where it opens Commit… */
+#git[role="button"] {
+  cursor: pointer;
+}
+#git[role="button"]:hover {
+  color: var(--text);
+}
+
+/* Panda's SSH key and a new host (sshkey.ts; DESIGN, "Panda's
+   own SSH"): the dialogs' look (#commit's) */
+#ssh-key,
+#new-host {
+  width: min(36rem, calc(100vw - 2rem));
+  max-height: calc(var(--app-height, 100dvh) - 4rem);
+  margin: 4rem auto auto;
+  padding: 0.75rem;
+  overflow: auto;
+}
+#new-host form,
+#ssh-key {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+#ssh-key:not([open]) {
+  display: none;
+}
+#ssh-key h2,
+#new-host h2 {
+  margin: 0;
+  font-size: 1.1em;
+}
+#ssh-key h3 {
+  margin: 0.5rem 0 0;
+  font-size: 1em;
+}
+#ssh-key p,
+#new-host p {
+  margin: 0;
+}
+#ssh-key p:empty,
+#new-host p:empty {
+  display: none;
+}
+#ssh-key .summary,
+#new-host .summary {
+  color: var(--muted);
+  font-size: 0.9em;
+}
+#ssh-key .error,
+#new-host .error {
+  color: var(--seal);
+}
+#ssh-key .line {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.25rem;
+}
+/* a key is one word: broken anywhere, selectable whole */
+#ssh-key .line code,
+#new-host code.fingerprint,
+#ssh-key ul.hosts code {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  user-select: all;
+  -webkit-user-select: all;
+  font-size: 0.85em;
+}
+#ssh-key .line code {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.3rem 0.4rem;
+}
+#ssh-key button.copy,
+#ssh-key button.forget {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+#ssh-key ul.hosts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+#ssh-key ul.hosts li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.15rem 0;
+}
+#ssh-key ul.hosts .name {
+  flex: none;
+}
+#ssh-key ul.hosts .built-in {
+  flex: none;
+  color: var(--muted);
+  font-size: 0.85em;
+}
+#ssh-key .choices,
+#new-host .choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+#ssh-key .choices button,
+#new-host .choices button {
+  flex: 1 1 auto;
+}
+#ssh-key .choices.start button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+#new-host .prominent {
+  color: var(--ground);
+  background: var(--text);
+  border-color: var(--text);
+  font-weight: 650;
+}
+#new-host .prominent:focus-visible {
+  outline-color: var(--ground);
+  outline-offset: -4px;
+}

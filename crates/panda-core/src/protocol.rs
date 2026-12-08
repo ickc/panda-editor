@@ -175,6 +175,92 @@ pub enum Request {
         path: String,
         commit: String,
     },
+    /// What Commit… shows: the library's changed files, the branch, who
+    /// commits, and why nothing can be committed now if it cannot (added
+    /// 2026-12-04; DESIGN, "Git in Panda", "Commit and discard"). Reads only.
+    #[serde(rename = "git-changes")]
+    GitChanges {
+        id: u64,
+    },
+    /// Commits `paths` (the library's, as `git-changes` listed them; those
+    /// no longer changed are left out) with `message` (added 2026-12-04).
+    /// Refused unless the server was started with `--git` (or is an
+    /// application's).
+    #[serde(rename = "git-commit")]
+    GitCommit {
+        id: u64,
+        message: String,
+        paths: Vec<String>,
+    },
+    /// A note's changes since the last commit discarded: its text there
+    /// (recorded in its history first, as a restore), or a note not in git
+    /// removed to the trash, or a note removed made again (added
+    /// 2026-12-04). Refused unless the server was started with `--git`.
+    #[serde(rename = "git-discard")]
+    GitDiscard {
+        id: u64,
+        path: String,
+    },
+    /// Sync now (added 2026-12-07; DESIGN, "Git in Panda", "Sync
+    /// "): fetch, bring in, push, with the branch's own upstream.
+    /// Nothing of the page's reaches a command line: it has no fields.
+    /// Refused unless the server was started with `--git` (`panda serve`,
+    /// `panda open`; the applications do not sync yet).
+    #[serde(rename = "git-sync")]
+    GitSync {
+        id: u64,
+    },
+    /// Every sync of this library asked and not ended stopped, by the
+    /// person (added 2026-12-08): the connection under way ended, nothing
+    /// of it believed; a sync stopped while it writes is finished by the
+    /// next. Each sync's own answer says it was stopped. Refused as
+    /// `git-sync` is.
+    #[serde(rename = "git-sync-stop")]
+    GitSyncStop {
+        id: u64,
+    },
+    /// A notice of the conflict rule dismissed, by the conflict copy's
+    /// path or the note's (added 2026-12-07). Refused as `git-sync` is.
+    #[serde(rename = "git-sync-dismiss")]
+    GitSyncDismiss {
+        id: u64,
+        path: String,
+    },
+    /// Panda's own SSH key's place (added 2026-12-08; DESIGN, "Panda's
+    /// own SSH"): the public half, where the private half is, the line
+    /// for a computer's `authorized_keys`, the known hosts. The key is made
+    /// on its first use (this, or the first sync). Refused unless this
+    /// Panda syncs with its own SSH (the applications).
+    #[serde(rename = "git-key")]
+    GitKey {
+        id: u64,
+    },
+    /// The host the last sync met for the first time, if any: its key's
+    /// fingerprint for the person's question. Refused as `git-key` is.
+    #[serde(rename = "git-host")]
+    GitHost {
+        id: u64,
+    },
+    /// The person trusts the new host they were asked about: its name,
+    /// port and key's fingerprint as `git-host` gave them, kept in Panda's
+    /// known hosts. Refused unless all three are the host the last sync
+    /// met (an answer counts only for what was asked), and as `git-key`
+    /// is.
+    #[serde(rename = "git-host-trust")]
+    GitHostTrust {
+        id: u64,
+        host: String,
+        port: u16,
+        fingerprint: String,
+    },
+    /// A known host forgotten, by its name as `git-key` lists it: its next
+    /// connection asks again. GitHub's, built in, are not forgotten.
+    /// Refused as `git-key` is.
+    #[serde(rename = "git-host-forget")]
+    GitHostForget {
+        id: u64,
+        name: String,
+    },
     Search {
         id: u64,
         query: String,
@@ -394,6 +480,16 @@ impl Request {
             | Request::GitBase { id, .. }
             | Request::GitLog { id, .. }
             | Request::GitShow { id, .. }
+            | Request::GitChanges { id }
+            | Request::GitCommit { id, .. }
+            | Request::GitDiscard { id, .. }
+            | Request::GitSync { id }
+            | Request::GitSyncStop { id }
+            | Request::GitSyncDismiss { id, .. }
+            | Request::GitKey { id }
+            | Request::GitHost { id }
+            | Request::GitHostTrust { id, .. }
+            | Request::GitHostForget { id, .. }
             | Request::Search { id, .. }
             | Request::Table { id, .. }
             | Request::TaskPaper { id, .. }
@@ -504,6 +600,11 @@ pub enum Message {
         html: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         blocks: Vec<u32>,
+        /// Where blocks inside the pieces begin (`render::Rendered::inner`,
+        /// added 2026-12-04): for each piece, a count, then one number a
+        /// block (`gap << 3 | kind`); absent when no piece has one.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        inner: Vec<u32>,
         /// With `keep`, this is a patch (`render::Patch`) of the `rendered`
         /// of version `base`, which every follower was sent: `keep[0]`
         /// of its pieces, then `html` and `blocks` (the pieces between),
@@ -903,6 +1004,31 @@ pub enum Answer {
         text: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<String>,
+    },
+    /// `git-changes`: what Commit… shows.
+    GitChanges {
+        #[serde(rename = "git-changes")]
+        changes: crate::git::Changes,
+    },
+    /// `git-commit`: the commit made.
+    GitCommitted {
+        #[serde(rename = "git-committed")]
+        committed: crate::git::Committed,
+    },
+    /// `git-sync`: what the sync did.
+    GitSynced {
+        #[serde(rename = "git-synced")]
+        synced: crate::git::sync::Synced,
+    },
+    /// `git-key`: Panda's own SSH key, its public half.
+    GitKey {
+        #[serde(rename = "git-key")]
+        key: crate::git::sync::KeyView,
+    },
+    /// `git-host`: the host waiting for the person's word (`{}`: none).
+    GitHost {
+        #[serde(rename = "git-host")]
+        waiting: crate::git::sync::HostWaiting,
     },
     Search {
         hits: Vec<SearchHit>,
@@ -1382,6 +1508,9 @@ mod tests {
             r#"{"t":"git-log","id":39,"path":"a.md"}"#,
             r#"{"t":"git-log","id":40,"path":"a.md","from":{"after":"0a1b","path":"b.md"}}"#,
             r#"{"t":"git-show","id":41,"path":"a.md","commit":"0a1b"}"#,
+            r#"{"t":"git-changes","id":42}"#,
+            r#"{"t":"git-commit","id":43,"message":"m","paths":["a.md"]}"#,
+            r#"{"t":"git-discard","id":44,"path":"a.md"}"#,
         ];
         for (i, c) in cases.iter().enumerate() {
             let r = parse_request(c).unwrap();
@@ -1426,7 +1555,7 @@ mod tests {
         };
         assert_eq!(
             m.to_json(),
-            r#"{"t":"settings","settings":{"file":"s.json","write":{"ground":"auto","font":"","size":16},"read":{"ground":"auto","font":"","size":17},"code":{"font":""},"math":{"font":"tex"}}}"#
+            r#"{"t":"settings","settings":{"file":"s.json","write":{"ground":"auto","font":"","size":16},"read":{"ground":"auto","font":"","size":17},"code":{"font":""},"math":{"font":"tex"},"indent":4,"paste":"markdown"}}"#
         );
         let m = Message::ok(4, Answer::Push { accepted: true });
         assert_eq!(m.to_json(), r#"{"t":"ok","id":4,"accepted":true}"#);
@@ -1439,6 +1568,7 @@ mod tests {
             version: 9,
             html: "<p>x</p>\n".into(),
             blocks: vec![8, 1, 0, 1, 0, 0],
+            inner: Vec::new(),
             base: None,
             keep: None,
             gap: None,
@@ -1706,6 +1836,38 @@ mod tests {
             ),
             Message::ok(
                 16,
+                Answer::GitChanges {
+                    changes: crate::git::Changes {
+                        files: vec![crate::git::Change {
+                            path: "a.md".into(),
+                            mark: crate::git::Mark::Removed,
+                            link: false,
+                            no_discard: true,
+                        }],
+                        branch: Some("main".into()),
+                        author: Some("Made Up <made-up@example.invalid>".into()),
+                        ..crate::git::Changes::default()
+                    },
+                },
+            ),
+            Message::ok(
+                16,
+                Answer::GitChanges {
+                    changes: crate::git::Changes::default(),
+                },
+            ),
+            Message::ok(
+                16,
+                Answer::GitCommitted {
+                    committed: crate::git::Committed {
+                        id: "0a1b".into(),
+                        count: 2,
+                        branch: "main".into(),
+                    },
+                },
+            ),
+            Message::ok(
+                16,
                 Answer::Search {
                     hits: vec![SearchHit {
                         path: "a.md".into(),
@@ -1725,6 +1887,7 @@ mod tests {
                 version: 3,
                 html: "<p>x</p>\n".into(),
                 blocks: vec![8, 1, 0, 1, 0, 0],
+                inner: Vec::new(),
                 base: None,
                 keep: None,
                 gap: None,
@@ -1734,6 +1897,7 @@ mod tests {
                 version: 4,
                 html: "\n<p>y</p>".into(),
                 blocks: vec![9, 2, 0],
+                inner: vec![1, 8],
                 base: Some(3),
                 keep: Some([1, 1]),
                 gap: Some(0),
@@ -1858,6 +2022,26 @@ mod tests {
                         too_many: false,
                     }),
                     above: true,
+                    writes: true,
+                    sync: Some(crate::git::sync::SyncView {
+                        upstream: Some("origin/main".into()),
+                        host: Some("box".into()),
+                        ahead: 2,
+                        behind: 1,
+                        failed: Some(crate::git::sync::Failed::NotAnswering),
+                        failed_since: Some(1),
+                        message: Some("x".into()),
+                        copies: vec![crate::git::sync::Copy {
+                            path: "a.md".into(),
+                            copy: "a (conflict, box, 2026-12-07 10-00).md".into(),
+                            commit: "0".repeat(40),
+                        }],
+                        kept: vec![crate::git::sync::Kept {
+                            path: "b.md".into(),
+                            removed_here: true,
+                        }],
+                        ..Default::default()
+                    }),
                 },
             },
             Message::Git {

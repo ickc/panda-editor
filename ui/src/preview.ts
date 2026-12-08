@@ -47,7 +47,7 @@
 // before each piece the core named, and `map()` finds them.
 
 import { serverAddress } from "./address";
-import { BlockMap, isMark, type Lines, markPieces, probedPieces, probedWhole, startsInBody, unprobed } from "./blocks";
+import { BlockMap, type Inner, isMark, type Lines, markPieces, probedPieces, probedWhole, startsInBody, unprobed } from "./blocks";
 import { CodeColourer } from "./codepreview";
 import { showFigure } from "./figureload";
 import { FIGURE_TITLE, type LiveTarget, SCRIPTS_RESTRICTED, SCRIPTS_TRUSTED } from "./live";
@@ -110,6 +110,8 @@ export class Preview {
   /** Each piece's lines (null: no map for this HTML), and the map of the
    * frame's content, found when first asked for. */
   private lines: Lines[] | null = null;
+  /** Each piece's blocks inside it (`rendered`'s `inner`). */
+  private inner: Inner[][] = [];
   private blockMap: BlockMap | null = null;
   /** How many links were followed (a click on one is not a place). */
   linksFollowed = 0;
@@ -219,16 +221,20 @@ export class Preview {
   /** Shows pandoc's HTML for the file at `path` (relative to the library),
    * with where its pieces came from (`rendered`'s `blocks`); `keep`: the
    * pieces kept at the start and at the end of the rendering shown before
-   * (a patch's: rendering.ts), whose HTML is the same. */
-  show(path: string, html: string, blocks?: readonly number[], keep?: readonly [number, number]): void {
+   * (a patch's: rendering.ts), whose HTML is the same; `inner`: each
+   * piece's blocks inside it (rendering.ts). */
+  show(path: string, html: string, blocks?: readonly number[], keep?: readonly [number, number], inner?: readonly (readonly number[])[]): void {
     if (path !== this.path) {
       this.path = path;
       this.dir = path.split("/").slice(0, -1).map(encodeURIComponent).join("/");
       this.clear();
     }
-    const marked = markPieces(html, blocks);
+    const marked = markPieces(html, blocks, inner);
     this.html = marked?.html ?? html;
     this.lines = marked?.lines ?? null;
+    this.inner = marked?.inner ?? [];
+    // (the same HTML with other lines inside: a map made again)
+    this.blockMap = null;
     const doc = this.document();
     // (only the pieces between those kept, when each piece's start was
     // found to be parsed as alone: `pieceAt`)
@@ -297,7 +303,12 @@ export class Preview {
   map(): BlockMap | null {
     const doc = this.document();
     if (doc === null || this.lines === null || doc !== this.doc) return null;
-    this.blockMap ??= BlockMap.of(doc, this.lines, this.pieceAt?.map((i) => this.blocks[i]!.node as Comment));
+    this.blockMap ??= BlockMap.of(
+      doc,
+      this.lines,
+      this.pieceAt?.map((i) => this.blocks[i]!.node as Comment),
+      this.inner,
+    );
     return this.blockMap;
   }
 

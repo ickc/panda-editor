@@ -7,6 +7,14 @@
 // them and the text or the muted colour, told apart by red and green
 // alone (they stay apart as a person without red or green cones sees
 // them); none near the seal's red.
+// And the selection over the pieces of the editor's text that have a
+// ground: the raised ground's see-through tint is
+// the raised ground over the ground; with the selection under it (the
+// page's `--selection`, ui/src/style.css), the text and code's colours
+// stay at least 4.5, comments (muted) no lower than muted text selected
+// anywhere else, and it differs from the raised ground; highlighted words
+// selected (the selection over the other ground) keep the ground written
+// on them at least 7.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -149,5 +157,47 @@ for (const [name, t] of Object.entries(all)) {
     check("muted", "raised", 4.5);
     check("seal", "ground", 4.5);
     check("ground", "text", 7);
+  });
+}
+
+const page = readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
+
+/** `rgb(R G B / A)` as [[r, g, b], a]. */
+function rgba(v) {
+  const m = /rgb\((\d+) (\d+) (\d+) \/ ([\d.]+)\)/.exec(v);
+  assert.ok(m, `not rgb(R G B / A): ${v}`);
+  return [[+m[1], +m[2], +m[3]], +m[4]];
+}
+
+const hexOf = (rgb) => "#" + rgb.map((c) => Math.round(c).toString(16).padStart(2, "0")).join("");
+const rgbOf = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+/** A see-through colour laid over another (opaque) one. */
+const over = (base, [c, a]) => base.map((v, i) => v + (c[i] - v) * a);
+
+const selection = rgba(/--selection:\s*([^;]+);/.exec(page)[1]);
+const tints = Object.fromEntries(
+  [...css.matchAll(/\[data-ground="(\w+)"\]\s*\{([^}]*)\}/g)].map(([, name, body]) => [name, rgba(/--raised-tint:\s*([^;]+);/.exec(body)[1])]),
+);
+
+for (const [name, t] of Object.entries(all)) {
+  test(`${name}: the selection over code and raw pieces, and over highlighted words`, () => {
+    const ground = rgbOf(t.ground);
+    // unselected, the tint over the ground is the raised ground
+    const unselected = over(ground, tints[name]);
+    assert.equal(hexOf(unselected), t.raised, `${name}: the tint over the ground is ${hexOf(unselected)}`);
+    // selected: the selection drawn on the ground, the tint over it
+    const selectedGround = hexOf(over(ground, selection));
+    const selected = hexOf(over(over(ground, selection), tints[name]));
+    assert.notEqual(selected, t.raised);
+    for (const c of [...CODE, "text"]) {
+      const r = ratio(t[c], selected);
+      assert.ok(r >= 4.5, `${name}: ${c} on the selected raised ground is ${r.toFixed(2)}, under 4.5`);
+    }
+    const muted = ratio(t.muted, selected);
+    assert.ok(muted >= ratio(t.muted, selectedGround), `${name}: muted selected in code is ${muted.toFixed(2)}`);
+    // highlighted words selected: the selection over the other ground
+    const highlight = hexOf(over(rgbOf(t.text), selection));
+    assert.notEqual(highlight, t.text);
+    assert.ok(ratio(t.ground, highlight) >= 7, `${name}: ground on a selected highlight is ${ratio(t.ground, highlight).toFixed(2)}`);
   });
 }

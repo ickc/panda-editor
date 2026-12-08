@@ -87,10 +87,11 @@ pub const APP: &[&str] = &[
     "install-command",
 ];
 
-/// macOS's own items: Tauri's ready ones, Open Recent, and the Window
-/// menu's four tab items, which are AppKit's own actions of a window
+/// macOS's own items: Tauri's ready ones, Open Recent, the Window menu's
+/// four tab items, which are AppKit's own actions of a window
 /// (`selectPreviousTab:`, `selectNextTab:`, `moveTabToNewWindow:`,
-/// `mergeAllWindows:`) and need a title.
+/// `mergeAllWindows:`), and Edit's Paste and Match Style, the web view's
+/// own `pasteAsPlainText:` (Tauri has no ready one); these need a title.
 pub const SYSTEM: &[&str] = &[
     "about",
     "services",
@@ -99,11 +100,10 @@ pub const SYSTEM: &[&str] = &[
     "show_all",
     "quit",
     "open_recent",
-    "undo",
-    "redo",
     "cut",
     "copy",
     "paste",
+    "paste_plain",
     "select_all",
     "fullscreen",
     "minimize",
@@ -115,8 +115,15 @@ pub const SYSTEM: &[&str] = &[
     "merge_windows",
 ];
 
-/// The tab items of [`SYSTEM`], which carry their own title.
-pub const TITLED_SYSTEM: &[&str] = &["previous_tab", "next_tab", "move_tab", "merge_windows"];
+/// The items of [`SYSTEM`] that carry their own title: the tab items and
+/// Paste and Match Style.
+pub const TITLED_SYSTEM: &[&str] = &[
+    "previous_tab",
+    "next_tab",
+    "move_tab",
+    "merge_windows",
+    "paste_plain",
+];
 
 /// A key as AppKit's menu items take it: the key equivalent (one
 /// character, a lower-case letter for a letter) and its modifiers.
@@ -537,7 +544,9 @@ pub const SETTINGS_TEMPLATE: &str = r#"{
   "write": { "ground": "auto", "font": "", "size": 16 },
   "read": { "ground": "auto", "font": "", "size": 17 },
   "code": { "font": "" },
-  "math": { "font": "tex" }
+  "math": { "font": "tex" },
+  "indent": 4,
+  "paste": "markdown"
 }
 "#;
 
@@ -695,6 +704,31 @@ mod tests {
             tab("merge_windows"),
             Some(("Merge All Windows".into(), None))
         );
+        // Edit's Paste and Match Style, under Paste, with macOS's key
+        let edit = menus().iter().find(|m| m.title == "Edit").unwrap();
+        let names: Vec<&str> = edit
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::System { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        let at = names.iter().position(|n| *n == "paste").unwrap();
+        assert_eq!(names[at + 1], "paste_plain");
+        let plain = edit
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::System {
+                    name, title, key, ..
+                } if name == "paste_plain" => Some((title.clone(), key.clone())),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(plain.0.as_deref(), Some("Paste and Match Style"));
+        let key = plain.1.unwrap();
+        assert!(key.cmd && key.alt && key.shift && !key.ctrl && key.equivalent == "v");
     }
 
     #[test]
@@ -772,7 +806,10 @@ mod tests {
         assert!(bad(r#"["-"]"#).is_ok());
         assert!(bad(r#"[{"system": "nothing"}]"#).is_err());
         assert!(bad(r#"[{"system": "next_tab"}]"#).is_err());
-        assert!(bad(r#"[{"system": "undo", "title": "Undo"}]"#).is_err());
+        assert!(bad(r#"[{"system": "copy", "title": "Copy"}]"#).is_err());
+        // (Undo and Redo are the page's commands since
+        // Not macOS's items)
+        assert!(bad(r#"[{"system": "undo"}]"#).is_err());
         assert!(bad(r#"[{"app": "format-disk", "title": "Format"}]"#).is_err());
         assert!(bad(r#"[{"app": "save"}]"#).is_err());
         assert!(bad(r#"[{"command": "format.strong"}]"#).is_err());

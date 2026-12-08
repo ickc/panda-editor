@@ -15,7 +15,12 @@
 //   (`gitDecoration.*`'s colours: `grounds.css`);
 // - in a restricted library, git is not read at all (VS Code's git is off
 //   in its Restricted Mode): the status line says so in a few words.
+// - commit.ts: where Panda may write to the repository (`writes`:
+//   an application's server, or one started with `--git`), the branch is
+//   a button that opens Commit…, as Zed's branch in its status bar opens
+//   its git panel.
 
+import type { SyncCopy, SyncKept } from "./protocol";
 import type { FileTree } from "./tree";
 import { icon } from "./icons";
 
@@ -47,6 +52,46 @@ export interface GitView {
   head?: GitHead;
   marks?: GitMarks;
   above?: boolean;
+  /** Panda may write to this repository (Commit…). */
+  writes?: boolean;
+  /** Sync now (sync.ts): only where this server syncs. */
+  sync?: SyncView;
+}
+
+/** The status line's sync (the core's `SyncView`). */
+export interface SyncView {
+  /** "origin/main"; absent: none (`refused` says why). */
+  upstream?: string;
+  host?: string;
+  ahead?: number;
+  behind?: number;
+  /** Why Sync now cannot run here (no upstream, a setting refused). */
+  refused?: string;
+  /** The last sync that ended well, in ms since 1970. */
+  synced_at?: number;
+  failed?: "offline" | "not-answering" | "refused" | "stopped" | "new-host";
+  failed_since?: number;
+  message?: string;
+  /** A sync stopped half way: the next Sync now finishes it. */
+  half_way?: boolean;
+  copies?: SyncCopy[];
+  kept?: SyncKept[];
+  /** This Panda syncs with its own SSH (the applications): its key's
+   * place is offered (sshkey.ts). */
+  own?: boolean;
+  /** A host the last sync met for the first time (Panda's own SSH). */
+  new_host?: HostKey;
+}
+
+/** A host's key, as the person is shown it (sshkey.ts). */
+export interface HostKey {
+  host: string;
+  port: number;
+  /** `ssh-ed25519`, `ssh-rsa`. */
+  kind: string;
+  /** `SHA256:` and unpadded base64, as OpenSSH writes it. */
+  fingerprint: string;
+  key: string;
 }
 
 /** A row's mark: its letter (`I`: ignored), and its words. */
@@ -101,6 +146,9 @@ export class Git {
   /** Each folder holding a mark, with the strongest it holds. */
   private holds = new Map<string, Letter>();
 
+  /** Commit… (commit.ts), opened by the branch where Panda may write. */
+  onCommit: (() => void) | null = null;
+
   constructor(
     /** The status line's place for it (`#git`). */
     private readonly indicator: HTMLElement,
@@ -108,6 +156,28 @@ export class Git {
   ) {
     indicator.hidden = true;
     tree.decorate = (path, kind) => this.decoration(path, kind);
+    const open = () => {
+      if (this.writes) this.onCommit?.();
+    };
+    indicator.addEventListener("click", open);
+    indicator.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault();
+      open();
+    });
+  }
+
+  /** Whether Panda may write to the repository now: Commit… is offered. */
+  get writes(): boolean {
+    return this.view.state === "repository" && this.view.writes === true;
+  }
+
+  /** Whether the note at `path` changed since the last commit (its
+   * changes can be discarded). */
+  changedNote(path: string): boolean {
+    if (this.view.state !== "repository") return false;
+    const l = this.files.get(path);
+    return l === "M" || l === "U" || l === "T" || (l === undefined && [path, ...above(path)].some((f) => this.untracked.has(f)));
   }
 
   /** What the core said last. */
@@ -230,7 +300,16 @@ export class Git {
     const words = document.createElement("span");
     words.textContent = l.text;
     this.indicator.replaceChildren(icon(l.icon), words);
-    this.indicator.title = l.title;
-    this.indicator.setAttribute("aria-label", l.title);
+    const title = this.writes ? `${l.title} Click to commit (Commit…).` : l.title;
+    this.indicator.title = title;
+    this.indicator.setAttribute("aria-label", title);
+    // (a button only where it does something)
+    if (this.writes) {
+      this.indicator.setAttribute("role", "button");
+      this.indicator.tabIndex = 0;
+    } else {
+      this.indicator.removeAttribute("role");
+      this.indicator.removeAttribute("tabindex");
+    }
   }
 }

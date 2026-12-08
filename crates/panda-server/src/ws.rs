@@ -115,6 +115,64 @@ impl Conn {
             return self.refuse(Some(id), ErrorCode::Git, "Git is not read here.");
         };
         let rx = g.ask(work);
+        self.answer_later(id, rx);
+    }
+
+    /// The library's git, when Panda may write to its repository (decision
+    /// 5: `--git` at launch, or an application's server); otherwise the
+    /// request is refused, and `None`.
+    /// Who commits where git names no one, and how this build says what to
+    /// do: the person's settings file as the server read it, and the
+    /// shell's word; nothing of the page's request.
+    fn who(&self) -> panda_core::git::Fallback {
+        let application = self.state.application;
+        panda_core::git::Fallback {
+            person: self.state.user.git_person(),
+            application,
+            // (the Mac application's menu item; iOS has none, and the
+            // page's own menu names the file everywhere)
+            settings_menu: (application && cfg!(target_os = "macos"))
+                .then(|| "Panda > Settings…".to_string()),
+        }
+    }
+
+    fn writing(&self, id: u64) -> Option<Arc<crate::git::Git>> {
+        match self.state.docs.shared().git.get() {
+            Some(g) if g.writes() && !self.state.docs.library().is_read_only() => Some(g.clone()),
+            _ => {
+                self.refuse(Some(id), ErrorCode::Git, crate::git::NO_WRITES);
+                None
+            }
+        }
+    }
+
+    /// Panda's own SSH, when this server syncs with it (the
+    /// applications) and the library is trusted now (its list read
+    /// again, as `git-sync`'s work reads it); otherwise the request is
+    /// refused, and `None`.
+    #[cfg(feature = "own-ssh")]
+    async fn own_ssh(&self, id: u64) -> Option<Arc<panda_core::git::own::Own>> {
+        let state = self.state.clone();
+        let trusted = blocking(move || Ok(state.docs.shared().trust_now().0.trusted))
+            .await
+            .unwrap_or(false);
+        if !trusted {
+            self.refuse(Some(id), ErrorCode::Restricted, crate::git::RESTRICTED);
+            return None;
+        }
+        let own = self.state.docs.shared().git.get().and_then(|g| g.own());
+        if own.is_none() {
+            self.refuse(Some(id), ErrorCode::Git, crate::git::NO_OWN_KEY);
+        }
+        own
+    }
+
+    /// Answers request `id` when the git thread's answer comes.
+    fn answer_later(
+        &self,
+        id: u64,
+        rx: tokio::sync::oneshot::Receiver<Result<Answer, crate::docs::Refusal>>,
+    ) {
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let m = match rx.await {
@@ -403,6 +461,169 @@ impl Conn {
             Request::GitLog { id, path, from } => self.git(id, crate::git::log(path, from)),
             Request::GitShow { id, path, commit } => {
                 self.git(id, crate::git::show(path, commit));
+            }
+            // (DESIGN, "Git in Panda", "Commit and discard"): what
+            // Commit… shows; a commit and a discard only where Panda may
+            // write to the repository (`--git`, or an application's)
+            Request::GitChanges { id } => {
+                // (what the pages show is listed: typing not saved yet is
+                // saved first, as for a commit)
+                let docs = self.state.docs.clone();
+                let _ = blocking(move || {
+                    docs.flush_all();
+                    Ok(())
+                })
+                .await;
+                self.git(id, crate::git::changes(self.who()));
+            }
+            Request::GitCommit { id, message, paths } => {
+                let Some(g) = self.writing(id) else { return };
+                // what the pages show is on disk first: a commit takes the
+                // files as they are
+                let docs = self.state.docs.clone();
+                let _ = blocking(move || {
+                    docs.flush_all();
+                    Ok(())
+                })
+                .await;
+                // (the budget a request has, until the commit knows what it
+                // takes: `git::commit`)
+                let rx = g.ask(crate::git::commit(paths, message, self.who()));
+                self.answer_later(id, rx);
+            }
+            Request::GitDiscard { id, path } => {
+                let Some(g) = self.writing(id) else { return };
+                let (plan, ran) = g.plan_discard(path.clone());
+                let (state, tx) = (self.state.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let result = match ran.await {
+                        Ok(Ok(_)) => match plan.await {
+                            Ok(Ok(plan)) => blocking(move || state.docs.discard(&path, plan)).await,
+                            Ok(Err(r)) => Err(r),
+                            Err(_) => Err((ErrorCode::Git, crate::git::STUCK.to_string())),
+                        },
+                        Ok(Err(r)) => Err(r),
+                        Err(_) => Err((ErrorCode::Git, crate::git::STUCK.to_string())),
+                    };
+                    let m = match result {
+                        Ok(()) => Message::ok(id, Answer::Done {}),
+                        Err((code, message)) => Message::error(Some(id), code, &message),
+                    };
+                    tx.send(&m);
+                });
+            }
+            // (DESIGN, "Git in Panda", "Sync"): Sync
+            // now, only where Panda may write and this server syncs
+            Request::GitSync { id } => {
+                let Some(g) = self.writing(id) else { return };
+                if !g.syncs() {
+                    return self.refuse(Some(id), ErrorCode::Git, crate::git::NO_SYNC);
+                }
+                // every page's typing saved first (in the history and on
+                // disk): what is brought in then meets the notes as saved
+                let docs = self.state.docs.clone();
+                let _ = blocking(move || {
+                    docs.flush_all();
+                    Ok(())
+                })
+                .await;
+                let work = crate::git::sync(self.who(), g.sync_stop());
+                let rx = g.ask_within(work, crate::git::SYNC_START);
+                self.answer_later(id, rx);
+            }
+            // the person's stop: every sync asked and not ended (each
+            // one's answer says it was stopped)
+            Request::GitSyncStop { id } => {
+                let Some(g) = self.writing(id) else { return };
+                if !g.syncs() {
+                    return self.refuse(Some(id), ErrorCode::Git, crate::git::NO_SYNC);
+                }
+                g.stop_syncs();
+                self.send(Message::ok(id, Answer::Done {}));
+            }
+            Request::GitSyncDismiss { id, path } => {
+                let Some(g) = self.writing(id) else { return };
+                if !g.syncs() {
+                    return self.refuse(Some(id), ErrorCode::Git, crate::git::NO_SYNC);
+                }
+                g.dismiss(&path);
+                self.send(Message::ok(id, Answer::Done {}));
+            }
+            // (DESIGN, "Panda's own SSH"): Panda's own SSH
+            // key's place and a new host's question, only where this
+            // server syncs with Panda's own SSH (the applications)
+            #[cfg(feature = "own-ssh")]
+            Request::GitKey { id } => {
+                let Some(own) = self.own_ssh(id).await else {
+                    return;
+                };
+                self.run(
+                    id,
+                    move |_| crate::git::key_view(&own).map_err(|m| (ErrorCode::Git, m)),
+                    |key| Answer::GitKey { key },
+                )
+                .await;
+            }
+            #[cfg(feature = "own-ssh")]
+            Request::GitHost { id } => {
+                if self.own_ssh(id).await.is_none() {
+                    return;
+                }
+                let Some(g) = self.writing(id) else { return };
+                let host = g.new_host();
+                self.send(Message::ok(
+                    id,
+                    Answer::GitHost {
+                        waiting: panda_core::git::sync::HostWaiting { host },
+                    },
+                ));
+            }
+            #[cfg(feature = "own-ssh")]
+            Request::GitHostTrust {
+                id,
+                host,
+                port,
+                fingerprint,
+            } => {
+                if self.own_ssh(id).await.is_none() {
+                    return;
+                }
+                let Some(g) = self.writing(id) else { return };
+                self.run(
+                    id,
+                    move |_| {
+                        g.trust_new_host(&host, port, &fingerprint)
+                            .map_err(|m| (ErrorCode::Git, m))
+                    },
+                    |()| Answer::Done {},
+                )
+                .await;
+            }
+            #[cfg(feature = "own-ssh")]
+            Request::GitHostForget { id, name } => {
+                let Some(own) = self.own_ssh(id).await else {
+                    return;
+                };
+                self.run(
+                    id,
+                    move |_| match own.hosts().forget(&name) {
+                        Ok(true) => Ok(()),
+                        Ok(false) => Err((
+                            ErrorCode::Git,
+                            format!("Panda does not know {name}, or it is built in."),
+                        )),
+                        Err(m) => Err((ErrorCode::Git, m)),
+                    },
+                    |()| Answer::Done {},
+                )
+                .await;
+            }
+            #[cfg(not(feature = "own-ssh"))]
+            Request::GitKey { id }
+            | Request::GitHost { id }
+            | Request::GitHostTrust { id, .. }
+            | Request::GitHostForget { id, .. } => {
+                self.refuse(Some(id), ErrorCode::Git, crate::git::NO_OWN_KEY);
             }
             Request::Search { id, query, fetch } => {
                 // (on the blocking threads: another page's typing does not

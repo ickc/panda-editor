@@ -184,6 +184,24 @@ pub struct Config {
     /// takes no typing. The macOS application's manual; `panda serve
     /// --read-only`. Not with `lone`, `own` or `coordination`.
     pub read_only: bool,
+    /// Panda may write to the library's git repository (DESIGN, "Git in
+    /// Panda", decision 5, and "Commit and discard": Commit…, a note's
+    /// changes discarded): the applications' servers, and `panda serve`
+    /// and `panda open` started with `--git`. Without it the repository is
+    /// shown and nothing is written to it, whatever a page asks.
+    pub git: bool,
+    /// An application's server (the Mac's, iOS's), by the shell's word:
+    /// git's global configuration (`~/.gitconfig`) is not read there (the
+    /// Mac's sandbox has its own HOME; iOS has none), so Commit… names
+    /// Panda's settings and the repository's own configuration as the
+    /// places for a name and an address.
+    /// `false`: `panda serve`, `panda open`.
+    pub application: bool,
+    /// Sync now (DESIGN, "Git in Panda", "Sync"): `panda
+    /// serve` and `panda open` started with `--git`, through the system's
+    /// `ssh` found then (`git::SyncBy::of_process`). `None`: no sync (the
+    /// applications, whatever `git` says).
+    pub sync: Option<git::SyncBy>,
 }
 
 pub struct AppState {
@@ -212,7 +230,9 @@ pub struct AppState {
     /// What the page remembers, when it is kept here (`Config::memory`).
     pub(crate) memory: Option<std::sync::Mutex<Memory>>,
     /// The person's settings file.
-    user: Arc<user::UserFile>,
+    pub(crate) user: Arc<user::UserFile>,
+    /// `Config::application`.
+    pub(crate) application: bool,
     _user_watcher: Option<user::Watcher>,
     /// Held for the server's life: one server per library and data folder.
     _lock: Option<File>,
@@ -440,8 +460,13 @@ impl AppState {
             gate,
         ));
         // the library's git, read on its own thread (DESIGN, "Git in
-        // Panda"), shown with or without `--git`
-        let _ = docs.shared().git.set(git::Git::start(docs.shared_arc()));
+        // Panda"), shown with or without `--git`, written to only with it
+        let _ = docs.shared().git.set(git::Git::start(
+            docs.shared_arc(),
+            config.git,
+            config.sync.clone(),
+            data_dir.as_deref().map(|d| d.join(git::JOURNAL_FILE)),
+        ));
         let user_watcher = match user.path() {
             Some(_) => match user::watch(user.clone(), docs.clone()) {
                 Ok(w) => Some(w),
@@ -482,6 +507,7 @@ impl AppState {
             ui_files: ui::Cache::default(),
             memory,
             user,
+            application: config.application,
             _user_watcher: user_watcher,
             _lock: lock,
             watcher,

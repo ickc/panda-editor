@@ -16,7 +16,7 @@ import fs from "node:fs";
 
 import { expect, type Page, type WebSocketRoute } from "@playwright/test";
 
-import { editorCursor, hrefOf, newContext, openDoc, summary, test, writeDoc } from "./helpers";
+import { editorCursor, editorDoc, hrefOf, newContext, openDoc, summary, test, toEnd, writeDoc } from "./helpers";
 
 const WIDE = { width: 1280, height: 800 };
 
@@ -158,6 +158,11 @@ test("the menus' commands: each one the page has, taken when the application ask
   // server, which this page's has not: switcher.spec.ts runs it, with its
   // key, Ctrl-R, the application's block's)
   const hosted = new Set(["library.switch"]);
+  // (and Reopen Closed Tab, with no tab closed yet, Undo and Redo with no
+  // step yet: what cannot act is not listed, as a Mac's menu greys it:
+  // DESIGN, "Menus that say their state"; menustate.spec.ts; their keys
+  // are the next test's)
+  const cannotActYet = new Set(["tab.reopen", "edit.undo", "edit.redo"]);
   for (const { command, key } of items) {
     if (hosted.has(command)) {
       expect(listed.has(command), `${command} is offered with no application around the server`).toBe(false);
@@ -165,7 +170,7 @@ test("the menus' commands: each one the page has, taken when the application ask
     }
     const shown = (listed.get(command) ?? "").split(", ")[0] ?? "";
     if (key === undefined) expect(shown, `${command} has a key by default: it belongs beside its item`).toBe("");
-    else if (!applicationsKeys.has(command)) expect(shown, `${command}'s key in the menu`).toBe(shownOnAMac(key));
+    else if (!applicationsKeys.has(command) && !(cannotActYet.has(command) && !listed.has(command))) expect(shown, `${command}'s key in the menu`).toBe(shownOnAMac(key));
   }
   // each command of the menus is the page's: in its command list (which
   // lists every command the page has for a note)... (not each run here:
@@ -173,10 +178,6 @@ test("the menus' commands: each one the page has, taken when the application ask
   // (Show as Document and Show Whitespace are the list's only while the
   // note is shown as text, where Show as Text is not: "Kinds and views")
   const inTextView = new Set(["view.show_document", "view.whitespace"]);
-  // (and Reopen Closed Tab, with no tab closed yet: what cannot act is not
-  // listed, as a Mac's menu greys it: DESIGN, "Menus that say their
-  // state"; menustate.spec.ts)
-  const cannotActYet = new Set(["tab.reopen"]);
   for (const { command } of items) if (!inTextView.has(command) && !hosted.has(command) && !cannotActYet.has(command)) expect(listed.has(command), `${command} is no command of the page's`).toBe(true);
   expect(await tell(page, { command: "view.show_text" })).toBe(false);
   const ofTheView = async () => [...(await commandList()).keys()].filter((c) => c === "view.show_text" || inTextView.has(c)).sort();
@@ -214,6 +215,82 @@ test("the menus' commands: each one the page has, taken when the application ask
   // a name outside the table is still left alone
   expect(await tell(page, { command: "files.removed" })).toBe(true);
   expect(await tell(page, { command: "debug.record" })).toBe(true);
+  await context.close();
+});
+
+test("Edit > Undo and Redo as the Mac's menu sends them: what Cmd-Z and Shift-Cmd-Z do, after typing, a command, a paste written as Markdown, an undo by the key; left in a field", async ({ browser }, info) => {
+  const name = `t/${info.project.name}-app-undo/u.md`;
+  const NOTE = "# u\n\nwords\n";
+  writeDoc(name, NOTE);
+  const context = await newContext(browser);
+  await context.addInitScript(() => Object.defineProperty(navigator, "platform", { get: () => "MacIntel" }));
+  const page = await context.newPage();
+  await page.setViewportSize(WIDE);
+  await openDoc(page, name, NOTE);
+  await expect(page.locator("html")).toHaveAttribute("data-keyboard", "apple");
+  // Undo and Redo in the command list with Cmd-Z and Shift-Cmd-Z, the
+  // menus' keys, once there is a step each way
+  await toEnd(page);
+  await page.keyboard.type("more");
+  expect(await tell(page, { command: "edit.undo" })).toBe(false);
+  await expect.poll(() => editorDoc(page)).toBe(NOTE);
+  expect(await tell(page, { command: "commands.show" })).toBe(false);
+  const list = page.getByRole("dialog", { name: "Run a command" });
+  await expect(list.locator('li[data-path="edit.redo"] .keys')).toHaveText(shownOnAMac("secondary-shift-z"));
+  await page.keyboard.press("Escape");
+  await expect(list).toBeHidden();
+  // typed, then Edit > Redo and Undo: taken (the line's value false)
+  expect(await tell(page, { command: "edit.redo" })).toBe(false);
+  await expect.poll(() => editorDoc(page)).toBe(`${NOTE}more`);
+  // a command (Heading 2 on the line), then Edit > Undo
+  expect(await tell(page, { command: "format.heading_2" })).toBe(false);
+  await expect.poll(() => editorDoc(page)).toBe(`${NOTE}## more`);
+  expect(await tell(page, { command: "edit.undo" })).toBe(false);
+  await expect.poll(() => editorDoc(page)).toBe(`${NOTE}more`);
+  // a paste of HTML written as Markdown, then Edit > Undo: the plain
+  // text, as Cmd-Z gives it (DESIGN, "Paste")
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.setData("text/html", "<p> and <b>bold</b></p>");
+    dt.setData("text/plain", " and bold");
+    let e: Event;
+    try {
+      e = new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true });
+      if ((e as ClipboardEvent).clipboardData?.getData("text/html") === "") throw new Error();
+    } catch {
+      e = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(e, "clipboardData", { value: dt });
+    }
+    document.querySelector(".cm-content")!.dispatchEvent(e);
+  });
+  await expect.poll(() => editorDoc(page)).toContain("**bold**");
+  expect(await tell(page, { command: "edit.undo" })).toBe(false);
+  await expect.poll(() => editorDoc(page)).toBe(`${NOTE}more and bold`);
+  // an undo by the key, then Edit > Redo
+  await page.keyboard.press("Meta+z");
+  await expect.poll(() => editorDoc(page)).toBe(`${NOTE}more`);
+  expect(await tell(page, { command: "edit.redo" })).toBe(false);
+  await expect.poll(() => editorDoc(page)).toBe(`${NOTE}more and bold`);
+  // in a field (the find panel's): left, for the web view's own list (the
+  // application then sends macOS's undo:), the note untouched
+  expect(await tell(page, { command: "find.open" })).toBe(false);
+  const field = page.locator(".cm-search input[name=search]");
+  await expect(field).toBeFocused();
+  await page.keyboard.type("word");
+  expect(await tell(page, { command: "edit.undo" })).toBe(true);
+  expect(await tell(page, { command: "edit.redo" })).toBe(true);
+  expect(await editorDoc(page)).toBe(`${NOTE}more and bold`);
+  // WebKit's own undo there, when its list holds typing of the text's
+  // (seen on the Mac): its `historyUndo` at the text is dropped while
+  // the focus is elsewhere, taken in the text
+  const webkitsUndo = () =>
+    page.evaluate(() => document.querySelector(".cm-content")!.dispatchEvent(new InputEvent("beforeinput", { inputType: "historyUndo", bubbles: true, cancelable: true })));
+  expect(await webkitsUndo()).toBe(false);
+  expect(await editorDoc(page)).toBe(`${NOTE}more and bold`);
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await editorCursor(page)).focused).toBe(true);
+  await webkitsUndo();
+  await expect.poll(() => editorDoc(page)).toBe(`${NOTE}more`);
   await context.close();
 });
 

@@ -108,6 +108,7 @@ const GROUPS = {
   outline: "Outlines (TaskPaper)",
   notebook: "Notebooks",
   library: "Libraries",
+  git: "Git",
   commands: "The command list",
   tab: "Tabs",
   debug: "Telling us about a problem",

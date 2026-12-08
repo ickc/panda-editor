@@ -387,8 +387,9 @@ fn item_of(menu: &NSMenu, title: &str, nth: usize) -> Option<Retained<NSMenuItem
 /// What Tauri's menus cannot give, given to the items once the menu bar is
 /// set (DESIGN, "The menu bar"): each key (AppKit's key equivalent and its
 /// modifiers: `+`, Shift-Tab and the rest alike), a hidden item (Zoom In's
-/// second key, Cmd-=), and the Window menu's tab items their action,
-/// AppKit's own of the key window (`selectNextTab:` and the others),
+/// second key, Cmd-=), the Window menu's tab items their action,
+/// AppKit's own of the key window (`selectNextTab:` and the others), and
+/// Edit's Paste and Match Style the web view's `pasteAsPlainText:`, each
 /// found through the responder chain (no target). On the main thread.
 pub fn finish_menus(items: &[super::Finish]) {
     for f in items {
@@ -431,17 +432,36 @@ pub fn finish_menus(items: &[super::Finish]) {
             Some("previous_tab") => Some(sel!(selectPreviousTab:)),
             Some("move_tab") => Some(sel!(moveTabToNewWindow:)),
             Some("merge_windows") => Some(sel!(mergeAllWindows:)),
+            // the web view's own Paste and Match Style (WebKit's: a paste
+            // event with the plain text only)
+            Some("paste_plain") => Some(sel!(pasteAsPlainText:)),
             _ => None,
         };
         if let Some(action) = action {
             // SAFETY: no target (the responder chain: the key window, which
-            // has these actions) and a selector AppKit's windows answer.
+            // has these actions, or its web view, which has
+            // `pasteAsPlainText:`) and a selector AppKit's windows or
+            // WebKit's web views answer.
             unsafe {
                 item.setTarget(None);
                 item.setAction(Some(action));
             }
         }
     }
+}
+
+/// Edit > Undo (or Redo, `redo`) given to the key window as macOS's own
+/// items give theirs: `undo:` (`redo:`) through its responder chain, with
+/// no target. A web view takes it to its own list (what was typed in a
+/// field), a panel to its field. Whether one took it. On the main thread.
+pub fn undo_or_redo(redo: bool) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let action = if redo { sel!(redo:) } else { sel!(undo:) };
+    // SAFETY: no target, no sender: as macOS's own Undo and Redo items
+    // send theirs; a selector every responder may answer or pass on.
+    unsafe { NSApplication::sharedApplication(mtm).sendAction_to_from(action, None, None) }
 }
 
 /// Each item of the menu bar that says its state, as it is to be now

@@ -3,7 +3,7 @@
 // alike.
 
 import type { LookSettings } from "./look";
-import type { GitView } from "./git";
+import type { GitView, HostKey } from "./git";
 
 /** CodeMirror's `ChangeSet.toJSON()`. */
 export type ChangesJSON = unknown;
@@ -138,6 +138,30 @@ export type Request =
   | { t: "git-base"; path: string }
   | { t: "git-log"; path: string; from?: GitCursor }
   | { t: "git-show"; path: string; commit: string }
+  /** Added 2026-12-04 (DESIGN, "Git in Panda", "Commit
+   * and discard"): what Commit… shows; a commit of `paths` (those listed and
+   * still changed); a note's changes discarded. The last two only where
+   * the server may write to the repository (`--git`, or an application's). */
+  | { t: "git-changes" }
+  | { t: "git-commit"; message: string; paths: string[] }
+  | { t: "git-discard"; path: string }
+  /** Sync now (sync.ts): no fields; only where the server syncs
+   * (`--git`). */
+  | { t: "git-sync" }
+  /** Every sync asked and not ended stopped by the person (its own
+   * answer says so). */
+  | { t: "git-sync-stop" }
+  /** A notice of the conflict rule dismissed, by the copy's path or the
+   * note's. */
+  | { t: "git-sync-dismiss"; path: string }
+  /** Added 2026-12-08 (DESIGN, "Panda's own SSH"): Panda's
+   * own SSH key's place, the host the last sync met for the first time,
+   * that host trusted (by the fingerprint shown), a known host forgotten.
+   * Only where the server syncs with Panda's own SSH (the applications). */
+  | { t: "git-key" }
+  | { t: "git-host" }
+  | { t: "git-host-trust"; host: string; port: number; fingerprint: string }
+  | { t: "git-host-forget"; name: string }
   | { t: "restore"; path: string; n: number }
   | { t: "merge"; path: string; base: string; text: string }
   /** A file where nothing is (`.md` added, a note, when its name has no
@@ -415,6 +439,12 @@ export interface Trust {
  * "Commands and keys"). */
 export interface Settings extends LookSettings {
   file: string;
+  /** A level of indentation (added 2026-12-04):
+   * a number of spaces, or "tab". */
+  indent?: number | "tab";
+  /** What a paste of formatted text writes in a note (added 2026-12-04):
+   * Markdown, or its plain text. */
+  paste?: "markdown" | "plain";
   keymap?: KeyBlock[];
 }
 /** A block of a keymap: keystrokes to commands' names (null: to nothing),
@@ -445,6 +475,92 @@ export interface PushAnswer {
 export interface PullAnswer {
   version: number;
   updates: UpdateJSON[];
+}
+
+/** A file of Commit…'s list: its name in the library and git's letter
+ * (`D`: removed). */
+export interface GitChange {
+  path: string;
+  mark: "M" | "A" | "U" | "T" | "!" | "D";
+  /** A link: Panda commits and discards none. */
+  link?: boolean;
+  /** Its changes are git's to discard (a file Panda does not open, a
+   * link, staged or conflicted). */
+  no_discard?: boolean;
+}
+
+/** What Commit… shows (`git-changes`). */
+export interface GitChanges {
+  files: GitChange[];
+  /** More changed than are listed (the core's bound). */
+  too_many?: boolean;
+  /** The branch a commit goes on. */
+  branch?: string;
+  /** "Name <email>", as git reads them, or the person's settings' where
+   * git names no one; absent: none. */
+  author?: string;
+  /** `author` is from the person's settings file (`git`), git naming no one. */
+  from_settings?: boolean;
+  /** Why nothing can be committed or discarded now, in words. */
+  refused?: string;
+}
+
+/** A commit made (`git-commit`). */
+export interface GitCommitted {
+  id: string;
+  count: number;
+  branch: string;
+}
+
+/** A note kept beside another by the conflict rule (sync.ts). */
+export interface SyncCopy {
+  /** The note as it came: it keeps its name. */
+  path: string;
+  /** This device's text, beside it. */
+  copy: string;
+  /** The merge commit that holds both (Compare reads them from it);
+   * empty for a copy of the person's text saved while the sync wrote
+   * (in no commit: no Compare). */
+  commit: string;
+}
+
+/** A note removed on one side and changed on the other: kept, changed. */
+export interface SyncKept {
+  path: string;
+  removed_here: boolean;
+}
+
+/** What a sync did (`git-sync`). */
+export interface GitSynced {
+  brought: number;
+  written: string[];
+  sent: number;
+  copies: SyncCopy[];
+  kept: SyncKept[];
+  resumed?: boolean;
+  counts: { ahead: number; behind: number };
+}
+
+/** Panda's own SSH key, its public half (`git-key`). */
+export interface GitKey {
+  /** OpenSSH's one line: `ssh-ed25519 AAAA… Panda`. */
+  public: string;
+  fingerprint: string;
+  /** Where the private half is kept, in words. */
+  place: string;
+  /** The line for `authorized_keys` on a computer of the person's own. */
+  authorized: string;
+  hosts: KnownHost[];
+}
+
+/** A host Panda's own SSH knows. */
+export interface KnownHost {
+  /** `host`, or `[host]:port`. */
+  name: string;
+  kind: string;
+  fingerprint: string;
+  /** GitHub's, built into Panda: not forgotten. */
+  built_in?: boolean;
 }
 
 /** A commit that changed a note (`git-log`). */
@@ -581,6 +697,16 @@ export interface Answers {
   "git-log": { commits: CommitInfo[]; next?: GitCursor };
   /** `text`, `before`: absent where the note is not. */
   "git-show": { "git-shown": true; text?: string; before?: string };
+  "git-changes": { "git-changes": GitChanges };
+  "git-commit": { "git-committed": GitCommitted };
+  "git-discard": Record<string, never>;
+  "git-sync": { "git-synced": GitSynced };
+  "git-sync-stop": Record<string, never>;
+  "git-sync-dismiss": Record<string, never>;
+  "git-key": { "git-key": GitKey };
+  "git-host": { "git-host": { host?: HostKey } };
+  "git-host-trust": Record<string, never>;
+  "git-host-forget": Record<string, never>;
   restore: Record<string, never>;
   merge: MergeAnswer;
   create: MadeAnswer;
@@ -623,6 +749,10 @@ export type ServerEvent =
       version: number;
       html: string;
       blocks?: number[];
+      /** Where the blocks inside each piece begin (added 2026-12-04):
+       * for each piece a count, then one number a block, `gap << 3 |
+       * kind`; absent when none has one (rendering.ts, blocks.ts). */
+      inner?: number[];
       /** With `keep`, a patch of the `rendered` of version `base`: `keep[0]`
        * of its pieces, then `html` and `blocks` (the pieces between), then
        * its last `keep[1]` pieces, the first of those at the distance `gap`

@@ -288,6 +288,11 @@ pub struct Styling {
     /// image's description, a note left out, smart quotes as read), but a
     /// formula kept as its TeX between `$`. Empty for an outline.
     pub headings: Vec<String>,
+    /// Where the blocks inside blocks begin that the preview can find
+    /// again (DESIGN, "The panes kept together"): each one's line (from 1)
+    /// and its kind ([`crate::render::Inner`]), in the text's order. For
+    /// the preview's finer map (`render::with_inner`), not sent as such.
+    pub anchors: Vec<(u32, crate::render::Inner)>,
 }
 
 /// The longest heading's words sent: a page shows one line of them.
@@ -475,6 +480,9 @@ struct Builder<'a> {
     headings: Vec<std::ops::Range<usize>>,
     /// Where the link reference definitions and the notes' are.
     definitions: Vec<std::ops::Range<usize>>,
+    /// Where the blocks the preview's finer map uses begin, in the text's
+    /// bytes, and their kinds (`Styling::anchors`).
+    anchors: Vec<(usize, crate::render::Inner)>,
     /// The languages of the info strings met (a document's blocks mostly
     /// share a few).
     known: HashMap<String, String>,
@@ -495,6 +503,7 @@ impl<'a> Builder<'a> {
             cells: Vec::new(),
             headings: Vec::new(),
             definitions: Vec::new(),
+            anchors: Vec::new(),
             known: HashMap::new(),
         }
     }
@@ -519,6 +528,9 @@ impl<'a> Builder<'a> {
         // where the open spans end
         let mut open: Vec<usize> = Vec::new();
         for s in spans {
+            if let Some(kind) = crate::render::Inner::of(s.kind) {
+                self.anchors.push((at + s.range.start, kind));
+            }
             if matches!(
                 s.kind,
                 SpanKind::LinkDefinition | SpanKind::FootnoteDefinition
@@ -584,11 +596,27 @@ impl<'a> Builder<'a> {
         while self.cells.last().is_some_and(Option::is_none) {
             self.cells.pop();
         }
+        // their lines, counted in one pass (a notebook's header is read
+        // first: in order all the same)
+        self.anchors.sort_by_key(|a| a.0);
+        let (mut byte, mut line) = (0, 1u32);
+        let bytes = self.text.as_bytes();
+        let anchors = self
+            .anchors
+            .iter()
+            .map(|&(at, kind)| {
+                let at = at.min(bytes.len());
+                line += bytes[byte..at].iter().filter(|&&c| c == b'\n').count() as u32;
+                byte = at;
+                (line, kind)
+            })
+            .collect();
         Styling {
             tokens: self.out,
             languages: self.languages,
             cells: self.cells,
             headings,
+            anchors,
         }
     }
 }
@@ -771,6 +799,7 @@ pub fn taskpaper(text: &str) -> Styling {
         languages: Vec::new(),
         cells: Vec::new(),
         headings: Vec::new(),
+        anchors: Vec::new(),
     }
 }
 

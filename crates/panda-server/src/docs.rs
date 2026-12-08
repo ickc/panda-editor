@@ -885,6 +885,21 @@ struct State {
     unshown: Option<Unshown>,
 }
 
+/// A notebook's text that cannot be put back: why, in the library's
+/// words, and whether it may be a moment's typing (a fence opened and not
+/// yet closed: [`panda_core::notebook::NotebookError::waits`]), which a save waits on as on one
+/// that would take outputs away ([`LOSSY_PAUSE`]) before it tells.
+struct Unsaved {
+    why: String,
+    waits: bool,
+}
+
+impl std::fmt::Display for Unsaved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
 /// What a save writes: the file's bytes (in `snapshot`), and for a
 /// notebook its text, for the journal, what putting it back said, the
 /// notebook it makes (the next carrier), and whether it takes away a code
@@ -2080,6 +2095,75 @@ impl Docs {
         Ok(())
     }
 
+    /// A note's changes since the last commit discarded (DESIGN, "Git in
+    /// Panda", "Commit and discard"), as the git thread planned it: its text
+    /// in the last commit put back as a restore puts a version back (what
+    /// it holds now, unsaved typing included, saved to its history first;
+    /// every page that has it open receives the change; a notebook as a
+    /// notebook); a note not in git removed to the trash, as `remove`; a
+    /// note removed since made again, recorded `restored`. Call it off the
+    /// async threads.
+    pub fn discard(&self, path: &str, plan: panda_core::git::Discard) -> Result<(), Refusal> {
+        use panda_core::git::Discard;
+        self.shared.writable()?;
+        match plan {
+            Discard::Remove => self.remove(path).map(|_| ()),
+            Discard::Revive(bytes, executable) => {
+                self.alone("make a note again")?;
+                let _one = lock(&self.loading);
+                let t = self.library().target(path, None).map_err(refusal)?;
+                self.not_open_at(&t.path, path)?;
+                let key = self.key(path)?;
+                let rel = self.library().create_file(path, &bytes).map_err(refusal)?;
+                // (its mode in the last commit: git's `100755`, executable
+                // where it may be read)
+                #[cfg(unix)]
+                if executable && self.library().coordinated().is_none() {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Ok(m) = fs::metadata(&t.path) {
+                        let mode = m.permissions().mode();
+                        let _ = fs::set_permissions(
+                            &t.path,
+                            fs::Permissions::from_mode(mode | ((mode & 0o444) >> 2)),
+                        );
+                    }
+                }
+                #[cfg(not(unix))]
+                let _ = executable;
+                self.shared.db(|h| {
+                    h.forget(&key)?;
+                    h.record(&key, &bytes, Origin::Restored)
+                });
+                self.tell_made(&rel, vec![]);
+                Ok(())
+            }
+            Discard::Restore(bytes) => {
+                let (file, _) = self.library().resolve_document(path).map_err(|e| {
+                    match e.code() {
+                        ErrorCode::NotMarkdown => (
+                            ErrorCode::NotMarkdown,
+                            format!(
+                                "Panda discards the changes of the files it opens: discard those \
+                                 of {path} with git (git restore)."
+                            ),
+                        ),
+                        code => (code, e.to_string()),
+                    }
+                })?;
+                let doc = {
+                    let _one = lock(&self.loading);
+                    self.loaded(&file)?
+                };
+                let done = doc.restore_bytes(bytes);
+                // (a note no page has open is let go of again once saved)
+                let _ = doc.sync(true);
+                let _one = lock(&self.loading);
+                self.let_go(&doc);
+                done
+            }
+        }
+    }
+
     /// Saves every document with unsaved changes (at shutdown). Call it off
     /// the async threads.
     pub fn flush_all(&self) {
@@ -2602,6 +2686,24 @@ impl Doc {
             .db(|h| h.fetch(&key, n))
             .ok_or_else(db_failed)?
             .ok_or((ErrorCode::NotFound, format!("no version {n} of this file")))?;
+        self.restore_locked(&key, bytes)
+    }
+
+    /// The document's text made `bytes`, as `restore` makes a version's:
+    /// what it holds now saved to the history first, then `bytes` as an
+    /// update from `restore` and recorded `restored` (a note's changes
+    /// discarded: DESIGN, "Git in Panda", "Commit
+    /// and discard").
+    pub fn restore_bytes(&self, bytes: Vec<u8>) -> Result<(), Refusal> {
+        self.shared.writable()?;
+        let _io = lock(&self.io);
+        let key = self.key();
+        self.restore_locked(&key, bytes)
+    }
+
+    /// `restore`'s work, its `io` lock held.
+    fn restore_locked(&self, key: &str, bytes: Vec<u8>) -> Result<(), Refusal> {
+        let key = key.to_string();
         if self.kind() == Kind::Notebook {
             return self.restore_notebook(&key, bytes);
         }
@@ -2816,8 +2918,14 @@ impl Doc {
             Err(why) => {
                 // a notebook's text that cannot be put back: nothing is
                 // written, the text stays (in the journal), the pages are
-                // told once; the next edit tries again
-                self.refuse_save(&mut s, why);
+                // told once; the next edit tries again. A fence being
+                // typed is told only after the long pause.
+                let long = self.shared.debounce * LOSSY_PAUSE;
+                let quiet = s.changed_at.elapsed();
+                if may_hold && why.waits && quiet < long {
+                    return Ok(Some(long - quiet));
+                }
+                self.refuse_save(&mut s, why.why);
                 return Ok(None);
             }
         };
@@ -2925,7 +3033,12 @@ impl Doc {
                 Ok(Some(w)) => w,
                 Ok(None) => return Ok(None),
                 Err(why) => {
-                    self.refuse_save(&mut s, why);
+                    let long = self.shared.debounce * LOSSY_PAUSE;
+                    let quiet = s.changed_at.elapsed();
+                    if may_hold && why.waits && quiet < long {
+                        return Ok(Some(long - quiet));
+                    }
+                    self.refuse_save(&mut s, why.why);
                     return Ok(None);
                 }
             };
@@ -3120,7 +3233,7 @@ impl Doc {
     /// What the file must hold for the document's text now: its bytes; a
     /// notebook's, its text put into its carrier (`with_text`), or why it
     /// could not be (in the library's words).
-    fn to_file(&self, s: &State) -> Result<Write, String> {
+    fn to_file(&self, s: &State) -> Result<Write, Unsaved> {
         let snapshot = s.doc.snapshot();
         let Some(carrier) = &s.carrier else {
             return Ok(Write {
@@ -3136,7 +3249,10 @@ impl Doc {
         // (the text of a document is UTF-8 with `\n` only: its snapshot is
         // the text itself)
         let text = String::from_utf8_lossy(&snapshot.bytes);
-        let saved = carrier.with_text(&text).map_err(|e| e.to_string())?;
+        let saved = carrier.with_text(&text).map_err(|e| Unsaved {
+            why: e.to_string(),
+            waits: e.waits(),
+        })?;
         // the code cells with outputs the text no longer has (a cell
         // removed, or read into another: a fence opened and not closed yet)
         let drops = saved.changed && {
@@ -3169,7 +3285,7 @@ impl Doc {
     /// not hold them, and, for a removed file, only after an edit (it is
     /// not brought back by itself). A notebook's text that cannot be put
     /// back is an error, in words.
-    fn to_write(&self, s: &mut State) -> Result<Option<Write>, String> {
+    fn to_write(&self, s: &mut State) -> Result<Option<Write>, Unsaved> {
         let w = self.to_file(s)?;
         // what putting a notebook's text back said, each once (whether
         // the file then changes or not)
@@ -3673,7 +3789,7 @@ impl Doc {
                 (styling, Some(layout), Some((nb, path, shown)))
             })
             .await;
-            let (styling, layout, now) = match made_now {
+            let (mut styling, layout, now) = match made_now {
                 Ok(m) => m,
                 // the runtime is ending
                 Err(e) if e.is_cancelled() => return,
@@ -3683,6 +3799,8 @@ impl Doc {
                 }
             };
             made = now;
+            // (where the blocks inside blocks begin: for the preview's map)
+            let anchors = std::mem::take(&mut styling.anchors);
             let shown = made.as_ref().map(|(_, _, shown)| shown.clone());
             // (too large to send: neither styling nor preview)
             let size = json_len(&all_tokens(&self.key(), version, &styling));
@@ -3747,26 +3865,29 @@ impl Doc {
                 s.shown = shown.clone();
             }
             let path = self.key();
-            let r = match tokio::task::spawn_blocking(move || match (layout, shown) {
-                (Some(layout), Some(shown)) => {
-                    let mut budget = shown::PREVIEW_BUDGET;
-                    render::render_notebook(
-                        &text,
-                        &layout,
-                        &mut |n| {
-                            let html = shown.preview(n, &path, extensions)?;
-                            if html.len() > budget {
-                                budget = 0;
-                                return Some(shown::NOT_SHOWN.to_string());
-                            }
-                            budget -= html.len();
-                            Some(html.to_string())
-                        },
-                        extensions,
-                    )
-                }
-                _ if outline => render::render_taskpaper(&text),
-                _ => render::render_note(&text, extensions),
+            let r = match tokio::task::spawn_blocking(move || {
+                let r = match (layout, shown) {
+                    (Some(layout), Some(shown)) => {
+                        let mut budget = shown::PREVIEW_BUDGET;
+                        render::render_notebook(
+                            &text,
+                            &layout,
+                            &mut |n| {
+                                let html = shown.preview(n, &path, extensions)?;
+                                if html.len() > budget {
+                                    budget = 0;
+                                    return Some(shown::NOT_SHOWN.to_string());
+                                }
+                                budget -= html.len();
+                                Some(html.to_string())
+                            },
+                            extensions,
+                        )
+                    }
+                    _ if outline => render::render_taskpaper(&text),
+                    _ => render::render_note(&text, extensions),
+                };
+                render::with_inner(r, &anchors)
             })
             .await
             {
@@ -3801,6 +3922,7 @@ impl Doc {
                     version,
                     html: p.html.clone(),
                     blocks: p.blocks.clone(),
+                    inner: p.inner.clone(),
                     base: Some(*base),
                     keep: Some(p.keep),
                     gap: Some(p.gap),
@@ -4181,6 +4303,7 @@ fn whole(path: &str, version: u64, r: &render::Rendered) -> Message {
         version,
         html: r.html.clone(),
         blocks: r.blocks.clone(),
+        inner: r.inner.clone(),
         base: None,
         keep: None,
         gap: None,

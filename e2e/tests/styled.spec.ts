@@ -122,10 +122,10 @@ test("a half-typed marker does not restyle the line above while the cursor is on
   writeDoc(name, "- testing");
   await openDoc(page, name, "- testing");
   await toEnd(page);
-  // Enter and Tab: `  - `, which the reader takes as `testing`'s underline
+  // Enter and Tab: `    - `, which the reader takes as `testing`'s underline
   await page.keyboard.press("Enter");
   await page.keyboard.press("Tab");
-  await expect.poll(() => editorText(page)).toMatch(/^- testing\n {2}- ?$/);
+  await expect.poll(() => editorText(page)).toMatch(/^- testing\n {4}- ?$/);
   const heading = page.locator(".cm-line.ps-heading-2");
   // the cursor leaves the line: drawn as the preview has it
   await page.keyboard.press("ArrowUp");

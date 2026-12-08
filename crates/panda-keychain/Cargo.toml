@@ -1,0 +1,24 @@
+[package]
+name = "panda-keychain"
+description = "Panda's SSH key in the Apple Keychain, synced by iCloud Keychain (DESIGN, \"Git in Panda\", \"Panda's own SSH\")"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zeroize.workspace = true
+
+# the Keychain's own calls, on Apple's systems only (elsewhere the crate
+# has only `words`, the Keychain's answers in Panda's words)
+[target.'cfg(target_vendor = "apple")'.dependencies]
+core-foundation = "0.10"
+core-foundation-sys = "0.8"
+security-framework-sys = { version = "2.17", features = ["OSX_10_15"] }
+
+[lints.rust]
+# `forbid` in the other crates; here `deny`, so that the one module that
+# calls the Keychain (`apple`) may allow it, as panda-gitmem does for
+# libgit2's allocator
+unsafe_code = "deny"

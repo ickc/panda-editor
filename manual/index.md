@@ -55,7 +55,7 @@ On a phone the shield is not shown; Panda's menu begins with "Restricted library
 
 ## A library in git
 
-When a library is a git repository, or a folder inside one, Panda shows what git knows, as VS Code does, and changes nothing in it:
+When a library is a git repository, or a folder inside one, Panda shows what git knows, as VS Code does:
 
 - **The branch** is at the top, beside the note's name, with git's branch icon: `main`, then `main*` once something changed since the last commit.
   While another program is in the middle of a rebase or a merge it says so (`main (Rebasing)`), and with no branch checked out it shows the commit (`0a1b2c3d (detached)`).
@@ -70,14 +70,90 @@ When a library is a git repository, or a folder inside one, Panda shows what git
   "More commits…" shows older ones.
   A note larger than 16 MB in a commit (more than Panda opens) shows no marks beside the text, and its changes in that commit are not shown.
 
-Commit, push and the rest are not in Panda yet: use git as you do, and Panda follows within a second.
+### Committing
+
+**Commit…** opens from the branch at the top (click it), from the git line of Panda's menu on a phone, or from the command list ("Git: commit…").
+It lists the files that changed, each with its letter (**D**: removed), and has a box for the message and one button.
+With nothing ticked, Commit takes every change; tick some to commit only those.
+A link is listed with its box off: Panda commits no links, so "every change" leaves it out, and Commit… says so.
+Ctrl-Enter (Cmd-Enter on a Mac) commits from the message box.
+What you typed is committed even if it was not saved yet.
+The commit is by your `user.name` and `user.email`, as git knows them, and Commit… says so under the list.
+Where git has none, the name and address in Panda's settings file are used instead (`"git"`: see [Settings](settings.md)), and Commit… says they are from Panda's settings; with neither, it says how to set them, and Panda makes none up.
+The Mac and iOS applications cannot read git's global configuration (`~/.gitconfig`): there, put them in Panda's settings, or in the repository's own configuration with `git config user.name "Your Name"` and `git config user.email you@example.com` in its folder.
+
+**Discarding a note's changes** puts back its text from the last commit: the arrow at the end of its row in Commit…, or "Git: discard this note's changes…" in the command list for the open note.
+Panda asks first.
+What the note held is kept in its History, where Restore brings it back; a new note (not in git yet) goes to the library's trash, and "Removed, renamed…" lists it.
+The arrow is off for a file Panda does not open (an image, a file of data); for a file git would change on its way out (Git LFS, line endings) Panda says so instead of discarding. Use `git restore` for those.
+
+Panda does not commit when it cannot do it safely, and says why: no branch checked out, another git at work or in the middle of a merge or a rebase, a repository that signs its commits, a file that git would change on its way in (Git LFS, line endings), more than 8 GB of files at once.
+Branches, stash and the rest are not in Panda: use git as you do, and Panda follows within a second.
+
+In the Mac and iPhone applications Panda may commit.
+`panda serve` and `panda open` commit only when started with `--git`: without it they show the repository and change nothing in it, and Commit… is not offered.
+
+### Sync now
+
+`panda serve` and `panda open` started with `--git` also sync: beside the branch at the top is a sync button, as in VS Code.
+Click it, or choose "Git: sync now" in the command list, and Panda fetches the branch's upstream, brings in what came, and sends this branch's commits; it does not commit what you have not committed.
+Beside it are the counts (`1↓ 2↑`: commits to bring in, commits to send) and the last state: "Synced 14:02", "2 changes not sent", "Offline", or "git.example.org does not answer since 14:02". Its tooltip has the rest, ssh's own words after a failure.
+The Mac application syncs too, with an SSH of its own and a key of its own (below); the iPhone and iPad application does not sync yet.
+
+`panda serve` and `panda open` sync through your computer's `ssh`, as `git pull` and `git push` do from a terminal, with your `~/.ssh/config` and your ssh agent; it never asks for a passphrase and never reads or keeps a key.
+A key whose passphrase is not in your agent, or a host ssh does not know yet, fails at once with ssh's words: add the key to the agent (`ssh-add`), or connect once with `ssh HOST` in a terminal, then sync again.
+The upstream must be an ssh address (`git@github.com:you/notes.git` or `ssh://host/path`), the library must be the repository's top folder, and the branch must have an upstream (`git push -u origin main` once).
+Panda leaves to git a repository whose configuration changes what runs or where (`core.sshCommand`, a `pushurl`, an `insteadOf` for that address, several addresses for the remote, a `pushRemote` or `pushDefault` naming another remote), and says so.
+
+What came is brought in as `git pull` does, with a merge commit when both sides have commits.
+Changes on different lines of a note are merged.
+When the same lines changed on both sides, or the file is not text, what came keeps the name and your text is saved beside it as `NAME (conflict, DEVICE, DATE).md`, with a notice that stays until you dismiss it; its Compare button shows the two side by side, the lines that differ marked.
+A note removed on one side and changed on the other is kept, changed, and the notice says so.
+Panda never writes conflict markers into a note.
+When something comes for a note you changed and have not committed, Panda syncs nothing and names the note: commit it first.
+If you type in a note while a sync writes it, your text and what came go through the same rule: merged when they touch different lines (the note then shows as changed, not committed), or kept beside it as a conflict copy.
+Open notes take what came, your typing kept; what they held is in their History.
+A note git would change on its way out of a commit (Git LFS, line endings made CRLF), by your repository's attributes or by those that come with the sync, is left to git.
+
+A sync never pushes by force, sends only this branch, and never rewrites a commit already sent or made outside Panda.
+While it syncs, click the sync button again, or choose "Git: stop syncing", to stop it: nothing of what came is believed, or, if it was already writing what came, the next Sync now finishes it.
+If it is stopped half way (Panda killed, the computer off), the top says "Sync not finished", and the next Sync now finishes it.
+Panda keeps its record of a sync under way in its own data folder, never in the library; when that folder cannot be used, Panda does not sync, and says so.
+A host that sends nothing for 30 seconds, or sends too slowly, or more than 2 GB at once, is ended, and Panda says so: sync such a library with git.
+Panda believes what came only when every file of the new commits is there: a host that leaves one out is refused, and nothing moves.
+
+### Panda's SSH key (the Mac application)
+
+The Mac application cannot start your computer's `ssh`, so it connects by itself, with **one key of its own** for all your libraries: an Ed25519 key, made the first time you sync or look at it, kept in iCloud Keychain.
+A build of Panda that is not signed for the Keychain, as the Mac application is for now, keeps it instead in a file of its own data folder, readable by you only, and "Git: Panda's SSH key…" says so; a later build that is signed for the Keychain will make a key of its own there, to be added again.
+Panda never shows its private half, never writes it into a library, and never reads your `~/.ssh`, your agent or your `~/.ssh/config` (so a name from `~/.ssh/config` is not known to it: use the host's own name in the address).
+
+To see it, choose "Git: Panda's SSH key…" in the command list. There is:
+
+- **the public half**, with a copy button beside it;
+- **Add on GitHub**, which opens GitHub's page of your SSH keys: choose "New SSH key" there and paste;
+- **the line for a computer of your own**, to add to `~/.ssh/authorized_keys` of your account there: `restrict,command="git-shell -c \"$SSH_ORIGINAL_COMMAND\"" ssh-ed25519 … Panda`. With it, Panda's key may run git's commands for your repositories and nothing else: no shell, no forwarding.
+- **the hosts Panda knows**, each with its key's fingerprint, and a button to forget one.
+
+**A host Panda has not connected to before** is asked about after you press Sync now: "First connection to HOST", with its key's fingerprint.
+Trust it only if it is the fingerprint the host's owner publishes (GitHub's are on its page "GitHub's SSH key fingerprints"; on a computer of your own, `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` there shows it).
+Cancel is the default, so Return or Esc trusts nothing; "Trust and Sync" keeps the key in Panda's own data folder and syncs.
+GitHub's keys are built in: syncing with GitHub asks nothing.
+
+**A host whose key changed** is refused, with both fingerprints, and nothing is sent: someone may be between you and it.
+There is no button to accept it there. Ask the host's owner which key is its own; if they did replace it, forget the host in "Git: Panda's SSH key…", then sync again and check the fingerprint you are asked about.
+If GitHub ever replaces its keys, Panda refuses the new ones until you update Panda, and says so.
+
+Panda's SSH asks only for today's ways of securing a connection; a host that offers only older ones is refused, and Panda names what it offered.
+A host that refuses Panda's key is named, with the user Panda signed in as (the one in the address, else your account's name on this Mac): add the key there, then sync again.
 
 If a repository cannot be read to its end (a file in it that never ends, or one libgit2 cannot read), the top says "Git not answering": Panda goes on without git for that library, and tries again only when you quit Panda and open it again.
 When more files changed than Panda marks (100,000), none is marked, and the branch's tooltip says so.
 
 Panda reads git only in a library you trust: a restricted library shows "Git not read" instead, and trusting it shows the branch.
-Panda never runs anything a repository names (hooks, filters, other programs), and never writes to `.git`.
+Panda never runs anything a repository names (hooks, filters, other programs), and writes to `.git` only when you commit or sync.
 A repository that belongs to another user of the computer is not read, as git itself refuses it; the words at the top say how to allow it.
+Nor is a library whose `.git` points to, or shares, the git folder of a repository elsewhere that does not point back to it (a linked worktree or a submodule does), or whose git folder has a link where a commit writes: Panda shows no git there.
 On an iPhone or iPad, a library in iCloud Drive is left alone, and Panda says why.
 
 ## Where things are
