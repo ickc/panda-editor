@@ -1,12 +1,12 @@
-# para.site's build of the manual (its port from Quarto), apart from the editor's
-# pixi.toml: `pixi run para-build` in this folder writes output/
+# The manual's site, built by para.site (DESIGN, "The manual"), apart from the editor's
+# pixi.toml: `pixi run build` in this folder writes output/
 [workspace]
 name = "panda-manual"
 channels = ["conda-forge"]
 platforms = ["osx-arm64", "linux-64"]
 
 [dependencies]
-# the pandoc Quarto 1.11.9 runs, so that the two builds compare
+# the pandoc para.site's build is checked with
 pandoc = "==3.10"
 python = ">=3.12"
 
@@ -14,4 +14,7 @@ python = ">=3.12"
 pandoc-para = { version = "==0.4.0", extras = ["search"] }
 
 [tasks]
-para-build = { cmd = "parasite -o output", description = "Build the manual with para.site into output/" }
+build = { cmd = "parasite", description = "Build the manual with para.site into output/" }
+preview = { cmd = "parasite --watch '**/*.md'", description = "Rebuild what you save into output/, serving nothing (for when output/ is already served)" }
+serve = { cmd = "parasite --serve --watch '**/*.md'", description = "Rebuild what you save and serve output/ on localhost:5500, reloading the page" }
+clean = { cmd = "rm -rf output .para", description = "Remove the built site and para.site's record store" }
