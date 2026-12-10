@@ -208,8 +208,8 @@ struct SlotState {
     opened: Option<Opened>,
     /// How many times it was opened: a view is told the warnings of each.
     opens: u64,
-    /// A render (with an opening) is running, or was abandoned and still
-    /// runs: the next waits for it.
+    /// A render (with an opening) is running, past the limit or not: the
+    /// next waits for it.
     busy: bool,
     /// The newest render each view waits for (one each: the newest text
     /// wins).
@@ -314,7 +314,8 @@ impl Sites {
         }
     }
 
-    /// A render abandoned after `limit` (the tests': [`SITE_TIME`] is 10 s).
+    /// A render said to be slow after `limit` (the tests': [`SITE_TIME`]
+    /// is 10 s).
     #[doc(hidden)]
     pub fn set_time_limit(&self, limit: Duration) {
         *lock(&self.limit) = limit;

@@ -767,8 +767,9 @@ pub enum Message {
     /// with the view, and changes with the library's trust), `url` the
     /// page's address under it, as the site has it. With `html`, the page
     /// para made of that version's text; with `failed` instead, why it
-    /// could not (para's words; `slow`: it took longer than the limit and
-    /// was abandoned), the last page shown kept. `warnings`: what para
+    /// could not (para's words; `slow`: it is taking longer than the limit,
+    /// and its page will come when it ends unless a newer text came), the
+    /// last page shown kept. `warnings`: what para
     /// left out of the site, and why, with the view's first page and after
     /// the site is opened again.
     #[serde(rename = "site-page")]
