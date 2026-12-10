@@ -439,7 +439,7 @@ export class SiteView {
    * editor's top line (`top`), or above its cursor when the cursor's
    * section is out of the Site view (`cursor`), at the height it has in
    * the editor. */
-  private placeSite(how: "top" | "cursor"): void {
+  private placeSite(how: "top" | "cursor", again = false): void {
     const view = this.view;
     if (view === null || !this.ready || !this.hooks.following() || !visible(this.frame) || !visible(view.scrollDOM)) return;
     const post = (m: object) => this.frame.contentWindow?.postMessage({ panda: "scroll", ...m }, "*");
@@ -464,6 +464,15 @@ export class SiteView {
     const section = (hs[i + 1]?.y ?? Infinity) - h.y;
     const y = Math.min(height, Math.max(-section, this.heightOf(view, h.pos)));
     post({ id: h.id, y });
+    // (CodeMirror knows the height of lines it has not drawn only roughly,
+    // and draws them once scrolled there: placed again two frames later,
+    // as follow.ts's `scrollEditorTo`)
+    if (!again)
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          if (this.leader === "editor" && !this.still && this.view === view) this.placeSite(how, true);
+        }),
+      );
   }
 
   /** The editor placed from the Site view (it leads): the heading at or
