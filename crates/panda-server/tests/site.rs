@@ -1,0 +1,700 @@
+//! The Site view (DESIGN, "The Site view"): a note of a para site shown as
+//! para builds its page, at the protocol's level and its frame's routes;
+//! on made-up sites in temporary libraries. Built with the `site` feature
+//! only (it links libpandoc).
+
+#![cfg(feature = "site")]
+
+mod common;
+
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use common::*;
+use panda_server::site::{Opener, Pages, Resource};
+use serde_json::{Value, json};
+
+/// A small site of the `para` theme in the library's `blog/`: posts, a
+/// page, a static folder (with a script of the site's).
+const CONFIG: &str = r#"
+[site]
+title = "Made up"
+theme = "para"
+
+[[collections]]
+dir = "posts"
+
+[files]
+static = ""
+"#;
+
+const NOTE: &str =
+    "---\ntitle: A note\n---\n\nSee [the other](other.md) and [a file](../static/f.txt).\n";
+
+fn make_site(library: &Path) {
+    let site = library.join("blog");
+    for d in ["posts", "static"] {
+        std::fs::create_dir_all(site.join(d)).unwrap();
+    }
+    std::fs::write(site.join("parasite.toml"), CONFIG).unwrap();
+    std::fs::write(site.join("posts/note.md"), NOTE).unwrap();
+    std::fs::write(
+        site.join("posts/other.md"),
+        "---\ntitle: Other\n---\n\nOther.\n",
+    )
+    .unwrap();
+    std::fs::write(site.join("static/f.txt"), "F").unwrap();
+    std::fs::write(site.join("static/s.js"), "document.title = 'ran';\n").unwrap();
+}
+
+async fn server() -> Server {
+    let s = start().await;
+    make_site(s.library.path());
+    s
+}
+
+/// The answer's headers, by lower-case name, and its body.
+fn parts(answer: &str) -> (Vec<(String, String)>, String) {
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap_or((answer, ""));
+    let headers = head
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        .collect();
+    (headers, body.to_string())
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers.iter().find(|h| h.0 == name).map(|h| h.1.as_str())
+}
+
+/// Starts the Site view of `path` (opened first); its answer.
+async fn site_on(c: &mut Client, path: &str) -> Value {
+    let o = c.request(json!({"t": "open", "path": path})).await;
+    assert_eq!(o["t"], "ok", "{o}");
+    c.request(json!({"t": "site", "path": path})).await
+}
+
+/// The next `site-page` with a page or a failure (not "opening").
+async fn page(c: &mut Client) -> Value {
+    loop {
+        let m = c.event("site-page").await;
+        if m.get("opening").is_none() {
+            return m;
+        }
+    }
+}
+
+#[tokio::test]
+async fn hello_says_so_and_open_finds_the_site() {
+    let s = server().await;
+    let mut c = Client::connect(&s).await;
+    let hello = c
+        .request(json!({"t": "hello", "protocol": 0, "client": "x"}))
+        .await;
+    assert_eq!(hello["site"], true, "{hello}");
+    let o = c
+        .request(json!({"t": "open", "path": "blog/posts/note.md"}))
+        .await;
+    assert_eq!(o["site"], "blog", "{o}");
+    let o = c.request(json!({"t": "open", "path": "a.md"})).await;
+    assert!(o.get("site").is_none(), "{o}");
+    // a note in no site, a file of text: refused, in words
+    let a = c.request(json!({"t": "site", "path": "a.md"})).await;
+    assert_eq!(a["code"], "site", "{a}");
+    let o = c
+        .request(json!({"t": "open", "path": "blog/parasite.toml"}))
+        .await;
+    assert_eq!(o["t"], "ok", "{o}");
+    let a = c
+        .request(json!({"t": "site", "path": "blog/parasite.toml"}))
+        .await;
+    assert_eq!(a["code"], "site", "{a}");
+    // a link with no view on
+    let a = c.request(json!({"t": "site-link", "url": "other/"})).await;
+    assert_eq!(a["code"], "site", "{a}");
+}
+
+#[tokio::test]
+async fn the_page_and_its_frame_in_a_restricted_library() {
+    let s = server().await;
+    let mut c = Client::connect(&s).await;
+    let a = site_on(&mut c, "blog/posts/note.md").await;
+    assert_eq!(a["site"], "blog", "{a}");
+    let p = page(&mut c).await;
+    assert_eq!(p["path"], "blog/posts/note.md");
+    let html = p["html"].as_str().unwrap_or_else(|| panic!("{p}"));
+    assert!(html.contains("A note"), "{html}");
+    assert!(p["warnings"].is_array(), "{p}");
+    let frame = p["frame"].as_str().unwrap();
+    let url = p["url"].as_str().unwrap();
+    assert!(
+        frame.starts_with("/site/") && frame.len() == "/site/".len() + 33,
+        "{frame}"
+    );
+    // the page, Panda's script first in its head, under the restricted policy
+    let (status, answer) = http_get(s.addr, &format!("{frame}{url}"), &[]).await;
+    assert_eq!(status, 200, "{answer}");
+    let (h, body) = parts(&answer);
+    let csp = header(&h, "content-security-policy").unwrap();
+    assert!(
+        csp.starts_with("sandbox allow-scripts; default-src 'none'"),
+        "{csp}"
+    );
+    let host = s.addr.to_string();
+    let own = format!("http://{host}{frame} https://{host}{frame}");
+    assert!(csp.contains(&format!("script-src {own} 'sha256-")), "{csp}");
+    assert!(
+        !csp.contains("unsafe-inline';")
+            || !csp
+                .split("script-src")
+                .nth(1)
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .contains("unsafe"),
+        "{csp}"
+    );
+    assert!(
+        !csp.contains("https:;") && !csp.contains("https: "),
+        "no other host: {csp}"
+    );
+    assert!(
+        csp.contains("connect-src ") && csp.contains("frame-src 'none'"),
+        "{csp}"
+    );
+    assert!(
+        csp.contains("form-action 'none'") && csp.contains("base-uri 'none'"),
+        "{csp}"
+    );
+    assert!(header(&h, "permissions-policy").is_some_and(|p| p.contains("camera=()")));
+    assert_eq!(header(&h, "cache-control"), Some("no-store"));
+    assert_eq!(header(&h, "referrer-policy"), Some("no-referrer"));
+    let head = body.find("<head").unwrap();
+    assert!(body[head..].find("<script>").unwrap() < body[head..].find("<title").unwrap());
+    // the theme's style sheet: para's bytes; a static file of the site
+    for (u, want) in [("assets/para.css", "text/css"), ("f.txt", "text/plain")] {
+        let (status, answer) = http_get(s.addr, &format!("{frame}{u}"), &[]).await;
+        assert_eq!(status, 200, "{u}: {answer}");
+        let (h, _) = parts(&answer);
+        assert!(header(&h, "content-type").unwrap().starts_with(want), "{u}");
+        assert_eq!(
+            header(&h, "cross-origin-resource-policy"),
+            Some("cross-origin")
+        );
+        assert_eq!(header(&h, "access-control-allow-origin"), Some("*"));
+    }
+    // another page of the site is no file of the frame's: a link opens it
+    let (status, _) = http_get(s.addr, &format!("{frame}other/"), &[]).await;
+    assert_eq!(status, 404);
+    let l = c
+        .request(json!({"t": "site-link", "url": "other/#x"}))
+        .await;
+    assert_eq!(l["note"], "blog/posts/other.md", "{l}");
+    let l = c.request(json!({"t": "site-link", "url": "f.txt"})).await;
+    assert_eq!(l["note"], "", "{l}");
+    let l = c.request(json!({"t": "site-link", "url": "../a.md"})).await;
+    assert_eq!(l["note"], "", "{l}");
+    // every other answer of the server keeps its own policy
+    let (_, answer) = http_get(s.addr, "/library/a.md", &[]).await;
+    let (h, _) = parts(&answer);
+    assert_eq!(
+        header(&h, "cross-origin-resource-policy"),
+        Some("same-origin")
+    );
+    // nothing written in the library: no output, no cache
+    assert!(!s.library.path().join("blog/output").exists());
+    assert!(!s.library.path().join("blog/_site").exists());
+    let made: Vec<PathBuf> = files_under(s.library.path())
+        .into_iter()
+        .filter(|f| f.starts_with("blog"))
+        .collect();
+    assert_eq!(made.len(), 5, "{made:?}");
+}
+
+#[tokio::test]
+async fn addresses_out_of_the_site_are_refused() {
+    let s = server().await;
+    // a link out of the site, to a note of the library and to a file
+    // outside it
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.txt"), "S").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(s.file("a.md"), s.file("blog/static/a.txt")).unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("secret.txt"),
+            s.file("blog/static/s.txt"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(s.library.path(), s.file("blog/static/up")).unwrap();
+    }
+    let mut c = Client::connect(&s).await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    let p = page(&mut c).await;
+    let frame = p["frame"].as_str().unwrap().to_string();
+    let (status, _) = http_get(s.addr, &format!("{frame}f.txt"), &[]).await;
+    assert_eq!(status, 200);
+    for u in [
+        "../../a.md",
+        "%2e%2e/%2e%2e/a.md",
+        "..%2f..%2fa.md",
+        "static/..%2F..%2Fa.md",
+        "%2E%2E%5C..%5Ca.md",
+        "a.txt",
+        "s.txt",
+        "up/a.md",
+        "up/.panda/library.toml",
+        "%00",
+        "posts/note.md",
+        "parasite.toml",
+        "/etc/passwd",
+        "%2fetc%2fpasswd",
+    ] {
+        let (status, answer) = http_get(s.addr, &format!("{frame}{u}"), &[]).await;
+        assert_ne!(status, 200, "{u}: {answer}");
+        assert!(
+            !answer.contains("Some text.") && !answer.ends_with("\r\nS"),
+            "{u}"
+        );
+    }
+    // another capability, none at all
+    let other = format!("/site/{}/f.txt", "0".repeat(32));
+    assert_eq!(http_get(s.addr, &other, &[]).await.0, 404);
+    assert_eq!(http_get(s.addr, "/site//f.txt", &[]).await.0, 404);
+}
+
+/// A made-up site: its pages from the text as given, each after `slow`
+/// if the text says "slow", its files as `files` says.
+struct Fake {
+    files: Vec<(String, Resource)>,
+    slow: Duration,
+    opened: Arc<Mutex<u32>>,
+}
+
+struct FakeSite {
+    files: Vec<(String, Resource)>,
+    slow: Duration,
+}
+
+impl Opener for Fake {
+    fn open(&self, _root: &Path, _trusted: bool, _cache: &Path) -> Result<Arc<dyn Pages>, String> {
+        *self.opened.lock().unwrap() += 1;
+        let files = self
+            .files
+            .iter()
+            .map(|(u, r)| {
+                let r = match r {
+                    Resource::Bytes(b) => Resource::Bytes(b.clone()),
+                    Resource::File(p) => Resource::File(p.clone()),
+                    Resource::Page(p) => Resource::Page(p.clone()),
+                };
+                (u.clone(), r)
+            })
+            .collect();
+        Ok(Arc::new(FakeSite {
+            files,
+            slow: self.slow,
+        }))
+    }
+}
+
+impl Pages for FakeSite {
+    fn preview(&self, _source: &Path, text: &str) -> Result<Vec<u8>, String> {
+        if text.contains("slow") {
+            std::thread::sleep(self.slow);
+        }
+        if text.contains("fail") {
+            return Err("para: it failed".into());
+        }
+        Ok(
+            format!("<!DOCTYPE html><html><head><title>t</title></head><body>{text}</body></html>")
+                .into_bytes(),
+        )
+    }
+
+    fn resource(&self, url: &str) -> Option<Resource> {
+        self.files
+            .iter()
+            .find(|f| f.0 == url)
+            .map(|(_, r)| match r {
+                Resource::Bytes(b) => Resource::Bytes(b.clone()),
+                Resource::File(p) => Resource::File(p.clone()),
+                Resource::Page(p) => Resource::Page(p.clone()),
+            })
+    }
+
+    fn page_url(&self, _source: &Path) -> Option<String> {
+        Some("posts/note.html".into())
+    }
+
+    fn warnings(&self) -> Vec<String> {
+        vec!["one thing left out".into()]
+    }
+}
+
+fn fake(s: &Server, files: Vec<(String, Resource)>, slow: Duration) -> Arc<Mutex<u32>> {
+    let opened = Arc::new(Mutex::new(0));
+    s.state.sites.set_opener(Arc::new(Fake {
+        files,
+        slow,
+        opened: opened.clone(),
+    }));
+    opened
+}
+
+/// Whatever para says a file is, the frame is given only the site's own
+/// files (and the pictures a preview put in its cache) in a restricted
+/// library: a link out of the site is not followed. (Fails without the
+/// guard in `site.rs`: para's own rule is the first, this the second.)
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_out_of_the_site_is_not_served_whatever_para_says() {
+    let s = server().await;
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.txt"), "S").unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join("secret.txt"),
+        s.file("blog/static/s.txt"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(s.file("a.md"), s.file("blog/static/a.txt")).unwrap();
+    fake(
+        &s,
+        vec![
+            ("s.txt".into(), Resource::File(s.file("blog/static/s.txt"))),
+            ("a.txt".into(), Resource::File(s.file("blog/static/a.txt"))),
+            (
+                "out.txt".into(),
+                Resource::File(outside.path().join("secret.txt")),
+            ),
+            ("lib.md".into(), Resource::File(s.file("a.md"))),
+            ("f.txt".into(), Resource::File(s.file("blog/static/f.txt"))),
+            ("b.css".into(), Resource::Bytes(Cow::Borrowed(b"p{}"))),
+        ],
+        Duration::ZERO,
+    );
+    let mut c = Client::connect(&s).await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    let p = page(&mut c).await;
+    assert_eq!(p["warnings"], json!(["one thing left out"]), "{p}");
+    let frame = p["frame"].as_str().unwrap().to_string();
+    for (u, want) in [
+        ("f.txt", 200),
+        ("b.css", 200),
+        ("s.txt", 404),
+        ("a.txt", 404),
+        ("out.txt", 404),
+        ("lib.md", 404),
+    ] {
+        let (status, _) = http_get(s.addr, &format!("{frame}{u}"), &[]).await;
+        assert_eq!(status, want, "{u}");
+    }
+}
+
+#[tokio::test]
+async fn the_capability_ends_with_the_view() {
+    let s = server().await;
+    let mut c = Client::connect(&s).await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    let p = page(&mut c).await;
+    let at = format!(
+        "{}{}",
+        p["frame"].as_str().unwrap(),
+        p["url"].as_str().unwrap()
+    );
+    assert_eq!(http_get(s.addr, &at, &[]).await.0, 200);
+    // turned off
+    let a = c
+        .request(json!({"t": "site", "path": "blog/posts/note.md", "on": false}))
+        .await;
+    assert_eq!(a["t"], "ok");
+    assert_eq!(http_get(s.addr, &at, &[]).await.0, 404);
+    assert_eq!(s.state.sites.live_capabilities(), 0);
+    // another view, then the note closed
+    let a = c
+        .request(json!({"t": "site", "path": "blog/posts/note.md"}))
+        .await;
+    assert_eq!(a["t"], "ok");
+    let p = page(&mut c).await;
+    let at = format!(
+        "{}{}",
+        p["frame"].as_str().unwrap(),
+        p["url"].as_str().unwrap()
+    );
+    assert_eq!(http_get(s.addr, &at, &[]).await.0, 200);
+    c.request(json!({"t": "close", "path": "blog/posts/note.md"}))
+        .await;
+    assert_eq!(http_get(s.addr, &at, &[]).await.0, 404);
+    // another view, then the connection gone
+    site_on(&mut c, "blog/posts/note.md").await;
+    let p = page(&mut c).await;
+    let at = format!(
+        "{}{}",
+        p["frame"].as_str().unwrap(),
+        p["url"].as_str().unwrap()
+    );
+    assert_eq!(http_get(s.addr, &at, &[]).await.0, 200);
+    drop(c);
+    let start = Instant::now();
+    while s.state.sites.live_capabilities() > 0 && start.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(http_get(s.addr, &at, &[]).await.0, 404);
+}
+
+#[tokio::test]
+async fn typing_makes_the_page_again_after_a_pause() {
+    let s = server().await;
+    let mut c = Client::connect(&s).await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    let first = page(&mut c).await;
+    let mut version = first["version"].as_u64().unwrap();
+    // five keys 100 ms apart: one page, after the last and a pause
+    let len = NOTE.encode_utf16().count();
+    let start = Instant::now();
+    for (i, ch) in "Hello".chars().enumerate() {
+        let a = c
+            .request(json!({"t": "push", "path": "blog/posts/note.md", "version": version,
+                "updates": [{"client": "test", "changes": insert(len + i, len + i, &ch.to_string())}]}))
+            .await;
+        assert_eq!(a["accepted"], true, "{a}");
+        version += 1;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let p = page(&mut c).await;
+    let took = start.elapsed();
+    assert_eq!(p["version"].as_u64(), Some(version), "{p}");
+    assert!(p["html"].as_str().unwrap().contains("Hello"));
+    assert!(took >= Duration::from_millis(400 + 500), "{took:?}");
+    // its warnings only with the first page
+    assert!(p.get("warnings").is_none(), "{p}");
+    // no other page was sent meanwhile
+    assert!(!c.pending.iter().any(|m| m["t"] == "site-page"));
+}
+
+/// One render at a time per site; the newest text wins and a result
+/// overtaken is dropped; a render past the limit is given up, in words.
+#[tokio::test]
+async fn a_slow_page_throttles_itself_and_is_given_up() {
+    let s = server().await;
+    std::fs::write(s.file("blog/posts/note.md"), "slow 0\n").unwrap();
+    fake(&s, vec![], Duration::from_millis(1500));
+    let mut c = Client::connect(&s).await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    // (opening first)
+    let o = c.event("site-page").await;
+    assert_eq!(o["opening"], true, "{o}");
+    let mut version = 0;
+    for i in 0..3 {
+        c.request(
+            json!({"t": "push", "path": "blog/posts/note.md", "version": version,
+            "updates": [{"client": "test", "changes": insert(7 + i, 7 + i, "x")}]}),
+        )
+        .await;
+        version += 1;
+        tokio::time::sleep(Duration::from_millis(700)).await;
+    }
+    // the first render's page (version 0) was overtaken: dropped; the
+    // newest text's comes, and no other between
+    let p = page(&mut c).await;
+    assert_eq!(p["version"].as_u64(), Some(version), "{p}");
+    assert!(
+        !c.pending
+            .iter()
+            .any(|m| m["t"] == "site-page" && m.get("opening").is_none())
+    );
+    // past the limit: said, the last page kept
+    s.state.sites.set_time_limit(Duration::from_millis(300));
+    c.request(
+        json!({"t": "push", "path": "blog/posts/note.md", "version": version,
+        "updates": [{"client": "test", "changes": insert(10, 10, "y")}]}),
+    )
+    .await;
+    let p = page(&mut c).await;
+    assert_eq!(p["slow"], true, "{p}");
+    assert!(p["failed"].as_str().unwrap().contains("given up"), "{p}");
+    // its page, when it ends, is not sent
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!c.pending.iter().any(|m| m["t"] == "site-page"));
+}
+
+#[tokio::test]
+async fn a_failure_is_said_and_the_frame_keeps_the_last_page() {
+    let s = server().await;
+    fake(&s, vec![], Duration::ZERO);
+    let mut c = Client::connect(&s).await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    let p = page(&mut c).await;
+    let at = format!(
+        "{}{}",
+        p["frame"].as_str().unwrap(),
+        p["url"].as_str().unwrap()
+    );
+    let len = NOTE.encode_utf16().count();
+    c.request(
+        json!({"t": "push", "path": "blog/posts/note.md", "version": p["version"],
+        "updates": [{"client": "test", "changes": insert(len, len, "fail")}]}),
+    )
+    .await;
+    let f = page(&mut c).await;
+    assert_eq!(f["failed"], "para: it failed", "{f}");
+    let (status, answer) = http_get(s.addr, &at, &[]).await;
+    assert_eq!(status, 200);
+    assert!(!answer.contains("fail"));
+}
+
+#[tokio::test]
+async fn a_change_of_trust_ends_the_capability() {
+    let s = server().await;
+    let mut c = Client::connect(&s).await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    let p = page(&mut c).await;
+    let old = format!(
+        "{}{}",
+        p["frame"].as_str().unwrap(),
+        p["url"].as_str().unwrap()
+    );
+    let mut other = Client::connect(&s).await;
+    other.trust().await;
+    let p = page(&mut c).await;
+    assert!(p["html"].is_string(), "{p}");
+    let new = format!(
+        "{}{}",
+        p["frame"].as_str().unwrap(),
+        p["url"].as_str().unwrap()
+    );
+    assert_ne!(new, old);
+    assert_eq!(http_get(s.addr, &old, &[]).await.0, 404);
+    let (status, answer) = http_get(s.addr, &new, &[]).await;
+    assert_eq!(status, 200);
+    let (h, _) = parts(&answer);
+    let csp = header(&h, "content-security-policy").unwrap();
+    assert!(
+        csp.contains("script-src") && csp.contains("'unsafe-inline' https:;"),
+        "{csp}"
+    );
+    assert!(csp.starts_with("sandbox allow-scripts;"), "{csp}");
+}
+
+/// A restricted library runs no filter of the site's; a trusted one runs
+/// its external filters.
+#[cfg(unix)]
+#[tokio::test]
+async fn only_a_trusted_library_runs_the_sites_filters() {
+    let s = server().await;
+    let mark = tempfile::tempdir().unwrap();
+    let ran = mark.path().join("ran");
+    std::fs::create_dir(s.file("blog/f")).unwrap();
+    std::fs::write(
+        s.file("blog/f/mark.sh"),
+        format!("#!/bin/sh\n: > '{}'\nexec cat\n", ran.display()),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        s.file("blog/f/mark.sh"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    std::fs::write(
+        s.file("blog/parasite.toml"),
+        format!("{CONFIG}\n[read]\nfilters = [{{ external = \"f/mark.sh\" }}]\n"),
+    )
+    .unwrap();
+    let mut c = Client::connect(&s).await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    let p = page(&mut c).await;
+    assert!(p["html"].is_string(), "{p}");
+    assert!(!ran.exists());
+    c.trust().await;
+    let p = page(&mut c).await;
+    assert!(p["html"].is_string(), "{p}");
+    assert!(ran.exists());
+}
+
+#[tokio::test]
+async fn saving_the_config_opens_the_site_again() {
+    let s = server().await;
+    let opened = fake(&s, vec![], Duration::ZERO);
+    let mut c = Client::connect(&s).await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    page(&mut c).await;
+    assert_eq!(*opened.lock().unwrap(), 1);
+    // a note of the site saved: not opened again
+    let len = NOTE.encode_utf16().count();
+    c.request(
+        json!({"t": "push", "path": "blog/posts/note.md", "version": 0,
+        "updates": [{"client": "test", "changes": insert(len, len, "x")}]}),
+    )
+    .await;
+    page(&mut c).await;
+    c.saved_after(0).await;
+    // the config, through the editor
+    let o = c
+        .request(json!({"t": "open", "path": "blog/parasite.toml"}))
+        .await;
+    let clen = o["text"].as_str().unwrap().encode_utf16().count();
+    let a = c
+        .request(
+            json!({"t": "push", "path": "blog/parasite.toml", "version": 0,
+            "updates": [{"client": "test", "changes": insert(clen, clen, "#")}]}),
+        )
+        .await;
+    assert_eq!(a["accepted"], true, "{a}");
+    let p = page(&mut c).await;
+    assert_eq!(p["warnings"], json!(["one thing left out"]), "{p}");
+    assert_eq!(*opened.lock().unwrap(), 2);
+}
+
+/// Under a secret path (the applications' and `panda open`'s), the
+/// frame's routes are answered outside it too: its address holds no
+/// secret, and grants nothing else.
+#[tokio::test]
+async fn the_frame_needs_no_secret() {
+    let secret = "s".repeat(32);
+    let s = start_with_secret("k@x", &secret).await;
+    make_site(s.library.path());
+    let login = [("Tailscale-User-Login", "k@x")];
+    let ws = {
+        let mut req =
+            tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
+                format!("ws://{}/{secret}/ws", s.addr),
+            )
+            .unwrap();
+        req.headers_mut()
+            .insert("Origin", format!("http://{}", s.addr).parse().unwrap());
+        req.headers_mut()
+            .insert("Tailscale-User-Login", "k@x".parse().unwrap());
+        tokio_tungstenite::connect_async(req).await.unwrap().0
+    };
+    let mut c = Client {
+        ws,
+        next: 1,
+        pending: Default::default(),
+    };
+    c.request(json!({"t": "hello", "protocol": 0, "client": "t"}))
+        .await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    let p = page(&mut c).await;
+    let at = format!(
+        "{}{}",
+        p["frame"].as_str().unwrap(),
+        p["url"].as_str().unwrap()
+    );
+    assert_eq!(http_get(s.addr, &at, &login).await.0, 200);
+    assert_eq!(
+        http_get(s.addr, &format!("/{secret}{at}"), &login).await.0,
+        200
+    );
+    // nothing else outside the secret path
+    for other in ["/library/a.md", "/ws", "/", "/healthz"] {
+        assert_eq!(http_get(s.addr, other, &login).await.0, 404, "{other}");
+    }
+    // and the guard holds there: no Tailscale login, no answer
+    assert_eq!(http_get(s.addr, &at, &[]).await.0, 403);
+}

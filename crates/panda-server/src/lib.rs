@@ -12,6 +12,8 @@ pub mod manual;
 pub mod menubar;
 pub mod open;
 pub mod shell;
+#[cfg(feature = "site")]
+pub mod site;
 pub mod trust;
 mod ui;
 mod user;
@@ -242,6 +244,10 @@ pub struct AppState {
     /// The library switcher's side of the server, when an application is
     /// around it (`Config::host`).
     switcher: Option<host::Switcher>,
+    /// The library's para sites and their Site views (DESIGN, "The Site
+    /// view").
+    #[cfg(feature = "site")]
+    pub sites: Arc<site::Sites>,
 }
 
 /// Locks the library's folder in the data folder, so that a second server on
@@ -491,6 +497,22 @@ impl AppState {
         if let (Some(events), Some(w)) = (events, &watcher) {
             tokio::spawn(watch::run(events, docs.clone(), w.again()));
         }
+        // (para's caches in the library's folder of the data folder, never
+        // in the library; none without one)
+        #[cfg(feature = "site")]
+        let sites = {
+            let sites = site::Sites::new(
+                docs.shared_arc().clone(),
+                data_dir.as_deref().map(|d| d.join("sites")),
+            );
+            let told = Arc::downgrade(&sites);
+            let _ = docs.shared().on_save.set(Box::new(move |file: &Path| {
+                if let Some(s) = told.upgrade() {
+                    s.saved(file);
+                }
+            }));
+            sites
+        };
         Ok(Arc::new(AppState {
             docs,
             // (missing is allowed: the WebSocket works without the
@@ -512,6 +534,8 @@ impl AppState {
             _lock: lock,
             watcher,
             switcher: config.host.map(host::Switcher::new),
+            #[cfg(feature = "site")]
+            sites,
         }))
     }
 
@@ -574,20 +598,51 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/library/{*path}", get(library_file))
         .route("/output/{*path}", get(output_image))
         .route("/live/{*path}", get(live_output))
-        .route("/attach", post(attach))
+        .route("/attach", post(attach));
+    #[cfg(feature = "site")]
+    let app = app
+        .route("/site/{cap}/", get(site::serve_root))
+        .route("/site/{cap}/{*url}", get(site::serve));
+    let app = app
         .fallback(ui_file)
         .layer(middleware::from_fn_with_state(state.clone(), guard))
-        .with_state(state);
+        .with_state(state.clone());
     let Some(secret) = secret else {
         return app;
+    };
+    // The Site view's frame (DESIGN, "The Site view"): its capability's
+    // routes also outside the secret path, so that the frame's address (which
+    // its scripts read) holds no secret; a capability grants that view's
+    // page and its site's files only.
+    #[cfg(feature = "site")]
+    let sites: Option<Router> = Some(
+        Router::new()
+            .route("/site/{cap}/", get(site::serve_root))
+            .route("/site/{cap}/{*url}", get(site::serve))
+            .layer(middleware::from_fn_with_state(state.clone(), guard))
+            .with_state(state),
+    );
+    #[cfg(not(feature = "site"))]
+    let sites: Option<Router> = {
+        let _ = state;
+        None
     };
     // Everything under the secret path, and nothing anywhere else: the
     // path is taken off before the routes see the request.
     Router::new().fallback(move |mut req: Request| {
         let app = app.clone();
+        let sites = sites.clone();
         let inner = under(&secret, req.uri());
         async move {
             let Some(uri) = inner else {
+                if let Some(sites) = sites
+                    && req.uri().path().starts_with("/site/")
+                {
+                    return match tower::ServiceExt::oneshot(sites, req).await {
+                        Ok(res) => res,
+                        Err(never) => match never {},
+                    };
+                }
                 return StatusCode::NOT_FOUND.into_response();
             };
             *req.uri_mut() = uri;
@@ -791,10 +846,10 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
     let h = res.headers_mut();
     // no other site may embed what this server answers (an image, a
     // script, a library's file), whatever it is
-    h.insert(
-        HeaderName::from_static("cross-origin-resource-policy"),
-        HeaderValue::from_static("same-origin"),
-    );
+    // (the Site view's frame's files say `cross-origin`: that frame has no
+    // origin, and is given only what its capability grants; `site.rs`)
+    h.entry(HeaderName::from_static("cross-origin-resource-policy"))
+        .or_insert(HeaderValue::from_static("same-origin"));
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),

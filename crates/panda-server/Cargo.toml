@@ -29,6 +29,19 @@ http-body-util = { workspace = true, optional = true }
 native-tls = { workspace = true, optional = true }
 tokio-native-tls = { workspace = true, optional = true }
 tokio-tungstenite = { workspace = true, optional = true }
+# the Site view (the `site` feature; DESIGN, "The Site view"): para.site's
+# library, a sibling folder as pandadown is (GPL-2.0-or-later),
+# with what starts a process (a trusted site's external filters) and
+# nothing else: no search, no OpenCC (whole-site steps a preview never
+# takes). It links libpandoc, found at build time as libpandoc-rs finds it
+# (`LIBPANDOC_PREFIX`).
+parasite = { path = "../../../parasite-rs/parasite", default-features = false, features = ["subprocess"], optional = true }
+# (for `DEP_PANDOC_RPATH` in build.rs: Cargo passes a `links` crate's
+# values only to the packages that depend on it directly; the revision is
+# parasite-rs's, so that there is one libpandoc-sys)
+libpandoc-sys = { git = "https://github.com/ickc/libpandoc-rs", rev = "16efc7934415c5452ebd755c6604a1a265d20166", optional = true }
+# (the frame script's hash, for its policy)
+sha2 = { workspace = true, optional = true }
 
 [features]
 default = ["jupyter"]
@@ -50,6 +63,13 @@ jupyter = [
     "dep:tokio-native-tls",
     "dep:tokio-tungstenite",
 ]
+# The Site view (DESIGN, "The Site view"): a note of a para site shown as
+# para builds its page, by libpandoc. Not a default: it needs libpandoc at
+# build time and beside the binary at run time, which the iOS application
+# and a plain `cargo build` do not have. On for the `panda` of the dev
+# server (scripts/deploy-dev) and for the macOS application (panda-app).
+# Without it none of it is compiled, and `hello` says nothing of it.
+site = ["dep:parasite", "dep:libpandoc-sys", "dep:sha2"]
 
 [dev-dependencies]
 tempfile.workspace = true

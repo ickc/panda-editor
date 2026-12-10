@@ -268,6 +268,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// What is told of each file a save wrote ([`Shared::on_save`]).
+pub type OnSave = Box<dyn Fn(&Path) + Send + Sync>;
+
 /// What the documents share: the library, its format, the history database,
 /// and every connection (for the events about the library).
 pub struct Shared {
@@ -293,6 +296,9 @@ pub struct Shared {
     /// The library's git, read on its own thread (DESIGN, "Git in
     /// Panda"); set once the server started it.
     pub git: std::sync::OnceLock<Arc<crate::git::Git>>,
+    /// Told of each file a save of the editor's wrote (the Site view opens
+    /// a site again when its `parasite.toml` is saved: `site.rs`).
+    pub on_save: std::sync::OnceLock<OnSave>,
 }
 
 impl Shared {
@@ -805,6 +811,9 @@ pub struct Doc {
     io: Mutex<()>,
     /// Wakes the renderer.
     render: Notify,
+    /// Told of the same as the renderer (`wake`): what follows the text
+    /// beside the preview (the Site view: `site.rs`) waits on it.
+    changes: tokio::sync::watch::Sender<()>,
 }
 
 #[derive(Clone)]
@@ -953,6 +962,7 @@ impl Docs {
                 alive: AtomicUsize::new(0),
                 trust,
                 git: std::sync::OnceLock::new(),
+                on_save: std::sync::OnceLock::new(),
             }),
             open: Mutex::new(HashMap::new()),
             loading: Mutex::new(()),
@@ -1046,6 +1056,11 @@ impl Docs {
                 }
             }
         };
+        // the para site it is in, if this build shows one (a few `stat`s)
+        #[cfg(feature = "site")]
+        let site = crate::site::site_of(self.library(), &file);
+        #[cfg(not(feature = "site"))]
+        let site: Option<String> = None;
         {
             let mut s = lock(&doc.state);
             if s.unloaded {
@@ -1076,6 +1091,7 @@ impl Docs {
                 version: s.doc.version(),
                 text,
                 kind: doc.kind(),
+                site: site.clone(),
             };
             tx.send(&Message::ok(id, answer));
             if let Some(u) = &s.unshown {
@@ -1121,7 +1137,7 @@ impl Docs {
             // (`restyle`: a notebook's outputs changed while no page
             // followed it, which the renderer leaves until one does)
             if s.rendered.as_ref().map(|r| r.0) != Some(s.doc.version()) || s.restyle {
-                doc.render.notify_one();
+                doc.wake();
             }
             s.followers.insert(
                 conn,
@@ -1705,7 +1721,7 @@ impl Docs {
         drop(s);
         // (its tasks wake, see `unloaded` and end)
         doc.save.notify_one();
-        doc.render.notify_one();
+        doc.wake();
     }
 
     /// `renames`: the renames that changed links and are not undone.
@@ -1841,7 +1857,7 @@ impl Docs {
             // rendered again under the new path: the page resolves the
             // preview's relative images and links from the note's folder
             s.rendered = None;
-            doc.render.notify_one();
+            doc.wake();
             for f in s.followers.values_mut() {
                 f.tx.send(&Message::Renamed {
                     path: std::mem::replace(&mut f.path, key.clone()),
@@ -1936,7 +1952,7 @@ impl Docs {
             lock(&self.open).remove(&old);
             // (their tasks see `trashed` and end)
             doc.save.notify_one();
-            doc.render.notify_one();
+            doc.wake();
         }
         drop(states);
         self.tell_files(vec![], vec![key], vec![]);
@@ -2408,6 +2424,7 @@ impl Doc {
             flush: AtomicBool::new(false),
             io: Mutex::new(()),
             render: Notify::new(),
+            changes: tokio::sync::watch::Sender::new(()),
         });
         doc.shared.alive.fetch_add(1, Ordering::SeqCst);
         // (must run within the runtime: `open` runs on its blocking threads)
@@ -2422,12 +2439,34 @@ impl Doc {
         Ok(doc)
     }
 
-    fn file(&self) -> PathBuf {
+    pub(crate) fn file(&self) -> PathBuf {
         lock(&self.place).file.clone()
     }
 
-    fn key(&self) -> String {
+    pub(crate) fn key(&self) -> String {
         lock(&self.place).key.clone()
+    }
+
+    /// The renderer is woken (a change, a page that needs a rendering), and
+    /// so is what follows the text's changes ([`Doc::changes`]).
+    fn wake(&self) {
+        self.render.notify_one();
+        self.changes.send_replace(());
+    }
+
+    /// Follows the text's changes (and more: whatever wakes the renderer;
+    /// the version says whether the text changed).
+    #[cfg_attr(not(feature = "site"), allow(dead_code))]
+    pub(crate) fn changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.changes.subscribe()
+    }
+
+    /// The text now and its version; `None` once the document is closed
+    /// (removed, or let go of).
+    #[cfg_attr(not(feature = "site"), allow(dead_code))]
+    pub(crate) fn text_now(&self) -> Option<(u64, String)> {
+        let s = lock(&self.state);
+        (!s.trashed && !s.unloaded).then(|| (s.doc.version(), s.doc.text()))
     }
 
     /// Its kind (a rename may change it).
@@ -2529,7 +2568,7 @@ impl Doc {
             self.shared.db(|h| h.trim(&key, first));
         }
         self.save.notify_one();
-        self.render.notify_one();
+        self.wake();
         Ok(true)
     }
 
@@ -2564,7 +2603,7 @@ impl Doc {
         }
         match &s.rendered {
             Some((version, r)) => tx.send(&whole(path, *version, r)),
-            None => self.render.notify_one(),
+            None => self.wake(),
         }
     }
 
@@ -2582,7 +2621,7 @@ impl Doc {
         }
         match &s.styled {
             Some((version, tokens)) => tx.send(&all_tokens(path, *version, tokens)),
-            None => self.render.notify_one(),
+            None => self.wake(),
         }
     }
 
@@ -2783,7 +2822,7 @@ impl Doc {
             )
         });
         s.rendered = None;
-        self.render.notify_one();
+        self.wake();
         self.save.notify_one();
         Ok(())
     }
@@ -3483,7 +3522,7 @@ impl Doc {
             let _ = self.keep_beside(s, &bytes);
         }
         s.disk = bytes;
-        self.render.notify_one();
+        self.wake();
     }
 
     /// A notebook's file changed by something else (Jupyter saved it, with
@@ -3565,7 +3604,7 @@ impl Doc {
         s.disk = bytes;
         // (shown again, its outputs too, even when the text is the same)
         s.rendered = None;
-        self.render.notify_one();
+        self.wake();
     }
 
     /// Writes `bytes` to a new file beside the document and tells the
@@ -3696,6 +3735,9 @@ impl Doc {
                 if s.trashed || s.unloaded {
                     return;
                 }
+            }
+            if let (Ok(Ok(None)), Some(tell)) = (&saved, self.shared.on_save.get()) {
+                tell(&self.file());
             }
             if let Ok(Ok(Some(wait))) = saved {
                 // held (it would take outputs away): asked again after the
@@ -4156,7 +4198,7 @@ impl Doc {
         }
         if !jobs.is_empty() {
             s.restyle = true;
-            self.render.notify_one();
+            self.wake();
         }
         Ok(jobs)
     }
@@ -4169,7 +4211,7 @@ impl Doc {
             s.restyle = true;
             s.runs.start(job).is_some()
         };
-        self.render.notify_one();
+        self.wake();
         started && self.put_outputs(job, "[]", None) != Put::Gone
     }
 
@@ -4202,7 +4244,7 @@ impl Doc {
             }
             s.carrier = Some(Arc::new(new));
             s.restyle = true;
-            self.render.notify_one();
+            self.wake();
             return Put::Done;
         }
     }
@@ -4238,7 +4280,7 @@ impl Doc {
 
     fn restyle(&self) {
         lock(&self.state).restyle = true;
-        self.render.notify_one();
+        self.wake();
     }
 
     /// Asks the saver for a save (outputs put into the carrier).
