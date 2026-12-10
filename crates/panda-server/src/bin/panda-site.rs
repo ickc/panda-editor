@@ -1,13 +1,15 @@
-//! `panda-site ROOT CACHE trusted|restricted`: the Site view's worker
+//! `panda-site LIBRARY CACHE trusted|restricted`: the Site view's worker
 //! (DESIGN, "The Site view", "The worker"). The server starts it, from
-//! beside its own program, at the first Site view of a site, and speaks to
-//! it in frames on its standard input and output (`site/wire.rs`): it
-//! opens the site in ROOT with para (`parasite::Site::open`, the trust
-//! given, its cache in CACHE and its output a folder of CACHE that is
-//! never written) and answers `preview`, `resource`, `page_url` and
-//! `warnings`, nothing else. It is the only program of Panda's that links
-//! libpandoc: the server's process stays light, and a render can be
-//! stopped by ending this one.
+//! beside its own program, at the first Site view of its library, and
+//! speaks to it in frames on its standard input and output
+//! (`site/wire.rs`): it opens the library's sites asked for with para
+//! (`parasite::Site::open`, the trust given, each site's cache a folder of
+//! CACHE and its output a folder of that which is never written) and
+//! answers `preview`, `resource`, `page_url` and `warnings`, nothing else.
+//! It is the only program of Panda's that links libpandoc: the server's
+//! process stays light, and a render can be stopped by ending this one.
+//! One per library: libpandoc compiles its wasm module once per process,
+//! and the sites share it.
 //!
 //! It holds no secret and no socket. It ends when its standard input
 //! closes (the server ended or let it go), and with it its process group:
@@ -16,12 +18,20 @@
 #[path = "../site/wire.rs"]
 mod wire;
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 
 use serde_json::{Value, json};
+
+/// A site opened, and its renders' queue (one at a time, in order, apart
+/// from the other answers and from the other sites').
+struct Open {
+    site: Arc<parasite::Site>,
+    renders: mpsc::Sender<(Value, PathBuf, String)>,
+}
 
 fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
@@ -29,11 +39,11 @@ fn main() {
         Some("trusted") => parasite::Trust::Trusted,
         Some("restricted") => parasite::Trust::Untrusted,
         _ => {
-            eprintln!("usage: panda-site ROOT CACHE trusted|restricted (started by Panda)");
+            eprintln!("usage: panda-site LIBRARY CACHE trusted|restricted (started by Panda)");
             std::process::exit(2);
         }
     };
-    let (root, cache) = (PathBuf::from(&args[0]), PathBuf::from(&args[1]));
+    let (library, cache) = (PathBuf::from(&args[0]), PathBuf::from(&args[1]));
     // The frames go to standard output as it was given; anything else
     // written there (by para, libpandoc or a filter) goes to standard
     // error instead, so that it cannot break a frame.
@@ -46,30 +56,9 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let options = parasite::Options {
-        output: Some(cache.join("output-never-written")),
-        cache: Some(cache.join("cache")),
-        config: None,
-    };
-    let site: Result<Arc<parasite::Site>, String> = parasite::Site::open(&root, trust, options)
-        .map(Arc::new)
-        .map_err(|e| e.to_string());
 
-    // the renders: one at a time, in order, apart from the other answers
-    let (renders, todo) = mpsc::channel::<(Value, PathBuf, String)>();
-    if let Ok(site) = &site {
-        let (site, out) = (site.clone(), out.clone());
-        std::thread::spawn(move || {
-            for (id, source, text) in todo {
-                let answer = site.preview(&source, &text);
-                let _ = match answer {
-                    Ok(page) => send(&out, json!({"id": id, "ok": true}), &page),
-                    Err(e) => send(&out, json!({"id": id, "error": e.to_string()}), b""),
-                };
-            }
-        });
-    }
-
+    let mut sites: HashMap<u64, Open> = HashMap::new();
+    let mut opened = 0;
     let mut input = io::stdin().lock();
     while let Ok(Some(frame)) = wire::read(&mut input) {
         let id = frame.head.get("id").cloned().unwrap_or(Value::Null);
@@ -82,25 +71,38 @@ fn main() {
                 .unwrap_or("")
                 .to_string()
         };
-        let site = match &site {
-            Ok(s) => s,
-            Err(e) => {
-                let _ = send(&out, json!({"id": id, "error": e}), b"");
-                continue;
+        let n = frame.head.get("site").and_then(Value::as_u64).unwrap_or(0);
+        let sent = match (op, sites.get(&n)) {
+            ("open", _) => match open(&library, &cache, &text("root"), &text("cache"), trust) {
+                Ok(site) => {
+                    opened += 1;
+                    let warnings = site.warnings().to_vec();
+                    sites.insert(opened, Open::new(site, out.clone()));
+                    send(
+                        &out,
+                        json!({"id": id, "ok": true, "site": opened, "warnings": warnings}),
+                        b"",
+                    )
+                }
+                Err(e) => send(&out, json!({"id": id, "error": e}), b""),
+            },
+            ("close", _) => {
+                // (its renders' thread ends after the one running)
+                sites.remove(&n);
+                send(&out, json!({"id": id, "ok": true}), b"")
             }
-        };
-        let sent = match op {
-            "open" | "warnings" => send(
+            (_, None) => send(&out, json!({"id": id, "error": "no such site"}), b""),
+            ("warnings", Some(o)) => send(
                 &out,
-                json!({"id": id, "ok": true, "warnings": site.warnings()}),
+                json!({"id": id, "ok": true, "warnings": o.site.warnings()}),
                 b"",
             ),
-            "preview" => {
+            ("preview", Some(o)) => {
                 let body = String::from_utf8_lossy(&frame.body).into_owned();
-                let _ = renders.send((id, PathBuf::from(text("source")), body));
+                let _ = o.renders.send((id, PathBuf::from(text("source")), body));
                 Ok(())
             }
-            "resource" => match site.resource(&text("url")) {
+            ("resource", Some(o)) => match o.site.resource(&text("url")) {
                 Some(parasite::Resource::Bytes { bytes }) => {
                     send(&out, json!({"id": id, "kind": "bytes"}), &bytes)
                 }
@@ -116,9 +118,9 @@ fn main() {
                 ),
                 None => send(&out, json!({"id": id, "kind": "none"}), b""),
             },
-            "page_url" => send(
+            ("page_url", Some(o)) => send(
                 &out,
-                json!({"id": id, "url": site.page_url(Path::new(&text("source")))}),
+                json!({"id": id, "url": o.site.page_url(Path::new(&text("source")))}),
                 b"",
             ),
             _ => send(&out, json!({"id": id, "error": "no such request"}), b""),
@@ -128,6 +130,47 @@ fn main() {
         }
     }
     end();
+}
+
+impl Open {
+    fn new(site: Arc<parasite::Site>, out: Arc<Mutex<File>>) -> Open {
+        let (renders, todo) = mpsc::channel::<(Value, PathBuf, String)>();
+        let s = site.clone();
+        std::thread::spawn(move || {
+            for (id, source, text) in todo {
+                let _ = match s.preview(&source, &text) {
+                    Ok(page) => send(&out, json!({"id": id, "ok": true}), &page),
+                    Err(e) => send(&out, json!({"id": id, "error": e.to_string()}), b""),
+                };
+            }
+        });
+        Open { site, renders }
+    }
+}
+
+/// The site in `root` (from the library's folder), its cache `name` (a
+/// folder of CACHE): names within, never `..` or a root.
+fn open(
+    library: &Path,
+    cache: &Path,
+    root: &str,
+    name: &str,
+    trust: parasite::Trust,
+) -> Result<Arc<parasite::Site>, String> {
+    let within = |p: &Path| p.components().all(|c| matches!(c, Component::Normal(_)));
+    let name = Path::new(name);
+    if !within(Path::new(root)) || !within(name) || name.components().count() != 1 {
+        return Err("not a site of the library".into());
+    }
+    let cache = cache.join(name);
+    let options = parasite::Options {
+        output: Some(cache.join("output-never-written")),
+        cache: Some(cache.join("cache")),
+        config: None,
+    };
+    parasite::Site::open(library.join(root), trust, options)
+        .map(Arc::new)
+        .map_err(|e| e.to_string())
 }
 
 /// A path as the server reads it (a name that is not UTF-8: none).

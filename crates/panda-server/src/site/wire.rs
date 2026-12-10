@@ -5,20 +5,25 @@
 //! (`src/bin/panda-site.rs`) compiles this file as its own, so that it
 //! links nothing of the server's.
 //!
-//! The server asks (`id` a number of its own, answered with the same):
-//! - `{"id":1,"op":"open"}` → `{"id":1,"ok":true,"warnings":[…]}`, once
-//!   the site is opened (the worker opens it as it starts), or
+//! The server asks (`id` a number of its own, answered with the same;
+//! `site` the number `open` gave):
+//! - `{"id":1,"op":"open","root":"blog","cache":"0a1b…"}` (the site's
+//!   folder from the library's, its cache folder's name in the worker's
+//!   CACHE) → `{"id":1,"ok":true,"site":1,"warnings":[…]}` or
 //!   `{"id":1,"error":"…"}`;
-//! - `{"id":2,"op":"preview","source":"posts/a.md"}`, the text the body →
-//!   `{"id":2,"ok":true}`, the page the body, or `{"id":2,"error":"…"}`;
-//!   one at a time, in order (a thread of their own: the others are
-//!   answered meanwhile);
-//! - `{"id":3,"op":"resource","url":"a.css"}` → `{"id":3,"kind":"bytes"}`
-//!   (the body), `{"id":3,"kind":"file","path":"/…"}`,
-//!   `{"id":3,"kind":"page","path":"/…"}` or `{"id":3,"kind":"none"}`;
-//! - `{"id":4,"op":"page_url","source":"posts/a.md"}` →
+//! - `{"id":2,"op":"preview","site":1,"source":"posts/a.md"}`, the text
+//!   the body → `{"id":2,"ok":true}`, the page the body, or
+//!   `{"id":2,"error":"…"}`; one at a time per site, in order (a thread of
+//!   the site's: the others are answered meanwhile);
+//! - `{"id":3,"op":"resource","site":1,"url":"a.css"}` →
+//!   `{"id":3,"kind":"bytes"}` (the body), `{"id":3,"kind":"file",
+//!   "path":"/…"}`, `{"id":3,"kind":"page","path":"/…"}` or
+//!   `{"id":3,"kind":"none"}`;
+//! - `{"id":4,"op":"page_url","site":1,"source":"posts/a.md"}` →
 //!   `{"id":4,"url":"a/"}` (`null`: none);
-//! - `{"id":5,"op":"warnings"}` → `{"id":5,"warnings":[…]}`.
+//! - `{"id":5,"op":"warnings","site":1}` → `{"id":5,"warnings":[…]}`;
+//! - `{"id":6,"op":"close","site":1}` → `{"id":6,"ok":true}`: the site let
+//!   go (its config changed, or no view of it is left).
 //!
 //! The worker ends when its standard input closes (the server ended, or
 //! let it go), its process group (a trusted site's filters) with it.

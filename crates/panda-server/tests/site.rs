@@ -819,8 +819,9 @@ async fn a_stuck_filter_is_stopped_with_its_worker() {
     assert_ne!(s.state.sites.worker_pids(), worker);
 }
 
-/// The worker is a process of its own: it ends when the trust changes,
-/// and when the site has had no view for the idle time.
+/// The worker is a process of its own, one for the library's sites: it
+/// ends when the trust changes, and when no site of the library has had a
+/// view for the idle time.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn the_worker_ends_with_trust_and_idleness() {
@@ -843,7 +844,20 @@ async fn the_worker_ends_with_trust_and_idleness() {
     assert!(p["html"].is_string(), "{p}");
     let second = s.state.sites.worker_pids();
     assert_eq!(second.len(), 1);
-    // the view off: the worker stays a while, then ends
+    // another site of the library: the same worker, as long as a view of
+    // either lives
+    std::fs::create_dir_all(s.file("journal/posts")).unwrap();
+    std::fs::write(s.file("journal/parasite.toml"), CONFIG).unwrap();
+    std::fs::write(s.file("journal/posts/day.md"), "# A day\n").unwrap();
+    let mut d = Client::connect(&s).await;
+    site_on(&mut d, "journal/posts/day.md").await;
+    assert!(page(&mut d).await["html"].is_string());
+    assert_eq!(s.state.sites.worker_pids(), second);
+    d.request(json!({"t": "site", "path": "journal/posts/day.md", "on": false}))
+        .await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(alive(second[0]));
+    // the last view off: the worker stays a while, then ends
     c.request(json!({"t": "site", "path": "blog/posts/note.md", "on": false}))
         .await;
     tokio::time::sleep(Duration::from_millis(200)).await;

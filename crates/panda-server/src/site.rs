@@ -147,8 +147,15 @@ pub trait Pages: Send + Sync {
     fn page_url(&self, source: &Path) -> Option<String>;
     /// What opening the site left out, and why.
     fn warnings(&self) -> Vec<String>;
-    /// Ends it at once (its worker killed): what runs fails.
+    /// Ends it at once (its worker killed, and with it the library's other
+    /// sites): what runs fails.
     fn stop(&self) {}
+    /// Lets it go (its worker stays for the others).
+    fn close(&self) {}
+    /// Whether it can still answer (its worker runs).
+    fn alive(&self) -> bool {
+        true
+    }
     /// Its worker's process number, while it runs (the tests').
     fn pid(&self) -> Option<u32> {
         None
@@ -182,18 +189,44 @@ fn wasm_beside(exe: &Path) -> Option<PathBuf> {
     .find(|p| p.is_file())
 }
 
-/// Sites opened by workers: one program `exe` per site, started here.
+/// Sites opened by a worker, the program `exe`: one at a time, for the
+/// library's trust (one with the other trust is ended), started at the
+/// first site opened and again after it ended. One per library, not per
+/// site: libpandoc compiles its wasm module once per process (20 s with
+/// wasmtime's cache cold, much memory meanwhile), and a restricted
+/// worker's 470 MB of its own are had once (DESIGN, "The Site view").
 struct WorkerOpener {
     exe: PathBuf,
+    library: PathBuf,
+    cache: PathBuf,
+    worker: Mutex<Option<Arc<Worker>>>,
 }
 
-impl Opener for WorkerOpener {
-    fn open(&self, root: &Path, trusted: bool, cache: &Path) -> Result<Arc<dyn Pages>, String> {
+impl WorkerOpener {
+    fn new(exe: PathBuf, library: &Path, cache: Option<&Path>) -> WorkerOpener {
+        WorkerOpener {
+            exe,
+            library: library.to_path_buf(),
+            cache: cache.map(Path::to_path_buf).unwrap_or_default(),
+            worker: Mutex::new(None),
+        }
+    }
+
+    /// The worker for `trusted`, started if none runs (one with the other
+    /// trust ended first).
+    fn worker(&self, trusted: bool) -> Result<Arc<Worker>, String> {
+        let mut w = lock(&self.worker);
+        if let Some(old) = w.as_ref() {
+            if old.trusted == trusted && !old.ended.load(Ordering::SeqCst) {
+                return Ok(old.clone());
+            }
+            old.stop();
+        }
         let mut cmd = std::process::Command::new(&self.exe);
-        cmd.arg(root)
-            .arg(cache)
+        cmd.arg(&self.library)
+            .arg(&self.cache)
             .arg(if trusted { "trusted" } else { "restricted" })
-            .current_dir(cache)
+            .current_dir(&self.cache)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::inherit());
@@ -201,15 +234,38 @@ impl Opener for WorkerOpener {
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         if std::env::var_os("LIBPANDOC_WASM").is_none()
-            && let Some(w) = wasm_beside(&self.exe)
+            && let Some(wasm) = wasm_beside(&self.exe)
         {
-            cmd.env("LIBPANDOC_WASM", w);
+            cmd.env("LIBPANDOC_WASM", wasm);
         }
         let child = cmd
             .spawn()
             .map_err(|e| format!("{}: {e}", self.exe.display()))?;
-        let worker = Worker::new(child);
-        let answer = worker.call(serde_json::json!({"op": "open"}), b"", None)?;
+        let new = Worker::new(child, trusted);
+        *w = Some(new.clone());
+        Ok(new)
+    }
+}
+
+impl Opener for WorkerOpener {
+    fn open(&self, root: &Path, trusted: bool, cache: &Path) -> Result<Arc<dyn Pages>, String> {
+        let rel = root
+            .strip_prefix(&self.library)
+            .ok()
+            .and_then(Path::to_str)
+            .ok_or("The site is not in the library.")?;
+        let name = cache
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("No cache for the site.")?;
+        let worker = self.worker(trusted)?;
+        let head = serde_json::json!({"op": "open", "root": rel, "cache": name});
+        let answer = worker.call(head, b"", None)?;
+        let site = answer
+            .head
+            .get("site")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or("The site’s worker answered nothing.")?;
         let mut warnings: Vec<String> = answer
             .head
             .get("warnings")
@@ -223,13 +279,18 @@ impl Opener for WorkerOpener {
         if !trusted {
             warnings.push(RESTRICTED_SCRIPTS.to_string());
         }
-        Ok(Arc::new(WorkerPages { worker, warnings }))
+        Ok(Arc::new(WorkerPages {
+            worker,
+            site,
+            warnings,
+        }))
     }
 }
 
 /// A running worker: its input, and the answers awaited by number.
 struct Worker {
     pid: u32,
+    trusted: bool,
     child: Mutex<Option<std::process::Child>>,
     input: Mutex<Option<std::process::ChildStdin>>,
     pending: Arc<Mutex<HashMap<u64, std::sync::mpsc::Sender<wire::Frame>>>>,
@@ -238,7 +299,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(mut child: std::process::Child) -> Arc<Worker> {
+    fn new(mut child: std::process::Child, trusted: bool) -> Arc<Worker> {
         let pending: Arc<Mutex<HashMap<u64, std::sync::mpsc::Sender<wire::Frame>>>> =
             Arc::default();
         let ended = Arc::new(AtomicBool::new(false));
@@ -261,6 +322,7 @@ impl Worker {
         }
         Arc::new(Worker {
             pid: child.id(),
+            trusted,
             child: Mutex::new(Some(child)),
             input: Mutex::new(input),
             pending,
@@ -336,18 +398,20 @@ impl Drop for Worker {
 /// it.
 struct WorkerPages {
     worker: Arc<Worker>,
+    /// Its number in the worker.
+    site: u64,
     warnings: Vec<String>,
 }
 
 impl Pages for WorkerPages {
     fn preview(&self, source: &Path, text: &str) -> Result<Vec<u8>, String> {
         let source = source.to_str().ok_or("The note’s name is not UTF-8.")?;
-        let head = serde_json::json!({"op": "preview", "source": source});
+        let head = serde_json::json!({"op": "preview", "site": self.site, "source": source});
         Ok(self.worker.call(head, text.as_bytes(), None)?.body)
     }
 
     fn resource(&self, url: &str) -> Option<Resource> {
-        let head = serde_json::json!({"op": "resource", "url": url});
+        let head = serde_json::json!({"op": "resource", "site": self.site, "url": url});
         let f = self.worker.call(head, b"", Some(SITE_TIME)).ok()?;
         let path = || f.head.get("path")?.as_str().map(PathBuf::from);
         match f.head.get("kind")?.as_str()? {
@@ -359,7 +423,8 @@ impl Pages for WorkerPages {
     }
 
     fn page_url(&self, source: &Path) -> Option<String> {
-        let head = serde_json::json!({"op": "page_url", "source": source.to_str()?});
+        let head =
+            serde_json::json!({"op": "page_url", "site": self.site, "source": source.to_str()?});
         let f = self.worker.call(head, b"", Some(SITE_TIME)).ok()?;
         f.head.get("url")?.as_str().map(String::from)
     }
@@ -370,6 +435,15 @@ impl Pages for WorkerPages {
 
     fn stop(&self) {
         self.worker.stop();
+    }
+
+    fn close(&self) {
+        let head = serde_json::json!({"op": "close", "site": self.site});
+        let _ = self.worker.call(head, b"", Some(SITE_TIME));
+    }
+
+    fn alive(&self) -> bool {
+        !self.worker.ended.load(Ordering::SeqCst)
     }
 
     fn pid(&self) -> Option<u32> {
@@ -450,6 +524,8 @@ struct Made {
     url: String,
     page: Result<String, String>,
     warnings: Option<Vec<String>>,
+    /// It failed as its worker ended.
+    lost: bool,
 }
 
 /// A connection's Site view of one note.
@@ -467,6 +543,8 @@ pub struct View {
     asked: AtomicU64,
     /// The site's opening whose warnings this view was told.
     told: AtomicU64,
+    /// The last version made again as its worker ended under it.
+    retried: AtomicU64,
 }
 
 struct Cap {
@@ -505,12 +583,17 @@ fn token() -> Option<String> {
 
 impl Sites {
     pub fn new(shared: Arc<Shared>, cache: Option<PathBuf>) -> Arc<Sites> {
+        let opener = worker_beside().map(|exe| {
+            Arc::new(WorkerOpener::new(
+                exe,
+                shared.library.root(),
+                cache.as_deref(),
+            )) as Arc<dyn Opener>
+        });
         Arc::new(Sites {
             shared,
             cache,
-            opener: RwLock::new(
-                worker_beside().map(|exe| Arc::new(WorkerOpener { exe }) as Arc<dyn Opener>),
-            ),
+            opener: RwLock::new(opener),
             slots: Mutex::new(HashMap::new()),
             caps: Mutex::new(HashMap::new()),
             runtime: Mutex::new(None),
@@ -539,7 +622,11 @@ impl Sites {
     /// Cargo's build of it is not beside the tests' program).
     #[doc(hidden)]
     pub fn set_worker(&self, exe: PathBuf) {
-        self.set_opener(Arc::new(WorkerOpener { exe }));
+        self.set_opener(Arc::new(WorkerOpener::new(
+            exe,
+            self.shared.library.root(),
+            self.cache.as_deref(),
+        )));
     }
 
     /// The limits: a page's, a worker's first page's, and a worker's
@@ -553,10 +640,13 @@ impl Sites {
     /// The process numbers of the workers running (the tests').
     #[doc(hidden)]
     pub fn worker_pids(&self) -> Vec<u32> {
-        lock(&self.slots)
+        let mut pids: Vec<u32> = lock(&self.slots)
             .values()
             .filter_map(|s| lock(&s.state).opened.as_ref().and_then(|o| o.pages.pid()))
-            .collect()
+            .collect();
+        pids.sort_unstable();
+        pids.dedup();
+        pids
     }
 
     /// The view of capability `token`, while it lives.
@@ -638,6 +728,7 @@ impl Sites {
             end: tokio::sync::Notify::new(),
             asked: AtomicU64::new(u64::MAX),
             told: AtomicU64::new(0),
+            retried: AtomicU64::new(u64::MAX),
         });
         lock(&self.caps).insert(token, view.clone());
         if let Some(h) = lock(&self.runtime).clone() {
@@ -662,7 +753,7 @@ impl Sites {
             if !(config || (!note && file.starts_with(&slot.root))) {
                 continue;
             }
-            slot.kill();
+            slot.close();
             let views: Vec<Arc<View>> = lock(&self.caps)
                 .values()
                 .filter(|v| Arc::ptr_eq(&v.slot, &slot))
@@ -731,7 +822,10 @@ impl Slot {
         let opened = s.opened.clone();
         // a worker's first page may take longer (said slow all the same)
         let trusted = self.shared_trust(sites);
-        let fresh = !(s.rendered && opened.as_ref().is_some_and(|o| o.trusted == trusted));
+        let fresh = !(s.rendered
+            && opened
+                .as_ref()
+                .is_some_and(|o| o.trusted == trusted && o.pages.alive()));
         drop(s);
         let (done, result) = tokio::sync::oneshot::channel();
         let (slot, sites2, view) = (self.clone(), sites.clone(), job.view.clone());
@@ -770,8 +864,16 @@ impl Slot {
                     return view.slow(version, true, limit);
                 }
             };
-            if let Ok((made, false)) = got {
-                view.deliver(made);
+            match got {
+                // (its worker ended under it, for another site's page past
+                // the limit: made again, once)
+                Ok((made, false)) if made.lost && view.retry(version) => {
+                    if let Some(sites) = view.sites.upgrade() {
+                        sites.spawn_blocking(move || view.ask(true));
+                    }
+                }
+                Ok((made, false)) => view.deliver(made),
+                _ => {}
             }
         });
     }
@@ -780,8 +882,22 @@ impl Slot {
         sites.shared.trust_now().0.trusted
     }
 
-    /// Ends the site as opened (its worker killed); the next render opens
-    /// it again.
+    /// Lets the site as opened go (its worker keeps the library's others);
+    /// the next render opens it again.
+    fn close(&self) {
+        let opened = {
+            let mut s = lock(&self.state);
+            s.rendered = false;
+            s.opened.take()
+        };
+        if let Some(o) = opened {
+            o.pages.close();
+        }
+    }
+
+    /// Ends the site as opened, its worker killed (the library's other
+    /// sites then opened again at their next render); the next render
+    /// opens it again.
     fn kill(&self) {
         let opened = {
             let mut s = lock(&self.state);
@@ -804,8 +920,9 @@ impl Slot {
         }
     }
 
-    /// A view of the site ended: with none left for [`SITE_IDLE`], its
-    /// worker ends.
+    /// A view of the site ended: with none left for [`SITE_IDLE`], the site
+    /// is let go, and the worker ends if no site of the library has a
+    /// view.
     fn left(self: &Arc<Slot>, sites: &Arc<Sites>) {
         let none = {
             let mut s = lock(&self.state);
@@ -815,15 +932,27 @@ impl Slot {
         if !none {
             return;
         }
-        let (slot, idle) = (self.clone(), lock(&sites.limits).2);
-        sites.spawn(async move {
+        let (slot, sites, idle) = (self.clone(), sites.clone(), lock(&sites.limits).2);
+        sites.clone().spawn(async move {
             tokio::time::sleep(idle).await;
             let idle = {
                 let s = lock(&slot.state);
                 s.views == 0 && !s.busy
             };
-            if idle {
-                slot.kill();
+            if !idle {
+                return;
+            }
+            let slots: Vec<Arc<Slot>> = lock(&sites.slots).values().cloned().collect();
+            let none = slots.iter().all(|s| {
+                let s = lock(&s.state);
+                s.views == 0 && !s.busy
+            });
+            if none {
+                for s in slots {
+                    s.kill();
+                }
+            } else {
+                slot.close();
             }
         });
     }
@@ -832,7 +961,7 @@ impl Slot {
     /// with the library's trust now if it is not open with it.
     fn render(&self, sites: &Arc<Sites>, opened: Option<Opened>, job: Job) -> Made {
         let trusted = sites.shared.trust_now().0.trusted;
-        let opened = match opened.filter(|o| o.trusted == trusted) {
+        let opened = match opened.filter(|o| o.trusted == trusted && o.pages.alive()) {
             Some(o) => o,
             None => {
                 // (one opened with the other trust: its worker ends first)
@@ -866,6 +995,7 @@ impl Slot {
                             url: String::new(),
                             page: Err(why),
                             warnings: None,
+                            lost: false,
                         };
                     }
                 }
@@ -884,6 +1014,7 @@ impl Slot {
                 s.rendered = true;
             }
         }
+        let lost = page.is_err() && !opened.pages.alive();
         Made {
             view: job.view.clone(),
             version: job.version,
@@ -891,6 +1022,7 @@ impl Slot {
             url,
             page,
             warnings,
+            lost,
         }
     }
 
@@ -899,7 +1031,7 @@ impl Slot {
         lock(&self.state)
             .opened
             .as_ref()
-            .filter(|o| o.trusted == trusted)
+            .filter(|o| o.trusted == trusted && o.pages.alive())
             .map(|o| o.pages.clone())
     }
 }
@@ -1036,6 +1168,11 @@ impl View {
                 }
             }
         }
+    }
+
+    /// Whether `version` may be made again (once).
+    fn retry(&self, version: u64) -> bool {
+        self.retried.swap(version, Ordering::SeqCst) != version
     }
 
     fn opening(&self, version: u64) {
@@ -1242,7 +1379,8 @@ pub fn policy(own: &str, trusted: bool) -> String {
             "sandbox allow-scripts; default-src 'none'; script-src {own} {hash}; \
              style-src {own} 'unsafe-inline'; img-src {own} data:; font-src {own} data:; \
              media-src {own}; connect-src {own}; frame-src 'none'; worker-src 'none'; \
-             object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+             object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; \
+             webrtc 'block'"
         ),
         // as the live site would: the page's own scripts, inline too, and
         // other hosts over https; still no origin of the editor's
@@ -1254,6 +1392,21 @@ pub fn policy(own: &str, trusted: bool) -> String {
              form-action 'none'; frame-ancestors 'self'"
         ),
     }
+}
+
+/// Whether a request's `Sec-Fetch-Dest` is one that runs what it gets as
+/// code: a script, a module, a worker, a worklet, an XSLT sheet.
+fn script_destination(dest: &str) -> bool {
+    matches!(
+        dest,
+        "script"
+            | "worker"
+            | "sharedworker"
+            | "serviceworker"
+            | "audioworklet"
+            | "paintworklet"
+            | "xslt"
+    )
 }
 
 /// What a frame may not use whatever it asks (as a live output's).
@@ -1368,12 +1521,23 @@ async fn serve_at(state: Arc<AppState>, cap: String, url: String, headers: Heade
                 PERMISSIONS,
             );
             set(&mut res, header::CACHE_CONTROL, "no-store");
+            // (no name looked up ahead of a link: Chromium's and Firefox's)
+            set(
+                &mut res,
+                HeaderName::from_static("x-dns-prefetch-control"),
+                "off",
+            );
             return res;
         }
     }
     let Some(pages) = view.slot.pages(trusted) else {
         return not_found();
     };
+    // (a restricted site's own files are never run: below)
+    let as_script = headers
+        .get("sec-fetch-dest")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(script_destination);
     let roots = [view.slot.root.clone(), sites_cache(&state, &view)];
     let looked = tokio::task::spawn_blocking(move || {
         let r = pages.resource(&url)?;
@@ -1389,6 +1553,12 @@ async fn serve_at(state: Arc<AppState>, cap: String, url: String, headers: Heade
                     .iter()
                     .any(|r| r.canonicalize().is_ok_and(|r| real.starts_with(r)));
                 if !trusted && !inside || !real.is_file() {
+                    return None;
+                }
+                // a restricted site's own file asked for as a script (a
+                // note's `<script src>`, a module, a worker): refused;
+                // para's own (`Bytes`, a built-in theme's) are not files
+                if !trusted && as_script {
                     return None;
                 }
                 Err(real)
@@ -1410,7 +1580,22 @@ async fn serve_at(state: Arc<AppState>, cap: String, url: String, headers: Heade
             );
             res
         }
-        Some(Err(file)) => crate::file_response(&file, None).await,
+        Some(Err(file)) => {
+            let mut res = crate::file_response(&file, None).await;
+            // and, for a browser that does not say what it asks for, a
+            // restricted site's file never has a script's type: with
+            // `nosniff` (every answer's) no engine runs it as one, and a
+            // module needs a script's type anyway
+            let script = res
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|t| t.contains("javascript") || t.contains("ecmascript"));
+            if !trusted && script {
+                set(&mut res, header::CONTENT_TYPE, "text/plain; charset=utf-8");
+            }
+            res
+        }
     };
     // the frame has no origin: what it loads is cross-origin to it
     // (`same-origin`, every other answer's, would refuse it), and a module
