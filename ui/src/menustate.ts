@@ -27,6 +27,8 @@ export const NEEDS = [
   "text-view",
   // the file has a preview (a file of text or CSV has none)
   "preview",
+  // the note is in a para site and this build shows its Site view
+  "site",
   // the right sidebar's panels the file has
   "contents",
   "history",

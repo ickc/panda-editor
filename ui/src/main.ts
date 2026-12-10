@@ -58,6 +58,7 @@ import { hrefOf, type LinkTarget, placeOfHash, resolveLink, resolveWikilink } fr
 import { closeMenu, type MenuItems, menuOpen, showMenu } from "./menu";
 import { canAct, menuState, type MenuState, sentence, type Situation, titleNow } from "./menustate";
 import { type LinkClick, Preview } from "./preview";
+import { SiteView } from "./siteview";
 import {
   ConnectionLost,
   type FileEntry,
@@ -133,7 +134,16 @@ const layout = new Layout(
   element("right-sidebar"),
   element("scrim"),
   () => current()?.session.keepCursorInView(),
-  { leaving: (p) => following.leaving(p), shown: (p) => following.shown(p) },
+  {
+    leaving: (p) => {
+      following.leaving(p);
+      siteView.leaving(p);
+    },
+    shown: (p) => {
+      following.shown(p);
+      siteView.shown(p);
+    },
+  },
 );
 const tree = new FileTree(
   element("tree"),
@@ -446,6 +456,8 @@ function pandaMenu(): MenuItems {
     ...(narrow || previewSwitch.isAbsent
       ? []
       : [{ label: sentence(titleNow("view.preview", previewSwitch.shown)), keys: keyOf("view.preview"), run: () => previewSwitch.toggle() }]),
+    // (a note of a para site: the Site view in the preview's place)
+    ...(siteOffered() ? [{ label: "Site view", keys: keyOf("view.site"), checked: siteChosen, toggle: true, run: switchSite }] : []),
     // chosen again, each closes the sidebar;
     // on a phone each opens its drawer
     ...rightSidebar.panels
@@ -500,12 +512,16 @@ function showRight(): void {
 rightSidebar.onChange = showRight;
 previewSwitch.onChange = () => {
   showRight();
+  updateSite();
   // (the live panel is over the preview's pane: it goes with it)
   if (!previewSwitch.shown && !layout.narrow) live.close();
 };
 layout.rightOpen = () => rightSidebar.current !== null;
 layout.closeRight = () => rightSidebar.close();
-layout.onNarrow = (narrow) => rightSidebar.setNarrow(narrow);
+layout.onNarrow = (narrow) => {
+  rightSidebar.setNarrow(narrow);
+  updateSite();
+};
 showRight();
 /** The preview's command: on a wide window its pane shown or hidden; on a
  * narrow one, Write or Read. */
@@ -545,6 +561,7 @@ const library = new LibraryTrust(
     changed: () => {
       live.trustChanged();
       preview.trustChanged();
+      siteView.trustChanged();
       for (const t of tabs.all()) t.session.addOutputs([]);
     },
   },
@@ -650,6 +667,75 @@ preview.trusted = () => library.trusted;
 /** What the editor's outputs open live with (one object: the outputs'
  * widgets compare it). */
 const liveForEditor: LiveHooks = { open: (t) => live.show(t), trusted: () => library.trusted };
+/** The Site view (siteview.ts; DESIGN, "The Site view's page"): a note of
+ * a para site as para builds it, in the preview's place, when chosen. */
+const siteView = new SiteView(element<HTMLIFrameElement>("site-frame"), {
+  start: async (path) => {
+    await conn.request({ t: "site", path });
+  },
+  stop: (path) => void conn.request({ t: "site", path, on: false }).catch(() => {}),
+  link: async (url) => (await conn.request({ t: "site-link", url })).note,
+  // (a link between notes, as the preview's: the note it is in kept open)
+  openNote: (path, fragment) => {
+    keepTab(current());
+    go(path, fragment);
+  },
+  openTab: (url) => openTab(url),
+  say: (t) => status.say(t),
+  notice: (path, key, text) => {
+    const tab = tabs.find(path);
+    if (tab !== null) groupView.notice(tab, key, text);
+  },
+  following: () => following.isOn,
+  trusted: () => library.trusted,
+});
+/** This server's build has the Site view (`hello`'s `site`). */
+let siteBuild = false;
+/** Whether the Site view is chosen in place of the preview, for this
+ * library's notes in a para site (remembered for the library on the
+ * device: memory.ts; read again at `hello`, when the library is known). */
+let siteChosen = recall("site") === "on";
+watch("site", (v) => {
+  siteChosen = v === "on";
+  updateSite();
+});
+const siteToggle = element<HTMLButtonElement>("site-toggle");
+iconButton(siteToggle, "world-www", "Site view", "Show this note’s page as its para site builds it, in the preview’s place");
+siteToggle.addEventListener("click", () => switchSite());
+/** Whether the note shown can have a Site view: a note in a para site,
+ * where this build has it. */
+function siteOffered(): boolean {
+  const tab = current();
+  return siteBuild && tab !== null && tab.kind === "markdown" && tab.session.site !== null;
+}
+/** The Site view shown or not, as the note, the choice and the preview's
+ * pane say: on a wide window where the preview's pane shows, on a narrow
+ * one in Read's place. Nothing of it shows for a note it cannot have. */
+function updateSite(): void {
+  const tab = current();
+  const offered = siteOffered();
+  const on = offered && siteChosen && (layout.narrow || previewSwitch.shown);
+  siteToggle.hidden = !offered || previewSwitch.isAbsent;
+  siteToggle.setAttribute("aria-pressed", String(offered && siteChosen));
+  const was = siteView.showing;
+  siteView.show(on && tab !== null ? tab.path : null);
+  if (was !== null && siteView.showing === null && tab !== null) {
+    // the preview again, from the note's last rendering (not filled while
+    // the Site view showed)
+    const r = tab.renderings.current;
+    if (r !== null) preview.show(tab.path, r.html, r.blocks, undefined, r.inner);
+    following.previewChanged();
+  }
+  menusChanged();
+}
+/** The Site view chosen or not (`view.site`, the bar's button, Panda's
+ * menu); chosen while the preview's pane is hidden, the pane shows. */
+function switchSite(): void {
+  siteChosen = !siteChosen;
+  remember("site", siteChosen ? "on" : "off");
+  if (siteChosen && !layout.narrow && !previewSwitch.shown && !previewSwitch.isAbsent) previewSwitch.set(true);
+  updateSite();
+}
 /** Power mode (power.ts): a notebook's cells run through a Jupyter
  * server, only ever at the person's act, in a trusted library. */
 const power = new Power(
@@ -680,6 +766,7 @@ const groupView = new GroupView(tabs.focused, {
   label: (t) => label(t),
   updated: (u) => {
     tableEditor.editorUpdated(u);
+    siteView.editorUpdated(u);
     if (u.selectionSet || u.docChanged || u.focusChanged || u.transactions.some((t) => t.reconfigured)) menusChanged();
   },
 });
@@ -687,7 +774,12 @@ const groupView = new GroupView(tabs.focused, {
 // Jupyter's keys fall through to the text's otherwise)
 offerCommands((name) => power.offers(name) && library.offers(name) && switcher.offers(name));
 conn.onStatus((s) => {
-  if (s !== "open") power.lost();
+  if (s !== "open") {
+    power.lost();
+    // (the server's Site view went with the connection: asked again once
+    // the note is resumed)
+    siteView.lost();
+  }
 });
 /** The page's commands that are not the text's, by name (the text's are
  * in commands.ts). */
@@ -823,6 +915,11 @@ const app: AppCommands = {
   // the sides (panels.ts, layout.ts) and the view's switches
   ...rightSidebar.commands(),
   "view.preview": togglePreview,
+  "view.site": () => {
+    if (!siteOffered()) return false;
+    switchSite();
+    return true;
+  },
   "view.files": () => {
     layout.toggleFiles();
     return true;
@@ -946,6 +1043,7 @@ function situation(): Situation {
     "document-view": tab !== null && !asText,
     "text-view": tab !== null && asText,
     preview: !previewSwitch.isAbsent,
+    site: siteOffered(),
     contents: !rightSidebar.isAbsent("contents"),
     history: !rightSidebar.isAbsent("history"),
     "temporary-tab": tab?.temporary === true,
@@ -979,6 +1077,7 @@ const SWITCHES: Readonly<Record<string, () => boolean>> = {
   "view.history": () => rightSidebar.current?.name === "history",
   "view.hide_markup": () => hidesMarkup,
   "view.follow": () => following.isOn,
+  "view.site": () => siteChosen && siteOffered(),
   "view.show_text": () => current()?.session.shownAsText === true,
   "view.show_document": () => current() !== null && current()?.session.shownAsText === false,
   "view.whitespace": () => showsSpaces,
@@ -2035,6 +2134,10 @@ function showKind(kind: Kind): void {
  * bar's name, the title, the tree's row, the note remembered as last, the
  * address and the history panel. */
 function label(tab: Tab | null): void {
+  // (the Site view follows the note shown)
+  if (tab === null) siteView.detach();
+  else siteView.attach(tab.view);
+  updateSite();
   if (tab === null) {
     // (the tree's row goes with its file; the address is the opening's, or
     // the person's who closed every tab: `leaveEmpty`)
@@ -2530,6 +2633,11 @@ conn.onReady((hello) => {
   lastHello = hello;
   // what the page remembers: the core's, the first time (memory.ts)
   memoryHello(hello);
+  // (the Site view: this build's, the choice the library's; the server's
+  // view itself is asked for again once the note is resumed)
+  siteBuild = hello.site === true;
+  siteChosen = recall("site") === "on";
+  siteView.lost();
   // the tabs this browser tab had open, brought back by a reload (the
   // first `hello` only, and of the same library), or, at a fresh page, the
   // library's remembered by the core: the address's note first, as ever
@@ -2646,6 +2754,7 @@ async function resumeEach(round: number, hello: HelloAnswer): Promise<void> {
     try {
       await tab.session.resume(hello);
       answered(tab.path);
+      if (tab === groupView.shown) updateSite();
       // another note was asked for while the connection was away
       if (tab === groupView.shown && placeOfHash(location.hash).path !== tab.path) void openFromHash();
     } catch (e) {
@@ -2815,7 +2924,9 @@ conn.onEvent((e) => {
       const r = tab.renderings.take(e);
       // a patch of a rendering this page does not have: the whole, then
       if (r === null) void conn.request({ t: "render", path: e.path }).catch(() => {});
-      else if (shown) preview.show(e.path, r.html, r.blocks, e.keep, r.inner);
+      // (kept by the tab while the Site view is in the preview's place:
+      // the preview is filled from it when it shows again)
+      else if (shown && siteView.showing === null) preview.show(e.path, r.html, r.blocks, e.keep, r.inner);
       break;
     }
     case "outputs":
@@ -2845,6 +2956,9 @@ conn.onEvent((e) => {
         if (shown) preview.clear();
       }
       groupView.notice(tab, "unshown", e.styling || e.preview ? e.message : "");
+      break;
+    case "site-page":
+      siteView.event(e);
       break;
     case "saved":
       status.fail("");

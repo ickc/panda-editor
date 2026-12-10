@@ -50,7 +50,7 @@ import { isOneWord, wordPlace } from "./wordpick";
 /** The fractional line at the top of the editor's visible area (12.5: half
  * of line 12 is above it). The first line's share begins at the very top,
  * above the content's padding, so that the top of both panes is line 1. */
-function editorTop(view: EditorView): number {
+export function editorTop(view: EditorView): number {
   const s = view.scrollDOM;
   const pad = view.documentTop - s.getBoundingClientRect().top + s.scrollTop;
   const first = view.lineBlockAt(0);
@@ -92,7 +92,7 @@ function cursorPlace(view: EditorView): { line: number; y: number } | null {
 
 /** Whether a scrolled element (or a document's root) is scrolled to its
  * end, and could scroll at all. */
-function atEnd(e: Element): boolean {
+export function atEnd(e: Element): boolean {
   return e.scrollHeight > e.clientHeight && e.scrollTop + e.clientHeight >= e.scrollHeight - 1;
 }
 

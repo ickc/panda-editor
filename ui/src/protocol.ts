@@ -243,7 +243,14 @@ export type Request =
    * their state"; menustate.ts): the menu bar's commands that cannot act
    * and its switches that are on, sent when it changes, where `hello` says
    * `menus`. */
-  | { t: "menus"; off: string[]; on: string[] };
+  | { t: "menus"; off: string[]; on: string[] }
+  /** The Site view of an open note (added 2026-12-10; DESIGN, "The Site
+   * view"): its pages come as `site-page` events until `on` is false,
+   * another note's view starts, or the note is closed. */
+  | { t: "site"; path: string; on?: boolean }
+  /** Where a link of the Site view's page leads: `url` from the view's
+   * `frame`; the answer names the note, or "". */
+  | { t: "site-link"; url: string };
 
 /** A library of the switcher's list (`libraries`): never its address or
  * path, only what the person reads and the token it is asked by. */
@@ -423,6 +430,10 @@ export interface HelloAnswer {
    * "The manual"): the server refuses every write (`read-only`), and the
    * text takes no typing. */
   "read-only"?: boolean;
+  /** This build has the Site view (added 2026-12-10; siteview.ts): a
+   * note in a para site (`open`'s `site`) can be shown as para builds it.
+   * Absent, it has none. */
+  site?: boolean;
 }
 
 /** Whether the library is trusted on this device (DESIGN, "Trusting a
@@ -468,6 +479,10 @@ export interface OpenAnswer {
   text: string;
   /** Added 2026-11-27; absent from an older core: Markdown. */
   kind?: Kind;
+  /** The para site the note is in (added 2026-12-10, where `hello` says
+   * `site`): its folder in the library ("": the library's root); absent,
+   * none. */
+  site?: string;
 }
 export interface PushAnswer {
   accepted: boolean;
@@ -734,6 +749,9 @@ export interface Answers {
   forget: { libraries: LibraryRow[] };
   manual: Record<string, never>;
   menus: Record<string, never>;
+  /** `site`: the site's folder ("" its root); with `on` false, nothing. */
+  site: { site?: string };
+  "site-link": { note: string };
 }
 
 export type LineEnding = "lf" | "crlf" | "cr";
@@ -825,6 +843,24 @@ export type ServerEvent =
   /** What git is to the library (added 2026-12-03; git.ts): after
    * `hello`, and whenever it changes. */
   | ({ t: "git" } & GitView)
+  /** The Site view's page (added 2026-12-10; siteview.ts): the page para
+   * made of `version` (`html`), loaded from `frame` + `url` (a
+   * capability: it ends with the view); or the site opening, or why
+   * there is no page (`failed`; `slow`: past the time limit, its page
+   * still to come), the last page kept; para's `warnings` with the first
+   * page of each opening of the site. */
+  | {
+      t: "site-page";
+      path: string;
+      version: number;
+      frame: string;
+      url?: string;
+      html?: string;
+      failed?: string;
+      slow?: boolean;
+      opening?: boolean;
+      warnings?: string[];
+    }
   /** An error that answers no request (a save that failed). */
   | { t: "error"; code: string; message: string };
 

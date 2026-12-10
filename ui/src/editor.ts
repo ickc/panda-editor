@@ -228,6 +228,10 @@ export class Session {
   /** The document's kind (the core's, in `open`'s answer): a note, or a
    * file of code or plain text, which has no Markdown (textmode.ts). */
   readonly kind: Kind;
+  /** The para site the note is in (`open`'s `site`: its folder, "" the
+   * library's root), as the core said at its last opening; null: none
+   * (siteview.ts). */
+  site: string | null;
   /** A file of text's language and gutter. */
   private readonly text: TextMode | null;
   /** A note's or an outline's text view (DESIGN, "Kinds and views"): its
@@ -278,6 +282,7 @@ export class Session {
     this.savedText = this.confirmed;
     this.saved = opened.version;
     this.kind = opened.kind ?? "markdown";
+    this.site = opened.site ?? null;
     // (a CSV file's text view is a file of text's, uncoloured; its grid
     // asks the core through the tables' host)
     this.text = this.kind === "text" || this.kind === "csv" ? new TextMode(path) : null;
@@ -811,6 +816,7 @@ export class Session {
     }
     const opened = await this.conn.request({ t: "open", path: this.path });
     this.following = true;
+    this.site = opened.site ?? null;
     if (hello.instance === this.instance) {
       try {
         await this.pull();

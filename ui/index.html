@@ -49,6 +49,9 @@
            right sidebar (panels.ts) opened or closed, its name the panel
            it shows or would show. -->
       <button id="preview-toggle" type="button" class="side-toggle" aria-pressed="true">Preview</button>
+      <!-- The Site view in the preview's place (siteview.ts): only for a
+           note in a para site, where the server has it. -->
+      <button id="site-toggle" type="button" class="side-toggle" aria-pressed="false" hidden>Site view</button>
       <button id="right-toggle" type="button" class="side-toggle" aria-controls="right-sidebar" aria-pressed="false">Contents</button>
       <!-- On a narrow screen one pane at a time: writing, or the
            preview. -->
@@ -107,6 +110,11 @@
              that this page can fill it in place; its own policy (preview.html
              and the server's header) allows no script and no other host. -->
         <iframe id="preview" title="Preview" sandbox="allow-same-origin" src="preview.html"></iframe>
+        <!-- The Site view (siteview.ts): the note's page as para builds it,
+             in the preview's place while chosen. The site's scripts run
+             (allow-scripts) with no origin (no allow-same-origin): nothing
+             of this page is theirs to reach. -->
+        <iframe id="site-frame" title="Site view" sandbox="allow-scripts" src="about:blank"></iframe>
         <!-- In its place for a file of code or plain text (data-kind on the
              body: main.ts's showKind). -->
       </section>
