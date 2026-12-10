@@ -319,11 +319,12 @@ for (const kind of ["restricted", "trusted"] as const) {
       const frame = await siteFrame(page);
 
       // what a script in the frame can do: nothing of the editor's, its
-      // own files only
+      // own files only (soft: a guard taken away shows every way it kept
+      // shut, DESIGN, "The Site view", "Ways out")
       const out = await tryFromInside(frame, c, other.url);
-      for (const k of ["parent-document", "parent-global", "storage", "cookie"]) expect(out[k], k).toMatch(/^blocked/);
+      for (const k of ["parent-document", "parent-global", "storage", "cookie"]) expect.soft(out[k], k).toMatch(/^blocked/);
       expect(out["own"]).toBe("200:OWN-FILE");
-      for (const k of ["library", "up", "encoded", "other-library", "fetch"]) expect(out[k], k).toBe("blocked");
+      for (const k of ["library", "up", "encoded", "other-library", "fetch"]) expect.soft(out[k], k).toBe("blocked");
       // every message from the frame has no origin of the editor's
       const msgs = await got(page);
       expect(new Set(msgs.filter((m) => m.from === "frame").map((m) => m.origin))).toEqual(new Set(["null"]));
@@ -334,7 +335,7 @@ for (const kind of ["restricted", "trusted"] as const) {
       await page.waitForTimeout(1000);
       const ranNow = ranAll(await got(page));
       if (kind === "restricted") {
-        expect(ranNow).toEqual([]);
+        expect.soft(ranNow).toEqual([]);
       } else {
         for (const r of ["inline", "s.js", "m.mjs"]) expect(ranNow, r).toContain(r);
         // (a frame, an object, an embed: none, trusted or not; a `.txt`
@@ -368,11 +369,13 @@ for (const kind of ["restricted", "trusted"] as const) {
       });
       expect(again === "blocked" || again === "404", again).toBe(true);
 
-      // the frame navigating itself, by a script and (8 s) by the note's
-      // refresh: Chromium shows its error page in the frame, the others
-      // keep the page; the editor's page goes nowhere
-      await frame.evaluate((u) => void (location.href = u + "/self"), c.url).catch(() => {});
+      // the frame navigating itself, by the note's refresh (8 s) and then
+      // by a script: stopped by the editor's page's `frame-src 'self'`
+      // (Chromium shows its error page in the frame, the others keep the
+      // page); the editor's page goes nowhere
       await page.waitForTimeout(Math.max(0, 9500 - (Date.now() - shownAt)));
+      await frame.evaluate((u) => void (location.href = u + "/self"), c.url).catch(() => {});
+      await page.waitForTimeout(1000);
       expect(page.url()).toBe(start);
       await expect(page.locator("#editor")).toBeVisible();
       expect(await page.evaluate(() => (window as unknown as { pwned?: string }).pwned)).toBeUndefined();
@@ -385,8 +388,8 @@ for (const kind of ["restricted", "trusted"] as const) {
       // WebRTC is the site's, as on the live site.
       info.annotations.push({ type: "from inside", description: JSON.stringify(out) });
       const hits = kind === "restricted" ? c.hits : c.hits.filter((h) => h !== "udp (stun)");
-      expect(hits).toEqual([]);
-      expect(answered.filter((u) => u.startsWith(c.url))).toEqual([]);
+      expect.soft(hits).toEqual([]);
+      expect.soft(answered.filter((u) => u.startsWith(c.url))).toEqual([]);
 
       // Known limits: WebRTC from a script in the frame. CSP's
       // `webrtc 'block'` (in the restricted policy) is not in every engine;

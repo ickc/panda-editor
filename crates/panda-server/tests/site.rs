@@ -906,3 +906,68 @@ async fn no_worker_outlives_its_server() {
     server.kill();
     assert!(ends(worker[0]).await, "the worker outlived its server");
 }
+
+/// A restricted site's own files never run as scripts: asked for as one
+/// (`Sec-Fetch-Dest`), refused; asked for otherwise, a script's type sent
+/// as plain text (with `nosniff`); para's own (`Bytes`) whatever is asked.
+/// Trusted, the site's file is a script as it is.
+#[tokio::test]
+async fn a_restricted_sites_own_scripts_never_run() {
+    let s = server().await;
+    let mut c = Client::connect(&s).await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    let p = page(&mut c).await;
+    let frame = p["frame"].as_str().unwrap().to_string();
+    let get = |u: &'static str, dest: &'static str| {
+        let (addr, frame) = (s.addr, frame.clone());
+        async move {
+            let h: Vec<(&str, &str)> = if dest.is_empty() {
+                vec![]
+            } else {
+                vec![("Sec-Fetch-Dest", dest)]
+            };
+            let (status, answer) = http_get(addr, &format!("{frame}{u}"), &h).await;
+            let (h, _) = parts(&answer);
+            (
+                status,
+                header(&h, "content-type").unwrap_or("").to_string(),
+                header(&h, "x-content-type-options")
+                    .unwrap_or("")
+                    .to_string(),
+            )
+        }
+    };
+    for dest in [
+        "script",
+        "worker",
+        "sharedworker",
+        "serviceworker",
+        "audioworklet",
+        "paintworklet",
+        "xslt",
+    ] {
+        assert_eq!(get("s.js", dest).await.0, 404, "{dest}");
+        assert_eq!(get("f.txt", dest).await.0, 404, "{dest}");
+    }
+    for dest in ["", "image", "document", "empty"] {
+        let (status, kind, nosniff) = get("s.js", dest).await;
+        assert_eq!(status, 200, "{dest}");
+        assert!(kind.starts_with("text/plain"), "{dest}: {kind}");
+        assert_eq!(nosniff, "nosniff");
+    }
+    // para's own, as a script too
+    assert_eq!(get("assets/para.css", "script").await.0, 200);
+    // trusted: the site's script as it is
+    c.trust().await;
+    let p = page(&mut c).await;
+    let frame = p["frame"].as_str().unwrap().to_string();
+    let (status, answer) = http_get(
+        s.addr,
+        &format!("{frame}s.js"),
+        &[("Sec-Fetch-Dest", "script")],
+    )
+    .await;
+    assert_eq!(status, 200);
+    let (h, _) = parts(&answer);
+    assert!(header(&h, "content-type").unwrap().contains("javascript"));
+}

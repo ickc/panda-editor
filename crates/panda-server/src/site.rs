@@ -7,12 +7,13 @@
 //! - **Finding the site** ([`site_of`]): the nearest folder at or above the
 //!   note, within the library, that holds `parasite.toml`; looked for when
 //!   the note is opened and when its Site view starts, nothing watched.
-//! - **Opening it** ([`Sites`]): a worker started for the site, lazily,
-//!   at its first Site view, which opens it with the library's trust as
-//!   para's; ended and started again when the editor saves the site's
-//!   `parasite.toml` or another file of the site that is not a note, when
-//!   the library's trust changes, when a render passes the time limit, and
-//!   [`SITE_IDLE`] after the site's last view ended. Its cache is in
+//! - **Opening it** ([`Sites`]): one worker for the library, started
+//!   lazily at the first Site view, with the library's trust as para's;
+//!   it opens each site at its first view, again when the editor saves
+//!   the site's `parasite.toml` or another file of the site that is not a
+//!   note. The worker is killed when the library's trust changes, when a
+//!   render passes the time limit, and [`SITE_IDLE`] after the last view
+//!   of the library's sites ended (a site is let go then too). Its cache is in
 //!   Panda's data folder; its output is a folder of that cache that is
 //!   never written: the worker ([`Pages`]) has no `build` and no `update`.
 //! - **Rendering** ([`View`]): the open note's text now, on a blocking
@@ -69,15 +70,16 @@ pub const SITE_TIME: Duration = Duration::from_secs(10);
 /// cold (DESIGN, "The Site view"); six times that. 
 pub const SITE_OPEN_TIME: Duration = Duration::from_secs(120);
 
-/// How long a site's worker stays once the last view of the site ended:
-/// 60 s: a note closed and opened
-/// again, or another note of the site, finds it open; one left alone gives
-/// its memory back.
+/// How long the worker stays once the last view of the library's sites
+/// ended (and a site once its last view ended): 60 s: a note closed and opened again, or another note,
+/// finds it open; one left alone gives its memory back.
 pub const SITE_IDLE: Duration = Duration::from_secs(60);
 
 /// Told with a restricted library's warnings (DESIGN, "The Site view",
 /// "Scripts in a restricted library").
-pub const RESTRICTED_SCRIPTS: &str = "This library is restricted: of the site’s scripts only      para’s built-in theme’s run; the site’s own (its theme folder’s, a note’s) wait until the      library is trusted.";
+pub const RESTRICTED_SCRIPTS: &str = "This library is restricted: of the site’s scripts only \
+     para’s built-in theme’s run; the site’s own (its theme folder’s, a note’s) wait until the \
+     library is trusted.";
 
 /// The most a page sent to a page may be, as for the preview.
 pub const SITE_MAX: usize = RENDERED_MAX;
