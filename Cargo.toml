@@ -9,7 +9,7 @@ exclude = ["crates/panda-app", "crates/panda-ios"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.97"
-license = "AGPL-3.0-or-later"
+license = "GPL-2.0-or-later"
 publish = false
 repository = "https://github.com/ickc/panda-editor"
 

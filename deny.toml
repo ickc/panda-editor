@@ -26,12 +26,13 @@ confidence-threshold = 0.93
 # (the list is decision 9's, whether or not a dependency uses each today)
 unused-allowed-license = "allow"
 # Decision 9 excepts the project's sibling crate: pandadown, since
-# 2026-11-22 under the AGPL-3.0-or-later. No other crate may use it.
+# 2026-11-22 under the AGPL-3.0-or-later (this workspace's own licence is
+# the GPL-2.0-or-later since 2026-12-10). No other crate may use it.
 exceptions = [
     { crate = "pandadown", allow = ["AGPL-3.0-or-later"] },
 ]
 
-# this workspace's own crates (GPL-3.0-or-later, not published)
+# this workspace's own crates (GPL-2.0-or-later, not published)
 [licenses.private]
 ignore = true
 

@@ -1,7 +1,7 @@
 {
   "name": "panda-ui",
   "private": true,
-  "license": "AGPL-3.0-or-later",
+  "license": "GPL-2.0-or-later",
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",

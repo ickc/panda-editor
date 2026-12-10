@@ -10,7 +10,7 @@ url = "https://example.org/panda"
 lang = "en-US"
 theme = "para"
 sitemap = true
-footer = "<p>© 2026 Kolen Cheung · AGPL-3.0-or-later</p>"
+footer = "<p>© 2026 Kolen Cheung · GPL-2.0-or-later</p>"
 
 [[collections]]
 dir = ""
