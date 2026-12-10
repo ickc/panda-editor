@@ -15,7 +15,8 @@
 //!   thread, when the view starts and after each pause in typing
 //!   ([`SITE_PAUSE`]); one render at a time per site, the newest text of
 //!   each view waiting and the older dropped, a result already overtaken
-//!   dropped, a render past [`SITE_TIME`] abandoned and said in words.
+//!   dropped, a render past [`SITE_TIME`] said in words (its page shown
+//!   if it ends before a newer text).
 //!   Nothing of it holds a document's lock while it works.
 //! - **The frame** ([`serve`]): the page and what it asks for, under
 //!   `/site/CAP/`, where `CAP` is a capability of 128 random bits that
@@ -50,21 +51,22 @@ use crate::docs::{ConnId, Doc, Outbox, RENDERED_MAX, Refusal, Shared};
 /// the newest text winning, makes a slow page throttle itself.
 pub const SITE_PAUSE: Duration = Duration::from_millis(500);
 
-/// How long one page may take before it is abandoned and the person told:
-/// 10 s, five times the worst page seen under load (the same measurement).
-/// The render itself cannot be stopped (parasite has no way to): its
-/// result is dropped when it ends, and the site's next render waits for
-/// it.
+/// How long one page may take before the person is told it is slow: 10 s,
+/// five times the worst page seen under load (the same measurement). The
+/// render itself cannot be stopped (parasite has no way to): the site's
+/// next render waits for it, and its page is shown when it ends unless a
+/// newer text came meanwhile.
 pub const SITE_TIME: Duration = Duration::from_secs(10);
 
 /// The most a page sent to a page may be, as for the preview.
 pub const SITE_MAX: usize = RENDERED_MAX;
 
-/// What the person is told of a render abandoned.
+/// What the person is told of a render past the limit.
 fn too_slow() -> String {
     format!(
-        "The site’s page took longer than {} s to make, and was given up: the last page made is \
-         shown. (A filter of the site may be slow, or stuck.)",
+        "The site’s page is taking longer than {} s to make: the last page made is shown until \
+         it ends. (A filter of the site may be slow, or stuck; the first page in a restricted \
+         library may take a minute.)",
         SITE_TIME.as_secs()
     )
 }
@@ -498,11 +500,21 @@ impl Slot {
             slot.next(&sites2, s);
         });
         sites.spawn(async move {
-            match tokio::time::timeout(limit, result).await {
-                Ok(Ok((made, false))) => view.deliver(made),
-                Ok(Ok((_, true))) => {}
-                Ok(Err(_)) => {}
-                Err(_) => view.slow(version),
+            let mut result = result;
+            let got = match tokio::time::timeout(limit, &mut result).await {
+                Ok(got) => got,
+                Err(_) => {
+                    // said, and still awaited: a page that ends late is
+                    // shown if nothing newer came meanwhile (the first
+                    // untrusted page of a process, which compiles
+                    // libpandoc.wasm, takes longer than the limit when
+                    // wasmtime's cache is cold)
+                    view.slow(version);
+                    result.await
+                }
+            };
+            if let Ok((made, false)) = got {
+                view.deliver(made);
             }
         });
     }

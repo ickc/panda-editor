@@ -30,6 +30,11 @@ unused-allowed-license = "allow"
 # may use it.
 exceptions = [
     { crate = "pandadown", allow = ["GPL-2.0-or-later"] },
+    # the Site view's (DESIGN, "The Site view"): para and libpandoc's
+    # binding, siblings too, GPL-2.0-or-later
+    { crate = "parasite", allow = ["GPL-2.0-or-later"] },
+    { crate = "libpandoc", allow = ["GPL-2.0-or-later"] },
+    { crate = "libpandoc-sys", allow = ["GPL-2.0-or-later"] },
 ]
 
 # this workspace's own crates (GPL-2.0-or-later, not published)
@@ -43,5 +48,6 @@ wildcards = "allow"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# panir, through pandadown (BSD-3-Clause)
-allow-git = ["https://github.com/ickc/panir"]
+# panir, through pandadown (BSD-3-Clause); libpandoc-rs,
+# through para (the Site view's; GPL-2.0-or-later)
+allow-git = ["https://github.com/ickc/panir", "https://github.com/ickc/libpandoc-rs"]

@@ -10,3 +10,5 @@ playwright-report/
 /manual/output
 # what Panda writes into the manual when it is opened as a library here
 /manual/.panda/
+# libpandoc's release, fetched by scripts/libpandoc.sh for the Site view's build
+/.libpandoc

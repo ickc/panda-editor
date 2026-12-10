@@ -41,7 +41,13 @@
     const raw = a.getAttribute("href") ?? "";
     let url;
     try {
-      url = new URL(raw, document.baseURI);
+      // a link from the site's root (`/x`): from the frame's site root,
+      // which is not its origin's (DESIGN, "The frame's address")
+      const root = /^\/site\/[0-9a-f]{32}\//.exec(location.pathname);
+      url =
+        root !== null && raw.startsWith("/") && !raw.startsWith("//")
+          ? new URL(raw.slice(1), location.origin + root[0])
+          : new URL(raw, document.baseURI);
     } catch {
       e.preventDefault();
       return;

@@ -478,7 +478,8 @@ async fn typing_makes_the_page_again_after_a_pause() {
 }
 
 /// One render at a time per site; the newest text wins and a result
-/// overtaken is dropped; a render past the limit is given up, in words.
+/// overtaken is dropped; a render past the limit is said, in words, and
+/// shown when it ends unless overtaken.
 #[tokio::test]
 async fn a_slow_page_throttles_itself_and_is_given_up() {
     let s = server().await;
@@ -517,10 +518,31 @@ async fn a_slow_page_throttles_itself_and_is_given_up() {
     .await;
     let p = page(&mut c).await;
     assert_eq!(p["slow"], true, "{p}");
-    assert!(p["failed"].as_str().unwrap().contains("given up"), "{p}");
-    // its page, when it ends, is not sent
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert!(!c.pending.iter().any(|m| m["t"] == "site-page"));
+    assert!(
+        p["failed"].as_str().unwrap().contains("taking longer"),
+        "{p}"
+    );
+    // its page, when it ends, is shown: nothing newer came
+    let p = page(&mut c).await;
+    assert_eq!(p["version"].as_u64(), Some(version + 1), "{p}");
+    assert!(p["html"].as_str().unwrap().contains("y"), "{p}");
+    assert!(p.get("failed").is_none(), "{p}");
+    // past the limit again, and overtaken: never shown
+    c.request(
+        json!({"t": "push", "path": "blog/posts/note.md", "version": version + 1,
+        "updates": [{"client": "test", "changes": insert(11, 11, "z")}]}),
+    )
+    .await;
+    let p = page(&mut c).await;
+    assert_eq!(p["slow"], true, "{p}");
+    c.request(
+        json!({"t": "push", "path": "blog/posts/note.md", "version": version + 2,
+        "updates": [{"client": "test", "changes": insert(12, 12, "w")}]}),
+    )
+    .await;
+    s.state.sites.set_time_limit(Duration::from_secs(10));
+    let p = page(&mut c).await;
+    assert_eq!(p["version"].as_u64(), Some(version + 3), "{p}");
 }
 
 #[tokio::test]

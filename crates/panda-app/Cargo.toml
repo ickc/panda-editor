@@ -23,6 +23,11 @@ path = "src/main.rs"
 # which holds the secret, said on standard error when PANDA_SHOW_ADDRESS is
 # set. Never in the shipped bundle.
 bench = []
+# The Site view (DESIGN, "The Site view"): para's page of a note, through
+# libpandoc. Off until the bundle carries libpandoc's library and its wasm
+# (DESIGN, "The Site view", "The macOS application's worker and libpandoc"); then
+# made a default here.
+site = ["panda-server/site"]
 
 [build-dependencies]
 tauri-build = { version = "2.5", default-features = false }
