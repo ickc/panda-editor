@@ -5,9 +5,8 @@ dist/
 test-results/
 playwright-report/
 *.local
-# the manual's built site and para.site's record store (DESIGN, "The manual"):
-# no slash at the end, so that a link in its place is ignored too
+# the manual's built site (DESIGN, "The manual"): no slash at the end, so that
+# a link in its place is ignored too
 /manual/output
-/manual/.para/
 # what Panda writes into the manual when it is opened as a library here
 /manual/.panda/

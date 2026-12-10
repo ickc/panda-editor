@@ -1,20 +1,17 @@
-# The manual's site, built by para.site (DESIGN, "The manual"), apart from the editor's
-# pixi.toml: `pixi run build` in this folder writes output/
+# The manual's site, built by para (DESIGN, "The manual"), apart from the editor's
+# pixi.toml: `pixi run para-install` once per machine, then `pixi run build` in
+# this folder writes output/. para has pandoc built in and runs no filter here,
+# so the environment needs nothing.
 [workspace]
 name = "panda-manual"
 channels = ["conda-forge"]
 platforms = ["osx-arm64", "linux-64"]
 
 [dependencies]
-# the pandoc para.site's build is checked with
-pandoc = "==3.10"
-python = ">=3.12"
-
-[pypi-dependencies]
-pandoc-para = { version = "==0.4.2", extras = ["search"] }
 
 [tasks]
-build = { cmd = "parasite", description = "Build the manual with para.site into output/" }
-preview = { cmd = "parasite --watch '**/*.md'", description = "Rebuild what you save into output/, serving nothing (for when output/ is already served)" }
-serve = { cmd = "parasite --serve --watch '**/*.md'", description = "Rebuild what you save and serve output/ on localhost:5500, reloading the page" }
-clean = { cmd = "rm -rf output .para", description = "Remove the built site and para.site's record store" }
+para-install = { cmd = "curl -fsSL https://raw.githubusercontent.com/ickc/parasite-rs/main/scripts/install | sh -s -- $HOME/.local/opt/para", description = "Install or update para in ~/.local/opt/para (shared by every site on this machine)" }
+# -o: output/ may be a link to where the site is served, which para follows in
+# a site it does not trust only when named on the command line
+build = { cmd = "$HOME/.local/opt/para/bin/para build -o output", description = "Build the manual with para into output/" }
+check = { cmd = "$HOME/.local/opt/para/bin/para check -o output", description = "Check that every built page is well-formed XHTML5" }
