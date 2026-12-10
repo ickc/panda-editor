@@ -49,10 +49,34 @@ fn make_site(library: &Path) {
     std::fs::write(site.join("static/s.js"), "document.title = 'ran';\n").unwrap();
 }
 
+/// A server whose sites are opened by Cargo's build of the worker.
 async fn server() -> Server {
     let s = start().await;
     make_site(s.library.path());
+    s.state
+        .sites
+        .set_worker(PathBuf::from(env!("CARGO_BIN_EXE_panda-site")));
     s
+}
+
+/// Whether process `pid` runs (Linux: its `/proc` entry, not a zombie).
+#[cfg(target_os = "linux")]
+fn alive(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+        s.rsplit(')')
+            .next()
+            .is_some_and(|r| !r.trim_start().starts_with('Z'))
+    })
+}
+
+/// Waits up to 5 s for `pid` to end.
+#[cfg(target_os = "linux")]
+async fn ends(pid: u32) -> bool {
+    let start = Instant::now();
+    while alive(pid) && start.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    !alive(pid)
 }
 
 /// The answer's headers, by lower-case name, and its body.
@@ -128,7 +152,14 @@ async fn the_page_and_its_frame_in_a_restricted_library() {
     assert_eq!(p["path"], "blog/posts/note.md");
     let html = p["html"].as_str().unwrap_or_else(|| panic!("{p}"));
     assert!(html.contains("A note"), "{html}");
-    assert!(p["warnings"].is_array(), "{p}");
+    // (para's warnings, and what a restricted library does not run)
+    let warnings = p["warnings"].as_array().unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w == panda_server::site::RESTRICTED_SCRIPTS),
+        "{p}"
+    );
     let frame = p["frame"].as_str().unwrap();
     let url = p["url"].as_str().unwrap();
     assert!(
@@ -478,8 +509,8 @@ async fn typing_makes_the_page_again_after_a_pause() {
 }
 
 /// One render at a time per site; the newest text wins and a result
-/// overtaken is dropped; a render past the limit is said, in words, and
-/// shown when it ends unless overtaken.
+/// overtaken is dropped; a render past the limit is stopped and said, in
+/// words (a made-up site, which cannot be killed: its result dropped).
 #[tokio::test]
 async fn a_slow_page_throttles_itself_and_is_given_up() {
     let s = server().await;
@@ -509,8 +540,13 @@ async fn a_slow_page_throttles_itself_and_is_given_up() {
             .iter()
             .any(|m| m["t"] == "site-page" && m.get("opening").is_none())
     );
-    // past the limit: said, the last page kept
-    s.state.sites.set_time_limit(Duration::from_millis(300));
+    // past the limit (not a first page): stopped, said, the last page
+    // kept; the render's page, when it ends, never shown
+    s.state.sites.set_limits(
+        Duration::from_millis(300),
+        Duration::from_secs(10),
+        Duration::from_secs(60),
+    );
     c.request(
         json!({"t": "push", "path": "blog/posts/note.md", "version": version,
         "updates": [{"client": "test", "changes": insert(10, 10, "y")}]}),
@@ -518,31 +554,23 @@ async fn a_slow_page_throttles_itself_and_is_given_up() {
     .await;
     let p = page(&mut c).await;
     assert_eq!(p["slow"], true, "{p}");
-    assert!(
-        p["failed"].as_str().unwrap().contains("taking longer"),
-        "{p}"
-    );
-    // its page, when it ends, is shown: nothing newer came
-    let p = page(&mut c).await;
-    assert_eq!(p["version"].as_u64(), Some(version + 1), "{p}");
-    assert!(p["html"].as_str().unwrap().contains("y"), "{p}");
-    assert!(p.get("failed").is_none(), "{p}");
-    // past the limit again, and overtaken: never shown
+    assert!(p["failed"].as_str().unwrap().contains("stopped"), "{p}");
+    // the next text: the site opened again (a new worker), its first page
+    // given the longer limit
     c.request(
         json!({"t": "push", "path": "blog/posts/note.md", "version": version + 1,
         "updates": [{"client": "test", "changes": insert(11, 11, "z")}]}),
     )
     .await;
-    let p = page(&mut c).await;
-    assert_eq!(p["slow"], true, "{p}");
-    c.request(
-        json!({"t": "push", "path": "blog/posts/note.md", "version": version + 2,
-        "updates": [{"client": "test", "changes": insert(12, 12, "w")}]}),
-    )
-    .await;
-    s.state.sites.set_time_limit(Duration::from_secs(10));
-    let p = page(&mut c).await;
-    assert_eq!(p["version"].as_u64(), Some(version + 3), "{p}");
+    let p = loop {
+        let p = page(&mut c).await;
+        if p["html"].is_string() {
+            break p;
+        }
+        assert_eq!(p["slow"], true, "{p}");
+    };
+    assert_eq!(p["version"].as_u64(), Some(version + 2), "{p}");
+    assert!(p["html"].as_str().unwrap().contains("yz"), "{p}");
 }
 
 #[tokio::test]
@@ -681,6 +709,9 @@ async fn the_frame_needs_no_secret() {
     let secret = "s".repeat(32);
     let s = start_with_secret("k@x", &secret).await;
     make_site(s.library.path());
+    s.state
+        .sites
+        .set_worker(PathBuf::from(env!("CARGO_BIN_EXE_panda-site")));
     let login = [("Tailscale-User-Login", "k@x")];
     let ws = {
         let mut req =
@@ -719,4 +750,145 @@ async fn the_frame_needs_no_secret() {
     }
     // and the guard holds there: no Tailscale login, no answer
     assert_eq!(http_get(s.addr, &at, &[]).await.0, 403);
+}
+
+/// A trusted site's filter that never ends: its render stopped at the
+/// limit, the worker and the filter killed (its process group), and the
+/// next text's page made by a new worker.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_stuck_filter_is_stopped_with_its_worker() {
+    let s = server().await;
+    let pids = tempfile::tempdir().unwrap();
+    std::fs::create_dir(s.file("blog/f")).unwrap();
+    std::fs::write(
+        s.file("blog/f/stuck.sh"),
+        format!(
+            "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *STUCK*) echo $$ > '{}/filter'; exec sleep 60;; esac\nprintf '%s' \"$in\"\n",
+            pids.path().display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        s.file("blog/f/stuck.sh"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    std::fs::write(
+        s.file("blog/parasite.toml"),
+        format!("{CONFIG}\n[read]\nfilters = [{{ external = \"f/stuck.sh\" }}]\n"),
+    )
+    .unwrap();
+    s.state.sites.set_limits(
+        Duration::from_secs(2),
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    let mut c = Client::connect(&s).await;
+    c.trust().await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    let p = page(&mut c).await;
+    assert!(p["html"].is_string(), "{p}");
+    let worker = s.state.sites.worker_pids();
+    assert_eq!(worker.len(), 1);
+    let len = NOTE.encode_utf16().count();
+    c.request(
+        json!({"t": "push", "path": "blog/posts/note.md", "version": 0,
+        "updates": [{"client": "test", "changes": insert(len, len, "STUCK")}]}),
+    )
+    .await;
+    let p = page(&mut c).await;
+    assert_eq!(p["slow"], true, "{p}");
+    assert!(p["failed"].as_str().unwrap().contains("stopped"), "{p}");
+    assert!(ends(worker[0]).await, "the worker still runs");
+    let filter: u32 = std::fs::read_to_string(pids.path().join("filter"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(ends(filter).await, "the filter still runs");
+    // the next text: a new worker, a page
+    c.request(
+        json!({"t": "push", "path": "blog/posts/note.md", "version": 1,
+        "updates": [{"client": "test", "changes": [len, [5, "fine"]]}]}),
+    )
+    .await;
+    let p = page(&mut c).await;
+    assert!(p["html"].as_str().unwrap().contains("fine"), "{p}");
+    assert_ne!(s.state.sites.worker_pids(), worker);
+}
+
+/// The worker is a process of its own: it ends when the trust changes,
+/// and when the site has had no view for the idle time.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_worker_ends_with_trust_and_idleness() {
+    let s = server().await;
+    s.state.sites.set_limits(
+        Duration::from_secs(10),
+        Duration::from_secs(120),
+        Duration::from_millis(500),
+    );
+    let mut c = Client::connect(&s).await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    page(&mut c).await;
+    let first = s.state.sites.worker_pids();
+    assert_eq!(first.len(), 1);
+    assert_ne!(first[0], std::process::id());
+    // trust changed: that worker ends; another, trusted, makes the page
+    c.trust().await;
+    assert!(ends(first[0]).await, "the restricted worker still runs");
+    let p = page(&mut c).await;
+    assert!(p["html"].is_string(), "{p}");
+    let second = s.state.sites.worker_pids();
+    assert_eq!(second.len(), 1);
+    // the view off: the worker stays a while, then ends
+    c.request(json!({"t": "site", "path": "blog/posts/note.md", "on": false}))
+        .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(alive(second[0]));
+    assert!(ends(second[0]).await, "the idle worker still runs");
+    assert!(s.state.sites.worker_pids().is_empty());
+    // a view again: a new one
+    c.request(json!({"t": "site", "path": "blog/posts/note.md"}))
+        .await;
+    assert!(page(&mut c).await["html"].is_string());
+    assert_eq!(s.state.sites.worker_pids().len(), 1);
+}
+
+/// No worker outlives its server: killed (SIGKILL, no chance to end it),
+/// the server's end closes the worker's input, and the worker ends.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn no_worker_outlives_its_server() {
+    let library = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    make_site(library.path());
+    let (mut server, addr) = spawn_server(library.path(), data.path(), 0);
+    let mut c = Client::connect_to(addr).await;
+    c.request(json!({"t": "hello", "protocol": 0, "client": "t"}))
+        .await;
+    let a = site_on(&mut c, "blog/posts/note.md").await;
+    assert_eq!(a["site"], "blog", "{a}");
+    assert!(page(&mut c).await["html"].is_string());
+    // the server's child named panda-site
+    let parent = server.0.id();
+    let worker: Vec<u32> = std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            let rest: Vec<&str> = stat
+                .rsplit(')')
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .collect();
+            stat.contains("(panda-site)") && rest.get(1) == Some(&parent.to_string().as_str())
+        })
+        .collect();
+    assert_eq!(worker.len(), 1, "{worker:?}");
+    server.kill();
+    assert!(ends(worker[0]).await, "the worker outlived its server");
 }

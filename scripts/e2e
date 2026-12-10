@@ -64,7 +64,8 @@ panda_site=""
 if (. scripts/libpandoc.sh >/dev/null); then
     . scripts/libpandoc.sh
     cargo build --release --quiet -p panda-server --features site
-    panda_site=${CARGO_TARGET_DIR:-target}/release/panda-site
+    # (beside its worker, panda-site, which it starts from there)
+    panda_site=${CARGO_TARGET_DIR:-target}/release/panda-with-site
     cp "${CARGO_TARGET_DIR:-target}/release/panda" "$panda_site"
 else
     echo "== no libpandoc: the Site view's tests skip" >&2

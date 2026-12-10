@@ -1,22 +1,27 @@
 //! The Site view (DESIGN.md, "The Site view"): a note of a para site shown
 //! as para builds its page, beside the preview, in a sealed frame. Built
-//! only with the `site` feature (it links libpandoc through parasite).
+//! only with the `site` feature. para and libpandoc run in a worker, a
+//! program of its own (`panda-site`, beside `panda`; [`wire`]): this
+//! process never links them.
 //!
 //! - **Finding the site** ([`site_of`]): the nearest folder at or above the
 //!   note, within the library, that holds `parasite.toml`; looked for when
 //!   the note is opened and when its Site view starts, nothing watched.
-//! - **Opening it** ([`Sites`]): once per site, lazily, on a blocking
-//!   thread, with the library's trust as para's; again when the editor
-//!   saves the site's `parasite.toml` or another file of the site that is
-//!   not a note, and when the library's trust changes. Its cache is in
+//! - **Opening it** ([`Sites`]): a worker started for the site, lazily,
+//!   at its first Site view, which opens it with the library's trust as
+//!   para's; ended and started again when the editor saves the site's
+//!   `parasite.toml` or another file of the site that is not a note, when
+//!   the library's trust changes, when a render passes the time limit, and
+//!   [`SITE_IDLE`] after the site's last view ended. Its cache is in
 //!   Panda's data folder; its output is a folder of that cache that is
-//!   never written: the wrapper ([`Pages`]) has no `build` and no `update`.
+//!   never written: the worker ([`Pages`]) has no `build` and no `update`.
 //! - **Rendering** ([`View`]): the open note's text now, on a blocking
 //!   thread, when the view starts and after each pause in typing
 //!   ([`SITE_PAUSE`]); one render at a time per site, the newest text of
 //!   each view waiting and the older dropped, a result already overtaken
-//!   dropped, a render past [`SITE_TIME`] said in words (its page shown
-//!   if it ends before a newer text).
+//!   dropped, a render past [`SITE_TIME`] stopped (its worker killed) and
+//!   said in words; the first page of a worker may take [`SITE_OPEN_TIME`]
+//!   (libpandoc.wasm compiled when wasmtime's cache is cold).
 //!   Nothing of it holds a document's lock while it works.
 //! - **The frame** ([`serve`]): the page and what it asks for, under
 //!   `/site/CAP/`, where `CAP` is a capability of 128 random bits that
@@ -43,6 +48,8 @@ use sha2::{Digest, Sha256};
 use crate::AppState;
 use crate::docs::{ConnId, Doc, Outbox, RENDERED_MAX, Refusal, Shared};
 
+pub mod wire;
+
 /// How long typing must pause before the Site view's page is made again:
 /// 500 ms after the last change (from
 /// `Site::preview` timed on nine sites under load: site medians
@@ -51,24 +58,45 @@ use crate::docs::{ConnId, Doc, Outbox, RENDERED_MAX, Refusal, Shared};
 /// the newest text winning, makes a slow page throttle itself.
 pub const SITE_PAUSE: Duration = Duration::from_millis(500);
 
-/// How long one page may take before the person is told it is slow: 10 s,
-/// five times the worst page seen under load (the same measurement). The
-/// render itself cannot be stopped (parasite has no way to): the site's
-/// next render waits for it, and its page is shown when it ends unless a
-/// newer text came meanwhile.
+/// How long one page may take: 10 s, five times the worst page seen under
+/// load (the same measurement). Past it the render is stopped (its worker
+/// killed, started again at the next) and the person told.
 pub const SITE_TIME: Duration = Duration::from_secs(10);
+
+/// How long a worker's first page may take (it is told slow at
+/// [`SITE_TIME`] all the same): the first restricted page of a process
+/// compiles libpandoc.wasm, 20 s on an idle machine with wasmtime's cache
+/// cold (DESIGN, "The Site view"); six times that. 
+pub const SITE_OPEN_TIME: Duration = Duration::from_secs(120);
+
+/// How long a site's worker stays once the last view of the site ended:
+/// 60 s: a note closed and opened
+/// again, or another note of the site, finds it open; one left alone gives
+/// its memory back.
+pub const SITE_IDLE: Duration = Duration::from_secs(60);
+
+/// Told with a restricted library's warnings (DESIGN, "The Site view",
+/// "Scripts in a restricted library").
+pub const RESTRICTED_SCRIPTS: &str = "This library is restricted: of the site’s scripts only      para’s built-in theme’s run; the site’s own (its theme folder’s, a note’s) wait until the      library is trusted.";
 
 /// The most a page sent to a page may be, as for the preview.
 pub const SITE_MAX: usize = RENDERED_MAX;
 
-/// What the person is told of a render past the limit.
-fn too_slow() -> String {
-    format!(
-        "The site’s page is taking longer than {} s to make: the last page made is shown until \
-         it ends. (A filter of the site may be slow, or stuck; the first page in a restricted \
-         library may take a minute.)",
-        SITE_TIME.as_secs()
-    )
+/// What the person is told of a render past the limit: stopped, or (a
+/// worker's first page) still awaited.
+fn too_slow(stopped: bool, limit: Duration) -> String {
+    match stopped {
+        true => format!(
+            "The site’s page took longer than {} s to make and was stopped: the last page made is \
+             shown. (A filter of the site may be slow, or stuck.)",
+            limit.as_secs()
+        ),
+        false => format!(
+            "The site’s page is taking longer than {} s to make: the last page made is shown until \
+             it ends. (The first page in a restricted library may take a minute.)",
+            limit.as_secs()
+        ),
+    }
 }
 
 /// The name of a para site's config, in its folder.
@@ -119,6 +147,12 @@ pub trait Pages: Send + Sync {
     fn page_url(&self, source: &Path) -> Option<String>;
     /// What opening the site left out, and why.
     fn warnings(&self) -> Vec<String>;
+    /// Ends it at once (its worker killed): what runs fails.
+    fn stop(&self) {}
+    /// Its worker's process number, while it runs (the tests').
+    fn pid(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// How a site is opened: parasite's in the build, a made-up one in tests.
@@ -127,50 +161,219 @@ pub trait Opener: Send + Sync {
     fn open(&self, root: &Path, trusted: bool, cache: &Path) -> Result<Arc<dyn Pages>, String>;
 }
 
-/// parasite's: `Site::open` with the library's trust as para's, its cache
-/// in Panda's data folder and its output a folder of that cache, never
-/// written (only [`Pages`]' four calls are ever made).
-struct Para;
+/// The worker's program: `panda-site` beside this one (the macOS
+/// application's `Contents/MacOS`, the dev server's build folder).
+fn worker_beside() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let w = exe.parent()?.join("panda-site");
+    w.is_file().then_some(w)
+}
 
-/// An opened site, and only what the Site view may do with it.
-struct ParaSite(parasite::Site);
+/// libpandoc.wasm beside the worker, or in the bundle's `Resources`: given
+/// to it as `LIBPANDOC_WASM` (libpandoc-rs otherwise looks only where the
+/// build found it).
+fn wasm_beside(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    [
+        dir.join("libpandoc.wasm"),
+        dir.join("../Resources/libpandoc.wasm"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+}
 
-impl Opener for Para {
+/// Sites opened by workers: one program `exe` per site, started here.
+struct WorkerOpener {
+    exe: PathBuf,
+}
+
+impl Opener for WorkerOpener {
     fn open(&self, root: &Path, trusted: bool, cache: &Path) -> Result<Arc<dyn Pages>, String> {
-        let trust = match trusted {
-            true => parasite::Trust::Trusted,
-            false => parasite::Trust::Untrusted,
-        };
-        let options = parasite::Options {
-            output: Some(cache.join("output-never-written")),
-            cache: Some(cache.join("cache")),
-            config: None,
-        };
-        parasite::Site::open(root, trust, options)
-            .map(|s| Arc::new(ParaSite(s)) as Arc<dyn Pages>)
-            .map_err(|e| e.to_string())
+        let mut cmd = std::process::Command::new(&self.exe);
+        cmd.arg(root)
+            .arg(cache)
+            .arg(if trusted { "trusted" } else { "restricted" })
+            .current_dir(cache)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::inherit());
+        // a process group of its own: its filters end with it
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        if std::env::var_os("LIBPANDOC_WASM").is_none()
+            && let Some(w) = wasm_beside(&self.exe)
+        {
+            cmd.env("LIBPANDOC_WASM", w);
+        }
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("{}: {e}", self.exe.display()))?;
+        let worker = Worker::new(child);
+        let answer = worker.call(serde_json::json!({"op": "open"}), b"", None)?;
+        let mut warnings: Vec<String> = answer
+            .head
+            .get("warnings")
+            .and_then(|w| w.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !trusted {
+            warnings.push(RESTRICTED_SCRIPTS.to_string());
+        }
+        Ok(Arc::new(WorkerPages { worker, warnings }))
     }
 }
 
-impl Pages for ParaSite {
-    fn preview(&self, source: &Path, text: &str) -> Result<Vec<u8>, String> {
-        self.0.preview(source, text).map_err(|e| e.to_string())
-    }
+/// A running worker: its input, and the answers awaited by number.
+struct Worker {
+    pid: u32,
+    child: Mutex<Option<std::process::Child>>,
+    input: Mutex<Option<std::process::ChildStdin>>,
+    pending: Arc<Mutex<HashMap<u64, std::sync::mpsc::Sender<wire::Frame>>>>,
+    ended: Arc<AtomicBool>,
+    next: AtomicU64,
+}
 
-    fn resource(&self, url: &str) -> Option<Resource> {
-        Some(match self.0.resource(url)? {
-            parasite::Resource::Bytes { bytes } => Resource::Bytes(bytes),
-            parasite::Resource::File(p) => Resource::File(p),
-            parasite::Resource::Page(p) => Resource::Page(p),
+impl Worker {
+    fn new(mut child: std::process::Child) -> Arc<Worker> {
+        let pending: Arc<Mutex<HashMap<u64, std::sync::mpsc::Sender<wire::Frame>>>> =
+            Arc::default();
+        let ended = Arc::new(AtomicBool::new(false));
+        let input = child.stdin.take();
+        if let Some(out) = child.stdout.take() {
+            let (pending, ended) = (pending.clone(), ended.clone());
+            std::thread::spawn(move || {
+                let mut out = std::io::BufReader::new(out);
+                while let Ok(Some(f)) = wire::read(&mut out) {
+                    let id = f.head.get("id").and_then(serde_json::Value::as_u64);
+                    if let Some(tx) = id.and_then(|i| lock(&pending).remove(&i)) {
+                        let _ = tx.send(f);
+                    }
+                }
+                ended.store(true, Ordering::SeqCst);
+                lock(&pending).clear();
+            });
+        } else {
+            ended.store(true, Ordering::SeqCst);
+        }
+        Arc::new(Worker {
+            pid: child.id(),
+            child: Mutex::new(Some(child)),
+            input: Mutex::new(input),
+            pending,
+            ended,
+            next: AtomicU64::new(1),
         })
     }
 
+    /// Asks, and waits for the answer (`wait` at most).
+    fn call(
+        &self,
+        mut head: serde_json::Value,
+        body: &[u8],
+        wait: Option<Duration>,
+    ) -> Result<wire::Frame, String> {
+        const ENDED: &str = "The site’s worker ended.";
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        head["id"] = id.into();
+        let (tx, rx) = std::sync::mpsc::channel();
+        lock(&self.pending).insert(id, tx);
+        if self.ended.load(Ordering::SeqCst) {
+            lock(&self.pending).remove(&id);
+            return Err(ENDED.into());
+        }
+        {
+            let mut input = lock(&self.input);
+            let Some(w) = input.as_mut() else {
+                return Err(ENDED.into());
+            };
+            if wire::write(w, &head, body).is_err() {
+                return Err(ENDED.into());
+            }
+        }
+        let f = match wait {
+            Some(d) => rx.recv_timeout(d).map_err(|_| ENDED.to_string())?,
+            None => rx.recv().map_err(|_| ENDED.to_string())?,
+        };
+        if let Some(e) = f.head.get("error") {
+            return Err(e.as_str().unwrap_or("para failed").to_string());
+        }
+        Ok(f)
+    }
+
+    /// Kills it and its process group (a trusted site's filters).
+    fn stop(&self) {
+        self.ended.store(true, Ordering::SeqCst);
+        lock(&self.input).take();
+        if let Some(mut c) = lock(&self.child).take() {
+            // (before it is waited for: its number is still its own)
+            #[cfg(unix)]
+            if let Some(pid) = i32::try_from(self.pid)
+                .ok()
+                .and_then(rustix::process::Pid::from_raw)
+            {
+                let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+            }
+            let _ = c.kill();
+            std::thread::spawn(move || {
+                let _ = c.wait();
+            });
+        }
+        lock(&self.pending).clear();
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// An opened site, in its worker, and only what the Site view may do with
+/// it.
+struct WorkerPages {
+    worker: Arc<Worker>,
+    warnings: Vec<String>,
+}
+
+impl Pages for WorkerPages {
+    fn preview(&self, source: &Path, text: &str) -> Result<Vec<u8>, String> {
+        let source = source.to_str().ok_or("The note’s name is not UTF-8.")?;
+        let head = serde_json::json!({"op": "preview", "source": source});
+        Ok(self.worker.call(head, text.as_bytes(), None)?.body)
+    }
+
+    fn resource(&self, url: &str) -> Option<Resource> {
+        let head = serde_json::json!({"op": "resource", "url": url});
+        let f = self.worker.call(head, b"", Some(SITE_TIME)).ok()?;
+        let path = || f.head.get("path")?.as_str().map(PathBuf::from);
+        match f.head.get("kind")?.as_str()? {
+            "bytes" => Some(Resource::Bytes(Cow::Owned(f.body.clone()))),
+            "file" => Some(Resource::File(path()?)),
+            "page" => Some(Resource::Page(path()?)),
+            _ => None,
+        }
+    }
+
     fn page_url(&self, source: &Path) -> Option<String> {
-        self.0.page_url(source)
+        let head = serde_json::json!({"op": "page_url", "source": source.to_str()?});
+        let f = self.worker.call(head, b"", Some(SITE_TIME)).ok()?;
+        f.head.get("url")?.as_str().map(String::from)
     }
 
     fn warnings(&self) -> Vec<String> {
-        self.0.warnings().to_vec()
+        self.warnings.clone()
+    }
+
+    fn stop(&self) {
+        self.worker.stop();
+    }
+
+    fn pid(&self) -> Option<u32> {
+        (!self.worker.ended.load(Ordering::SeqCst)).then_some(self.worker.pid)
     }
 }
 
@@ -184,14 +387,17 @@ pub struct Sites {
     /// Where each site's cache goes (`sites/` in the library's folder of
     /// the data folder); `None` without a data folder: no Site view.
     cache: Option<PathBuf>,
-    opener: RwLock<Arc<dyn Opener>>,
+    /// How sites are opened: a worker beside this program; `None` when
+    /// there is none (the Site view then refused, `hello` silent).
+    opener: RwLock<Option<Arc<dyn Opener>>>,
     slots: Mutex<HashMap<String, Arc<Slot>>>,
     /// The live capabilities, each its view's.
     caps: Mutex<HashMap<String, Arc<View>>>,
     /// The runtime, for the work handed on from a blocking thread.
     runtime: Mutex<Option<tokio::runtime::Handle>>,
-    /// [`SITE_TIME`], but in the tests.
-    limit: Mutex<Duration>,
+    /// [`SITE_TIME`], [`SITE_OPEN_TIME`] and [`SITE_IDLE`], but in the
+    /// tests.
+    limits: Mutex<(Duration, Duration, Duration)>,
 }
 
 /// One site of the library: its opened state, and the renders waiting.
@@ -208,9 +414,14 @@ struct SlotState {
     opened: Option<Opened>,
     /// How many times it was opened: a view is told the warnings of each.
     opens: u64,
-    /// A render (with an opening) is running, past the limit or not: the
-    /// next waits for it.
+    /// A render (with an opening) is running: the next waits for it.
     busy: bool,
+    /// A page was made by the site as opened now (its worker's first may
+    /// take longer).
+    rendered: bool,
+    /// The views of the site that live: none for [`SITE_IDLE`], its
+    /// worker ends.
+    views: usize,
     /// The newest render each view waits for (one each: the newest text
     /// wins).
     waiting: Vec<Job>,
@@ -297,28 +508,55 @@ impl Sites {
         Arc::new(Sites {
             shared,
             cache,
-            opener: RwLock::new(Arc::new(Para)),
+            opener: RwLock::new(
+                worker_beside().map(|exe| Arc::new(WorkerOpener { exe }) as Arc<dyn Opener>),
+            ),
             slots: Mutex::new(HashMap::new()),
             caps: Mutex::new(HashMap::new()),
             runtime: Mutex::new(None),
-            limit: Mutex::new(SITE_TIME),
+            limits: Mutex::new((SITE_TIME, SITE_OPEN_TIME, SITE_IDLE)),
         })
+    }
+
+    /// Whether this server can show the Site view: a worker beside it.
+    pub fn available(&self) -> bool {
+        self.opener
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
     }
 
     /// Sites opened by `opener` from now on (the tests' made-up sites).
     #[doc(hidden)]
     pub fn set_opener(&self, opener: Arc<dyn Opener>) {
-        *self.opener.write().unwrap_or_else(|e| e.into_inner()) = opener;
+        *self.opener.write().unwrap_or_else(|e| e.into_inner()) = Some(opener);
         for slot in lock(&self.slots).values() {
-            lock(&slot.state).opened = None;
+            slot.kill();
         }
     }
 
-    /// A render said to be slow after `limit` (the tests': [`SITE_TIME`]
-    /// is 10 s).
+    /// Sites opened by the worker program `exe` from now on (the tests':
+    /// Cargo's build of it is not beside the tests' program).
     #[doc(hidden)]
-    pub fn set_time_limit(&self, limit: Duration) {
-        *lock(&self.limit) = limit;
+    pub fn set_worker(&self, exe: PathBuf) {
+        self.set_opener(Arc::new(WorkerOpener { exe }));
+    }
+
+    /// The limits: a page's, a worker's first page's, and a worker's
+    /// without a view (the tests': [`SITE_TIME`], [`SITE_OPEN_TIME`],
+    /// [`SITE_IDLE`]).
+    #[doc(hidden)]
+    pub fn set_limits(&self, time: Duration, open_time: Duration, idle: Duration) {
+        *lock(&self.limits) = (time, open_time, idle);
+    }
+
+    /// The process numbers of the workers running (the tests').
+    #[doc(hidden)]
+    pub fn worker_pids(&self) -> Vec<u32> {
+        lock(&self.slots)
+            .values()
+            .filter_map(|s| lock(&s.state).opened.as_ref().and_then(|o| o.pages.pid()))
+            .collect()
     }
 
     /// The view of capability `token`, while it lives.
@@ -354,6 +592,11 @@ impl Sites {
                  has a parasite.toml.",
             );
         };
+        if !self.available() {
+            return refuse(
+                "This build of Panda has no Site view: its worker (panda-site) is not beside it.",
+            );
+        }
         if self.cache.is_none() {
             return refuse(
                 "The Site view needs Panda’s data folder (for para’s cache), and it cannot be \
@@ -379,6 +622,7 @@ impl Sites {
                 })
                 .clone()
         };
+        lock(&slot.state).views += 1;
         let view = Arc::new(View {
             sites: Arc::downgrade(self),
             conn,
@@ -418,7 +662,7 @@ impl Sites {
             if !(config || (!note && file.starts_with(&slot.root))) {
                 continue;
             }
-            lock(&slot.state).opened = None;
+            slot.kill();
             let views: Vec<Arc<View>> = lock(&self.caps)
                 .values()
                 .filter(|v| Arc::ptr_eq(&v.slot, &slot))
@@ -435,7 +679,7 @@ impl Sites {
         self.cache.clone().unwrap_or_default().join(&id[..16])
     }
 
-    fn opener(&self) -> Arc<dyn Opener> {
+    fn opener(&self) -> Option<Arc<dyn Opener>> {
         self.opener
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -485,11 +729,14 @@ impl Slot {
         };
         s.busy = true;
         let opened = s.opened.clone();
+        // a worker's first page may take longer (said slow all the same)
+        let trusted = self.shared_trust(sites);
+        let fresh = !(s.rendered && opened.as_ref().is_some_and(|o| o.trusted == trusted));
         drop(s);
         let (done, result) = tokio::sync::oneshot::channel();
         let (slot, sites2, view) = (self.clone(), sites.clone(), job.view.clone());
         let version = job.version;
-        let limit = *lock(&sites.limit);
+        let (limit, open_limit, _) = *lock(&sites.limits);
         sites.spawn_blocking(move || {
             let made = slot.render(&sites2, opened, job);
             // (overtaken: a newer text of the same view waits; seen before
@@ -500,22 +747,83 @@ impl Slot {
             s.busy = false;
             slot.next(&sites2, s);
         });
+        let slot = self.clone();
         sites.spawn(async move {
             let mut result = result;
             let got = match tokio::time::timeout(limit, &mut result).await {
                 Ok(got) => got,
+                Err(_) if fresh => {
+                    view.slow(version, false, limit);
+                    match tokio::time::timeout(open_limit.saturating_sub(limit), &mut result).await
+                    {
+                        Ok(got) => got,
+                        Err(_) => {
+                            slot.kill();
+                            return view.slow(version, true, open_limit);
+                        }
+                    }
+                }
                 Err(_) => {
-                    // said, and still awaited: a page that ends late is
-                    // shown if nothing newer came meanwhile (the first
-                    // untrusted page of a process, which compiles
-                    // libpandoc.wasm, takes longer than the limit when
-                    // wasmtime's cache is cold)
-                    view.slow(version);
-                    result.await
+                    // stopped: its worker killed (the render fails at
+                    // once, and the next starts another)
+                    slot.kill();
+                    return view.slow(version, true, limit);
                 }
             };
             if let Ok((made, false)) = got {
                 view.deliver(made);
+            }
+        });
+    }
+
+    fn shared_trust(&self, sites: &Sites) -> bool {
+        sites.shared.trust_now().0.trusted
+    }
+
+    /// Ends the site as opened (its worker killed); the next render opens
+    /// it again.
+    fn kill(&self) {
+        let opened = {
+            let mut s = lock(&self.state);
+            s.rendered = false;
+            s.opened.take()
+        };
+        if let Some(o) = opened {
+            o.pages.stop();
+        }
+    }
+
+    /// Ends the site as opened if it was opened with another trust.
+    fn kill_unless(&self, trusted: bool) {
+        let other = lock(&self.state)
+            .opened
+            .as_ref()
+            .is_some_and(|o| o.trusted != trusted);
+        if other {
+            self.kill();
+        }
+    }
+
+    /// A view of the site ended: with none left for [`SITE_IDLE`], its
+    /// worker ends.
+    fn left(self: &Arc<Slot>, sites: &Arc<Sites>) {
+        let none = {
+            let mut s = lock(&self.state);
+            s.views = s.views.saturating_sub(1);
+            s.views == 0
+        };
+        if !none {
+            return;
+        }
+        let (slot, idle) = (self.clone(), lock(&sites.limits).2);
+        sites.spawn(async move {
+            tokio::time::sleep(idle).await;
+            let idle = {
+                let s = lock(&slot.state);
+                s.views == 0 && !s.busy
+            };
+            if idle {
+                slot.kill();
             }
         });
     }
@@ -527,15 +835,21 @@ impl Slot {
         let opened = match opened.filter(|o| o.trusted == trusted) {
             Some(o) => o,
             None => {
+                // (one opened with the other trust: its worker ends first)
+                self.kill_unless(trusted);
                 job.view.opening(job.version);
                 let cache = sites.cache_of(self);
                 let made = std::fs::create_dir_all(&cache)
                     .map_err(|e| format!("{}: {e}", cache.display()))
-                    .and_then(|()| sites.opener().open(&self.root, trusted, &cache));
+                    .and_then(|()| match sites.opener() {
+                        Some(o) => o.open(&self.root, trusted, &cache),
+                        None => Err("This build of Panda has no Site view.".into()),
+                    });
                 match made {
                     Ok(pages) => {
                         let mut s = lock(&self.state);
                         s.opens += 1;
+                        s.rendered = false;
                         let o = Opened {
                             trusted,
                             pages,
@@ -564,6 +878,12 @@ impl Slot {
             .pages
             .preview(&job.source, &job.text)
             .map(|b| String::from_utf8_lossy(&b).into_owned());
+        {
+            let mut s = lock(&self.state);
+            if s.opened.as_ref().is_some_and(|o| o.open == opened.open) {
+                s.rendered = true;
+            }
+        }
         Made {
             view: job.view.clone(),
             version: job.version,
@@ -708,6 +1028,10 @@ impl View {
                     if lock(&self.cap).trusted != trusted {
                         self.rotate(trusted);
                     }
+                    // (the site's worker ends at once: it was opened with
+                    // the other trust)
+                    let slot = self.slot.clone();
+                    let _ = tokio::task::spawn_blocking(move || slot.kill_unless(trusted)).await;
                     again = true;
                 }
             }
@@ -753,12 +1077,12 @@ impl View {
         }
     }
 
-    fn slow(&self, version: u64) {
+    fn slow(&self, version: u64, stopped: bool, limit: Duration) {
         if self.ended.load(Ordering::SeqCst) {
             return;
         }
         self.send(version, |m| {
-            m.failed = Some(too_slow());
+            m.failed = Some(too_slow(stopped, limit));
             m.slow = true;
         });
     }
@@ -784,13 +1108,14 @@ impl View {
         if self.ended.swap(true, Ordering::SeqCst) {
             return;
         }
-        if let Some(sites) = self.sites.upgrade() {
-            let token = lock(&self.cap).token.clone();
-            lock(&sites.caps).remove(&token);
-        }
         lock(&self.slot.state)
             .waiting
             .retain(|j| !std::ptr::eq(Arc::as_ptr(&j.view), self));
+        if let Some(sites) = self.sites.upgrade() {
+            let token = lock(&self.cap).token.clone();
+            lock(&sites.caps).remove(&token);
+            self.slot.left(&sites);
+        }
         self.end.notify_one();
     }
 

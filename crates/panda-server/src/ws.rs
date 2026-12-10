@@ -307,7 +307,10 @@ impl Conn {
                         .as_ref()
                         .is_some_and(|s| s.wants_menus()),
                     read_only: self.state.docs.library().is_read_only(),
-                    site: cfg!(feature = "site"),
+                    #[cfg(feature = "site")]
+                    site: self.state.sites.available(),
+                    #[cfg(not(feature = "site"))]
+                    site: false,
                 };
                 self.send(Message::ok(id, answer));
                 // what git is to the library, when it is anything (a page

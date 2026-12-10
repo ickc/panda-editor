@@ -701,12 +701,9 @@ fn a_few_thousand_versions_stream_in_bounded_memory() {
     );
     // every version's whole bytes are in the stream...
     assert!(size > 90_000_000, "{size}");
-    // ...but only one at a time in memory (with the Site view built in,
-    // libpandoc's library is mapped and relocated at start: about 55 MB
-    // more, whatever the command; DESIGN, "The Site view")
-    let bound = if cfg!(feature = "site") { 100 } else { 40 };
+    // ...but only one at a time in memory
     if let Some(k) = peak {
-        assert!(k < bound * 1024, "peak {k} KiB");
+        assert!(k < 40 * 1024, "peak {k} KiB");
     }
     assert!(took < Duration::from_secs(60), "{took:?}");
 }

@@ -12,6 +12,14 @@ repository.workspace = true
 name = "panda"
 path = "src/main.rs"
 
+# The Site view's worker (DESIGN, "The Site view", "The worker"): the one
+# program of Panda's that links libpandoc, started by the server from
+# beside its own; built with the `site` feature only.
+[[bin]]
+name = "panda-site"
+path = "src/bin/panda-site.rs"
+required-features = ["site"]
+
 [dependencies]
 panda-core.workspace = true
 axum.workspace = true
@@ -33,8 +41,9 @@ tokio-tungstenite = { workspace = true, optional = true }
 # library, a sibling folder as pandadown is (GPL-2.0-or-later),
 # with what starts a process (a trusted site's external filters) and
 # nothing else: no search, no OpenCC (whole-site steps a preview never
-# takes). It links libpandoc, found at build time as libpandoc-rs finds it
-# (`LIBPANDOC_PREFIX`).
+# takes). Used by the worker (`panda-site`) only: `panda` never refers to
+# it, so does not link libpandoc (found at build time as libpandoc-rs
+# finds it, `LIBPANDOC_PREFIX`).
 parasite = { path = "../../../parasite-rs/parasite", default-features = false, features = ["subprocess"], optional = true }
 # (for `DEP_PANDOC_RPATH` in build.rs: Cargo passes a `links` crate's
 # values only to the packages that depend on it directly; the revision is
@@ -42,6 +51,9 @@ parasite = { path = "../../../parasite-rs/parasite", default-features = false, f
 libpandoc-sys = { git = "https://github.com/ickc/libpandoc-rs", rev = "16efc7934415c5452ebd755c6604a1a265d20166", optional = true }
 # (the frame script's hash, for its policy)
 sha2 = { workspace = true, optional = true }
+# (the worker's process group ended with it; its frames kept apart from
+# what else writes to its standard output)
+rustix = { version = "1", features = ["process", "stdio"], optional = true }
 
 [features]
 default = ["jupyter"]
@@ -64,12 +76,13 @@ jupyter = [
     "dep:tokio-tungstenite",
 ]
 # The Site view (DESIGN, "The Site view"): a note of a para site shown as
-# para builds its page, by libpandoc. Not a default: it needs libpandoc at
-# build time and beside the binary at run time, which the iOS application
-# and a plain `cargo build` do not have. On for the `panda` of the dev
-# server (scripts/deploy-dev) and for the macOS application (panda-app).
-# Without it none of it is compiled, and `hello` says nothing of it.
-site = ["dep:parasite", "dep:libpandoc-sys", "dep:sha2"]
+# para builds its page, by libpandoc, in a worker (`panda-site`, built
+# with it) beside `panda`. Not a default: the worker needs libpandoc at
+# build time and beside it at run time, which the iOS application and a
+# plain `cargo build` do not have. On for the dev server
+# (scripts/deploy-dev). Without it none of it is compiled, and `hello`
+# says nothing of it.
+site = ["dep:parasite", "dep:libpandoc-sys", "dep:sha2", "dep:rustix"]
 
 [dev-dependencies]
 tempfile.workspace = true
