@@ -61,7 +61,7 @@ export const SITE_NOTICES = ["site", "site-warnings", "site-restricted"] as cons
 /** What a restricted library's Site view leaves out (DESIGN, "The Site
  * view", the policies). */
 export const RESTRICTED =
-  "Restricted library: the Site view loads nothing from other hosts (web fonts, MathJax from a CDN), runs no inline script of a page, and of the site’s filters only its wasm filters. Trusting this library (the shield in the bar) shows the page as the site has it.";
+  "Restricted library: the Site view loads nothing from other hosts (web fonts, MathJax from a CDN), runs none of the site’s own scripts (the theme’s do run), and of its filters only the wasm ones. Trusting this library (the shield in the bar) shows the page as the site has it.";
 
 interface Loaded {
   frame: string;

@@ -115,6 +115,6 @@ For a note inside such a folder, Panda can show its page as para builds it, in t
   Clicking a heading in the Site view puts the cursor on that heading in the editor.
   A heading the page has no matching id for is skipped.
 - **Links.** A link to another note of the site opens that note; other links open in a new browser tab, as the preview's do.
-- **In a restricted library**, the page loads nothing from other hosts (a theme's web fonts or MathJax from a CDN do not load), runs none of its inline scripts, and of the site's filters only its wasm filters run; the status line says so once (its × puts the words away), and "Trust this library", under the shield, lifts it.
+- **In a restricted library**, the page loads nothing from other hosts (a theme's web fonts or MathJax from a CDN do not load), runs none of the site's own scripts (its theme's do run), and of the site's filters only its wasm filters run; the status line says so once (its × puts the words away), and "Trust this library", under the shield, lifts it.
 - **What it is not.** The Site view shows the one note's page: no listings, no search, no site sidebar or other pages are made.
   To see the whole site, build it with para.

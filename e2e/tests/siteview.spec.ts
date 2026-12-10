@@ -38,7 +38,7 @@ static = ""
 /** A made-up MathJax (the site's own script): "typesets" each formula
  * span it is given (a mark and a count), and counts its calls, as
  * MathJax 3's `typesetPromise` would be called. */
-const MATHJAX = `window.MathJax = {
+const MATHJAX = `const mj = {
   calls: 0,
   typesetPromise(nodes) {
     this.calls++;
@@ -51,7 +51,10 @@ const MATHJAX = `window.MathJax = {
     return Promise.resolve();
   },
 };
-addEventListener("DOMContentLoaded", () => window.MathJax.typesetPromise());
+// (kept: the theme's own MathJax, from a CDN in a trusted library, would
+// take its place)
+Object.defineProperty(window, "MathJax", { value: mj, writable: false, configurable: false });
+addEventListener("DOMContentLoaded", () => mj.typesetPromise());
 `;
 
 /** Writes a site named `name` in `library`, its notes under `posts/`;
@@ -289,7 +292,7 @@ test.describe("the Site view", () => {
   test("a page made again: only the blocks that changed, the scroll, typeset formulas and the page's state kept; a new head is a load", async ({ page }, info) => {
     test.setTimeout(150_000);
     const engine = info.project.name;
-    const server = own("restricted");
+    const server = own("trusted"); // (a restricted site's own files are not run as scripts: its MathJax, here)
     const blocks = Array.from({ length: 300 }, (_, i) => (i % 3 === 0 ? `Block ${i} with $x_{${i}}^2 + y$ in it.` : i % 3 === 1 ? `$$\\sum_{k=0}^{${i}} k$$` : `Block ${i}, plain words.`)).join("\n\n");
     const notes = writeSite(server.library, `blocks-${engine}`, { long: `---\ntitle: Long\n---\n\n<script src="../mj.js"></script>\n\n${blocks}\n` });
     await openAt(page, server.url, notes["long"]!);
@@ -452,8 +455,11 @@ test.describe("the Site view", () => {
     await openAt(page, server.url, notes["long"]!);
     await page.evaluate(() => localStorage.setItem("panda:follow", "off"));
     await page.reload();
-    await expect.poll(() => editorDoc(page)).toContain("Block 298");
+    await expect.poll(() => editorDoc(page)).toContain("Block 297");
     await expect(page.locator("#status")).toHaveAttribute("data-state", /saved/);
+    await expect(page.locator("#site-toggle")).toBeVisible();
+    if ((await page.locator("#site-toggle").getAttribute("aria-pressed")) === "true") await page.locator("#site-toggle").click();
+    await expect(page.locator("#preview")).toBeVisible();
     const cursorAt = (words: string) =>
       page.evaluate((w) => {
         type View = { state: { doc: { toString: () => string } }; dispatch: (t: object) => void; focus: () => void };
