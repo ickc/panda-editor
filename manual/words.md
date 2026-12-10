@@ -97,3 +97,24 @@ Characters of no width (a zero-width space, a word joiner, a byte-order mark) ar
 : The pane beside the editor that shows the note as it reads, drawn by pandoc's rules.
   It is not a view: a note shown as text keeps it.
   It follows the cursor as you write, unless you turn "Reading follows writing" off in Panda's menu.
+
+## A para site
+
+A folder with a `parasite.toml` in it is a **para site**: para builds a website from its notes, with the site's own theme, filters and links.
+For a note inside such a folder, Panda can show its page as para builds it, in the preview's place: the **Site view**.
+
+- **Turning it on.** The globe beside the preview's eye, at the top, or "Site view" in Panda's menu.
+  On a phone, choose it in Panda's menu; it then takes Read's place.
+  Panda remembers the choice for the library, on this device.
+  For a note outside a site, and where Panda was built without para, there is no globe and the preview shows as usual.
+- **While you write.** The page is made again half a second after you stop typing.
+  Only the parts of the page that changed are put in, so it does not jump; a new title or another change to the page's head loads it again, at the same place.
+  "Making this note's page…", "slow" and "could not make this page" (with para's message) are said in the status line; when a page cannot be made, the last one made stays.
+- **Kept together by headings.** The Site view follows the editor by its headings: the heading at or above the editor's top line (or the cursor's line, when you move the cursor) is shown at the same height.
+  Scrolling the Site view with the pointer in it moves the editor the same way.
+  Clicking a heading in the Site view puts the cursor on that heading in the editor.
+  A heading the page has no matching id for is skipped.
+- **Links.** A link to another note of the site opens that note; other links open in a new browser tab, as the preview's do.
+- **In a restricted library**, the page loads nothing from other hosts (a theme's web fonts or MathJax from a CDN do not load), runs none of its inline scripts, and of the site's filters only its wasm filters run; the status line says so once (its × puts the words away), and "Trust this library", under the shield, lifts it.
+- **What it is not.** The Site view shows the one note's page: no listings, no search, no site sidebar or other pages are made.
+  To see the whole site, build it with para.

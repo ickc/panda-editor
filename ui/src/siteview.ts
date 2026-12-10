@@ -23,7 +23,7 @@
 import { Transaction } from "@codemirror/state";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
 
-import { atEnd, editorTop } from "./follow";
+import { atEnd } from "./follow";
 import type { Pane } from "./layout";
 import type { ServerEvent } from "./protocol";
 import { frameMessage, headingIds, headOf, linkTarget } from "./sitemsg";
@@ -61,7 +61,7 @@ export const SITE_NOTICES = ["site", "site-warnings", "site-restricted"] as cons
 /** What a restricted library's Site view leaves out (DESIGN, "The Site
  * view", the policies). */
 export const RESTRICTED =
-  "Restricted library: the Site view loads nothing from other hosts (web fonts, MathJax from a CDN), runs no inline script of a page and none of the site’s filters. Trusting this library (the shield in the bar) shows the page as the site has it.";
+  "Restricted library: the Site view loads nothing from other hosts (web fonts, MathJax from a CDN), runs no inline script of a page, and of the site’s filters only its wasm filters. Trusting this library (the shield in the bar) shows the page as the site has it.";
 
 interface Loaded {
   frame: string;
@@ -432,7 +432,7 @@ export class SiteView {
   /** A position's height in the editor's visible area, in pixels from its
    * top (negative: above it). */
   private heightOf(view: EditorView, pos: number): number {
-    return view.documentTop + view.lineBlockAt(pos).top - view.scrollDOM.getBoundingClientRect().top;
+    return docTop(view) + view.lineBlockAt(pos).top - view.scrollDOM.getBoundingClientRect().top;
   }
 
   /** The Site view placed from the editor: the heading at or above the
@@ -448,7 +448,7 @@ export class SiteView {
     if (how === "cursor") at = view.state.selection.main.head;
     else {
       if (atEnd(view.scrollDOM)) return post({ top: 1e7 });
-      at = view.state.doc.line(Math.max(1, Math.floor(editorTop(view)))).from;
+      at = topLine(view);
     }
     let i = -1;
     for (let k = 0; k < hs.length && hs[k]!.pos <= at; k++) i = k;
@@ -477,7 +477,7 @@ export class SiteView {
 
   /** The editor placed from the Site view (it leads): the heading at or
    * above the Site view's top at the height it has there. */
-  private placeEditor(): void {
+  private placeEditor(again = false): void {
     const view = this.view;
     if (view === null || !visible(view.scrollDOM) || !visible(this.frame)) return;
     const hs = this.found();
@@ -492,8 +492,15 @@ export class SiteView {
     const blockTop = view.lineBlockAt(h.pos).top;
     const next = hs[i + 1];
     const room = next === undefined ? Infinity : view.lineBlockAt(next.pos).top - blockTop;
-    const pad = view.documentTop - s.getBoundingClientRect().top + s.scrollTop;
+    const pad = docTop(view) - s.getBoundingClientRect().top + s.scrollTop;
     s.scrollTop = pad + blockTop + Math.min(room, this.top - h.y);
+    // (again once CodeMirror has drawn the lines there, as placeSite)
+    if (!again)
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          if (this.leader === "site" && this.view === view) this.placeEditor(true);
+        }),
+      );
   }
 
   /** A heading clicked in the Site view: the editor's cursor at it, at
@@ -518,7 +525,7 @@ export class SiteView {
     const view = this.view;
     if (this.path === null || view === null || !this.hooks.following()) return;
     if (from === "editor" && visible(view.scrollDOM)) {
-      const at = view.state.doc.line(Math.max(1, Math.floor(editorTop(view)))).from;
+      const at = topLine(view);
       const hs = this.found();
       let i = -1;
       for (let k = 0; k < hs.length && hs[k]!.pos <= at; k++) i = k;
@@ -544,4 +551,18 @@ export class SiteView {
       });
     }
   }
+}
+
+/** Where the editor's document begins on the screen, read now: CodeMirror's
+ * `documentTop` is its last measure's, before a scroll that has not been
+ * measured yet (in Firefox and WebKit the scroll event comes first). */
+function docTop(view: EditorView): number {
+  const c = view.contentDOM;
+  return c.getBoundingClientRect().top + (parseFloat(getComputedStyle(c).paddingTop) || 0);
+}
+
+/** Where the line at the editor's top begins, read now (see docTop); a
+ * line a pixel under the top counts as at it. */
+function topLine(view: EditorView): number {
+  return view.lineBlockAtHeight(Math.max(0, view.scrollDOM.getBoundingClientRect().top - docTop(view) + 1)).from;
 }

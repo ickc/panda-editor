@@ -18,7 +18,7 @@
 //                                     from the top (y may be negative)
 //     {panda: "scroll", top}          scrolled to `top`
 //   out, to the parent:
-//     {panda: "ready"}                the page is loaded (a frame later)
+//     {panda: "ready"}                the page is loaded
 //     {panda: "shown", version}       a page handed in is in place (a
 //                                     frame later); "full" when it could
 //                                     not be put in by its blocks: the
@@ -272,9 +272,9 @@
   addEventListener("DOMContentLoaded", () => {
     if (document.body !== null) own(document.body);
     if (typeof ResizeObserver === "function") new ResizeObserver(remeasure).observe(document.documentElement);
-    requestAnimationFrame(() => {
-      say({ panda: "ready" });
-      headings();
-    });
+    // (ready at once: a frame out of view may get no animation frame in
+    // WebKit; the headings once laid out)
+    say({ panda: "ready" });
+    requestAnimationFrame(headings);
   });
 })();

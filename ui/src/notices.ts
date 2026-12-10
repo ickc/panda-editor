@@ -24,8 +24,10 @@ export interface NoticeLine {
 /** The notices a person may dismiss, each told by something else on the
  * page for as long as it is true: the bar's name says "(removed on disk)",
  * and the preview shows the long code block plain. `unshown` is not one:
- * an empty preview and no colours say nothing of why. */
-export const DISMISSABLE: ReadonlySet<string> = new Set(["removed-on-disk", "code-plain"]);
+ * an empty preview and no colours say nothing of why. The Site view's warnings and its restricted library's line
+ * too: the page shows what para made of them, the shield says the
+ * library is restricted. */
+export const DISMISSABLE: ReadonlySet<string> = new Set(["removed-on-disk", "code-plain", "site-warnings", "site-restricted"]);
 
 export class Notices {
   /** Each notice's words, by its key, in the order raised. */

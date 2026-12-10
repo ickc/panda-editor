@@ -165,7 +165,9 @@ const editorHeightOf = (page: Page, words: string) =>
   page.evaluate((w) => {
     type View = { state: { doc: { toString: () => string } }; lineBlockAt: (p: number) => { top: number }; documentTop: number; scrollDOM: HTMLElement };
     const v = (document.querySelector(".cm-content") as unknown as { cmTile: { root: { view: View } } }).cmTile.root.view;
-    return v.documentTop + v.lineBlockAt(v.state.doc.toString().indexOf(w)).top - v.scrollDOM.getBoundingClientRect().top;
+    const c = (v as unknown as { contentDOM: HTMLElement }).contentDOM;
+    const top = c.getBoundingClientRect().top + parseFloat(getComputedStyle(c).paddingTop);
+    return top + v.lineBlockAt(v.state.doc.toString().indexOf(w)).top - v.scrollDOM.getBoundingClientRect().top;
   }, words);
 
 /** The editor's top line's text. */
@@ -173,9 +175,9 @@ const editorTopLine = (page: Page) =>
   page.evaluate(() => {
     type View = { state: { doc: { lineAt: (p: number) => { text: string } } }; lineBlockAtHeight: (h: number) => { from: number }; documentTop: number; scrollDOM: HTMLElement };
     const v = (document.querySelector(".cm-content") as unknown as { cmTile: { root: { view: View } } }).cmTile.root.view;
-    const s = v.scrollDOM;
-    const pad = v.documentTop - s.getBoundingClientRect().top + s.scrollTop;
-    return v.state.doc.lineAt(v.lineBlockAtHeight(s.scrollTop - pad + 2).from).text;
+    const c = (v as unknown as { contentDOM: HTMLElement }).contentDOM;
+    const top = c.getBoundingClientRect().top + parseFloat(getComputedStyle(c).paddingTop);
+    return v.state.doc.lineAt(v.lineBlockAtHeight(v.scrollDOM.getBoundingClientRect().top - top + 2).from).text;
   });
 
 /** Where an element of the Site view is from its view's top. */
