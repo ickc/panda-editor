@@ -12,8 +12,9 @@
 // - The preview's frame stays in the page, not displayed, and is not
 //   filled while the Site view shows (main.ts): a key costs what it costs
 //   with the preview hidden.
-// - States are the tab's notices (notices.ts), as `unshown` is: the site
-//   opening, a render slow or failed (the last page kept under), para's
+// - States are the tab's notices (notices.ts), as `unshown` is: the Site
+//   view prepared (once, a restricted library's), the site opening, a
+//   render slow or failed (the last page kept under), para's
 //   warnings, and what a restricted library leaves out.
 // - Kept together by headings: the editor's headings' ids (written, or
 //   pandoc's for their words) against those the frame reports. The rules
@@ -62,6 +63,11 @@ export const SITE_NOTICES = ["site", "site-warnings", "site-restricted"] as cons
  * view", the policies). */
 export const RESTRICTED =
   "Restricted library: the Site view loads nothing from other hosts (web fonts, MathJax from a CDN), runs none of the site’s own scripts (the theme’s do run), and of its filters only the wasm ones. Trusting this library (the shield in the bar) shows the page as the site has it.";
+
+/** Said while a restricted library's Site view is prepared (DESIGN, "The
+ * Site view", "Preparing"): pandoc's wasm compiled for this computer, once,
+ * 12 to 55 s as measured. */
+export const PREPARING = "Preparing the Site view for restricted libraries: pandoc is compiled for this computer, once (it can take a minute)…";
 
 interface Loaded {
   frame: string;
@@ -196,6 +202,10 @@ export class SiteView {
       const w = e.warnings;
       const some = w.slice(0, 3).join("; ");
       this.hooks.notice(path, "site-warnings", w.length === 0 ? "" : `Para’s warnings for this site (${w.length}): ${some}${w.length > 3 ? `; and ${w.length - 3} more` : ""}.`);
+    }
+    if (e.preparing === true) {
+      this.hooks.notice(path, "site", PREPARING);
+      return;
     }
     if (e.opening === true) {
       this.hooks.notice(path, "site", "Opening the site (its settings, theme and pages)…");

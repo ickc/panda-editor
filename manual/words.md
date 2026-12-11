@@ -110,6 +110,7 @@ For a note inside such a folder, Panda can show its page as para builds it, in t
 - **While you write.** The page is made again half a second after you stop typing.
   Only the parts of the page that changed are put in, so it does not jump; a new title or another change to the page's head loads it again, at the same place.
   "Making this note's page…", "slow" and "could not make this page" (with para's message) are said in the status line; when a page cannot be made, the last one made stays.
+  The first Site view in a restricted library on a computer (and again after an update of Panda's pandoc) first says "Preparing the Site view…": pandoc is compiled for this computer, once, which can take a minute and much memory.
 - **Kept together by headings.** The Site view follows the editor by its headings: the heading at or above the editor's top line (or the cursor's line, when you move the cursor) is shown at the same height.
   Scrolling the Site view with the pointer in it moves the editor the same way.
   Clicking a heading in the Site view puts the cursor on that heading in the editor.

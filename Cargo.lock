@@ -1563,10 +1563,11 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 [[package]]
 name = "libpandoc"
 version = "0.1.0"
-source = "git+https://github.com/ickc/libpandoc-rs?rev=f497283cd57acae4f590eedb26aac1d246bb6977#f497283cd57acae4f590eedb26aac1d246bb6977"
+source = "git+https://github.com/ickc/libpandoc-rs?rev=8212803ed02663516ea47086ed77e9621ed5be56#8212803ed02663516ea47086ed77e9621ed5be56"
 dependencies = [
  "libpandoc-sys",
  "panir",
+ "rayon",
  "serde_json",
  "sha2 0.11.1",
  "wasmtime",
@@ -1576,7 +1577,7 @@ dependencies = [
 [[package]]
 name = "libpandoc-sys"
 version = "0.1.0"
-source = "git+https://github.com/ickc/libpandoc-rs?rev=f497283cd57acae4f590eedb26aac1d246bb6977#f497283cd57acae4f590eedb26aac1d246bb6977"
+source = "git+https://github.com/ickc/libpandoc-rs?rev=8212803ed02663516ea47086ed77e9621ed5be56#8212803ed02663516ea47086ed77e9621ed5be56"
 dependencies = [
  "pkg-config",
 ]
@@ -1989,6 +1990,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libpandoc",
  "libpandoc-sys",
  "native-tls",
  "notify",
