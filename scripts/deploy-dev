@@ -23,7 +23,9 @@
 #   PANDA_DEV_HTTPS  the port on the tailnet: 443, 8443 or 10000 (8443)
 #
 # Each build goes to its own folder under $PANDA_DEV_HOME/builds and
-# `current` points at the newest; old builds are left for a person to prune.
+# `current` points at the newest; the newest 10 are kept (an earlier one
+# put back by pointing `current` at it and restarting the service), older
+# ones removed once the new one answers.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 home="${PANDA_DEV_HOME:-$HOME/.local/share/panda-dev}"
@@ -169,6 +171,19 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
     sleep 0.3
 done
 healthy
+
+# The builds before the newest 10, removed now that the new one answers
+# (30-60 MB each). Their names
+# begin with the date, so the glob's order is their age; `current` is
+# never removed.
+keep=10
+current_build=$(readlink "$home/current")
+builds=("$home"/builds/*/)
+for ((i = 0; i < ${#builds[@]} - keep; i++)); do
+    old=${builds[i]%/}
+    [ "$old" != "$current_build" ] || continue
+    rm -rf -- "$old"
+done
 
 echo "== running: $(git rev-parse --short HEAD), library $home/library"
 # `tailscale serve` waits for ever, printing a link, when Serve or HTTPS is
