@@ -400,7 +400,9 @@ test("a notebook of 200 figures opens and scrolls, the figures on the screen fir
   // pictures only: nothing live until a click (DESIGN, "Live outputs";
   // live.spec.ts has 200 outputs with their own scripts beside them)
   await expect(page.locator("#live, iframe.pd-live-frame")).toHaveCount(0);
-  await expect(page.locator("iframe")).toHaveCount(2);
+  // (the preview's, a frame of Panda's own; and the Site view's, empty)
+  await expect(page.locator("iframe")).toHaveCount(3);
+  await expect(page.locator("#site-frame")).toHaveAttribute("src", "about:blank");
   const memory = await page.evaluate(() => (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? null);
   console.log(`${info.project.name}: 200 figures: first screen's pictures ${firstScreen} ms; the last, gone to, ${lastDrawn} ms (${drawnThen} drawn by then); all ${all} ms; JS heap ${memory === null ? "n/a" : `${Math.round(memory / 1048576)} MB`}`);
 });
