@@ -1996,7 +1996,7 @@ mod tests {
                 .unwrap();
             let mut h = History::open(target).unwrap();
             h.db.pragma_update(None, "cache_size", 8).unwrap();
-            for i in 0.. {
+            for i in 0..=u64::MAX {
                 let t = text(round, i);
                 writeln!(log, "begin {i}").unwrap();
                 h.record(&format!("r{round}.ipynb"), &t, Origin::Saved)

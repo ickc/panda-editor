@@ -1822,6 +1822,8 @@ fn moved_holds(seed: u64, what: u8) -> Result<(), TestCaseError> {
 /// removed before a raw cell that is a YAML block with `tags`: the text
 /// put that cell into the header, which cannot carry its metadata, and
 /// the save wrote it without its `tags`.
+// (a list that grows with each hunt's finding)
+#[allow(clippy::single_element_loop)]
 #[test]
 fn the_moved_hunts_counterexamples_hold() {
     for (seed, what) in [(4535338463940166068, 1)] {
@@ -1967,6 +1969,8 @@ fn hostile_far_holds(seed: u64) -> Result<(), TestCaseError> {
 /// `> quote` and the second edited, where Jupytext's matching gives the
 /// first's text to the second cell and rule 11 (as first built) refused,
 /// saying a fence was left open where none was.
+// (a list that grows with each hunt's finding)
+#[allow(clippy::single_element_loop)]
 #[test]
 fn the_hostile_hunts_counterexamples_hold() {
     for seed in [18218763159767937038] {

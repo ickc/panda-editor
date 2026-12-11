@@ -762,8 +762,8 @@ fn operate_columns(
     let mut out = String::with_capacity(text.len() + real);
     let mut end = 0;
     let mut empty_last = false;
-    for k in 0..real {
-        let row = read_row(text, d, ix.starts[k] as usize);
+    for (k, &start) in ix.starts.iter().enumerate().take(real) {
+        let row = read_row(text, d, start as usize);
         let mut fields: Vec<&str> = row.fields.iter().map(|f| &text[f.raw.clone()]).collect();
         apply(&mut fields);
         if k > 0 {
