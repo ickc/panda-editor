@@ -44,6 +44,18 @@ for f in "$LIBPANDOC_PREFIX"/lib/libpandoc.*; do
         cp "$f" "$pandoc_home/lib/.new" && mv "$pandoc_home/lib/.new" "$pandoc_home/lib/$(basename "$f")"
     fi
 done
+# pandoc's own libraries (GHC's), which libpandoc's library finds beside it
+# (`lib/libpandoc/`): a changed set is put in as a new folder, the old one
+# moved aside for a running worker (left for a person to prune)
+if [ -d "$LIBPANDOC_PREFIX/lib/libpandoc" ] \
+    && ! diff -rq "$LIBPANDOC_PREFIX/lib/libpandoc" "$pandoc_home/lib/libpandoc" > /dev/null 2>&1; then
+    new="$pandoc_home/lib/.libpandoc-new-$$"
+    cp -R "$LIBPANDOC_PREFIX/lib/libpandoc" "$new"
+    if [ -e "$pandoc_home/lib/libpandoc" ]; then
+        mv "$pandoc_home/lib/libpandoc" "$pandoc_home/lib/.libpandoc-old-$(date +%Y%m%d-%H%M%S)"
+    fi
+    mv "$new" "$pandoc_home/lib/libpandoc"
+fi
 if ! cmp -s "$LIBPANDOC_WASM" "$pandoc_home/libpandoc.wasm"; then
     cp "$LIBPANDOC_WASM" "$pandoc_home/.new" && mv "$pandoc_home/.new" "$pandoc_home/libpandoc.wasm"
 fi
@@ -53,9 +65,17 @@ LIBPANDOC_RPATH="$pandoc_home/lib" LIBPANDOC_WASM="$pandoc_home/libpandoc.wasm" 
 
 build="$home/builds/$(date +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)"
 mkdir -p "$build/ui"
-cp target/release/panda "$build/panda"
-cp target/release/panda-site "$build/panda-site"
+target="${CARGO_TARGET_DIR:-target}"
+cp "$target/release/panda" "$build/panda"
+cp "$target/release/panda-site" "$build/panda-site"
 cp -R ui/dist/. "$build/ui/"
+# the worker loads (every library it needs found): a deploy whose Site
+# view cannot start stops here, before the service is touched
+if command -v ldd > /dev/null && ldd "$build/panda-site" | grep -q "not found"; then
+    echo "deploy-dev: panda-site does not find its libraries:" >&2
+    ldd "$build/panda-site" | grep "not found" >&2
+    exit 1
+fi
 
 # (a library was called a vault until 2026-11-30: a copy installed by
 # that name is moved to the new one, once, not copied; its history follows
