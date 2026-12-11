@@ -44,13 +44,14 @@ fn main() {
         }
     };
     let (library, cache) = (PathBuf::from(&args[0]), PathBuf::from(&args[1]));
-    // The frames go to standard output as it was given; anything else
-    // written there (by para, libpandoc or a filter) goes to standard
-    // error instead, so that it cannot break a frame.
-    let out = match rustix::io::dup(io::stdout())
-        .and_then(|fd| rustix::stdio::dup2_stdout(io::stderr()).map(|()| fd))
-    {
-        Ok(fd) => Arc::new(Mutex::new(File::from(fd))),
+    // The frames travel on standard input and output as they were given,
+    // moved to descriptors of the worker's own that no program it starts
+    // inherits (close-on-exec); descriptor 1 then points at standard
+    // error and descriptor 0 at /dev/null, so that nothing para,
+    // libpandoc, a Lua filter's `print` or a filter's process writes or
+    // reads (it inherits only 0, 1 and 2) can break or take a frame.
+    let (out, input) = match frames() {
+        Ok((out, input)) => (Arc::new(Mutex::new(out)), input),
         Err(e) => {
             eprintln!("panda-site: {e}");
             std::process::exit(1);
@@ -59,7 +60,7 @@ fn main() {
 
     let mut sites: HashMap<u64, Open> = HashMap::new();
     let mut opened = 0;
-    let mut input = io::stdin().lock();
+    let mut input = io::BufReader::new(input);
     while let Ok(Some(frame)) = wire::read(&mut input) {
         let id = frame.head.get("id").cloned().unwrap_or(Value::Null);
         let op = frame.head.get("op").and_then(Value::as_str).unwrap_or("");
@@ -171,6 +172,17 @@ fn open(
     parasite::Site::open(library.join(root), trust, options)
         .map(Arc::new)
         .map_err(|e| e.to_string())
+}
+
+/// The frames' output and input, on descriptors of their own
+/// (close-on-exec, above 2); 1 made standard error's and 0 /dev/null's.
+fn frames() -> io::Result<(File, File)> {
+    use rustix::io::fcntl_dupfd_cloexec;
+    let out = fcntl_dupfd_cloexec(io::stdout(), 3)?;
+    let input = fcntl_dupfd_cloexec(io::stdin(), 3)?;
+    rustix::stdio::dup2_stdout(io::stderr())?;
+    rustix::stdio::dup2_stdin(File::open("/dev/null")?)?;
+    Ok((File::from(out), File::from(input)))
 }
 
 /// A path as the server reads it (a name that is not UTF-8: none).

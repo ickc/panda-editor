@@ -168,6 +168,8 @@ pub trait Pages: Send + Sync {
 pub trait Opener: Send + Sync {
     /// The site in `root`, as `trusted` says, its cache in `cache`.
     fn open(&self, root: &Path, trusted: bool, cache: &Path) -> Result<Arc<dyn Pages>, String>;
+    /// Ends what it runs (a worker still opening a site included).
+    fn stop(&self) {}
 }
 
 /// The worker's program: `panda-site` beside this one (the macOS
@@ -231,7 +233,7 @@ impl WorkerOpener {
             .current_dir(&self.cache)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::inherit());
+            .stderr(std::process::Stdio::piped());
         // a process group of its own: its filters end with it
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
@@ -240,16 +242,53 @@ impl WorkerOpener {
         {
             cmd.env("LIBPANDOC_WASM", wasm);
         }
-        let child = cmd
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("{}: {e}", self.exe.display()))?;
+        if let Some(err) = child.stderr.take() {
+            std::thread::spawn(move || relay(err));
+        }
         let new = Worker::new(child, trusted);
         *w = Some(new.clone());
         Ok(new)
     }
 }
 
+/// The most of a worker's standard error passed on to the server's: a
+/// site's filters write there, and may write without end. The rest is
+/// read and dropped (so that the worker never waits on it).
+const WORKER_STDERR_MAX: usize = 1 << 20;
+
+/// Passes `err` (a worker's standard error) on to this process's, up to
+/// [`WORKER_STDERR_MAX`].
+fn relay(mut err: impl std::io::Read) {
+    use std::io::Write;
+    let mut buf = [0u8; 8192];
+    let mut passed = 0;
+    loop {
+        let n = match err.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => n,
+        };
+        if passed < WORKER_STDERR_MAX {
+            let take = n.min(WORKER_STDERR_MAX - passed);
+            let mut e = std::io::stderr().lock();
+            let _ = e.write_all(&buf[..take]);
+            passed += take;
+            if passed == WORKER_STDERR_MAX {
+                let _ = writeln!(e, "\n[panda-site: more not shown]");
+            }
+        }
+    }
+}
+
 impl Opener for WorkerOpener {
+    fn stop(&self) {
+        if let Some(w) = lock(&self.worker).take() {
+            w.stop();
+        }
+    }
+
     fn open(&self, root: &Path, trusted: bool, cache: &Path) -> Result<Arc<dyn Pages>, String> {
         let rel = root
             .strip_prefix(&self.library)
@@ -843,7 +882,7 @@ impl Slot {
             s.busy = false;
             slot.next(&sites2, s);
         });
-        let slot = self.clone();
+        let (slot, sites3) = (self.clone(), sites.clone());
         sites.spawn(async move {
             let mut result = result;
             let got = match tokio::time::timeout(limit, &mut result).await {
@@ -854,7 +893,12 @@ impl Slot {
                     {
                         Ok(got) => got,
                         Err(_) => {
+                            // (a worker still opening is not the slot's
+                            // yet: the opener's)
                             slot.kill();
+                            if let Some(o) = sites3.opener() {
+                                o.stop();
+                            }
                             return view.slow(version, true, open_limit);
                         }
                     }
@@ -863,6 +907,9 @@ impl Slot {
                     // stopped: its worker killed (the render fails at
                     // once, and the next starts another)
                     slot.kill();
+                    if let Some(o) = sites3.opener() {
+                        o.stop();
+                    }
                     return view.slow(version, true, limit);
                 }
             };

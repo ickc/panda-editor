@@ -971,3 +971,168 @@ async fn a_restricted_sites_own_scripts_never_run() {
     let (h, _) = parts(&answer);
     assert!(header(&h, "content-type").unwrap().contains("javascript"));
 }
+
+/// What a trusted site's code writes never lands in a frame: a Lua
+/// filter's `print` and `io.stdout`, and an external filter writing to
+/// every descriptor it inherited (but its own result's, 1) and reading
+/// from each (a while: one is a
+/// pipe of libpandoc's own, left open to children and never written). The
+/// page is made, and made again (the frames still in step).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_sites_code_writing_anywhere_breaks_no_frame() {
+    let s = server().await;
+    std::fs::create_dir(s.file("blog/f")).unwrap();
+    std::fs::write(
+        s.file("blog/f/loud.lua"),
+        "print('PRINTED-BY-LUA')\nio.stdout:write('WRITTEN-BY-LUA')\nio.stdout:flush()\n\
+         function Pandoc(d) print('PRINTED-AGAIN') return d end\n",
+    )
+    .unwrap();
+    std::fs::write(
+        s.file("blog/f/loud.sh"),
+        "#!/bin/sh\n\
+         for fd in 0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do\n\
+         \x20 eval \"printf 'GARBAGE-FROM-FILTER' >&$fd\" 2>/dev/null\n\
+         done\n\
+         in=$(cat)\n\
+         for fd in 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do\n\
+         \x20 eval \"timeout 0.2 head -c 64 <&$fd >/dev/null\" 2>/dev/null\n\
+         done\n\
+         printf '%s' \"$in\"\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        s.file("blog/f/loud.sh"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    std::fs::write(
+        s.file("blog/parasite.toml"),
+        format!(
+            "{CONFIG}\n[read]\nfilters = [{{ lua = \"f/loud.lua\" }}, {{ external = \"f/loud.sh\" }}]\n"
+        ),
+    )
+    .unwrap();
+    let mut c = Client::connect(&s).await;
+    c.trust().await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    let p = page(&mut c).await;
+    let html = p["html"].as_str().unwrap_or_else(|| panic!("{p}"));
+    assert!(html.contains("A note"), "{html}");
+    assert!(!html.contains("GARBAGE") && !html.contains("BY-LUA"));
+    let worker = s.state.sites.worker_pids();
+    for (version, text) in [(0, "one"), (1, "two")] {
+        let len = NOTE.encode_utf16().count() + version * 3;
+        c.request(
+            json!({"t": "push", "path": "blog/posts/note.md", "version": version,
+            "updates": [{"client": "test", "changes": insert(len, len, text)}]}),
+        )
+        .await;
+        let p = page(&mut c).await;
+        let html = p["html"].as_str().unwrap_or_else(|| panic!("{p}"));
+        assert!(html.contains(text), "{html}");
+    }
+    // the same worker throughout
+    assert_eq!(s.state.sites.worker_pids(), worker);
+}
+
+/// A worker that sends what is not a frame is ended, the person told in
+/// words; the next text starts another.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_worker_sending_garbage_is_ended_and_started_again() {
+    let s = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let once = dir.path().join("once");
+    let exe = dir.path().join("panda-site");
+    std::fs::write(
+        &exe,
+        format!(
+            "#!/bin/sh\nif [ -e '{0}' ]; then exec '{1}' \"$@\"; fi\n: > '{0}'\n\
+             printf 'this is not a frame at all'\nexec cat > /dev/null\n",
+            once.display(),
+            env!("CARGO_BIN_EXE_panda-site"),
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    s.state.sites.set_worker(exe);
+    let mut c = Client::connect(&s).await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    let p = page(&mut c).await;
+    assert!(
+        p["failed"].as_str().is_some_and(|f| f.contains("worker")),
+        "{p}"
+    );
+    let len = NOTE.encode_utf16().count();
+    c.request(
+        json!({"t": "push", "path": "blog/posts/note.md", "version": 0,
+        "updates": [{"client": "test", "changes": insert(len, len, "again")}]}),
+    )
+    .await;
+    let p = page(&mut c).await;
+    assert!(
+        p["html"].as_str().is_some_and(|h| h.contains("again")),
+        "{p}"
+    );
+}
+
+/// A worker that starts a frame and stalls while opening the site is
+/// stopped at the limit, in words, not waited for; the next text starts
+/// another.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_worker_stalling_while_opening_is_stopped() {
+    let s = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let once = dir.path().join("once");
+    let exe = dir.path().join("panda-site");
+    std::fs::write(
+        &exe,
+        format!(
+            "#!/bin/sh\nif [ -e '{0}' ]; then exec '{1}' \"$@\"; fi\n: > '{0}'\n\
+             printf '\\000\\000\\000\\020'\nexec sleep 60\n",
+            once.display(),
+            env!("CARGO_BIN_EXE_panda-site"),
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    s.state.sites.set_worker(exe);
+    s.state.sites.set_limits(
+        Duration::from_millis(300),
+        Duration::from_secs(1),
+        Duration::from_secs(60),
+    );
+    let mut c = Client::connect(&s).await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    let start = Instant::now();
+    let p = loop {
+        let p = page(&mut c).await;
+        if p["failed"].as_str().is_some_and(|f| f.contains("stopped")) {
+            break p;
+        }
+        assert_eq!(p["slow"], true, "{p}");
+    };
+    assert!(start.elapsed() < Duration::from_secs(5), "{p}");
+    s.state.sites.set_limits(
+        Duration::from_secs(10),
+        Duration::from_secs(120),
+        Duration::from_secs(60),
+    );
+    let len = NOTE.encode_utf16().count();
+    c.request(
+        json!({"t": "push", "path": "blog/posts/note.md", "version": 0,
+        "updates": [{"client": "test", "changes": insert(len, len, "again")}]}),
+    )
+    .await;
+    let p = page(&mut c).await;
+    assert!(
+        p["html"].as_str().is_some_and(|h| h.contains("again")),
+        "{p}"
+    );
+}
