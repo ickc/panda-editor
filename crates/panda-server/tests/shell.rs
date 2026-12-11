@@ -664,3 +664,83 @@ fn one_look_at_a_time_and_one_more_after_it() {
     assert!(!looks.ended(), "nothing more");
     assert!(looks.ask(), "none under way again");
 }
+
+/// The GitHub build's first start (`shell::carry_over`; DESIGN, "The
+/// macOS application", "What the sandboxed builds kept"): the sandboxed
+/// build's data folder and Drafts copied (the container left as it was),
+/// Drafts' history and trust following it to its new place, a symbolic
+/// link left out, the record written; once only; a stop half way done
+/// again; nothing to do without a container.
+#[test]
+fn the_sandboxed_builds_state_is_carried_over_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let container = tmp.path().join("Containers/dev.kolen.panda/Data");
+    let old_data = container.join("Library/Application Support/panda");
+    let old_drafts = container.join("Documents/Drafts");
+    std::fs::create_dir_all(&old_drafts).unwrap();
+    std::fs::write(old_drafts.join("Untitled.md"), "a draft\n").unwrap();
+    let running = shell::start_drafts(
+        &old_drafts,
+        old_data.clone(),
+        "/nonexistent".into(),
+        None,
+        Duration::from_secs(60),
+        container.join("tmp"),
+        None,
+    )
+    .unwrap();
+    running.stop();
+    let old_drafts = old_drafts.canonicalize().unwrap();
+    panda_core::trust::set(&old_data, &old_drafts, true).unwrap();
+    shell::write_recent(&old_data, &[], Some(&shell::Last::Drafts)).unwrap();
+    std::os::unix::fs::symlink(tmp.path(), old_data.join("elsewhere")).unwrap();
+    let id = panda_core::settings::peek(&old_drafts).id;
+    assert!(old_data.join(&id).join("history.sqlite").is_file());
+
+    let root = tmp
+        .path()
+        .join("Application Support/dev.kolen.panda.github");
+    let (data, drafts) = (root.join("data"), root.join("Drafts"));
+    let said = shell::carry_over(&container, &data, &drafts)
+        .unwrap()
+        .unwrap();
+    assert!(
+        said.contains("Drafts (") && said.contains("the data folder ("),
+        "{said}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(drafts.join("Untitled.md")).unwrap(),
+        "a draft\n"
+    );
+    assert!(
+        old_drafts.join("Untitled.md").is_file(),
+        "copied, not moved"
+    );
+    assert!(old_data.join("recent.json").is_file());
+    assert_eq!(shell::last(&data), Some(shell::Last::Drafts));
+    assert!(!data.join("elsewhere").exists(), "a link is not followed");
+    assert!(data.join(shell::CARRIED_FILE).is_file());
+    let drafts = drafts.canonicalize().unwrap();
+    assert_eq!(panda_core::trust::is_trusted(&data, &drafts), Ok(true));
+    // its history its own, not a copy's
+    let (folder, note) = panda_core::settings::history_folder(&data, &drafts, &id);
+    assert_eq!((folder, note), (data.join(&id), None));
+    // the old one still the old one's
+    let (folder, _) = panda_core::settings::history_folder(&old_data, &old_drafts, &id);
+    assert_eq!(folder, old_data.join(&id));
+    // once
+    assert!(shell::carry_over(&container, &data, &drafts).is_none());
+
+    // a stop half way: done again from the start
+    let again = tmp.path().join("again");
+    std::fs::create_dir_all(again.join("data.carrying/junk")).unwrap();
+    let said = shell::carry_over(&container, &again.join("data"), &again.join("Drafts"));
+    assert!(said.unwrap().is_ok());
+    assert!(!again.join("data.carrying").exists());
+    assert!(!again.join("data/junk").exists());
+    assert!(again.join("data/recent.json").is_file());
+
+    // no container: nothing
+    let none = tmp.path().join("none");
+    assert!(shell::carry_over(&none, &none.join("data"), &none.join("Drafts")).is_none());
+}

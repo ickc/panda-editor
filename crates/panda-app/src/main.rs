@@ -187,14 +187,148 @@ enum How {
     Recent(Recent),
 }
 
-fn main() {
-    let Some(data) = panda_core::settings::default_data_dir() else {
-        eprintln!("panda: no data folder is known here (HOME is not set)");
-        std::process::exit(1);
+/// Whether this build runs in the App Sandbox (the store build), or not
+/// (the GitHub build, the `github` feature): DESIGN, "The macOS
+/// application", "Two builds".
+const SANDBOXED: bool = !cfg!(feature = "github");
+
+/// The GitHub build's own folder in `~/Library/Application Support`, named
+/// by its bundle identifier (tauri.github.conf.json's), as Tauri's and
+/// macOS's convention names an application's.
+#[cfg(feature = "github")]
+const OWN_FOLDER: &str = "dev.kolen.panda.github";
+
+/// The sandboxed build's container (its bundle identifier,
+/// tauri.conf.json's), whose state the GitHub build carries over once.
+#[cfg(feature = "github")]
+const SANDBOXED_ID: &str = "dev.kolen.panda";
+
+/// Where the application keeps its things: the data folder, the person's
+/// settings file, Drafts, the manual, the saves' temporary files.
+struct Places {
+    data: PathBuf,
+    settings: Option<PathBuf>,
+    drafts: PathBuf,
+    manual: PathBuf,
+    temporary: PathBuf,
+}
+
+/// The store build: in the sandbox `HOME` is the container, and the core's
+/// own places are in it (`~/Library/Containers/dev.kolen.panda/Data/…`).
+#[cfg(not(feature = "github"))]
+fn places(home: &Path) -> Option<Places> {
+    Some(Places {
+        data: panda_core::settings::default_data_dir()?,
+        settings: panda_core::user::default_path(),
+        // (its own Documents folder, not the person's)
+        drafts: home.join("Documents/Drafts"),
+        manual: home.join("Library/Application Support/Panda Manual"),
+        temporary: home.join("tmp/panda-saves"),
+    })
+}
+
+/// The GitHub build: `HOME` is the person's, so everything is in a folder
+/// of its own, `~/Library/Application Support/dev.kolen.panda.github`
+/// (never the command line's `panda`, nor the person's Documents): `data`
+/// (the settings file in it, as in the container), `Drafts`, `Panda
+/// Manual`, `tmp`.
+#[cfg(feature = "github")]
+fn places(home: &Path) -> Option<Places> {
+    if !home.is_absolute() {
+        return None;
+    }
+    let own = home.join("Library/Application Support").join(OWN_FOLDER);
+    let data = own.join("data");
+    Some(Places {
+        settings: Some(data.join(panda_core::user::FILE_NAME)),
+        data,
+        drafts: own.join("Drafts"),
+        manual: own.join("Panda Manual"),
+        temporary: own.join("tmp/panda-saves"),
+    })
+}
+
+/// The GitHub build's first start: what the sandboxed build kept, copied
+/// once (`shell::carry_over`); said on standard error, and kept in the
+/// data folder's `carried-over.txt`. What the person is told when it
+/// failed.
+#[cfg(feature = "github")]
+fn carry_over(home: &Path, places: &Places) -> Option<String> {
+    let container = home.join("Library/Containers").join(SANDBOXED_ID).join("Data");
+    match shell::carry_over(&container, &places.data, &places.drafts)? {
+        Ok(said) => {
+            eprintln!("panda: {said}");
+            None
+        }
+        Err(e) => {
+            eprintln!("panda: the sandboxed Panda's state was not carried over: {e}");
+            Some(format!(
+                "Panda could not copy what the sandboxed Panda kept ({}): {e}. It starts \
+                 without it; nothing there was changed.",
+                container.display()
+            ))
+        }
+    }
+}
+
+/// The login shell's `PATH` (the GitHub build: a trusted site's programs,
+/// Homebrew's and Nix's included, found as in the person's terminal), as
+/// VS Code and Zed find it: the person's shell (`SHELL`, else zsh), as a
+/// login and interactive one, asked to say it between two marks (what the
+/// shell's files print around it is left), 10 s at most. `None`: Panda's
+/// own `PATH`.
+#[cfg(feature = "github")]
+fn login_path() -> Option<std::ffi::OsString> {
+    use std::io::Read;
+    use std::os::unix::ffi::OsStringExt;
+    const MARK: &str = "_PANDA_PATH_";
+    let shell = std::env::var_os("SHELL")
+        .map(PathBuf::from)
+        .filter(|s| s.is_absolute())
+        .unwrap_or_else(|| PathBuf::from("/bin/zsh"));
+    let mut child = std::process::Command::new(&shell)
+        .args(["-l", "-i", "-c"])
+        .arg(format!("printf '{MARK}%s{MARK}' \"$PATH\""))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| eprintln!("panda: {}: {e}", shell.display()))
+        .ok()?;
+    let mut out = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = out.read_to_end(&mut bytes);
+        let _ = tx.send(bytes);
+    });
+    let bytes = rx.recv_timeout(Duration::from_secs(10));
+    let _ = child.kill();
+    let _ = child.wait();
+    let Ok(bytes) = bytes else {
+        eprintln!("panda: {} said no PATH within 10 s", shell.display());
+        return None;
     };
+    let mark = MARK.as_bytes();
+    let at = bytes.windows(mark.len()).position(|w| w == mark)? + mark.len();
+    let len = bytes[at..].windows(mark.len()).position(|w| w == mark)?;
+    let path = bytes[at..at + len].to_vec();
+    (!path.is_empty()).then(|| std::ffi::OsString::from_vec(path))
+}
+
+fn main() {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
+    let Some(places) = places(&home) else {
+        eprintln!("panda: no data folder is known here (HOME is not set)");
+        std::process::exit(1);
+    };
+    #[cfg(feature = "github")]
+    let carry_failed = carry_over(&home, &places);
+    #[cfg(feature = "github")]
+    panda_server::site::set_trusted_path(login_path);
+    let data = places.data.clone();
     // Sync now with Panda's own SSH (DESIGN, "Git in Panda", "Panda's
     // own SSH"), its key in the Keychain where this build has one, else
     // (the Keychain refusing a build signed ad hoc, -34018, and only that)
@@ -227,12 +361,10 @@ fn main() {
     let state = Shell {
         data,
         ui,
-        settings: panda_core::user::default_path(),
-        // (in the sandbox HOME is the container: its own Documents folder,
-        // not the person's)
-        drafts: home.join("Documents/Drafts"),
-        manual: home.join("Library/Application Support/Panda Manual"),
-        temporary: home.join("tmp/panda-saves"),
+        settings: places.settings,
+        drafts: places.drafts,
+        manual: places.manual,
+        temporary: places.temporary,
         servers: Mutex::new(HashMap::new()),
         windows: Mutex::new(HashMap::new()),
         front: Mutex::new(None),
@@ -281,6 +413,10 @@ fn main() {
                 macos::watch_tab_keys(move |number, forward| tab_key(&handle, number, forward));
             }
             launch(app.handle());
+            #[cfg(feature = "github")]
+            if let Some(text) = carry_failed.clone() {
+                tell(app.handle(), text);
+            }
             Ok(())
         })
         .on_menu_event(|app, event| menu_event(app, event.id().as_ref()))
@@ -638,7 +774,7 @@ enum Failed {
 /// A server that did not start for `path`, in a sentence.
 fn start_failure(path: &Path, e: &StartError) -> String {
     let why = match e {
-        StartError::Folder(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+        StartError::Folder(e) if SANDBOXED && e.kind() == std::io::ErrorKind::PermissionDenied => {
             " Panda may open only a folder or a file you chose: in File > Open… or Open Folder…, \
              dropped on its icon, or opened with it in the Finder (macOS's sandbox)."
         }
@@ -662,6 +798,9 @@ fn serve_quietly(app: &AppHandle, how: How) -> Result<(PathBuf, Option<String>),
         // (through its bookmark only: an entry has one, `shell::recent`)
         How::Recent(entry) => match macos::open_bookmark(&entry.bookmark) {
             Ok(r) => (r.path, Some(r.renewed.unwrap_or(entry.bookmark))),
+            // (the GitHub build needs no grant: a bookmark it cannot
+            // resolve, one of the sandboxed build's say, leaves the path)
+            Err(_) if !SANDBOXED && entry.path.exists() => (entry.path, None),
             Err(why) => {
                 return Err(Failed::Bookmark {
                     path: entry.path,

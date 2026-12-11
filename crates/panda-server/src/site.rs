@@ -207,6 +207,28 @@ fn worker_beside() -> Option<PathBuf> {
     w.is_file().then_some(w)
 }
 
+/// Where a trusted worker's `PATH` comes from, when the program around the
+/// server says (the macOS application's GitHub build: the person's login
+/// shell's, as VS Code and Zed find it; DESIGN, "The macOS application",
+/// "Two builds"). Asked once, at the first trusted worker; its answer
+/// kept for the process's life.
+static TRUSTED_PATH_FROM: std::sync::OnceLock<fn() -> Option<std::ffi::OsString>> =
+    std::sync::OnceLock::new();
+static TRUSTED_PATH: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
+
+/// Says where a trusted worker's `PATH` comes from (`find`, asked at most
+/// once, at the first trusted worker; `None` from it: this process's own
+/// `PATH`). A second call changes nothing. A restricted worker always has
+/// this process's own: it runs no program of the library.
+pub fn set_trusted_path(find: fn() -> Option<std::ffi::OsString>) {
+    let _ = TRUSTED_PATH_FROM.set(find);
+}
+
+fn trusted_path() -> Option<&'static std::ffi::OsString> {
+    let find = TRUSTED_PATH_FROM.get()?;
+    TRUSTED_PATH.get_or_init(find).as_ref()
+}
+
 /// libpandoc.wasm beside the worker, or in the bundle's `Resources`: given
 /// to it as `LIBPANDOC_WASM` (libpandoc-rs otherwise looks only where the
 /// build found it).
@@ -352,6 +374,9 @@ impl WorkerOpener {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
+        if trusted && let Some(path) = trusted_path() {
+            cmd.env("PATH", path);
+        }
         // a process group of its own: its filters end with it
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);

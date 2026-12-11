@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "dev.kolen.panda.github",
+  "bundle": {
+    "macOS": {
+      "entitlements": "Entitlements.github.plist"
+    }
+  }
+}

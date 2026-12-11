@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The GitHub build's worker, Contents/MacOS/panda-site (DESIGN, "The
+     macOS application", "Two builds"): no sandbox to inherit, so only the
+     hardened runtime's one exception it needs, the store build's too
+     (Worker.entitlements): a restricted library's pandoc runs in
+     libpandoc.wasm, compiled to machine code by wasmtime and made
+     executable without MAP_JIT. -->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+	<true/>
+</dict>
+</plist>

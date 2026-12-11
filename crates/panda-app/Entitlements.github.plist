@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The GitHub build (DESIGN, "The macOS application", "Two builds"):
+     no App Sandbox, so none of its keys (the network
+     and file keys are the sandbox's own); the hardened runtime is kept,
+     with no exception of the application's. Its worker's are in
+     Worker.github.entitlements. The store build's: Entitlements.plist. -->
+<plist version="1.0">
+<dict>
+</dict>
+</plist>

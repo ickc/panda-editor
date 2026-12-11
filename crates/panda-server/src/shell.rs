@@ -1501,6 +1501,136 @@ pub fn write_recent(data: &Path, list: &[Recent], last: Option<&Last>) -> io::Re
     std::fs::rename(&new, &file)
 }
 
+/// The record of a carry-over ([`carry_over`]), in the data folder: when,
+/// from where, what. Its presence is not what decides (the data folder's
+/// is); it is for the person.
+pub const CARRIED_FILE: &str = "carried-over.txt";
+
+/// The macOS application's GitHub build, at its start (DESIGN, "The macOS
+/// application", "Two builds", "What the sandboxed builds kept"): when its
+/// own data folder `data` is not there yet and the sandboxed build's
+/// container (`container`, `~/Library/Containers/dev.kolen.panda/Data`)
+/// is, what the sandboxed build kept is **copied**, never moved (that
+/// build may still be used): its data folder (the histories, the trust
+/// list, the recent list, the person's settings and keymap, the zoom,
+/// what the page remembers, Panda's SSH key and known hosts) to `data`,
+/// and its Drafts folder to `drafts` (unless `drafts` is there already).
+/// Each is copied into a folder beside it and renamed into place, Drafts
+/// first, the data folder last: a stop half way leaves nothing, and the
+/// next start does it again. Then the Drafts library's history and trust
+/// are moved to its new place (its old place still being a library, its
+/// history would otherwise be taken for a copy's). Symbolic links are
+/// not followed (left out). Not carried: the manual (made again from the
+/// bundle), the caches (libpandoc's compiled module is in the bundle; the
+/// web views keep nothing), temporary files, the system's preferences of
+/// the application (`NSUserDefaults`: Check Spelling While Typing).
+///
+/// Says what was done, for the log and the person; `None` when there was
+/// nothing to do (`data` there, or no container).
+pub fn carry_over(container: &Path, data: &Path, drafts: &Path) -> Option<Result<String, String>> {
+    if std::fs::symlink_metadata(data).is_ok() {
+        return None;
+    }
+    let from_data = container.join("Library/Application Support/panda");
+    let from_drafts = container.join("Documents/Drafts");
+    if !from_data.is_dir() && !from_drafts.is_dir() {
+        return None;
+    }
+    Some(carry(&from_data, &from_drafts, data, drafts, container))
+}
+
+fn carry(
+    from_data: &Path,
+    from_drafts: &Path,
+    data: &Path,
+    drafts: &Path,
+    container: &Path,
+) -> Result<String, String> {
+    let beside = |p: &Path| {
+        let mut name = p.file_name().unwrap_or_default().to_os_string();
+        name.push(".carrying");
+        p.with_file_name(name)
+    };
+    let said = |p: &Path, e: io::Error| format!("{}: {e}", p.display());
+    let copy_in = |from: &Path, to: &Path| -> Result<u64, String> {
+        let tmp = beside(to);
+        if std::fs::symlink_metadata(&tmp).is_ok() {
+            // (a stop half way, at an earlier start)
+            std::fs::remove_dir_all(&tmp).map_err(|e| said(&tmp, e))?;
+        }
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| said(parent, e))?;
+        }
+        let files = copy_tree(from, &tmp).inspect_err(|_| {
+            let _ = std::fs::remove_dir_all(&tmp);
+        })?;
+        std::fs::rename(&tmp, to).map_err(|e| said(to, e))?;
+        Ok(files)
+    };
+    let mut done = Vec::new();
+    let drafts_carried = from_drafts.is_dir() && std::fs::symlink_metadata(drafts).is_err();
+    if drafts_carried {
+        let n = copy_in(from_drafts, drafts)?;
+        done.push(format!("Drafts ({n} files) to {}", drafts.display()));
+    }
+    let n = if from_data.is_dir() {
+        copy_in(from_data, data)?
+    } else {
+        std::fs::create_dir_all(data).map_err(|e| said(data, e))?;
+        0
+    };
+    done.insert(
+        0,
+        format!("the data folder ({n} files) to {}", data.display()),
+    );
+    if drafts_carried {
+        // the Drafts library in its new place: its history follows it, and
+        // its trust (one decision for every draft)
+        let (old, new) = (from_drafts.canonicalize(), drafts.canonicalize());
+        if let (Ok(old), Ok(new)) = (old, new) {
+            let id = settings::peek(&new).id;
+            let history = data.join(&id).join(settings::HISTORY_FILE);
+            if settings::valid_id(&id) && history.is_file() {
+                panda_core::history::History::open(&history)
+                    .and_then(|h| h.adopt_root(&new))
+                    .map_err(|e| format!("{}: {e}", history.display()))?;
+            }
+            if panda_core::trust::is_trusted(data, &old) == Ok(true) {
+                panda_core::trust::set(data, &new, true).map_err(|e| said(data, e))?;
+            }
+        }
+    }
+    let text = format!(
+        "Carried over from the sandboxed Panda's container {} (copied; left there as it \
+         was): {}.\nNot carried: the manual (made again), caches, temporary files, the \
+         system's preferences of the application.\n",
+        container.display(),
+        done.join("; ")
+    );
+    std::fs::write(data.join(CARRIED_FILE), &text).map_err(|e| said(data, e))?;
+    Ok(text.trim_end().replace('\n', " "))
+}
+
+/// Copies the folder `from` to `to` (made), files and folders, symbolic
+/// links and anything else left out; how many files.
+fn copy_tree(from: &Path, to: &Path) -> Result<u64, String> {
+    let said = |p: &Path, e: io::Error| format!("{}: {e}", p.display());
+    std::fs::create_dir(to).map_err(|e| said(to, e))?;
+    let mut files = 0;
+    for entry in std::fs::read_dir(from).map_err(|e| said(from, e))? {
+        let entry = entry.map_err(|e| said(from, e))?;
+        let kind = entry.file_type().map_err(|e| said(&entry.path(), e))?;
+        let dest = to.join(entry.file_name());
+        if kind.is_dir() {
+            files += copy_tree(&entry.path(), &dest)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), &dest).map_err(|e| said(&entry.path(), e))?;
+            files += 1;
+        }
+    }
+    Ok(files)
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

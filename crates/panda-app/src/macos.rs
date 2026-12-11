@@ -58,6 +58,21 @@ struct Stateful {
     on: Option<&'static str>,
 }
 
+/// The bookmarks' kind: security-scoped in the App Sandbox (what opens a
+/// folder again there); plain in the GitHub build, which needs no grant (a
+/// bookmark still follows a folder moved or renamed).
+#[cfg(not(feature = "github"))]
+const CREATE: NSURLBookmarkCreationOptions = NSURLBookmarkCreationOptions::WithSecurityScope;
+#[cfg(feature = "github")]
+const CREATE: NSURLBookmarkCreationOptions = NSURLBookmarkCreationOptions(0);
+#[cfg(not(feature = "github"))]
+const RESOLVE: NSURLBookmarkResolutionOptions = NSURLBookmarkResolutionOptions(
+    NSURLBookmarkResolutionOptions::WithSecurityScope.0
+        | NSURLBookmarkResolutionOptions::WithoutUI.0,
+);
+#[cfg(feature = "github")]
+const RESOLVE: NSURLBookmarkResolutionOptions = NSURLBookmarkResolutionOptions::WithoutUI;
+
 /// A bookmark of `path` (a folder or a file), which the process may use
 /// now (chosen in a dialog, dropped on the Dock's icon, or resolved from a
 /// bookmark), that opens it again at a later launch.
@@ -69,7 +84,7 @@ pub fn bookmark(path: &Path) -> Result<Vec<u8>, String> {
     }
     .ok_or("not a path the system can name")?;
     url.bookmarkDataWithOptions_includingResourceValuesForKeys_relativeToURL_error(
-        NSURLBookmarkCreationOptions::WithSecurityScope,
+        CREATE,
         None,
         None,
     )
@@ -95,22 +110,18 @@ pub fn open_bookmark(bookmark: &[u8]) -> Result<Resolved, String> {
     let url = unsafe {
         NSURL::URLByResolvingBookmarkData_options_relativeToURL_bookmarkDataIsStale_error(
             &data,
-            NSURLBookmarkResolutionOptions::WithSecurityScope
-                | NSURLBookmarkResolutionOptions::WithoutUI,
+            RESOLVE,
             None,
             &mut stale,
         )
     }
     .map_err(|e| e.localizedDescription().to_string())?;
     let path = url.to_file_path().ok_or("the bookmark names no file")?;
-    // SAFETY: balanced by the stop below or in `let_go`, which `HELD`
-    // makes sure of.
-    if !unsafe { url.startAccessingSecurityScopedResource() } {
-        return Err("the system refused access to it".into());
-    }
-    let renewed = if stale.as_bool() {
+    let renewed = if stale.as_bool() || !crate::SANDBOXED {
+        // (the GitHub build: made again each time, plain, so that one of
+        // the sandboxed build's, carried over, becomes plain)
         url.bookmarkDataWithOptions_includingResourceValuesForKeys_relativeToURL_error(
-            NSURLBookmarkCreationOptions::WithSecurityScope,
+            CREATE,
             None,
             None,
         )
@@ -119,6 +130,15 @@ pub fn open_bookmark(bookmark: &[u8]) -> Result<Resolved, String> {
     } else {
         None
     };
+    if !crate::SANDBOXED {
+        // (nothing to hold outside the sandbox)
+        return Ok(Resolved { path, renewed });
+    }
+    // SAFETY: balanced by the stop below or in `let_go`, which `HELD`
+    // makes sure of.
+    if !unsafe { url.startAccessingSecurityScopedResource() } {
+        return Err("the system refused access to it".into());
+    }
     HELD.with(|h| {
         let mut held = h.borrow_mut();
         if held.contains_key(&path) {

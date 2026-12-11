@@ -61,7 +61,7 @@ struct SettingsFile {
 
 /// An identifier from the settings file: it becomes a folder's name, so
 /// nothing that could leave the data folder or surprise a file system.
-fn valid_id(id: &str) -> bool {
+pub fn valid_id(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id
             .bytes()
