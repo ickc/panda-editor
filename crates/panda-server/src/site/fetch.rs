@@ -1,10 +1,19 @@
 //! pandoc's wasm fetched at run time (the `site-store` build; DESIGN, "The
-//! Site view in the App Store build", a trial): pandoc-forge's
-//! `pandoc-wasm` package (upstream's `pandoc.wasm`) of the pandoc para
-//! expects, from its prefix.dev channel, checked against the channel's
-//! sha256, unpacked (a `.conda` is a zip holding `pkg-*.tar.zst`) into
-//! Panda's caches, once. Nothing in the package is run here: its one
-//! file is handed to the engine page, which compiles it in the web view.
+//! Site view in the App Store build"): **switched off** ([`FETCHED`] is
+//! `None`): the store build carries libpandoc.wasm in its bundle for now.
+//! To be switched on for pandoc-forge's libpandoc-wasm package once it is
+//! published (its name, version and file are not known yet: [`FETCHED`]
+//! is the one constant to set), before the store build is
+//! ever submitted to the App Store (libpandoc is GPL, which the store's
+//! terms do not allow to be distributed through it).
+//!
+//! What it does (tried while it was on, with pandoc-forge's `pandoc-wasm`,
+//! upstream's `pandoc.wasm`, 2026-12-11: 2.3 s for 14.8 MB): the
+//! package of [`Package::name`] and [`Package::version`] from its prefix.dev
+//! channel, the newest build, checked against the channel's sha256,
+//! unpacked (a `.conda` is a zip holding `pkg-*.tar.zst`) into Panda's
+//! caches, once. Nothing in the package is run here: its one file is
+//! handed to the engine page, which compiles it in the web view.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -15,11 +24,34 @@ use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
 use sha2::{Digest, Sha256};
 
-/// The pandoc para is built against (libpandoc-rs's pin: pandoc 3.14).
-pub const PANDOC_VERSION: &str = "3.14";
+/// A conda package holding pandoc's wasm, on a prefix.dev channel.
+#[derive(Clone, Copy, Debug)]
+pub struct Package {
+    /// The channel's `noarch` subdirectory, ending in `/`.
+    pub channel: &'static str,
+    pub name: &'static str,
+    /// The pandoc para is built against (libpandoc-rs's pin).
+    pub version: &'static str,
+    /// The wasm's path in the package.
+    pub file: &'static str,
+}
 
-/// The channel (its `noarch` subdirectory).
-const CHANNEL: &str = "https://prefix.dev/pandoc-forge/noarch/";
+/// What the store build fetches when its bundle has no libpandoc.wasm:
+/// nothing yet. Once pandoc-forge publishes libpandoc-wasm, this becomes
+/// (the names guessed: check them against the channel):
+///
+/// ```text
+/// Some(Package {
+///     channel: "https://prefix.dev/pandoc-forge/noarch/",
+///     name: "libpandoc-wasm",
+///     version: "3.14",
+///     file: "share/libpandoc/libpandoc.wasm",
+/// })
+/// ```
+///
+/// and the bundle stops carrying libpandoc.wasm (panda-app's
+/// `tauri.store.conf.json`, `site.sh stage-store`).
+pub const FETCHED: Option<Package> = None;
 
 /// The most read of the channel's index, of the package and of its file
 /// (60 MB): bounds against a server sending without end.
@@ -44,50 +76,53 @@ pub fn cache_dir() -> Option<PathBuf> {
 }
 
 /// Where the fetched file is (whether it is there or not).
-pub fn fetched(cache: &Path) -> PathBuf {
-    cache.join(format!("pandoc-wasm-{PANDOC_VERSION}.wasm"))
+pub fn fetched(cache: &Path, p: &Package) -> PathBuf {
+    cache.join(format!("{}-{}.wasm", p.name, p.version))
 }
 
-/// Fetches `pandoc.wasm` into `cache` (at [`fetched`]), unless it is there.
-pub async fn fetch(cache: &Path) -> Result<PathBuf, String> {
-    let to = fetched(cache);
+/// Fetches `p`'s wasm into `cache` (at [`fetched`]), unless it is there.
+pub async fn fetch(cache: &Path, p: Package) -> Result<PathBuf, String> {
+    let to = fetched(cache, &p);
     if to.is_file() {
         return Ok(to);
     }
-    let index = get(&format!("{CHANNEL}repodata.json"), INDEX_MAX).await?;
+    let index = get(&format!("{}repodata.json", p.channel), INDEX_MAX).await?;
     let index: serde_json::Value =
         serde_json::from_slice(&index).map_err(|e| format!("the channel's index: {e}"))?;
-    let (file, sha) = choose(&index).ok_or_else(|| {
-        format!("pandoc-forge has no pandoc-wasm {PANDOC_VERSION}")
-    })?;
-    let package = get(&format!("{CHANNEL}{file}"), PACKAGE_MAX).await?;
+    let (file, sha) = choose(&index, &p)
+        .ok_or_else(|| format!("{} has no {} {}", p.channel, p.name, p.version))?;
+    let package = get(&format!("{}{file}", p.channel), PACKAGE_MAX).await?;
     let got = hex(&Sha256::digest(&package));
     if got != sha {
-        return Err(format!("{file}: its sha256 is {got}, the channel says {sha}"));
+        return Err(format!(
+            "{file}: its sha256 is {got}, the channel says {sha}"
+        ));
     }
-    let wasm = tokio::task::spawn_blocking(move || unpack(&package))
+    let wasm = tokio::task::spawn_blocking(move || unpack(&package, p.file))
         .await
         .map_err(|e| e.to_string())??;
     std::fs::create_dir_all(cache).map_err(|e| format!("{}: {e}", cache.display()))?;
-    let tmp = cache.join(format!(".pandoc-wasm-{}.part", std::process::id()));
+    let tmp = cache.join(format!(".{}-{}.part", p.name, std::process::id()));
     std::fs::write(&tmp, &wasm).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, &to).map_err(|e| format!("{}: {e}", to.display()))?;
     Ok(to)
 }
 
-/// The newest build of `pandoc-wasm` [`PANDOC_VERSION`] in the index: its
-/// file name and sha256.
-fn choose(index: &serde_json::Value) -> Option<(String, String)> {
+/// The newest build of `p` in the index: its file name and sha256.
+fn choose(index: &serde_json::Value, p: &Package) -> Option<(String, String)> {
     let mut best: Option<(u64, String, String)> = None;
     for key in ["packages.conda", "packages"] {
         let Some(map) = index.get(key).and_then(|m| m.as_object()) else {
             continue;
         };
-        for (file, p) in map {
-            if p["name"] != "pandoc-wasm" || p["version"] != PANDOC_VERSION {
+        for (file, e) in map {
+            if e["name"] != p.name || e["version"] != p.version {
                 continue;
             }
-            let (Some(sha), build) = (p["sha256"].as_str(), p["build_number"].as_u64().unwrap_or(0)) else {
+            let (Some(sha), build) = (
+                e["sha256"].as_str(),
+                e["build_number"].as_u64().unwrap_or(0),
+            ) else {
                 continue;
             };
             if !file.ends_with(".conda") || file.contains('/') {
@@ -101,8 +136,8 @@ fn choose(index: &serde_json::Value) -> Option<(String, String)> {
     best.map(|(_, f, s)| (f, s))
 }
 
-/// `share/pandoc-wasm/pandoc.wasm` of a `.conda` package.
-fn unpack(package: &[u8]) -> Result<Vec<u8>, String> {
+/// The file `want` of a `.conda` package.
+fn unpack(package: &[u8], want: &str) -> Result<Vec<u8>, String> {
     let bad = |e: &dyn std::fmt::Display| format!("the package: {e}");
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(package)).map_err(|e| bad(&e))?;
     let name = zip
@@ -116,16 +151,18 @@ fn unpack(package: &[u8]) -> Result<Vec<u8>, String> {
     for f in tar.entries().map_err(|e| bad(&e))? {
         let f = f.map_err(|e| bad(&e))?;
         let path = f.path().map_err(|e| bad(&e))?.into_owned();
-        if path == Path::new("share/pandoc-wasm/pandoc.wasm") {
+        if path == Path::new(want) {
             let mut out = Vec::new();
-            f.take(FILE_MAX).read_to_end(&mut out).map_err(|e| bad(&e))?;
+            f.take(FILE_MAX)
+                .read_to_end(&mut out)
+                .map_err(|e| bad(&e))?;
             if !out.starts_with(b"\0asm") {
-                return Err("share/pandoc-wasm/pandoc.wasm is no wasm module".into());
+                return Err(format!("{want} is no wasm module"));
             }
             return Ok(out);
         }
     }
-    Err("the package holds no share/pandoc-wasm/pandoc.wasm".into())
+    Err(format!("the package holds no {want}"))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -141,7 +178,10 @@ async fn get(url: &str, max: usize) -> Result<Vec<u8>, String> {
         if uri.scheme_str() != Some("https") {
             return Err(format!("{url}: not https"));
         }
-        let host = uri.host().ok_or_else(|| format!("{url}: no host"))?.to_string();
+        let host = uri
+            .host()
+            .ok_or_else(|| format!("{url}: no host"))?
+            .to_string();
         let port = uri.port_u16().unwrap_or(443);
         let once = async {
             let tcp = tokio::net::TcpStream::connect((host.as_str(), port))
@@ -155,9 +195,10 @@ async fn get(url: &str, max: usize) -> Result<Vec<u8>, String> {
                 .connect(&host, tcp)
                 .await
                 .map_err(|e| format!("{host}: {e}"))?;
-            let (mut sender, conn) = hyper::client::conn::http1::handshake::<_, Empty<Bytes>>(TokioIo::new(tls))
-                .await
-                .map_err(|e| format!("{host}: {e}"))?;
+            let (mut sender, conn) =
+                hyper::client::conn::http1::handshake::<_, Empty<Bytes>>(TokioIo::new(tls))
+                    .await
+                    .map_err(|e| format!("{host}: {e}"))?;
             tokio::spawn(async move {
                 let _ = conn.await;
             });
@@ -167,7 +208,10 @@ async fn get(url: &str, max: usize) -> Result<Vec<u8>, String> {
                 .header(hyper::header::USER_AGENT, "Panda")
                 .body(Empty::new())
                 .map_err(|e| e.to_string())?;
-            let res = sender.send_request(req).await.map_err(|e| format!("{host}: {e}"))?;
+            let res = sender
+                .send_request(req)
+                .await
+                .map_err(|e| format!("{host}: {e}"))?;
             let status = res.status();
             if status.is_redirection() {
                 let to = res
@@ -205,6 +249,14 @@ async fn get(url: &str, max: usize) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
 
+    /// The package this was tried with while it was on (2026-12-11).
+    const TRIED: Package = Package {
+        channel: "https://prefix.dev/pandoc-forge/noarch/",
+        name: "pandoc-wasm",
+        version: "3.14",
+        file: "share/pandoc-wasm/pandoc.wasm",
+    };
+
     #[test]
     fn the_newest_build_of_the_version() {
         let index = serde_json::json!({"packages.conda": {
@@ -214,7 +266,7 @@ mod tests {
             "../x.conda": {"name": "pandoc-wasm", "version": "3.14", "build_number": 7, "sha256": "DD"},
         }});
         assert_eq!(
-            choose(&index),
+            choose(&index, &TRIED),
             Some(("pandoc-wasm-3.14-pandoc_forge_1.conda".into(), "bb".into()))
         );
     }

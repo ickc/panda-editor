@@ -820,9 +820,7 @@ impl Sites {
         });
         // (a build without pandoc: para here, pandoc in the engine page)
         #[cfg(feature = "site-store")]
-        let store = cache
-            .as_deref()
-            .map(|c| store::StoreOpener::new(c.parent()));
+        let store = cache.as_deref().and_then(|_| store::StoreOpener::new());
         #[cfg(feature = "site-store")]
         let opener = match &store {
             Some(s) => Some(s.clone() as Arc<dyn Opener>),

@@ -1,5 +1,5 @@
 //! The Site view with no pandoc of Panda's own (the `site-store` feature;
-//! DESIGN, "The Site view in the App Store build", a trial): para runs in
+//! DESIGN, "The Site view in the App Store build"): para runs in
 //! the server's process, and each of its pandoc calls goes to a page that
 //! runs libpandoc.wasm in the browser's own engine (`engine/`: the
 //! application's hidden web view, or a test's page), through parasite's
@@ -15,8 +15,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 use axum::Router;
@@ -30,6 +30,17 @@ use parasite::webview::{Broker, FileAnswer, FileOp, WebView};
 use super::{Opener, Pages, RESTRICTED_SCRIPTS, Resource, SITE_OPEN_TIME, SITE_TIME};
 use crate::AppState;
 use crate::host::Host;
+
+/// How long the engine page is kept after the last Site view of the
+/// library closed (its sites let go, [`super::SITE_IDLE`] after the view):
+/// 10 minutes (DESIGN,
+/// "The Site view in the App Store build", the table). Kept, it holds
+/// WebKit's content process with libpandoc.wasm compiled and started
+/// (about 600 MB) so that a Site view opened again within it shows its
+/// first page in the time of a refresh, not the 3 s of compiling pandoc
+/// again. It is closed at once with the library's server (its window
+/// closed, the application quit).
+pub const ENGINE_IDLE: Duration = Duration::from_secs(600);
 
 /// How long the page's `next` waits for a call before it asks again.
 const POLL: Duration = Duration::from_secs(25);
@@ -50,21 +61,25 @@ const PAGE: &str = include_str!("../../engine/page.html");
 const MAIN: &str = include_str!("../../engine/main.js");
 const WORKER: &str = include_str!("../../engine/worker.js");
 
-/// Which pandoc the page runs (a parameter: where it comes from
-/// is open): `PANDA_LIBPANDOC_WASM` (libpandoc.wasm, or
-/// upstream's pandoc.wasm: the page tells them apart), else
-/// `libpandoc.wasm` in Panda's data folder if it is there, else
-/// pandoc-forge's pandoc.wasm, fetched into Panda's caches when first
-/// needed ([`super::fetch`]).
-fn wasm_path(data: Option<&Path>) -> Option<PathBuf> {
+/// The libpandoc.wasm the page runs: `PANDA_LIBPANDOC_WASM` (the tests', a server run by
+/// hand), else the one in the bundle's `Resources` (or beside the
+/// program), else, once fetching is switched on ([`super::fetch::FETCHED`]),
+/// the fetched one in Panda's caches, fetched when first needed.
+fn wasm_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("PANDA_LIBPANDOC_WASM") {
         return Some(PathBuf::from(p));
     }
-    if let Some(p) = data.map(|d| d.join("libpandoc.wasm")).filter(|p| p.is_file()) {
+    let exe = std::env::current_exe().ok();
+    if let Some(p) = exe.as_deref().and_then(super::wasm_beside) {
         return Some(p);
     }
-    super::fetch::cache_dir().map(|c| super::fetch::fetched(&c))
+    let package = super::fetch::FETCHED?;
+    super::fetch::cache_dir().map(|c| super::fetch::fetched(&c, &package))
 }
+
+/// Said when this build has no pandoc for the Site view: none in the
+/// bundle, and fetching off (or not done yet).
+const NO_PANDOC: &str = "pandoc for the Site view is not on this computer.";
 
 /// Opens sites in this process, with pandoc in the engine page.
 pub struct StoreOpener {
@@ -72,23 +87,46 @@ pub struct StoreOpener {
     wasm: Option<PathBuf>,
     host: Mutex<Option<Arc<dyn Host>>>,
     /// The sites opened and not let go: the page is shown while there is
-    /// one.
+    /// one, and [`ENGINE_IDLE`] after.
     open: AtomicUsize,
+    /// Counts the times the last site was let go or a first one opened: a
+    /// page's close that is due ends only if this has not moved since.
+    turns: AtomicU64,
+    /// Whether the page is shown; and what wakes a close that is due when
+    /// a site opens (it then ends). Shows and closes are made under it, so
+    /// that they reach the application in their order.
+    wake: (Mutex<bool>, Condvar),
+    /// [`ENGINE_IDLE`], but in the tests.
+    idle: Mutex<Duration>,
     /// Itself, for its pages (each lets it go once).
     me: Weak<StoreOpener>,
 }
 
 impl StoreOpener {
-    /// `data`: Panda's data folder (the sites' cache's parent).
-    pub fn new(data: Option<&Path>) -> Arc<StoreOpener> {
+    /// `None` when this build has no libpandoc.wasm to run (none given,
+    /// none in the bundle, fetching off): then it has no Site view.
+    pub fn new() -> Option<Arc<StoreOpener>> {
+        wasm_path().map(StoreOpener::with_wasm)
+    }
+
+    /// Running `wasm`.
+    fn with_wasm(wasm: PathBuf) -> Arc<StoreOpener> {
         Arc::new_cyclic(|me| StoreOpener {
             // a call no page takes waits the worker's first page's time
             broker: Broker::new(SITE_TIME, SITE_OPEN_TIME),
-            wasm: wasm_path(data),
+            wasm: Some(wasm),
             host: Mutex::new(None),
             open: AtomicUsize::new(0),
+            turns: AtomicU64::new(0),
+            wake: (Mutex::new(false), Condvar::new()),
+            idle: Mutex::new(ENGINE_IDLE),
             me: me.clone(),
         })
+    }
+
+    /// How long the page is kept after the last site is let go (the tests').
+    pub fn set_idle(&self, idle: Duration) {
+        *self.idle.lock().unwrap_or_else(|e| e.into_inner()) = idle;
     }
 
     pub fn set_host(&self, host: Arc<dyn Host>) {
@@ -102,28 +140,87 @@ impl StoreOpener {
         }
     }
 
+    /// A site opened: the page shown, a close that was due called off.
+    fn take(&self) {
+        let mut shown = self.wake.0.lock().unwrap_or_else(|e| e.into_inner());
+        if self.open.fetch_add(1, Ordering::SeqCst) == 0 {
+            self.turns.fetch_add(1, Ordering::SeqCst);
+            self.wake.1.notify_all();
+        }
+        if !*shown {
+            *shown = true;
+            self.show(true);
+        }
+    }
+
+    /// A site let go: with none left, the page closed [`ENGINE_IDLE`]
+    /// after, unless a site opens meanwhile.
     fn let_go(&self) {
-        if self.open.fetch_sub(1, Ordering::SeqCst) == 1 {
-            self.show(false);
+        if self.open.fetch_sub(1, Ordering::SeqCst) != 1 {
+            return;
+        }
+        let turn = self.turns.fetch_add(1, Ordering::SeqCst) + 1;
+        let idle = *self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        let me = self.me.clone();
+        let spawned = std::thread::Builder::new()
+            .name("panda-engine-idle".into())
+            .spawn(move || {
+                let deadline = std::time::Instant::now() + idle;
+                let Some(s) = me.upgrade() else { return };
+                let mut guard = s.wake.0.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if s.turns.load(Ordering::SeqCst) != turn {
+                        return;
+                    }
+                    let left = deadline.saturating_duration_since(std::time::Instant::now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    guard = s
+                        .wake
+                        .1
+                        .wait_timeout(guard, left)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                }
+                if s.open.load(Ordering::SeqCst) == 0
+                    && s.turns.load(Ordering::SeqCst) == turn
+                    && *guard
+                {
+                    *guard = false;
+                    s.show(false);
+                }
+                drop(guard);
+            });
+        if spawned.is_err() {
+            let mut shown = self.wake.0.lock().unwrap_or_else(|e| e.into_inner());
+            if self.open.load(Ordering::SeqCst) == 0 && *shown {
+                *shown = false;
+                self.show(false);
+            }
         }
     }
 }
 
 impl Opener for StoreOpener {
-    /// pandoc's wasm fetched if it is not here (said as preparing).
+    /// pandoc's wasm fetched if it is not here and fetching is on (said as
+    /// preparing).
     fn prepare(&self, _trusted: bool, limit: Duration, preparing: &dyn Fn()) -> Result<(), String> {
         let Some(path) = &self.wasm else {
-            return Err("no folder for pandoc's wasm".into());
+            return Err(NO_PANDOC.into());
         };
         if path.is_file() {
             return Ok(());
         }
-        let cache = path.parent().ok_or("no folder for pandoc's wasm")?.to_path_buf();
+        let Some(package) = super::fetch::FETCHED else {
+            return Err(NO_PANDOC.into());
+        };
+        let cache = path.parent().ok_or(NO_PANDOC)?.to_path_buf();
         preparing();
         let handle = tokio::runtime::Handle::try_current().map_err(|e| e.to_string())?;
         let began = std::time::Instant::now();
         let got = handle.block_on(async {
-            tokio::time::timeout(limit, super::fetch::fetch(&cache))
+            tokio::time::timeout(limit, super::fetch::fetch(&cache, package))
                 .await
                 .map_err(|_| format!("fetching pandoc took longer than {} s", limit.as_secs()))?
         });
@@ -140,16 +237,14 @@ impl Opener for StoreOpener {
 
     fn open(&self, root: &Path, trusted: bool, cache: &Path) -> Result<Arc<dyn Pages>, String> {
         if !self.wasm.as_deref().is_some_and(Path::is_file) {
-            return Err("pandoc for the Site view is not on this computer yet.".into());
+            return Err(NO_PANDOC.into());
         }
-        if self.open.fetch_add(1, Ordering::SeqCst) == 0 {
-            self.show(true);
-        }
+        self.take();
         let options = parasite::Options {
             output: Some(cache.join("output-never-written")),
             cache: Some(cache.join("cache")),
-            config: None,
             engine: Some(WebView::maker(self.broker.clone())),
+            ..parasite::Options::default()
         };
         let trust = match trusted {
             true => parasite::Trust::Trusted,
@@ -233,10 +328,19 @@ impl Pages for StorePages {
 /// The engine page's routes (under the secret path).
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/engine/", get(|| async { asset(PAGE, "text/html; charset=utf-8") }))
-        .route("/engine/main.js", get(|| async { asset(MAIN, "text/javascript") }))
-        .route("/engine/worker.js", get(|| async { asset(WORKER, "text/javascript") }))
-        .route("/engine/pandoc.wasm", get(wasm))
+        .route(
+            "/engine/",
+            get(|| async { asset(PAGE, "text/html; charset=utf-8") }),
+        )
+        .route(
+            "/engine/main.js",
+            get(|| async { asset(MAIN, "text/javascript") }),
+        )
+        .route(
+            "/engine/worker.js",
+            get(|| async { asset(WORKER, "text/javascript") }),
+        )
+        .route("/engine/libpandoc.wasm", get(wasm))
         .route("/engine/next", get(next))
         .route("/engine/answer/{id}", post(answer))
         .route("/engine/host/{id}/{index}", post(host))
@@ -282,7 +386,11 @@ async fn next(State(state): State<Arc<AppState>>) -> Response {
     }
 }
 
-async fn answer(State(state): State<Arc<AppState>>, UrlPath(id): UrlPath<u64>, body: Bytes) -> Response {
+async fn answer(
+    State(state): State<Arc<AppState>>,
+    UrlPath(id): UrlPath<u64>,
+    body: Bytes,
+) -> Response {
     if let Some(s) = store(&state) {
         s.broker.answer(id, body.to_vec());
     }
@@ -339,7 +447,9 @@ async fn fs(
 
 async fn blob(State(state): State<Arc<AppState>>, UrlPath(name): UrlPath<String>) -> Response {
     match store(&state).and_then(|s| s.broker.blob(&name)) {
-        Some(bytes) => ([(header::CONTENT_TYPE, "application/wasm")], bytes.to_vec()).into_response(),
+        Some(bytes) => {
+            ([(header::CONTENT_TYPE, "application/wasm")], bytes.to_vec()).into_response()
+        }
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -354,4 +464,69 @@ async fn ready(body: Bytes) -> StatusCode {
         said["start_ms"].as_f64().unwrap_or(-1.0)
     );
     StatusCode::NO_CONTENT
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The engine page's shows and closes, in order.
+    #[derive(Default)]
+    struct Seen(Mutex<Vec<bool>>);
+
+    impl Host for Seen {
+        fn libraries(&self) -> Vec<crate::host::HostLibrary> {
+            Vec::new()
+        }
+        fn switch(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn open_folder(&self, _: Option<&str>) -> Result<(), String> {
+            Ok(())
+        }
+        fn forget(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn engine(&self, shown: bool) {
+            self.0.lock().unwrap().push(shown);
+        }
+    }
+
+    fn seen(h: &Seen) -> Vec<bool> {
+        h.0.lock().unwrap().clone()
+    }
+
+    /// Shown at the first site, kept while one is open and for the idle
+    /// time after the last; a site opened within it keeps the same page.
+    #[test]
+    fn the_page_is_kept_for_the_idle_time_after_the_last_site() {
+        let host = Arc::new(Seen::default());
+        let s = StoreOpener::with_wasm(PathBuf::from("libpandoc.wasm"));
+        s.set_host(host.clone());
+        s.set_idle(Duration::from_millis(300));
+        s.take();
+        s.take();
+        s.let_go();
+        assert_eq!(seen(&host), [true]);
+        s.let_go();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(seen(&host), [true], "kept within the idle time");
+        s.take();
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(
+            seen(&host),
+            [true],
+            "a site opened within it: the same page, no close due"
+        );
+        s.let_go();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(
+            seen(&host),
+            [true, false],
+            "closed once the idle time passed"
+        );
+        s.take();
+        assert_eq!(seen(&host), [true, false, true], "shown again after");
+        s.let_go();
+    }
 }

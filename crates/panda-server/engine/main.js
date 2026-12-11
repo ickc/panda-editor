@@ -1,6 +1,6 @@
 // The engine page (DESIGN, "The Site view in the App Store build"): shown
 // by no one (a hidden web view of the application's, or a test's page),
-// it compiles pandoc's wasm (libpandoc.wasm, or upstream's pandoc.wasm) once, runs it in a worker, and takes para's
+// it compiles libpandoc.wasm once, runs it in a worker, and takes para's
 // calls from the server (`next`, a long poll), one at a time, answering
 // each (`answer/ID`). A call the server gave up on (`{"cancel": ID}`) ends
 // the worker if it runs it: a new one starts from the compiled module.
@@ -13,7 +13,7 @@
   let module = null;
   let t0 = 0;
   while (module === null) {
-    const r = await fetch("pandoc.wasm", { cache: "no-store" }).catch(() => null);
+    const r = await fetch("libpandoc.wasm", { cache: "no-store" }).catch(() => null);
     if (r?.ok) {
       t0 = performance.now();
       module = await WebAssembly.compileStreaming(r);
