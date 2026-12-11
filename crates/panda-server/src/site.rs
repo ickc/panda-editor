@@ -332,7 +332,7 @@ impl Opener for WorkerOpener {
 struct Worker {
     pid: u32,
     trusted: bool,
-    child: Mutex<Option<std::process::Child>>,
+    child: Arc<Mutex<Option<std::process::Child>>>,
     input: Mutex<Option<std::process::ChildStdin>>,
     pending: Arc<Mutex<HashMap<u64, std::sync::mpsc::Sender<wire::Frame>>>>,
     ended: Arc<AtomicBool>,
@@ -345,8 +345,11 @@ impl Worker {
             Arc::default();
         let ended = Arc::new(AtomicBool::new(false));
         let input = child.stdin.take();
-        if let Some(out) = child.stdout.take() {
-            let (pending, ended) = (pending.clone(), ended.clone());
+        let out = child.stdout.take();
+        let pid = child.id();
+        let child = Arc::new(Mutex::new(Some(child)));
+        if let Some(out) = out {
+            let (pending, ended, child) = (pending.clone(), ended.clone(), child.clone());
             std::thread::spawn(move || {
                 let mut out = std::io::BufReader::new(out);
                 while let Ok(Some(f)) = wire::read(&mut out) {
@@ -357,14 +360,28 @@ impl Worker {
                 }
                 ended.store(true, Ordering::SeqCst);
                 lock(&pending).clear();
+                // ended by itself (or sent what is no frame): waited for
+                // here, so that no dead worker is left in the process table
+                if let Some(mut c) = lock(&child).take() {
+                    #[cfg(unix)]
+                    if let Some(pid) = i32::try_from(pid)
+                        .ok()
+                        .and_then(rustix::process::Pid::from_raw)
+                    {
+                        let _ =
+                            rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+                    }
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
             });
         } else {
             ended.store(true, Ordering::SeqCst);
         }
         Arc::new(Worker {
-            pid: child.id(),
+            pid,
             trusted,
-            child: Mutex::new(Some(child)),
+            child,
             input: Mutex::new(input),
             pending,
             ended,
