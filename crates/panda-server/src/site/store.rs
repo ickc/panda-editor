@@ -42,6 +42,16 @@ use crate::host::Host;
 /// closed, the application quit).
 pub const ENGINE_IDLE: Duration = Duration::from_secs(600);
 
+/// [`ENGINE_IDLE`] for every opener made after (the Mac application's
+/// bench build, for its launch check); a second call changes nothing.
+static IDLE: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+
+/// Sets the engine page's idle time of the openers made after this (the
+/// launch check's, to see the page closed without waiting 10 minutes).
+pub fn set_engine_idle(idle: Duration) {
+    let _ = IDLE.set(idle);
+}
+
 /// How long the page's `next` waits for a call before it asks again.
 const POLL: Duration = Duration::from_secs(25);
 
@@ -119,7 +129,7 @@ impl StoreOpener {
             open: AtomicUsize::new(0),
             turns: AtomicU64::new(0),
             wake: (Mutex::new(false), Condvar::new()),
-            idle: Mutex::new(ENGINE_IDLE),
+            idle: Mutex::new(IDLE.get().copied().unwrap_or(ENGINE_IDLE)),
             me: me.clone(),
         })
     }
