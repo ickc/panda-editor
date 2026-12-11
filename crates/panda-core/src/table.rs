@@ -1615,7 +1615,7 @@ fn new_table(text: &str, opts: &Options, at: usize) -> Result<Done, Refused> {
             break;
         }
         // a list item's marker: its width in spaces
-        let m = rest.find(|c: char| !(c.is_ascii_digit())).map_or(0, |i| i);
+        let m = rest.find(|c: char| !(c.is_ascii_digit())).unwrap_or(0);
         let marker = if rest.starts_with(['-', '*', '+']) && rest[1..].starts_with(' ') {
             Some(1)
         } else if m > 0 && rest[m..].starts_with(['.', ')']) && rest[m + 1..].starts_with(' ') {
