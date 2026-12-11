@@ -4,12 +4,18 @@
      view", "The macOS application's worker and libpandoc"): started by the
      application, it inherits the application's sandbox (the two keys a
      helper of a sandboxed application must have, and no other sandbox
-     key). -->
+     key). One exception of the hardened runtime, the worker's alone: a
+     restricted library's pandoc runs in libpandoc.wasm, which wasmtime
+     compiled to machine code, mapped and made executable without MAP_JIT;
+     without this key the worker is killed (SIGKILL) at its first page, and
+     `allow-jit` alone does not do (tried on the Mac, 2026-12-11). -->
 <plist version="1.0">
 <dict>
 	<key>com.apple.security.app-sandbox</key>
 	<true/>
 	<key>com.apple.security.inherit</key>
+	<true/>
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
 	<true/>
 </dict>
 </plist>

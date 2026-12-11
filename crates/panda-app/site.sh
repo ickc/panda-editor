@@ -12,6 +12,13 @@
 #       libpandoc.dylib (Contents/Frameworks), libpandoc.wasm
 #       (Contents/Resources) and libpandoc's licence texts
 #       (Contents/Resources/licences/libpandoc).
+#   bash site.sh module
+#       after `stage`: libpandoc.wasm compiled by the staged worker
+#       (`panda-site --prepare`, about 20 s and 9.5 GB, in a
+#       folder of its own), into site/libpandoc-compiled/, which
+#       tauri.module.conf.json (a second --config) bundles as
+#       Contents/Resources/libpandoc-compiled: the worker maps it rather
+#       than compile on the person's Mac (+505 MB). Not done by default.
 #   bash site.sh sign APP
 #       signs APP's worker again with its own entitlements
 #       (Worker.entitlements: the sandbox inherited; Tauri signs every
@@ -66,13 +73,18 @@ stage() {
     fi
     # nothing of the worker's or the library's may point at this machine:
     # each library they load the system's or libpandoc by its rpath, and
-    # each rpath the bundle's
+    # each rpath relative to the bundle (the release's library has
+    # `@loader_path/libpandoc`, where pandoc's own libraries would be: its
+    # osx-arm64 archive has none, the folder is empty, so it is not carried)
     local bins=("$here/site/panda-site-$triple" "$here/site/libpandoc.dylib")
     local stray
     stray=$(otool -L "${bins[@]}" | grep -E '^[[:space:]]' |
         grep -v -E '^[[:space:]]+(/usr/lib/|/System/Library/|@rpath/libpandoc\.dylib )' || true)
     stray+=$(otool -l "${bins[@]}" | grep -A2 LC_RPATH | sed -n 's/^ *path \(.*\) (offset.*/\1/p' |
-        grep -v -x '@executable_path/../Frameworks' || true)
+        grep -v -E '^@(executable|loader)_path/' || true)
+    if [ -n "$(find "$LIBPANDOC_PREFIX/lib/libpandoc" -type f 2>/dev/null)" ]; then
+        stray+="pandoc's own libraries in $LIBPANDOC_PREFIX/lib/libpandoc (carry them: Frameworks/libpandoc)"
+    fi
     if [ -n "$stray" ]; then
         echo "site.sh: outside the system and the bundle: $stray" >&2
         exit 1
@@ -80,10 +92,41 @@ stage() {
     ls -l "$here/site" "$here/site/licences"
 }
 
+module() {
+    local triple
+    triple=$(rustc -vV | sed -n 's/^host: //p')
+    local tmp
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/panda-module.XXXXXX")
+    # the staged worker beside its library, as in the bundle, and a home
+    # of its own for libpandoc-rs's cache
+    mkdir -p "$tmp/MacOS" "$tmp/Frameworks" "$tmp/home"
+    cp "$here/site/panda-site-$triple" "$tmp/MacOS/panda-site"
+    cp "$here/site/libpandoc.dylib" "$tmp/Frameworks/libpandoc.dylib"
+    codesign --force --sign - "$tmp/MacOS/panda-site" "$tmp/Frameworks/libpandoc.dylib" 2>/dev/null
+    HOME=$tmp/home LIBPANDOC_WASM=$here/site/libpandoc.wasm "$tmp/MacOS/panda-site" --prepare
+    rm -rf "$here/site/libpandoc-compiled"
+    mkdir "$here/site/libpandoc-compiled"
+    cp "$tmp"/home/Library/Caches/libpandoc/compiled/*.cwasm "$here/site/libpandoc-compiled/"
+    rm -rf "$tmp"
+    ls -l "$here/site/libpandoc-compiled"
+}
+
 sign() {
     local app=$1
+    local ents=$here/Worker.entitlements
+    if [ "$identity" = - ]; then
+        # Signed ad hoc, the worker and libpandoc.dylib have no team, and
+        # the hardened runtime's library validation refuses the library
+        # ("different Team IDs"): an ad hoc build's worker alone may load
+        # it. Signed with an identity, both have its team, and this is not
+        # added.
+        ents=$(mktemp "${TMPDIR:-/tmp}/panda-worker-entitlements.XXXXXX")
+        cp "$here/Worker.entitlements" "$ents"
+        /usr/libexec/PlistBuddy -c 'Add :com.apple.security.cs.disable-library-validation bool true' "$ents" >/dev/null
+    fi
     codesign --force --sign "$identity" --options runtime \
-        --entitlements "$here/Worker.entitlements" "$app/Contents/MacOS/panda-site"
+        --entitlements "$ents" "$app/Contents/MacOS/panda-site"
+    if [ "$identity" = - ]; then rm -f "$ents"; fi
     codesign --force --sign "$identity" --options runtime \
         --entitlements "$here/Entitlements.plist" "$app"
     codesign --verify --deep --strict "$app"
@@ -91,6 +134,7 @@ sign() {
 
 case "${1:-}" in
 stage) stage ;;
+module) module ;;
 sign) sign "${2:?site.sh sign APP}" ;;
-*) echo "usage: site.sh stage | site.sh sign APP" >&2; exit 2 ;;
+*) echo "usage: site.sh stage | site.sh module | site.sh sign APP" >&2; exit 2 ;;
 esac
