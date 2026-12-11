@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "externalBin": ["site/panda-site"],
+    "resources": {
+      "site/libpandoc.wasm": "libpandoc.wasm",
+      "site/licences/": "licences/libpandoc/"
+    },
+    "macOS": {
+      "frameworks": ["site/libpandoc.dylib"]
+    }
+  }
+}

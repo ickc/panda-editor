@@ -29,6 +29,8 @@ lint_() {
     # panda command"): shellcheck where it is installed, else the syntax
     if command -v shellcheck >/dev/null; then
         shellcheck crates/panda-app/bin/panda scripts/panda-command-test.sh
+        # (and the Mac bundle's Site view, DESIGN, "The Site view")
+        shellcheck -x crates/panda-app/site.sh
     else
         sh -n crates/panda-app/bin/panda
     fi
