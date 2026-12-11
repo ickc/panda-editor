@@ -1919,7 +1919,7 @@
     }
   });
 
-  // crates/panda-server/engine/worker.src.mjs
+  // worker.src.mjs
   init_dist();
 
   // libpandoc/core.mjs
@@ -2592,7 +2592,7 @@
     return run;
   }
 
-  // crates/panda-server/engine/worker.src.mjs
+  // worker.src.mjs
   var TMP = "/.pandoc-tmp";
   var tmpDir = () => new PreopenDirectory(TMP, /* @__PURE__ */ new Map());
   var utf82 = new TextEncoder();
