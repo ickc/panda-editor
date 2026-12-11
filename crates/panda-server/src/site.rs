@@ -52,7 +52,12 @@ use sha2::{Digest, Sha256};
 use crate::AppState;
 use crate::docs::{ConnId, Doc, Outbox, RENDERED_MAX, Refusal, Shared};
 
+#[cfg(feature = "site")]
 pub mod env;
+#[cfg(feature = "site-store")]
+pub mod fetch;
+#[cfg(feature = "site-store")]
+pub mod store;
 pub mod wire;
 
 /// How long typing must pause before the Site view's page is made again:
@@ -688,6 +693,10 @@ pub struct Sites {
     limits: Mutex<(Duration, Duration, Duration)>,
     /// [`SITE_PREPARE_TIME`], but in the tests.
     prepare_limit: Mutex<Duration>,
+    /// The opener of a build without pandoc (`site-store`): its engine
+    /// page's routes reach it here.
+    #[cfg(feature = "site-store")]
+    pub store: Option<Arc<store::StoreOpener>>,
 }
 
 /// One site of the library: its opened state, and the renders waiting.
@@ -809,6 +818,16 @@ impl Sites {
                 cache.as_deref(),
             )) as Arc<dyn Opener>
         });
+        // (a build without pandoc: para here, pandoc in the engine page)
+        #[cfg(feature = "site-store")]
+        let store = cache
+            .as_deref()
+            .map(|c| store::StoreOpener::new(c.parent()));
+        #[cfg(feature = "site-store")]
+        let opener = match &store {
+            Some(s) => Some(s.clone() as Arc<dyn Opener>),
+            None => opener,
+        };
         Arc::new(Sites {
             shared,
             cache,
@@ -818,7 +837,17 @@ impl Sites {
             runtime: Mutex::new(None),
             limits: Mutex::new((SITE_TIME, SITE_OPEN_TIME, SITE_IDLE)),
             prepare_limit: Mutex::new(SITE_PREPARE_TIME),
+            #[cfg(feature = "site-store")]
+            store,
         })
+    }
+
+    /// What shows the engine page (`site-store`): the application's.
+    #[cfg(feature = "site-store")]
+    pub fn set_host(&self, host: Arc<dyn crate::host::Host>) {
+        if let Some(s) = &self.store {
+            s.set_host(host);
+        }
     }
 
     /// Whether this server can show the Site view: a worker beside it.

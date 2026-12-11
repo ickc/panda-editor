@@ -14,7 +14,7 @@ use crate::AppState;
 use crate::docs::{ConnId, Doc, Outbox, Refusal};
 
 /// What a build without the Site view answers its requests with.
-#[cfg(not(feature = "site"))]
+#[cfg(not(feature = "site-view"))]
 const NO_SITE: &str = "This build of Panda has no Site view.";
 
 struct Conn {
@@ -27,7 +27,7 @@ struct Conn {
     open: Vec<Arc<Doc>>,
     /// Its Site view, if one is on (DESIGN, "The Site view"): dropped, it
     /// ends, its capability with it.
-    #[cfg(feature = "site")]
+    #[cfg(feature = "site-view")]
     site: Option<crate::site::ViewHandle>,
 }
 
@@ -50,7 +50,7 @@ pub async fn serve(socket: WebSocket, state: Arc<AppState>) {
         tx,
         greeted: false,
         open: Vec::new(),
-        #[cfg(feature = "site")]
+        #[cfg(feature = "site-view")]
         site: None,
     };
     let overflow = conn.tx.clone();
@@ -208,7 +208,7 @@ impl Conn {
 
     /// `site`: this connection's Site view of `path` started (the one
     /// before ended), or ended.
-    #[cfg(feature = "site")]
+    #[cfg(feature = "site-view")]
     async fn site(&mut self, id: u64, path: String, on: bool) {
         self.site = None;
         if !on {
@@ -228,13 +228,13 @@ impl Conn {
         }
     }
 
-    #[cfg(not(feature = "site"))]
+    #[cfg(not(feature = "site-view"))]
     async fn site(&mut self, id: u64, _path: String, _on: bool) {
         self.refuse(Some(id), ErrorCode::Site, NO_SITE);
     }
 
     /// `site-link`: the note a link of the Site view's page leads to.
-    #[cfg(feature = "site")]
+    #[cfg(feature = "site-view")]
     async fn site_link(&mut self, id: u64, url: String) {
         let Some(view) = &self.site else {
             return self.refuse(Some(id), ErrorCode::Site, "No Site view is on.");
@@ -244,7 +244,7 @@ impl Conn {
         self.answer(id, note, |note| Answer::SiteLink { note });
     }
 
-    #[cfg(not(feature = "site"))]
+    #[cfg(not(feature = "site-view"))]
     async fn site_link(&mut self, id: u64, _url: String) {
         self.refuse(Some(id), ErrorCode::Site, NO_SITE);
     }
@@ -307,9 +307,9 @@ impl Conn {
                         .as_ref()
                         .is_some_and(|s| s.wants_menus()),
                     read_only: self.state.docs.library().is_read_only(),
-                    #[cfg(feature = "site")]
+                    #[cfg(feature = "site-view")]
                     site: self.state.sites.available(),
-                    #[cfg(not(feature = "site"))]
+                    #[cfg(not(feature = "site-view"))]
                     site: false,
                 };
                 self.send(Message::ok(id, answer));
@@ -408,7 +408,7 @@ impl Conn {
             Request::Close { id, path } => {
                 if let Some(i) = self.find(&path) {
                     let doc = self.open.swap_remove(i);
-                    #[cfg(feature = "site")]
+                    #[cfg(feature = "site-view")]
                     if self.site.as_ref().is_some_and(|v| v.shows(&doc)) {
                         self.site = None;
                     }

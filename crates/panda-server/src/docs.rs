@@ -1057,9 +1057,9 @@ impl Docs {
             }
         };
         // the para site it is in, if this build shows one (a few `stat`s)
-        #[cfg(feature = "site")]
+        #[cfg(feature = "site-view")]
         let site = crate::site::site_of(self.library(), &file);
-        #[cfg(not(feature = "site"))]
+        #[cfg(not(feature = "site-view"))]
         let site: Option<String> = None;
         {
             let mut s = lock(&doc.state);
@@ -2456,14 +2456,14 @@ impl Doc {
 
     /// Follows the text's changes (and more: whatever wakes the renderer;
     /// the version says whether the text changed).
-    #[cfg_attr(not(feature = "site"), allow(dead_code))]
+    #[cfg_attr(not(feature = "site-view"), allow(dead_code))]
     pub(crate) fn changes(&self) -> tokio::sync::watch::Receiver<()> {
         self.changes.subscribe()
     }
 
     /// The text now and its version; `None` once the document is closed
     /// (removed, or let go of).
-    #[cfg_attr(not(feature = "site"), allow(dead_code))]
+    #[cfg_attr(not(feature = "site-view"), allow(dead_code))]
     pub(crate) fn text_now(&self) -> Option<(u64, String)> {
         let s = lock(&self.state);
         (!s.trashed && !s.unloaded).then(|| (s.doc.version(), s.doc.text()))
