@@ -6,7 +6,8 @@
 #     scripts/ci-local lint test     # some
 #
 # `site` checks the build with the Site view (DESIGN, "The Site view"),
-# which links libpandoc (found or fetched by scripts/libpandoc.sh).
+# which links libpandoc (found or fetched by scripts/libpandoc.sh), and
+# the store build's (`site-store`), which does not.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -115,6 +116,10 @@ site_() {
     . scripts/libpandoc.sh
     cargo clippy -p panda-server --all-targets --features site -- -D warnings
     cargo test -p panda-server --features site
+    # the store build's (DESIGN, "The Site view in the App Store build"):
+    # no libpandoc linked, pandoc in an engine page
+    cargo clippy -p panda-server --all-targets --features site-store -- -D warnings
+    cargo test -p panda-server --features site-store --lib site::
 }
 e2e_() {
     scripts/e2e

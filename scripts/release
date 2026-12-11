@@ -3,7 +3,7 @@
 # "Releases").
 #
 #     scripts/release [--dry-run] [--pandadown REV] [--parasite REV] [COMMIT]
-#     scripts/release [--dry-run] --app ZIP COMMIT
+#     scripts/release [--dry-run] --app ZIP [--flavour github|store] COMMIT
 #
 # The first form, on Linux: `panda` and its `ui/` built from a
 # clean checkout of COMMIT (default: origin/main), which must be on
@@ -46,6 +46,7 @@ die() {
 
 dry=0
 app=
+flavour=github
 pandadown_rev=origin/main
 parasite_rev=origin/main
 commit=
@@ -53,6 +54,7 @@ while [ $# -gt 0 ]; do
     case $1 in
         --dry-run) dry=1 ;;
         --app) [ $# -ge 2 ] || die "--app needs a path"; app=$2; shift ;;
+        --flavour) [ $# -ge 2 ] || die "--flavour needs github or store"; flavour=$2; shift ;;
         --pandadown) [ $# -ge 2 ] || die "--pandadown needs a revision"; pandadown_rev=$2; shift ;;
         --parasite) [ $# -ge 2 ] || die "--parasite needs a revision"; parasite_rev=$2; shift ;;
         -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
@@ -82,11 +84,15 @@ git -C "$here" fetch --quiet origin main
 if [ -n "$app" ]; then
     [ -n "$commit" ] || die "--app needs the commit the app was built from"
 fi
+case $flavour in github | store) ;; *) die "--flavour is github or store, not $flavour" ;; esac
 [ -n "$commit" ] || commit=origin/main
 sha=$(git -C "$here" rev-parse --verify --quiet "$commit^{commit}") ||
     die "no such commit: $commit"
-git -C "$here" merge-base --is-ancestor "$sha" origin/main ||
-    die "$commit is not on origin/main"
+if ! git -C "$here" merge-base --is-ancestor "$sha" origin/main; then
+    # (a dry run may pack a branch's build, to see it; nothing goes up)
+    [ "$dry" = 1 ] || die "$commit is not on origin/main"
+    echo "release: $commit is not on origin/main (a dry run: packed, not uploaded)" >&2
+fi
 short=$(git -C "$here" rev-parse --short=9 "$sha")
 subject=$(git -C "$here" log -1 --format=%s "$sha")
 today=$(date -u +%Y-%m-%d)
@@ -168,9 +174,15 @@ if [ -z "$app" ]; then
 - Unpack and run \`panda-$short-linux-x86_64/panda open FOLDER\` (the \`ui/\` beside the program is the page). \`panda --help\` says the rest.
 - Holds \`LICENSE.md\`, \`ui/third-party-licences.txt\` (the page's JavaScript) and \`libgit2-COPYING.txt\` (libgit2's, which the binary holds). The other Rust dependencies' notices are not gathered yet."
 else
-    platform=macos
-    asset=Panda-$short-macos-arm64.zip
-    pattern='^Panda-[0-9a-f]*-macos-arm64\.zip$'
+    if [ "$flavour" = github ]; then
+        platform=macos
+        asset=Panda-$short-macos-arm64.zip
+        pattern='^Panda-[0-9a-f]*-macos-arm64\.zip$'
+    else
+        platform=macos-store
+        asset=Panda-store-$short-macos-arm64.zip
+        pattern='^Panda-store-[0-9a-f]*-macos-arm64\.zip$'
+    fi
     case $app in
         *.zip) cp "$app" "$work/out/$asset" ;;
         *.app | *.app/)
@@ -178,14 +190,26 @@ else
             ditto -c -k --keepParent "${app%/}" "$work/out/$asset" ;;
         *) die "--app takes Panda.app or a zip of it made by ditto" ;;
     esac
-    section="### macOS arm64: \`$asset\`
+    if [ "$flavour" = github ]; then
+        what="### macOS arm64, the GitHub build: \`$asset\`
 
+- **The one for everyday use.** No App Sandbox; identifier \`dev.kolen.panda.github\`, its things in \`~/Library/Application Support/dev.kolen.panda.github\` (the store build's container copied there once, at its first start, never moved).
+- **What it runs:** the Site view through the native worker and libpandoc. A trusted library runs anything: the site's pixi environment, external filters that are its own programs or scripts, programs on the login shell's \`PATH\`. A restricted library runs none of its programs, nor its Lua filters: pandoc in libpandoc.wasm, its wasm filters only."
+    else
+        what="### macOS arm64, the store build: \`$asset\`
+
+- **Built as for the Mac App Store** (not submitted). The App Sandbox, identifier \`dev.kolen.panda\`, its things in its container; it can be installed beside the GitHub build.
+- **What it runs:** the Site view with pandoc as libpandoc.wasm in a hidden web view (no native pandoc, no worker). wasm filters in any library, Lua filters in a trusted one; no program is run, trusted or not. The first page of a session takes about 3 s (pandoc compiled by WebKit); the engine is kept 10 minutes after the last Site view.
+- Carries libpandoc.wasm (GPL-2.0-or-later, its licence texts in \`Contents/Resources/licences/libpandoc\`): fine on GitHub, not for an App Store submission, which must fetch it instead (DESIGN, \"The Site view in the App Store build\")."
+    fi
+    section="$what
 - Commit \`$short\` ($subject), uploaded $today.
 - Built on a Mac with \`cargo tauri build --bundles app\`, zipped there with \`ditto -c -k --keepParent\`.
 - Ad hoc signed, hardened runtime, not notarized: a Mac that downloads it with a browser refuses to open it until System Settings > Privacy & Security > \"Open Anyway\" (once). Opening cleanly needs the Apple Developer Program."
 fi
 
 (cd "$work/out" && sum "$asset" >|"$asset.sha256")
+printf '%s\n' "$section" >|"$work/out/$platform-notes.md"
 ls -l "$work/out"
 if [ "$dry" = 1 ]; then
     echo "== dry run: nothing uploaded; the pack is in $work/out"
@@ -211,9 +235,15 @@ part() {
 }
 linux_part=$(part linux)
 macos_part=$(part macos)
+store_part=$(part macos-store)
 [ -n "$linux_part" ] || linux_part="### Linux x86-64: no build yet"
-[ -n "$macos_part" ] || macos_part="### macOS arm64: no build yet"
-if [ "$platform" = linux ]; then linux_part=$section; else macos_part=$section; fi
+[ -n "$macos_part" ] || macos_part="### macOS arm64, the GitHub build: no build yet"
+[ -n "$store_part" ] || store_part="### macOS arm64, the store build: no build yet"
+case $platform in
+    linux) linux_part=$section ;;
+    macos) macos_part=$section ;;
+    macos-store) store_part=$section ;;
+esac
 
 gh release upload "$tag" -R "$repo_slug" "$work/out/$asset" --clobber
 names=$(gh release view "$tag" -R "$repo_slug" --json assets -q '.assets[].name')
@@ -244,7 +274,11 @@ $linux_part
 
 <!-- macos -->
 $macos_part
-<!-- /macos -->"
+<!-- /macos -->
+
+<!-- macos-store -->
+$store_part
+<!-- /macos-store -->"
 printf '%s\n' "$notes" >|"$work/out/notes.md"
 gh release edit "$tag" -R "$repo_slug" --notes-file "$work/out/notes.md"
 echo "== uploaded $asset to $tag; the pack is in $work/out"
