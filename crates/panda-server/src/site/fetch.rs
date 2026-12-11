@@ -142,6 +142,7 @@ fn unpack(package: &[u8], want: &str) -> Result<Vec<u8>, String> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(package)).map_err(|e| bad(&e))?;
     let name = zip
         .file_names()
+        .filter_map(|n| n.ok())
         .find(|n| n.starts_with("pkg-") && n.ends_with(".tar.zst"))
         .map(String::from)
         .ok_or("the package holds no pkg-*.tar.zst")?;

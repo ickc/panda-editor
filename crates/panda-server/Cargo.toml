@@ -54,8 +54,8 @@ libpandoc-sys = { git = "https://github.com/ickc/libpandoc-rs", rev = "78b2fd5c0
 libpandoc = { git = "https://github.com/ickc/libpandoc-rs", rev = "78b2fd5c0bfd7fce02549c854c82e1c7a6b2fc57", features = ["wasm"], optional = true }
 # (`site-store`: pandoc-forge's pandoc-wasm package unpacked, a `.conda`:
 # a zip of zstd tars; pure Rust)
-zip = { version = "8", default-features = false, optional = true }
-ruzstd = { version = "0.8", optional = true }
+zip = { version = "9.9", default-features = false, optional = true }
+ruzstd = { version = "0.9.1", optional = true }
 tar = { version = "0.4", default-features = false, optional = true }
 # (the frame script's hash, for its policy)
 sha2 = { workspace = true, optional = true }
