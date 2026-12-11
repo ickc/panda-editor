@@ -36,6 +36,11 @@ site = ["panda-server/site"]
 # once), plain bookmarks, and a trusted site's programs found on the
 # person's login shell's PATH. Off: the store build (the App Sandbox).
 github = ["site"]
+# The store build's Site view (DESIGN, "The Site view in the App Store
+# build"): para in the application's process, its pandoc libpandoc.wasm
+# (in the bundle's Resources) run in a hidden web view of its own. No
+# worker, no libpandoc linked, no entitlement added.
+site-store = ["panda-server/site-store"]
 
 [build-dependencies]
 tauri-build = { version = "2.5", default-features = false }

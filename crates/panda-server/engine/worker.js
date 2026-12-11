@@ -2653,6 +2653,12 @@
       const s = json(r.bytes);
       return { ret: 0, filestat: filestat2(s.dir, s.size) };
     }
+    // (read-only: "exists" for what is there, as pandoc's creating of its
+    // output's folder, `/` for /stdout, takes it; refused otherwise)
+    path_create_directory(rel) {
+      if (rel === "" || rel === "." || this.path_filestat_get(0, rel).ret === 0) return wasi_defs_exports.ERRNO_EXIST;
+      return wasi_defs_exports.ERRNO_ROFS;
+    }
     path_open(_dirflags, rel, oflags, rightsBase, _rightsInheriting, fdflags) {
       const own = this.overlay?.get(rel);
       if (own) {

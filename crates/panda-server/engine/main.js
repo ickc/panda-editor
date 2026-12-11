@@ -7,10 +7,18 @@
 "use strict";
 
 (async () => {
-  const stats = { compileMs: 0, startMs: [], calls: 0 };
+  const stats = { compileMs: 0, startMs: [], calls: 0, callMs: [] };
   window.engineStats = stats;
-  const t0 = performance.now();
-  const module = await WebAssembly.compileStreaming(fetch("pandoc.wasm"));
+  // (not there yet: it is being fetched; asked again each second)
+  let module = null;
+  let t0 = 0;
+  while (module === null) {
+    const r = await fetch("pandoc.wasm", { cache: "no-store" }).catch(() => null);
+    if (r?.ok) {
+      t0 = performance.now();
+      module = await WebAssembly.compileStreaming(r);
+    } else await new Promise((ok) => setTimeout(ok, 1000));
+  }
   stats.compileMs = performance.now() - t0;
 
   const head = (buf) => {
@@ -35,6 +43,7 @@
         next();
       } else if (m.data.type === "answer") {
         stats.calls += 1;
+        stats.callMs.push(Math.round(m.data.ms));
         answer(m.data.id, m.data.bytes);
         running = null;
         if (m.data.stopped) restart();

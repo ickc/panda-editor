@@ -36,6 +36,9 @@ pub struct MacHost {
     /// The library the server serves (its root; a file opened alone's
     /// file), once it runs.
     root: OnceLock<PathBuf>,
+    /// The server's base address (`http://127.0.0.1:PORT/SECRET/`), once
+    /// it runs: the engine page's (`site-store`).
+    base: OnceLock<String>,
 }
 
 impl MacHost {
@@ -43,12 +46,14 @@ impl MacHost {
         MacHost {
             app: app.clone(),
             root: OnceLock::new(),
+            base: OnceLock::new(),
         }
     }
 
-    /// The server runs, serving `root`.
-    pub fn serves(&self, root: &Path) {
+    /// The server runs, serving `root` at `base`.
+    pub fn serves(&self, root: &Path, base: &str) {
         let _ = self.root.set(root.to_path_buf());
+        let _ = self.base.set(base.to_string());
     }
 
     /// `f` on the main thread; its answer, when it comes within [`WAIT`]
@@ -71,7 +76,60 @@ impl MacHost {
     }
 }
 
+/// The label of the engine page's web view of the library of `root`
+/// (`site-store`: DESIGN, "The Site view in the App Store build").
+pub fn engine_label(root: &Path) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    root.hash(&mut h);
+    format!("engine-{:016x}", h.finish())
+}
+
 impl Host for MacHost {
+    /// The engine page (`site-store`): a window never shown, its web view
+    /// at the server's `engine/`, kept to that address; closed when no
+    /// site of the library is open (and with the server).
+    fn engine(&self, shown: bool) {
+        let (Some(root), Some(base)) = (self.root.get().cloned(), self.base.get().cloned()) else {
+            return;
+        };
+        let label = engine_label(&root);
+        let _ = self.app.run_on_main_thread({
+            let app = self.app.clone();
+            move || {
+                let open = app.get_webview_window(&label);
+                match (shown, open) {
+                    (true, None) => {
+                        let Ok(url) = tauri::Url::parse(&format!("{base}engine/")) else {
+                            return;
+                        };
+                        let keep = base.clone();
+                        let built = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::External(url))
+                            .title("Panda: pandoc")
+                            .visible(false)
+                            .focused(false)
+                            .incognito(true)
+                            .disable_drag_drop_handler()
+                            .on_navigation(move |u| u.as_str().starts_with(&format!("{keep}engine/")))
+                            .build();
+                        if let Err(e) = built {
+                            eprintln!("panda: the Site view's pandoc page could not start: {e}");
+                        }
+                        #[cfg(feature = "bench")]
+                        eprintln!("bench: engine shown");
+                    }
+                    (false, Some(w)) => {
+                        let _ = w.destroy();
+                        #[cfg(feature = "bench")]
+                        eprintln!("bench: engine closed");
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+
+
     fn libraries(&self) -> Vec<HostLibrary> {
         let shell = self.app.state::<Shell>();
         let open = open_libraries(&self.app);

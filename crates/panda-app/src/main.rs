@@ -699,7 +699,7 @@ fn server_for(
         Kind::Folder => shell::start(&root, data, ui, settings, hosted)?,
         Kind::Manual => shell::start_manual(&root, data, ui, settings, hosted)?,
     };
-    host.serves(running.library());
+    host.serves(running.library(), running.base());
     // (the address holds the secret: said only by a build with the `bench`
     // feature, for the launch check, when asked; never by the shipped one)
     #[cfg(feature = "bench")]
@@ -1378,6 +1378,10 @@ fn stop(app: &AppHandle, root: &Path) {
         if let Some(w) = app.get_webview_window(&label) {
             let _ = w.close();
         }
+    }
+    // (the Site view's pandoc page, `site-store`)
+    if let Some(w) = app.get_webview_window(&switcher::engine_label(root)) {
+        let _ = w.destroy();
     }
     if let Some(server) = server {
         server.running.stop();
