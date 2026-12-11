@@ -52,6 +52,7 @@ use sha2::{Digest, Sha256};
 use crate::AppState;
 use crate::docs::{ConnId, Doc, Outbox, RENDERED_MAX, Refusal, Shared};
 
+pub mod env;
 pub mod wire;
 
 /// How long typing must pause before the Site view's page is made again:

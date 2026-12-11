@@ -117,5 +117,9 @@ For a note inside such a folder, Panda can show its page as para builds it, in t
   A heading the page has no matching id for is skipped.
 - **Links.** A link to another note of the site opens that note; other links open in a new browser tab, as the preview's do.
 - **In a restricted library**, the page loads nothing from other hosts (a theme's web fonts or MathJax from a CDN do not load), runs none of the site's own scripts (its theme's do run), and of the site's filters only its wasm filters run; the status line says so once (its × puts the words away), and "Trust this library", under the shield, lifts it.
+- **A site's programs, in a trusted library.** When the site's folder, or a folder above it in the library, has a pixi environment (a `pixi.toml`, or a `pyproject.toml` with a pixi table, and `pixi install` run there), the programs the site's build starts (filters such as `pandoc-crossref` or `pantable`, `pdf2svg`) are found in that environment first, as `pixi run` would find them.
+  Panda never installs it: if the environment is not installed, the status line says so once, with the folder to run `pixi install` in.
+  A restricted library never uses it.
+  The Mac application cannot run them yet: macOS's sandbox refuses to run a program from a folder you opened.
 - **What it is not.** The Site view shows the one note's page: no listings, no search, no site sidebar or other pages are made.
   To see the whole site, build it with para.

@@ -57,6 +57,9 @@ sha2 = { workspace = true, optional = true }
 # (the worker's process group ended with it; its frames kept apart from
 # what else writes to its standard output)
 rustix = { version = "1", features = ["process", "stdio"], optional = true }
+# (a trusted site's pixi environment found: a `pyproject.toml`'s pixi table;
+# site/env.rs)
+toml = { workspace = true, optional = true }
 
 [features]
 default = ["jupyter"]
@@ -85,7 +88,7 @@ jupyter = [
 # plain `cargo build` do not have. On for the dev server
 # (scripts/deploy-dev). Without it none of it is compiled, and `hello`
 # says nothing of it.
-site = ["dep:parasite", "dep:libpandoc-sys", "dep:libpandoc", "dep:sha2", "dep:rustix"]
+site = ["dep:parasite", "dep:libpandoc-sys", "dep:libpandoc", "dep:sha2", "dep:rustix", "dep:toml"]
 
 [dev-dependencies]
 tempfile.workspace = true
