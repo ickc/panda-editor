@@ -21,8 +21,11 @@
 //!   ([`SITE_PAUSE`]); one render at a time per site, the newest text of
 //!   each view waiting and the older dropped, a result already overtaken
 //!   dropped, a render past [`SITE_TIME`] stopped (its worker killed) and
-//!   said in words; the first page of a worker may take [`SITE_OPEN_TIME`]
-//!   (libpandoc.wasm compiled when wasmtime's cache is cold).
+//!   said in words; the first page of a worker may take [`SITE_OPEN_TIME`].
+//! - **Preparing** ([`Opener::prepare`]): before a restricted library's
+//!   first worker, libpandoc.wasm compiled for this user if it is not
+//!   (`panda-site --prepare`, a process of its own, once per server), said
+//!   `preparing`, not counted in the limits.
 //!   Nothing of it holds a document's lock while it works.
 //! - **The frame** ([`serve`]): the page and what it asks for, under
 //!   `/site/CAP/`, where `CAP` is a capability of 128 random bits that
@@ -65,10 +68,20 @@ pub const SITE_PAUSE: Duration = Duration::from_millis(500);
 pub const SITE_TIME: Duration = Duration::from_secs(10);
 
 /// How long a worker's first page may take (it is told slow at
-/// [`SITE_TIME`] all the same): the first restricted page of a process
-/// compiles libpandoc.wasm, 20 s on an idle machine with wasmtime's cache
-/// cold (DESIGN, "The Site view"); six times that. 
+/// [`SITE_TIME`] all the same): its site opened, and libpandoc.wasm mapped
+/// (a restricted library's; prepared ahead, [`SITE_PREPARE_TIME`]), or
+/// compiled by the worker itself where preparing failed: 12 to 14 s on 8
+/// threads, 55 s on one (DESIGN, "The Site view", "Preparing").
 pub const SITE_OPEN_TIME: Duration = Duration::from_secs(120);
+
+/// How long preparing a restricted library's Site view may take
+/// (`panda-site --prepare`: libpandoc.wasm compiled, once for this user)
+/// before it is stopped: measured 12 to 14 s on 8 threads of a desktop,
+/// 18 s on 4, 32 s on 2, 55 s on one (DESIGN, "The Site view",
+/// "Preparing"); about three times the slowest. Not counted in the page's
+/// limits, which start once it is done. Stopped or failed, it is not tried
+/// again by this server: the worker compiles the module itself, as before.
+pub const SITE_PREPARE_TIME: Duration = Duration::from_secs(180);
 
 /// How long the worker stays once the last view of the library's sites
 /// ended (and a site once its last view ended): 60 s: a note closed and opened again, or another note,
@@ -166,6 +179,19 @@ pub trait Pages: Send + Sync {
 
 /// How a site is opened: parasite's in the build, a made-up one in tests.
 pub trait Opener: Send + Sync {
+    /// Readies what opening a site with `trusted` needs, before the first
+    /// (a restricted library's libpandoc.wasm compiled, once; `limit` at
+    /// most), calling `preparing` if that takes a while (it is being done,
+    /// here or by another caller this one waits for). Done, or failed, it
+    /// is not done again; failed, sites are opened all the same.
+    fn prepare(
+        &self,
+        _trusted: bool,
+        _limit: Duration,
+        _preparing: &dyn Fn(),
+    ) -> Result<(), String> {
+        Ok(())
+    }
     /// The site in `root`, as `trusted` says, its cache in `cache`.
     fn open(&self, root: &Path, trusted: bool, cache: &Path) -> Result<Arc<dyn Pages>, String>;
     /// Ends what it runs (a worker still opening a site included).
@@ -196,14 +222,21 @@ fn wasm_beside(exe: &Path) -> Option<PathBuf> {
 /// Sites opened by a worker, the program `exe`: one at a time, for the
 /// library's trust (one with the other trust is ended), started at the
 /// first site opened and again after it ended. One per library, not per
-/// site: libpandoc compiles its wasm module once per process (20 s with
-/// wasmtime's cache cold, much memory meanwhile), and a restricted
-/// worker's 470 MB of its own are had once (DESIGN, "The Site view").
+/// site: libpandoc loads its wasm module once per process, and a
+/// restricted worker's 470 MB of its own are had once (DESIGN, "The Site
+/// view"). Before the first restricted one, the module is
+/// prepared (compiled for this user, once) by the same program
+/// (`--prepare`, [`Opener::prepare`]).
 struct WorkerOpener {
     exe: PathBuf,
     library: PathBuf,
     cache: PathBuf,
     worker: Mutex<Option<Arc<Worker>>>,
+    /// A restricted worker's libpandoc.wasm prepared (or tried) by this
+    /// server: held while it is being done, so that a second caller waits.
+    prepared: Mutex<bool>,
+    /// It is being prepared, and said so.
+    preparing: AtomicBool,
 }
 
 impl WorkerOpener {
@@ -213,6 +246,75 @@ impl WorkerOpener {
             library: library.to_path_buf(),
             cache: cache.map(Path::to_path_buf).unwrap_or_default(),
             worker: Mutex::new(None),
+            prepared: Mutex::new(false),
+            preparing: AtomicBool::new(false),
+        }
+    }
+
+    /// The worker's program, run as a worker or to prepare: the same
+    /// libpandoc.wasm (the one beside it) and environment either way.
+    fn command(&self) -> std::process::Command {
+        let mut cmd = std::process::Command::new(&self.exe);
+        if std::env::var_os("LIBPANDOC_WASM").is_none()
+            && let Some(wasm) = wasm_beside(&self.exe)
+        {
+            cmd.env("LIBPANDOC_WASM", wasm);
+        }
+        cmd
+    }
+
+    /// `panda-site --prepare`, `limit` at most (killed then); `preparing`
+    /// called when it says it compiles.
+    fn run_prepare(&self, limit: Duration, preparing: &dyn Fn()) -> Result<(), String> {
+        use std::io::BufRead;
+        let mut child = self
+            .command()
+            .arg("--prepare")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("{}: {e}", self.exe.display()))?;
+        if let Some(err) = child.stderr.take() {
+            std::thread::spawn(move || relay(err));
+        }
+        let (said, says) = std::sync::mpsc::channel();
+        if let Some(out) = child.stdout.take() {
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                    if said.send(line).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        let until = std::time::Instant::now() + limit;
+        loop {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            match says.recv_timeout(left.min(Duration::from_millis(100))) {
+                Ok(line) if line == "preparing" && !self.preparing.swap(true, Ordering::SeqCst) => {
+                    preparing();
+                }
+                Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                // (its output closed: it is ending)
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            if let Ok(Some(status)) = child.try_wait() {
+                return match status.success() {
+                    true => Ok(()),
+                    false => Err(format!("panda-site --prepare failed ({status})")),
+                };
+            }
+            if left.is_zero() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "preparing took longer than {} s and was stopped",
+                    limit.as_secs()
+                ));
+            }
         }
     }
 
@@ -226,7 +328,7 @@ impl WorkerOpener {
             }
             old.stop();
         }
-        let mut cmd = std::process::Command::new(&self.exe);
+        let mut cmd = self.command();
         cmd.arg(&self.library)
             .arg(&self.cache)
             .arg(if trusted { "trusted" } else { "restricted" })
@@ -237,11 +339,6 @@ impl WorkerOpener {
         // a process group of its own: its filters end with it
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-        if std::env::var_os("LIBPANDOC_WASM").is_none()
-            && let Some(wasm) = wasm_beside(&self.exe)
-        {
-            cmd.env("LIBPANDOC_WASM", wasm);
-        }
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("{}: {e}", self.exe.display()))?;
@@ -283,6 +380,24 @@ fn relay(mut err: impl std::io::Read) {
 }
 
 impl Opener for WorkerOpener {
+    fn prepare(&self, trusted: bool, limit: Duration, preparing: &dyn Fn()) -> Result<(), String> {
+        if trusted {
+            return Ok(());
+        }
+        // (another caller preparing: this one waits for it, and says so)
+        if self.preparing.load(Ordering::SeqCst) {
+            preparing();
+        }
+        let mut done = lock(&self.prepared);
+        if *done {
+            return Ok(());
+        }
+        let r = self.run_prepare(limit, preparing);
+        *done = true;
+        self.preparing.store(false, Ordering::SeqCst);
+        r
+    }
+
     fn stop(&self) {
         if let Some(w) = lock(&self.worker).take() {
             w.stop();
@@ -530,6 +645,8 @@ pub struct Sites {
     /// [`SITE_TIME`], [`SITE_OPEN_TIME`] and [`SITE_IDLE`], but in the
     /// tests.
     limits: Mutex<(Duration, Duration, Duration)>,
+    /// [`SITE_PREPARE_TIME`], but in the tests.
+    prepare_limit: Mutex<Duration>,
 }
 
 /// One site of the library: its opened state, and the renders waiting.
@@ -551,6 +668,9 @@ struct SlotState {
     /// A page was made by the site as opened now (its worker's first may
     /// take longer).
     rendered: bool,
+    /// Its render waits for the opener to prepare (not counted in the
+    /// render's limits).
+    preparing: bool,
     /// The views of the site that live: none for [`SITE_IDLE`], its
     /// worker ends.
     views: usize,
@@ -656,6 +776,7 @@ impl Sites {
             caps: Mutex::new(HashMap::new()),
             runtime: Mutex::new(None),
             limits: Mutex::new((SITE_TIME, SITE_OPEN_TIME, SITE_IDLE)),
+            prepare_limit: Mutex::new(SITE_PREPARE_TIME),
         })
     }
 
@@ -693,6 +814,12 @@ impl Sites {
     #[doc(hidden)]
     pub fn set_limits(&self, time: Duration, open_time: Duration, idle: Duration) {
         *lock(&self.limits) = (time, open_time, idle);
+    }
+
+    /// How long preparing may take (the tests': [`SITE_PREPARE_TIME`]).
+    #[doc(hidden)]
+    pub fn set_prepare_limit(&self, limit: Duration) {
+        *lock(&self.prepare_limit) = limit;
     }
 
     /// The process numbers of the workers running (the tests').
@@ -848,6 +975,29 @@ impl Sites {
     }
 }
 
+/// A render's result within `limit`, the time its site's opener spends
+/// preparing not counted (`limit` starts again once it is done); `Err`
+/// past it.
+async fn within<T>(
+    limit: Duration,
+    result: &mut tokio::sync::oneshot::Receiver<T>,
+    slot: &Slot,
+) -> Result<Result<T, tokio::sync::oneshot::error::RecvError>, ()> {
+    loop {
+        if let Ok(got) = tokio::time::timeout(limit, &mut *result).await {
+            return Ok(got);
+        }
+        if !slot.preparing() {
+            return Err(());
+        }
+        while slot.preparing() {
+            if let Ok(got) = tokio::time::timeout(Duration::from_millis(100), &mut *result).await {
+                return Ok(got);
+            }
+        }
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -902,14 +1052,13 @@ impl Slot {
         let (slot, sites3) = (self.clone(), sites.clone());
         sites.spawn(async move {
             let mut result = result;
-            let got = match tokio::time::timeout(limit, &mut result).await {
+            let got = match within(limit, &mut result, &slot).await {
                 Ok(got) => got,
-                Err(_) if fresh => {
+                Err(()) if fresh => {
                     view.slow(version, false, limit);
-                    match tokio::time::timeout(open_limit.saturating_sub(limit), &mut result).await
-                    {
+                    match within(open_limit.saturating_sub(limit), &mut result, &slot).await {
                         Ok(got) => got,
-                        Err(_) => {
+                        Err(()) => {
                             // (a worker still opening is not the slot's
                             // yet: the opener's)
                             slot.kill();
@@ -920,7 +1069,7 @@ impl Slot {
                         }
                     }
                 }
-                Err(_) => {
+                Err(()) => {
                     // stopped: its worker killed (the render fails at
                     // once, and the next starts another)
                     slot.kill();
@@ -942,6 +1091,10 @@ impl Slot {
                 _ => {}
             }
         });
+    }
+
+    fn preparing(&self) -> bool {
+        lock(&self.state).preparing
     }
 
     fn shared_trust(&self, sites: &Sites) -> bool {
@@ -1032,11 +1185,25 @@ impl Slot {
             None => {
                 // (one opened with the other trust: its worker ends first)
                 self.kill_unless(trusted);
+                let opener = sites.opener();
+                if let Some(o) = &opener {
+                    // (failed: the site opened all the same, its worker
+                    // compiling what was not prepared; said on the server's
+                    // standard error)
+                    lock(&self.state).preparing = true;
+                    let limit = *lock(&sites.prepare_limit);
+                    let version = job.version;
+                    let r = o.prepare(trusted, limit, &|| job.view.preparing(version));
+                    lock(&self.state).preparing = false;
+                    if let Err(e) = r {
+                        eprintln!("panda: the Site view: {e}");
+                    }
+                }
                 job.view.opening(job.version);
                 let cache = sites.cache_of(self);
                 let made = std::fs::create_dir_all(&cache)
                     .map_err(|e| format!("{}: {e}", cache.display()))
-                    .and_then(|()| match sites.opener() {
+                    .and_then(|()| match opener {
                         Some(o) => o.open(&self.root, trusted, &cache),
                         None => Err("This build of Panda has no Site view.".into()),
                     });
@@ -1130,6 +1297,7 @@ impl View {
             failed: None,
             slow: false,
             opening: false,
+            preparing: false,
             warnings: None,
         };
         f(&mut m);
@@ -1142,6 +1310,7 @@ impl View {
             failed: m.failed,
             slow: m.slow,
             opening: m.opening,
+            preparing: m.preparing,
             warnings: m.warnings,
         });
     }
@@ -1243,6 +1412,10 @@ impl View {
 
     fn opening(&self, version: u64) {
         self.send(version, |m| m.opening = true);
+    }
+
+    fn preparing(&self, version: u64) {
+        self.send(version, |m| m.preparing = true);
     }
 
     /// A render's result (not overtaken), unless the view ended.
@@ -1370,6 +1543,7 @@ struct SitePage {
     failed: Option<String>,
     slow: bool,
     opening: bool,
+    preparing: bool,
     warnings: Option<Vec<String>>,
 }
 

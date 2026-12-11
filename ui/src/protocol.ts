@@ -845,7 +845,9 @@ export type ServerEvent =
   | ({ t: "git" } & GitView)
   /** The Site view's page (added 2026-12-10; siteview.ts): the page para
    * made of `version` (`html`), loaded from `frame` + `url` (a
-   * capability: it ends with the view); or the site opening, or why
+   * capability: it ends with the view); or the site opening, the Site
+   * view being prepared (`preparing`, added 2026-12-11: libpandoc.wasm
+   * compiled for this computer, once, for a restricted library), or why
    * there is no page (`failed`; `slow`: past the time limit, its page
    * still to come), the last page kept; para's `warnings` with the first
    * page of each opening of the site. */
@@ -859,6 +861,7 @@ export type ServerEvent =
       failed?: string;
       slow?: boolean;
       opening?: boolean;
+      preparing?: boolean;
       warnings?: string[];
     }
   /** An error that answers no request (a save that failed). */

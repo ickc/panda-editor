@@ -14,6 +14,13 @@
 //! It holds no secret and no socket. It ends when its standard input
 //! closes (the server ended or let it go), and with it its process group:
 //! a trusted site's filters, which para starts.
+//!
+//! `panda-site --prepare` (DESIGN, "The Site view", "Preparing"): before a
+//! restricted library's first worker, libpandoc.wasm compiled for this
+//! user, once, in a process of its own, whose memory (about 7 GB at the
+//! most) goes when it ends; each worker then maps the compiled module.
+//! Says `preparing` on its standard output first if it compiles it (or
+//! waits for another process compiling it); its status 0 once it is there.
 
 #[path = "../site/wire.rs"]
 mod wire;
@@ -35,11 +42,17 @@ struct Open {
 
 fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if args.len() == 1 && args[0] == "--prepare" {
+        prepare();
+    }
     let trust = match args.get(2).and_then(|a| a.to_str()) {
         Some("trusted") => parasite::Trust::Trusted,
         Some("restricted") => parasite::Trust::Untrusted,
         _ => {
-            eprintln!("usage: panda-site LIBRARY CACHE trusted|restricted (started by Panda)");
+            eprintln!(
+                "usage: panda-site LIBRARY CACHE trusted|restricted, or panda-site --prepare \
+                 (started by Panda)"
+            );
             std::process::exit(2);
         }
     };
@@ -146,6 +159,22 @@ impl Open {
             }
         });
         Open { site, renders }
+    }
+}
+
+/// `--prepare`: libpandoc.wasm compiled if it is not (said first), then
+/// the end, 0 once it is there to map.
+fn prepare() -> ! {
+    if !libpandoc::sandbox_prepared() {
+        let mut out = io::stdout();
+        let _ = writeln!(out, "preparing").and_then(|()| out.flush());
+    }
+    match libpandoc::prepare_sandbox() {
+        Ok(()) => std::process::exit(0),
+        Err(e) => {
+            eprintln!("panda-site: {e}");
+            std::process::exit(1)
+        }
     }
 }
 

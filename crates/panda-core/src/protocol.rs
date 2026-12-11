@@ -789,6 +789,12 @@ pub enum Message {
         /// time or after a change): no page yet, one follows.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         opening: bool,
+        /// The Site view of a restricted library is being prepared
+        /// (added 2026-12-11: libpandoc.wasm compiled for this computer,
+        /// once; DESIGN, "The Site view", "Preparing"): no page yet, one
+        /// follows.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        preparing: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         warnings: Option<Vec<String>>,
     },

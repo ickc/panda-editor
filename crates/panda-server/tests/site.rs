@@ -102,11 +102,12 @@ async fn site_on(c: &mut Client, path: &str) -> Value {
     c.request(json!({"t": "site", "path": path})).await
 }
 
-/// The next `site-page` with a page or a failure (not "opening").
+/// The next `site-page` with a page or a failure (not "opening" or
+/// "preparing").
 async fn page(c: &mut Client) -> Value {
     loop {
         let m = c.event("site-page").await;
-        if m.get("opening").is_none() {
+        if m.get("opening").is_none() && m.get("preparing").is_none() {
             return m;
         }
     }
@@ -1050,7 +1051,7 @@ async fn a_worker_sending_garbage_is_ended_and_started_again() {
     std::fs::write(
         &exe,
         format!(
-            "#!/bin/sh\nif [ -e '{0}' ]; then exec '{1}' \"$@\"; fi\n: > '{0}'\n\
+            "#!/bin/sh\nif [ -e '{0}' ] || [ \"$1\" = --prepare ]; then exec '{1}' \"$@\"; fi\n: > '{0}'\n\
              printf 'this is not a frame at all'\nexec cat > /dev/null\n",
             once.display(),
             env!("CARGO_BIN_EXE_panda-site"),
@@ -1093,7 +1094,7 @@ async fn a_worker_stalling_while_opening_is_stopped() {
     std::fs::write(
         &exe,
         format!(
-            "#!/bin/sh\nif [ -e '{0}' ]; then exec '{1}' \"$@\"; fi\n: > '{0}'\n\
+            "#!/bin/sh\nif [ -e '{0}' ] || [ \"$1\" = --prepare ]; then exec '{1}' \"$@\"; fi\n: > '{0}'\n\
              printf '\\000\\000\\000\\020'\nexec sleep 60\n",
             once.display(),
             env!("CARGO_BIN_EXE_panda-site"),
@@ -1135,4 +1136,135 @@ async fn a_worker_stalling_while_opening_is_stopped() {
         p["html"].as_str().is_some_and(|h| h.contains("again")),
         "{p}"
     );
+}
+
+/// A made-up site whose opener prepares first, once, taking `prepare`
+/// (as libpandoc.wasm's compilation does for a restricted library).
+struct SlowToPrepare {
+    inner: Fake,
+    prepare: Duration,
+    prepared: Mutex<bool>,
+    prepares: Arc<Mutex<u32>>,
+}
+
+impl Opener for SlowToPrepare {
+    fn prepare(&self, trusted: bool, _limit: Duration, preparing: &dyn Fn()) -> Result<(), String> {
+        let mut done = self.prepared.lock().unwrap();
+        if trusted || *done {
+            return Ok(());
+        }
+        preparing();
+        std::thread::sleep(self.prepare);
+        *self.prepares.lock().unwrap() += 1;
+        *done = true;
+        Ok(())
+    }
+
+    fn open(&self, root: &Path, trusted: bool, cache: &Path) -> Result<Arc<dyn Pages>, String> {
+        self.inner.open(root, trusted, cache)
+    }
+}
+
+/// A Site view that must be prepared first (a fake slow compile) says so,
+/// and its time is not counted in the page's limits: no "slow" while it
+/// prepares, the page when it is done; prepared once.
+#[tokio::test]
+async fn preparing_is_said_and_not_counted_as_slow() {
+    let s = server().await;
+    let prepares = Arc::new(Mutex::new(0));
+    s.state.sites.set_opener(Arc::new(SlowToPrepare {
+        inner: Fake {
+            files: vec![],
+            slow: Duration::ZERO,
+            opened: Arc::default(),
+        },
+        prepare: Duration::from_millis(1500),
+        prepared: Mutex::new(false),
+        prepares: prepares.clone(),
+    }));
+    s.state.sites.set_limits(
+        Duration::from_millis(300),
+        Duration::from_millis(600),
+        Duration::from_secs(60),
+    );
+    let mut c = Client::connect(&s).await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    let m = c.event("site-page").await;
+    assert_eq!(m["preparing"], true, "{m}");
+    let m = c.event("site-page").await;
+    assert_eq!(m["opening"], true, "{m}");
+    let p = c.event("site-page").await;
+    assert!(p["html"].is_string(), "{p}");
+    assert!(p.get("slow").is_none(), "{p}");
+    // the next view, the next page: not prepared again
+    let a = c
+        .request(json!({"t": "site", "path": "blog/posts/note.md", "on": false}))
+        .await;
+    assert_eq!(a["t"], "ok");
+    let a = site_on(&mut c, "blog/posts/other.md").await;
+    assert_eq!(a["t"], "ok", "{a}");
+    loop {
+        let m = c.event("site-page").await;
+        assert!(m.get("preparing").is_none(), "{m}");
+        if m["html"].is_string() {
+            break;
+        }
+    }
+    assert_eq!(*prepares.lock().unwrap(), 1);
+}
+
+/// The worker's program prepares once (`panda-site --prepare`, here made
+/// slow) before a restricted library's first worker: a second view
+/// meanwhile, of another site, is told and waits for it, and does not
+/// prepare again; neither is told "slow"; each gets its page.
+#[cfg(unix)]
+#[tokio::test]
+async fn one_prepare_for_the_library_the_second_view_waits() {
+    let s = server().await;
+    let site2 = s.file("notes");
+    std::fs::create_dir_all(&site2).unwrap();
+    std::fs::write(site2.join("parasite.toml"), "[site]\ntitle = \"Two\"\n").unwrap();
+    std::fs::write(site2.join("n.md"), "---\ntitle: N\n---\n\nN.\n").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let count = dir.path().join("count");
+    let exe = dir.path().join("panda-site");
+    std::fs::write(
+        &exe,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = --prepare ]; then echo x >> '{0}'; echo preparing; \
+             sleep 2; fi\nexec '{1}' \"$@\"\n",
+            count.display(),
+            env!("CARGO_BIN_EXE_panda-site"),
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    s.state.sites.set_worker(exe);
+    // (the page's limits shorter than preparing, which is not counted;
+    // what follows it, the module mapped and the page made, well within)
+    s.state.sites.set_limits(
+        Duration::from_secs(1),
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    let mut a = Client::connect(&s).await;
+    let mut b = Client::connect(&s).await;
+    site_on(&mut a, "blog/posts/note.md").await;
+    let m = a.event("site-page").await;
+    assert_eq!(m["preparing"], true, "{m}");
+    site_on(&mut b, "notes/n.md").await;
+    let m = b.event("site-page").await;
+    assert_eq!(m["preparing"], true, "{m}");
+    for c in [&mut a, &mut b] {
+        let p = page(c).await;
+        assert!(p["html"].is_string(), "{p}");
+        assert!(
+            !c.pending
+                .iter()
+                .any(|m| m["t"] == "site-page" && m.get("slow").is_some())
+        );
+    }
+    let lines = std::fs::read_to_string(&count).unwrap();
+    assert_eq!(lines.lines().count(), 1, "prepared more than once");
 }
