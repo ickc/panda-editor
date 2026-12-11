@@ -22,6 +22,8 @@
 //! Says `preparing` on its standard output first if it compiles it (or
 //! waits for another process compiling it); its status 0 once it is there.
 
+#[path = "../site/env.rs"]
+mod env;
 #[path = "../site/wire.rs"]
 mod wire;
 
@@ -37,6 +39,8 @@ use serde_json::{Value, json};
 /// from the other answers and from the other sites').
 struct Open {
     site: Arc<parasite::Site>,
+    /// What the worker says of the site besides para (its environment).
+    said: Vec<String>,
     renders: mpsc::Sender<(Value, PathBuf, String)>,
 }
 
@@ -88,10 +92,10 @@ fn main() {
         let n = frame.head.get("site").and_then(Value::as_u64).unwrap_or(0);
         let sent = match (op, sites.get(&n)) {
             ("open", _) => match open(&library, &cache, &text("root"), &text("cache"), trust) {
-                Ok(site) => {
+                Ok((site, said)) => {
                     opened += 1;
-                    let warnings = site.warnings().to_vec();
-                    sites.insert(opened, Open::new(site, out.clone()));
+                    let warnings = [site.warnings(), &said[..]].concat();
+                    sites.insert(opened, Open::new(site, said, out.clone()));
                     send(
                         &out,
                         json!({"id": id, "ok": true, "site": opened, "warnings": warnings}),
@@ -106,11 +110,14 @@ fn main() {
                 send(&out, json!({"id": id, "ok": true}), b"")
             }
             (_, None) => send(&out, json!({"id": id, "error": "no such site"}), b""),
-            ("warnings", Some(o)) => send(
-                &out,
-                json!({"id": id, "ok": true, "warnings": o.site.warnings()}),
-                b"",
-            ),
+            ("warnings", Some(o)) => {
+                let warnings = [o.site.warnings(), &o.said[..]].concat();
+                send(
+                    &out,
+                    json!({"id": id, "ok": true, "warnings": warnings}),
+                    b"",
+                )
+            }
             ("preview", Some(o)) => {
                 let body = String::from_utf8_lossy(&frame.body).into_owned();
                 let _ = o.renders.send((id, PathBuf::from(text("source")), body));
@@ -147,7 +154,7 @@ fn main() {
 }
 
 impl Open {
-    fn new(site: Arc<parasite::Site>, out: Arc<Mutex<File>>) -> Open {
+    fn new(site: Arc<parasite::Site>, said: Vec<String>, out: Arc<Mutex<File>>) -> Open {
         let (renders, todo) = mpsc::channel::<(Value, PathBuf, String)>();
         let s = site.clone();
         std::thread::spawn(move || {
@@ -158,7 +165,11 @@ impl Open {
                 };
             }
         });
-        Open { site, renders }
+        Open {
+            site,
+            said,
+            renders,
+        }
     }
 }
 
@@ -179,27 +190,42 @@ fn prepare() -> ! {
 }
 
 /// The site in `root` (from the library's folder), its cache `name` (a
-/// folder of CACHE): names within, never `..` or a root.
+/// folder of CACHE): names within, never `..` or a root. Trusted, the
+/// programs its build starts are found in its pixi environment first, if
+/// it has one installed (`env`); one not installed is said, with para's
+/// warnings.
 fn open(
     library: &Path,
     cache: &Path,
     root: &str,
     name: &str,
     trust: parasite::Trust,
-) -> Result<Arc<parasite::Site>, String> {
+) -> Result<(Arc<parasite::Site>, Vec<String>), String> {
     let within = |p: &Path| p.components().all(|c| matches!(c, Component::Normal(_)));
     let name = Path::new(name);
     if !within(Path::new(root)) || !within(name) || name.components().count() != 1 {
         return Err("not a site of the library".into());
     }
     let cache = cache.join(name);
+    let mut said = vec![];
+    let mut programs = parasite::Programs::default();
+    if trust == parasite::Trust::Trusted {
+        match env::find(library, &library.join(root)) {
+            env::Found::Installed(prefix) => {
+                (programs.path, programs.env) = env::programs(&prefix);
+            }
+            env::Found::NotInstalled(folder) => said.push(env::not_installed(&folder)),
+            env::Found::None => {}
+        }
+    }
     let options = parasite::Options {
         output: Some(cache.join("output-never-written")),
         cache: Some(cache.join("cache")),
         config: None,
+        programs,
     };
     parasite::Site::open(library.join(root), trust, options)
-        .map(Arc::new)
+        .map(|s| (Arc::new(s), said))
         .map_err(|e| e.to_string())
 }
 

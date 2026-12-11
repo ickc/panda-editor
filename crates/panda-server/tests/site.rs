@@ -668,6 +668,84 @@ async fn only_a_trusted_library_runs_the_sites_filters() {
     assert!(ran.exists());
 }
 
+/// A trusted site's pixi environment (DESIGN, "The Site view", "A site's
+/// environment"): the library's `pixi.toml` and a made-up installed
+/// environment whose `bin` holds the filter the site names by its name
+/// (`envfilter`, on no `PATH` of the test's), which runs `helper` beside it
+/// and says `CONDA_PREFIX`. Trusted, the page has the filter's words with
+/// no warning; restricted, the environment is not used (the filter is not
+/// run at all); an environment not installed is said once, in words, and
+/// the filter is then looked for on the worker's own `PATH` (not found:
+/// the page's failure).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_trusted_site_uses_its_pixi_environment() {
+    let s = with_environment().await;
+    let mut c = Client::connect(&s).await;
+    site_on(&mut c, "blog/posts/other.md").await;
+    let p = page(&mut c).await;
+    // restricted: the filter is left out (para's warning), the environment
+    // not looked at
+    let html = p["html"].as_str().unwrap();
+    assert!(!html.contains("EnvWord"), "{p}");
+    assert!(!p.to_string().contains("pixi"), "{p}");
+    c.trust().await;
+    let p = page(&mut c).await;
+    let html = p["html"].as_str().unwrap_or_default();
+    assert!(html.contains("EnvWord"), "{p}");
+    assert!(p.get("warnings").is_none_or(|w| w == &json!([])), "{p}");
+
+    // not installed: said once, in words, and the filter is not found
+    let s = with_environment().await;
+    std::fs::remove_file(s.file(".pixi/envs/default/conda-meta/pixi")).unwrap();
+    let mut c = Client::connect(&s).await;
+    c.trust().await;
+    site_on(&mut c, "blog/posts/other.md").await;
+    let p = page(&mut c).await;
+    let warnings = p["warnings"].to_string();
+    assert!(
+        warnings.contains("not installed") && warnings.contains("pixi install"),
+        "{p}"
+    );
+    assert!(
+        p["failed"]
+            .as_str()
+            .is_some_and(|f| f.contains("envfilter")),
+        "{p}"
+    );
+}
+
+/// A server of the made-up site whose library has a `pixi.toml` and an
+/// installed environment holding `envfilter`, which the site's read names.
+#[cfg(unix)]
+async fn with_environment() -> Server {
+    use std::os::unix::fs::PermissionsExt;
+    let s = server().await;
+    std::fs::write(s.file("pixi.toml"), "[workspace]\nname = \"x\"\n").unwrap();
+    let bin = s.file(".pixi/envs/default/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(s.file(".pixi/envs/default/conda-meta")).unwrap();
+    std::fs::write(s.file(".pixi/envs/default/conda-meta/pixi"), "{}").unwrap();
+    let scripts = [
+        ("envfilter", "#!/bin/sh\nexec helper\n"),
+        (
+            "helper",
+            "#!/bin/sh\ncase \"$CONDA_PREFIX\" in */.pixi/envs/default) w=EnvWord ;; *) w=NoPrefix ;; esac\n\
+             exec sed \"s/\\\"Other\\\"/\\\"$w\\\"/\"\n",
+        ),
+    ];
+    for (name, text) in scripts {
+        std::fs::write(bin.join(name), text).unwrap();
+        std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(
+        s.file("blog/parasite.toml"),
+        format!("{CONFIG}\n[read]\nfilters = [{{ external = \"envfilter\" }}]\n"),
+    )
+    .unwrap();
+    s
+}
+
 #[tokio::test]
 async fn saving_the_config_opens_the_site_again() {
     let s = server().await;
