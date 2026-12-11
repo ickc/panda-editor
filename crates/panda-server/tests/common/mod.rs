@@ -19,12 +19,33 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+/// A server in this process, on a runtime of its own (as the
+/// application's, `shell::Running`). Dropped, it stops as the application's
+/// does: its runtime first (connections, saves, watchers), then what is not
+/// on disk yet is saved; only then do its folders go. (On the test's own
+/// runtime, a save that came after the folders went made the library's
+/// folder again, and every such test left one behind in the temporary
+/// folder.)
 pub struct Server {
     pub addr: SocketAddr,
     pub library: tempfile::TempDir,
     pub data: tempfile::TempDir,
     pub state: std::sync::Arc<AppState>,
     _ui: tempfile::TempDir,
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            // (a runtime cannot be shut down from a test's async code: on a
+            // thread of its own; a save under way in a blocking task goes
+            // on, the flush below waits for its lock)
+            let _ = std::thread::spawn(move || runtime.shutdown_timeout(Duration::from_secs(10)))
+                .join();
+        }
+        self.state.docs.flush_all();
+    }
 }
 
 impl Server {
@@ -269,6 +290,13 @@ async fn start_any(
     } else {
         data.path().to_path_buf()
     };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .thread_name("panda-server-test")
+        .build()
+        .unwrap();
+    let entered = runtime.enter();
     let state = AppState::new(Config {
         library: library.path().to_path_buf(),
         data: data_at,
@@ -294,15 +322,19 @@ async fn start_any(
         sync,
     })
     .unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(panda_server::serve(listener, state.clone()));
+    drop(entered);
+    runtime.spawn(panda_server::serve(listener, state.clone()));
     Server {
         addr,
         library,
         data,
         state,
         _ui: ui,
+        runtime: Some(runtime),
     }
 }
 
