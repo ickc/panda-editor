@@ -120,6 +120,6 @@ For a note inside such a folder, Panda can show its page as para builds it, in t
 - **A site's programs, in a trusted library.** When the site's folder, or a folder above it in the library, has a pixi environment (a `pixi.toml`, or a `pyproject.toml` with a pixi table, and `pixi install` run there), the programs the site's build starts (filters such as `pandoc-crossref` or `pantable`, `pdf2svg`) are found in that environment first, as `pixi run` would find them.
   Panda never installs it: if the environment is not installed, the status line says so once, with the folder to run `pixi install` in.
   A restricted library never uses it.
-  The Mac application cannot run them yet: macOS's sandbox refuses to run a program from a folder you opened.
+  The Mac application cannot run them: macOS's sandbox runs no program from a folder you opened.
 - **What it is not.** The Site view shows the one note's page: no listings, no search, no site sidebar or other pages are made.
   To see the whole site, build it with para.
