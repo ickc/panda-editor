@@ -25,8 +25,10 @@
 # does not work. --dry-run builds and packs, and uploads nothing.
 #
 # Settings, all optional:
-#   PANDA_RELEASE_DIR  where to build and pack (default: a new folder
-#                      from mktemp); left in place, its path printed
+#   PANDA_RELEASE_DIR  where to build and pack, left in place (default:
+#                      a new folder from mktemp, removed when the script
+#                      ends, whether it succeeds or fails, except after a
+#                      --dry-run, whose pack is kept and its path printed)
 #   CARGO_TARGET_DIR   cargo's (default: the main checkout's target/,
 #                      so that the dependencies are not built again)
 #   PANDADOWN_REPO     pandadown's repository (default: the main
@@ -98,9 +100,30 @@ subject=$(git -C "$here" log -1 --format=%s "$sha")
 today=$(date -u +%Y-%m-%d)
 
 work=${PANDA_RELEASE_DIR:-}
+made_work=0
 if [ -z "$work" ]; then
     work=$(mktemp -d "${TMPDIR:-/tmp}/panda-release.XXXXXX")
+    made_work=1
 fi
+# The clean checkouts (below, the Linux build's) are removed at the end,
+# and the folder from mktemp with them (each build left 35-150 MB in
+# /tmp: 108 of them by 2026-12-11), unless a dry run's pack is the point.
+# Run on success and on failure (and on SIGINT, SIGTERM, SIGHUP: bash
+# runs the EXIT trap then too).
+src=
+cleanup() {
+    if [ -n "$src" ]; then
+        git -C "$here" worktree remove --force "$src/panda-editor" 2>/dev/null || true
+        git -C "$pandadown_repo" worktree remove --force "$src/pandadown" 2>/dev/null || true
+        git -C "$parasite_repo" worktree remove --force "$src/parasite-rs" 2>/dev/null || true
+    fi
+    if [ "$made_work" = 1 ] && [ "$dry" != 1 ]; then
+        case "$work" in
+            */panda-release.*) rm -rf -- "$work" ;;
+        esac
+    fi
+}
+trap cleanup EXIT
 mkdir -p "$work"
 [ -z "$(ls -A "$work")" ] || die "$work is not empty"
 mkdir "$work/out"
@@ -125,14 +148,8 @@ if [ -z "$app" ]; then
         die "no such parasite-rs revision: $parasite_rev"
 
     # The clean checkouts, side by side (panda-core
-    # finds pandadown at ../../../pandadown); removed at the end.
+    # finds pandadown at ../../../pandadown); removed at the end (cleanup).
     src=$work/src
-    cleanup() {
-        git -C "$here" worktree remove --force "$src/panda-editor" 2>/dev/null || true
-        git -C "$pandadown_repo" worktree remove --force "$src/pandadown" 2>/dev/null || true
-        git -C "$parasite_repo" worktree remove --force "$src/parasite-rs" 2>/dev/null || true
-    }
-    trap cleanup EXIT
     git -C "$here" worktree add --quiet --detach "$src/panda-editor" "$sha"
     git -C "$pandadown_repo" worktree add --quiet --detach "$src/pandadown" "$pd_sha"
     pd_short=$(git -C "$pandadown_repo" rev-parse --short=9 "$pd_sha")
@@ -281,5 +298,9 @@ $store_part
 <!-- /macos-store -->"
 printf '%s\n' "$notes" >|"$work/out/notes.md"
 gh release edit "$tag" -R "$repo_slug" --notes-file "$work/out/notes.md"
-echo "== uploaded $asset to $tag; the pack is in $work/out"
+if [ "$made_work" = 1 ]; then
+    echo "== uploaded $asset to $tag; its folder removed"
+else
+    echo "== uploaded $asset to $tag; the pack is in $work/out"
+fi
 gh release view "$tag" -R "$repo_slug" --json url -q .url

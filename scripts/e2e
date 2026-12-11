@@ -104,6 +104,9 @@ jupyter_token=""
 supervised=()
 cleanup() {
     local s pid dir
+    # (one step failing must not leave the rest undone: errexit holds in
+    # a trap, and the folder below stayed in /tmp when it stopped early)
+    set +e
     for s in "${supervised[@]}"; do
         pid=${s%%:*}
         dir=${s#*:}
@@ -130,8 +133,13 @@ cleanup() {
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
     done
+    # (a run stopped within a test that made a folder read-only, as
+    # search.spec.ts and status.spec.ts do, leaves it so: rm then fails)
     case "$work" in
-        */panda-e2e.*) rm -rf -- "$work" ;;
+        */panda-e2e.*)
+            chmod -R u+rwX -- "$work" 2>/dev/null
+            rm -rf -- "$work"
+            ;;
     esac
 }
 trap cleanup EXIT
