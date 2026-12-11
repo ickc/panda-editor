@@ -697,12 +697,25 @@ fn the_sandboxed_builds_state_is_carried_over_once() {
     let id = panda_core::settings::peek(&old_drafts).id;
     assert!(old_data.join(&id).join("history.sqlite").is_file());
 
-    let root = tmp.path().join("Application Support/dev.kolen.panda.github");
+    let root = tmp
+        .path()
+        .join("Application Support/dev.kolen.panda.github");
     let (data, drafts) = (root.join("data"), root.join("Drafts"));
-    let said = shell::carry_over(&container, &data, &drafts).unwrap().unwrap();
-    assert!(said.contains("Drafts (") && said.contains("the data folder ("), "{said}");
-    assert_eq!(std::fs::read_to_string(drafts.join("Untitled.md")).unwrap(), "a draft\n");
-    assert!(old_drafts.join("Untitled.md").is_file(), "copied, not moved");
+    let said = shell::carry_over(&container, &data, &drafts)
+        .unwrap()
+        .unwrap();
+    assert!(
+        said.contains("Drafts (") && said.contains("the data folder ("),
+        "{said}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(drafts.join("Untitled.md")).unwrap(),
+        "a draft\n"
+    );
+    assert!(
+        old_drafts.join("Untitled.md").is_file(),
+        "copied, not moved"
+    );
     assert!(old_data.join("recent.json").is_file());
     assert_eq!(shell::last(&data), Some(shell::Last::Drafts));
     assert!(!data.join("elsewhere").exists(), "a link is not followed");

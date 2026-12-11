@@ -1579,7 +1579,10 @@ fn carry(
         std::fs::create_dir_all(data).map_err(|e| said(data, e))?;
         0
     };
-    done.insert(0, format!("the data folder ({n} files) to {}", data.display()));
+    done.insert(
+        0,
+        format!("the data folder ({n} files) to {}", data.display()),
+    );
     if drafts_carried {
         // the Drafts library in its new place: its history follows it, and
         // its trust (one decision for every draft)
