@@ -219,6 +219,16 @@ fn wasm_beside(exe: &Path) -> Option<PathBuf> {
     .find(|p| p.is_file())
 }
 
+/// libpandoc.wasm compiled when the application was built, in the bundle's
+/// `Resources/libpandoc-compiled` (DESIGN, "The Site view", "The macOS
+/// application's worker and libpandoc"): given to the worker as
+/// `LIBPANDOC_COMPILED_DIR`, which libpandoc maps read-only before its
+/// cache; missing or refused, it compiles into the cache as without it.
+fn compiled_beside(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?.join("../Resources/libpandoc-compiled");
+    dir.is_dir().then_some(dir)
+}
+
 /// Sites opened by a worker, the program `exe`: one at a time, for the
 /// library's trust (one with the other trust is ended), started at the
 /// first site opened and again after it ended. One per library, not per
@@ -259,6 +269,11 @@ impl WorkerOpener {
             && let Some(wasm) = wasm_beside(&self.exe)
         {
             cmd.env("LIBPANDOC_WASM", wasm);
+        }
+        if std::env::var_os("LIBPANDOC_COMPILED_DIR").is_none()
+            && let Some(dir) = compiled_beside(&self.exe)
+        {
+            cmd.env("LIBPANDOC_COMPILED_DIR", dir);
         }
         cmd
     }

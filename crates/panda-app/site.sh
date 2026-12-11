@@ -13,12 +13,16 @@
 #       (Contents/Resources) and libpandoc's licence texts
 #       (Contents/Resources/licences/libpandoc).
 #   bash site.sh module
-#       after `stage`: libpandoc.wasm compiled by the staged worker
-#       (`panda-site --prepare`, about 20 s and 9.5 GB, in a
-#       folder of its own), into site/libpandoc-compiled/, which
+#       after `stage`: libpandoc.wasm compiled by the staged worker itself
+#       (`panda-site --prepare` in a home of its own: wasmtime's version and
+#       settings the bundle's by construction; about 20 s and 9.5 GB on a
+#       laptop), into site/libpandoc-compiled/SHA256.cwasm, which
 #       tauri.module.conf.json (a second --config) bundles as
-#       Contents/Resources/libpandoc-compiled: the worker maps it rather
-#       than compile on the person's Mac (+505 MB). Not done by default.
+#       Contents/Resources/libpandoc-compiled. The server gives that folder
+#       to the worker (LIBPANDOC_COMPILED_DIR); libpandoc maps the module
+#       from it, read-only, and never compiles on the person's Mac. A build
+#       without it compiles on first use (`preparing`). +505 MB in the
+#       bundle; on in the launch check's and the release's builds.
 #   bash site.sh sign APP
 #       signs APP's worker again with its own entitlements
 #       (Worker.entitlements: the sandbox inherited; Tauri signs every
@@ -106,7 +110,11 @@ module() {
     HOME=$tmp/home LIBPANDOC_WASM=$here/site/libpandoc.wasm "$tmp/MacOS/panda-site" --prepare
     rm -rf "$here/site/libpandoc-compiled"
     mkdir "$here/site/libpandoc-compiled"
-    cp "$tmp"/home/Library/Caches/libpandoc/compiled/*.cwasm "$here/site/libpandoc-compiled/"
+    # named as libpandoc looks for it in LIBPANDOC_COMPILED_DIR: the
+    # module's SHA-256
+    local sum
+    sum=$(shasum -a 256 "$here/site/libpandoc.wasm" | cut -d' ' -f1)
+    cp "$tmp"/home/Library/Caches/libpandoc/compiled/"$sum"-*.cwasm "$here/site/libpandoc-compiled/$sum.cwasm"
     rm -rf "$tmp"
     ls -l "$here/site/libpandoc-compiled"
 }

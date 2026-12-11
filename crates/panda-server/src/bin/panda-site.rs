@@ -165,8 +165,6 @@ impl Open {
 /// `--prepare`: libpandoc.wasm compiled if it is not (said first), then
 /// the end, 0 once it is there to map.
 fn prepare() -> ! {
-    #[cfg(target_os = "macos")]
-    shipped_module();
     if !libpandoc::sandbox_prepared() {
         let mut out = io::stdout();
         let _ = writeln!(out, "preparing").and_then(|()| out.flush());
@@ -176,48 +174,6 @@ fn prepare() -> ! {
         Err(e) => {
             eprintln!("panda-site: {e}");
             std::process::exit(1)
-        }
-    }
-}
-
-/// A libpandoc.wasm compiled when the application was built, shipped in
-/// its bundle (`Contents/Resources/libpandoc-compiled/NAME.cwasm`, named by
-/// libpandoc-rs as it names its cache's files: the module's hash and the
-/// engine's), linked under its name into libpandoc-rs's cache folder
-/// (`~/Library/Caches/libpandoc/compiled`, the container's in the sandbox)
-/// if nothing is there by that name: libpandoc then maps it from the bundle
-/// rather than compile (DESIGN, "The Site view", "The macOS application's
-/// worker and libpandoc"). A module made for other settings or another
-/// chip's features has another name and is never looked at; wasmtime checks
-/// the one taken. Nothing shipped, nothing done.
-#[cfg(target_os = "macos")]
-fn shipped_module() {
-    use std::os::unix::fs::DirBuilderExt;
-    let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|e| Some(e.parent()?.parent()?.join("Resources/libpandoc-compiled")))
-    else {
-        return;
-    };
-    let (Ok(entries), Some(home)) = (std::fs::read_dir(&dir), std::env::var_os("HOME")) else {
-        return;
-    };
-    let cache = Path::new(&home).join("Library/Caches/libpandoc/compiled");
-    for e in entries.flatten() {
-        let link = cache.join(e.file_name());
-        if e.path().extension().is_none_or(|x| x != "cwasm") {
-            continue;
-        }
-        // (a link left by an application since moved or removed: made again)
-        if link.symlink_metadata().is_ok_and(|m| m.is_symlink()) && !link.exists() {
-            let _ = std::fs::remove_file(&link);
-        }
-        if link.symlink_metadata().is_err() {
-            let _ = std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&cache);
-            let _ = std::os::unix::fs::symlink(e.path(), &link);
         }
     }
 }

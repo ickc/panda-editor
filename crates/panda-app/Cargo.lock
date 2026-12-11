@@ -2623,7 +2623,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 [[package]]
 name = "libpandoc"
 version = "0.1.0"
-source = "git+https://github.com/ickc/libpandoc-rs?rev=8212803ed02663516ea47086ed77e9621ed5be56#8212803ed02663516ea47086ed77e9621ed5be56"
+source = "git+https://github.com/ickc/libpandoc-rs?rev=78b2fd5c0bfd7fce02549c854c82e1c7a6b2fc57#78b2fd5c0bfd7fce02549c854c82e1c7a6b2fc57"
 dependencies = [
  "libpandoc-sys",
  "panir",
@@ -2637,7 +2637,7 @@ dependencies = [
 [[package]]
 name = "libpandoc-sys"
 version = "0.1.0"
-source = "git+https://github.com/ickc/libpandoc-rs?rev=8212803ed02663516ea47086ed77e9621ed5be56#8212803ed02663516ea47086ed77e9621ed5be56"
+source = "git+https://github.com/ickc/libpandoc-rs?rev=78b2fd5c0bfd7fce02549c854c82e1c7a6b2fc57#78b2fd5c0bfd7fce02549c854c82e1c7a6b2fc57"
 dependencies = [
  "pkg-config",
 ]
