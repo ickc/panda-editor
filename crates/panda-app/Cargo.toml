@@ -29,6 +29,13 @@ bench = []
 # bundle (DESIGN, "The macOS application's worker and libpandoc"). Not a
 # default: an App Store build has none of it (libpandoc is GPL).
 site = ["panda-server/site"]
+# The GitHub build (DESIGN, "The macOS application", "Two builds"):
+# no App Sandbox (its entitlements and identifier from
+# tauri.github.conf.json, Entitlements.github.plist), so its own folder in
+# ~/Library/Application Support (the sandboxed build's state carried over
+# once), plain bookmarks, and a trusted site's programs found on the
+# person's login shell's PATH. Off: the store build (the App Sandbox).
+github = ["site"]
 
 [build-dependencies]
 tauri-build = { version = "2.5", default-features = false }

@@ -24,16 +24,25 @@
 #       without it compiles on first use (`preparing`). +505 MB in the
 #       bundle; on in the launch check's and the release's builds.
 #   bash site.sh sign APP
-#       signs APP's worker again with its own entitlements
-#       (Worker.entitlements: the sandbox inherited; Tauri signs every
-#       program of the bundle with the application's), then APP, inside
-#       out; SIGN_IDENTITY, else ad hoc (`-`), as tauri.conf.json's.
+#       signs APP's worker again with its own entitlements (Tauri signs
+#       every program of the bundle with the application's), then APP,
+#       inside out; SIGN_IDENTITY, else ad hoc (`-`), as tauri.conf.json's.
+#       FLAVOUR (DESIGN, "The macOS application", "Two builds") says which:
+#       `github` (the default: no App Sandbox; Worker.github.entitlements,
+#       Entitlements.github.plist) or `store` (the App Sandbox, inherited
+#       by the worker; Worker.entitlements, Entitlements.plist).
 #
 # CARGO_TARGET_DIR is honoured. POSIX tools and Xcode's only.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 identity=${SIGN_IDENTITY:--}
+flavour=${FLAVOUR:-github}
+case "$flavour" in
+github) worker_ents=Worker.github.entitlements app_ents=Entitlements.github.plist ;;
+store) worker_ents=Worker.entitlements app_ents=Entitlements.plist ;;
+*) echo "site.sh: FLAVOUR is github or store, not $flavour" >&2; exit 2 ;;
+esac
 
 stage() {
     cd "$root"
@@ -121,7 +130,7 @@ module() {
 
 sign() {
     local app=$1
-    local ents=$here/Worker.entitlements
+    local ents=$here/$worker_ents
     if [ "$identity" = - ]; then
         # Signed ad hoc, the worker and libpandoc.dylib have no team, and
         # the hardened runtime's library validation refuses the library
@@ -129,14 +138,14 @@ sign() {
         # it. Signed with an identity, both have its team, and this is not
         # added.
         ents=$(mktemp "${TMPDIR:-/tmp}/panda-worker-entitlements.XXXXXX")
-        cp "$here/Worker.entitlements" "$ents"
+        cp "$here/$worker_ents" "$ents"
         /usr/libexec/PlistBuddy -c 'Add :com.apple.security.cs.disable-library-validation bool true' "$ents" >/dev/null
     fi
     codesign --force --sign "$identity" --options runtime \
         --entitlements "$ents" "$app/Contents/MacOS/panda-site"
     if [ "$identity" = - ]; then rm -f "$ents"; fi
     codesign --force --sign "$identity" --options runtime \
-        --entitlements "$here/Entitlements.plist" "$app"
+        --entitlements "$here/$app_ents" "$app"
     codesign --verify --deep --strict "$app"
 }
 
