@@ -35,13 +35,13 @@ test("each switch takes one convention, as DESIGN's table says", () => {
   assert.equal(titleNow("view.right", true), "Hide Right Sidebar");
   // an attribute in effect, one choice of several: a tick (HIG, "Menus";
   // Xcode's Editor > Invisibles, VS Code's Word Wrap)
-  for (const n of ["view.whitespace", "view.spelling", "view.hide_markup", "view.follow", "view.contents", "view.history", "view.show_text", "view.show_document"]) {
+  for (const n of ["view.whitespace", "view.spelling", "view.hide_markup", "view.follow", "view.contents", "view.history", "view.show_text", "view.show_document", "view.site"]) {
     assert.equal(RULES.get(n).tick, true, n);
     assert.equal(titleNow(n, true), titleNow(n, false), n);
   }
   // and nothing else is a switch
   const switches = [...RULES.keys()].filter(isSwitch);
-  assert.equal(switches.length, 11);
+  assert.equal(switches.length, 12);
   assert.equal(isSwitch("format.strong"), false);
   assert.equal(isSwitch("nothing"), false);
 });

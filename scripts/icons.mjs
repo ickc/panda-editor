@@ -27,6 +27,7 @@ export const NAMES = [
   "cloud-download",
   "dots",
   "eye",
+  "world-www",
   "file-plus",
   "filter",
   "fold",

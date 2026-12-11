@@ -109,6 +109,7 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 
 - Show Sidebar / Hide Sidebar
 - Show Preview / Hide Preview (Shift-Cmd-V)
+- Site View
 - Show Right Sidebar / Hide Right Sidebar (Option-Cmd-B)
 - Contents
 - History
@@ -309,6 +310,7 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 | View: show whitespace (on or off) |  |  | `view.whitespace` |
 | View: show or close the right sidebar | Option-Cmd-B | Ctrl-Alt-B | `view.right` |
 | View: show or hide the preview | Shift-Cmd-V | Ctrl-Shift-V | `view.preview` |
+| View: Site view or preview (a note of a para site) |  |  | `view.site` |
 | View: this note’s contents in the right sidebar (again: closed) |  |  | `view.contents` |
 | View: this note’s history in the right sidebar (again: closed) |  |  | `view.history` |
 | View: show or hide the files |  |  | `view.files` |

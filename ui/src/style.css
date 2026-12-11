@@ -2155,11 +2155,24 @@ body[data-right="closed"] #right-sidebar {
     font-size: 14px;
   }
 }
-#preview {
+#preview,
+#site-frame {
   display: block;
   width: 100%;
   height: 100%;
   border: 0;
+}
+/* The Site view (siteview.ts) in the preview's place: the preview's frame
+   kept, not displayed (it is not filled meanwhile, and a frame not
+   displayed is never loaded again: preview.ts). The site's page has its
+   own ground. */
+#site-frame,
+body[data-site="on"] #preview {
+  display: none;
+}
+body[data-site="on"] #site-frame {
+  display: block;
+  background: #fff;
 }
 /* ---- the live panel (live.ts): over the preview, which stays as it is
    under it ---- */
@@ -2558,6 +2571,7 @@ dialog::backdrop {
     pointer-events: none;
   }
   #preview-toggle,
+  #site-toggle,
   #right-toggle {
     display: none;
   }

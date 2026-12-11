@@ -48,7 +48,7 @@ parasite = { path = "../../../parasite-rs/parasite", default-features = false, f
 # (for `DEP_PANDOC_RPATH` in build.rs: Cargo passes a `links` crate's
 # values only to the packages that depend on it directly; the revision is
 # parasite-rs's, so that there is one libpandoc-sys)
-libpandoc-sys = { git = "https://github.com/ickc/libpandoc-rs", rev = "16efc7934415c5452ebd755c6604a1a265d20166", optional = true }
+libpandoc-sys = { git = "https://github.com/ickc/libpandoc-rs", rev = "f497283cd57acae4f590eedb26aac1d246bb6977", optional = true }
 # (the frame script's hash, for its policy)
 sha2 = { workspace = true, optional = true }
 # (the worker's process group ended with it; its frames kept apart from

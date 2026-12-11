@@ -134,6 +134,9 @@ const KEYS: &[(&str, Scope, Kind)] = &[
     ("last", Scope::Library, Kind::Path),
     // this library's open tabs, for a fresh page (2026-12-01)
     ("tabs", Scope::Library, Kind::Tabs),
+    // the Site view chosen in place of the preview, for this library's
+    // notes in a para site (2026-12-10)
+    ("site", Scope::Library, Kind::OneOf(&["on", "off"])),
     // the Jupyter server last connected to (power mode; never its token)
     ("jupyter", Scope::Device, Kind::Address),
 ];
@@ -398,6 +401,8 @@ mod tests {
         assert_eq!(check("panel", "closed"), Ok(Scope::Device));
         assert_eq!(check("last", "a/b.md"), Ok(Scope::Library));
         assert_eq!(check("last", ""), Ok(Scope::Library));
+        assert_eq!(check("site", "on"), Ok(Scope::Library));
+        assert!(check("site", "yes").is_err());
         assert_eq!(check("whitespace", "shown"), Ok(Scope::Device));
         assert_eq!(check("whitespace", "hidden"), Ok(Scope::Device));
         assert_eq!(check("spelling", "off"), Ok(Scope::Device));

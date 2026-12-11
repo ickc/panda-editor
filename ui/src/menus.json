@@ -111,6 +111,7 @@
       "items": [
         { "command": "view.files", "title": "Show Sidebar", "on": "Hide Sidebar" },
         { "command": "view.preview", "title": "Show Preview", "key": "secondary-shift-v", "on": "Hide Preview", "when": ["preview"] },
+        { "command": "view.site", "title": "Site View", "tick": true, "when": ["site"] },
         { "command": "view.right", "title": "Show Right Sidebar", "key": "secondary-alt-b", "on": "Hide Right Sidebar" },
         { "command": "view.contents", "title": "Contents", "tick": true, "when": ["contents"] },
         { "command": "view.history", "title": "History", "tick": true, "when": ["history"] },
