@@ -2,8 +2,11 @@
 # Everything that checks this repository, run here (DESIGN, "Testing and
 # the loop":). Run from anywhere; stops at the first failure.
 #
-#     scripts/ci-local               # all: lint test ui licences e2e
+#     scripts/ci-local               # all: lint test ui licences site e2e
 #     scripts/ci-local lint test     # some
+#
+# `site` checks the build with the Site view (DESIGN, "The Site view"),
+# which links libpandoc (found or fetched by scripts/libpandoc.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -90,6 +93,9 @@ ui_() {
     # what the page shows of a tab and keeps for it: its notices, Contents'
     # folds, the one place that shows it (groupview.ts)
     node --experimental-strip-types --test ui/tests/groupview.test.mjs >/dev/null
+    # what the Site view's sealed frame may say, checked as hostile
+    # (sitemsg.ts)
+    node --experimental-strip-types --test ui/tests/sitemsg.test.mjs >/dev/null
     # the two grounds' contrast, read from ui/public/grounds.css
     node --test ui/tests/grounds.test.mjs >/dev/null
     # the manual's page of keys and menus is what Panda's own tables make
@@ -103,12 +109,17 @@ ui_() {
     npm_ready e2e
     (cd e2e && npm run --silent check)
 }
+site_() {
+    . scripts/libpandoc.sh
+    cargo clippy -p panda-server --all-targets --features site -- -D warnings
+    cargo test -p panda-server --features site
+}
 e2e_() {
     scripts/e2e
 }
 
 jobs=("$@")
-[ ${#jobs[@]} -eq 0 ] && jobs=(lint test ui licences e2e)
+[ ${#jobs[@]} -eq 0 ] && jobs=(lint test ui licences site e2e)
 for j in "${jobs[@]}"; do
     echo "== $j"
     "${j}_"

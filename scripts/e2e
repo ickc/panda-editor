@@ -57,6 +57,19 @@ repo=$(pwd)
 # the version @playwright/test is pinned to in e2e/package.json
 image=mcr.microsoft.com/playwright:v1.65.1-noble
 
+# The Site view's build (e2e/tests/site.spec.ts), with libpandoc
+# (scripts/libpandoc.sh: found, or fetched once): built first and kept
+# beside the other, which the build below puts back
+panda_site=""
+if (. scripts/libpandoc.sh >/dev/null); then
+    . scripts/libpandoc.sh
+    cargo build --release --quiet -p panda-server --features site
+    # (beside its worker, panda-site, which it starts from there)
+    panda_site=${CARGO_TARGET_DIR:-target}/release/panda-with-site
+    cp "${CARGO_TARGET_DIR:-target}/release/panda" "$panda_site"
+else
+    echo "== no libpandoc: the Site view's tests skip" >&2
+fi
 cargo build --release --quiet -p panda-server
 cargo build --release --quiet -p panda-server --example switcher_host
 cargo build --release --quiet -p panda-server --example cloud_host
@@ -80,6 +93,7 @@ git_servers=()
 relaunch_servers=()
 switcher_servers=()
 menus_servers=()
+site_servers=()
 cloud_servers=()
 arriving_servers=()
 # the Jupyter server of power mode's tests (below), a child of this script
@@ -111,7 +125,7 @@ cleanup() {
         kill "$jupyter" 2>/dev/null || true
         wait "$jupyter" 2>/dev/null || true
     fi
-    for pid in "$server" "${secret_server:-}" "${first_server:-}" "${readonly_server:-}" "${mark_server:-}" "${trust_servers[@]}" "${git_servers[@]}" "${relaunch_servers[@]}" "${switcher_servers[@]}" "${menus_servers[@]}" "${cloud_servers[@]}" "${arriving_servers[@]}"; do
+    for pid in "$server" "${secret_server:-}" "${first_server:-}" "${readonly_server:-}" "${mark_server:-}" "${trust_servers[@]}" "${git_servers[@]}" "${relaunch_servers[@]}" "${switcher_servers[@]}" "${menus_servers[@]}" "${site_servers[@]}" "${cloud_servers[@]}" "${arriving_servers[@]}"; do
         [ -n "$pid" ] || continue
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
@@ -626,6 +640,32 @@ else
     echo "== no Jupyter server: no pixi environment \"jupyter\" (power mode's tests skip)" >&2
 fi
 
+# The Site view (e2e/tests/site.spec.ts): two servers of its build, each a
+# made-up library of its own (the tests write their sites in it): one
+# restricted, one trusted by this command's word. wasmtime's cache (where
+# libpandoc.wasm compiled is kept) in the temporary folder too.
+mkdir -p "$work/site"
+site_env=""
+if [ -n "$panda_site" ]; then
+    for kind in restricted trusted; do
+        d="$work/site/$kind"
+        mkdir -p "$d/library" "$d/data"
+        trusted=()
+        [ "$kind" = trusted ] && trusted=(--trusted)
+        XDG_CACHE_HOME="$work/site/cache" "$panda_site" serve "$d/library" --data "$d/data" --port 0 --ui ui/dist --no-memory \
+            --settings "$work/config/site-$kind-settings.json" "${trusted[@]}" >"$d/log" 2>&1 &
+        site_servers+=("$!")
+        siteurl=$(address_in "$d/log")
+        if [ -z "$siteurl" ]; then
+            echo "the Site view's $kind server did not start:" >&2
+            cat "$d/log" >&2
+            exit 1
+        fi
+        echo "$siteurl" >"$d/url"
+    done
+    site_env="$work/site"
+fi
+
 status=0
 podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -v "$repo:/work" -v "$work/library:$work/library" -w /work/e2e \
@@ -637,6 +677,7 @@ podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -v "$work/mark/library:$work/mark/library" -e PANDA_MARK_URL="$markurl" -e PANDA_MARK_LIBRARY="$work/mark/library" \
     -v "$work/switcher:$work/switcher" -e PANDA_SWITCHER="$work/switcher" \
     -v "$work/menus:$work/menus" -e PANDA_MENUS="$work/menus" \
+    -v "$work/site:$work/site" -e PANDA_SITE="$site_env" \
     -v "$work/cloud:$work/cloud" -e PANDA_CLOUD="$work/cloud" \
     -v "$work/arriving:$work/arriving" -e PANDA_ARRIVING="$work/arriving" \
     -v "$work/relaunch:$work/relaunch" -e PANDA_RELAUNCH="$work/relaunch" -e RELAUNCH_MEASURE="${RELAUNCH_MEASURE:-}" -e RELAUNCH_COUNTS="${RELAUNCH_COUNTS:-}" -e GIT_MEASURE="${GIT_MEASURE:-}" \

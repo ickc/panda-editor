@@ -13,6 +13,10 @@ use panda_core::{memory, style};
 use crate::AppState;
 use crate::docs::{ConnId, Doc, Outbox, Refusal};
 
+/// What a build without the Site view answers its requests with.
+#[cfg(not(feature = "site"))]
+const NO_SITE: &str = "This build of Panda has no Site view.";
+
 struct Conn {
     id: ConnId,
     state: Arc<AppState>,
@@ -21,6 +25,10 @@ struct Conn {
     /// The documents this connection follows (each knows the name it is
     /// followed by, which a rename changes).
     open: Vec<Arc<Doc>>,
+    /// Its Site view, if one is on (DESIGN, "The Site view"): dropped, it
+    /// ends, its capability with it.
+    #[cfg(feature = "site")]
+    site: Option<crate::site::ViewHandle>,
 }
 
 pub async fn serve(socket: WebSocket, state: Arc<AppState>) {
@@ -42,6 +50,8 @@ pub async fn serve(socket: WebSocket, state: Arc<AppState>) {
         tx,
         greeted: false,
         open: Vec::new(),
+        #[cfg(feature = "site")]
+        site: None,
     };
     let overflow = conn.tx.clone();
     loop {
@@ -196,6 +206,49 @@ impl Conn {
         self.answer(id, result, ok);
     }
 
+    /// `site`: this connection's Site view of `path` started (the one
+    /// before ended), or ended.
+    #[cfg(feature = "site")]
+    async fn site(&mut self, id: u64, path: String, on: bool) {
+        self.site = None;
+        if !on {
+            return self.send(Message::ok(id, Answer::Done {}));
+        }
+        let Some(doc) = self.followed(id, &path) else {
+            return;
+        };
+        let (state, tx, conn) = (self.state.clone(), self.tx.clone(), self.id);
+        let started = blocking(move || state.sites.start(conn, &tx, doc)).await;
+        match started {
+            Ok((view, site)) => {
+                self.site = Some(view);
+                self.send(Message::ok(id, Answer::Site { site }));
+            }
+            Err((code, message)) => self.refuse(Some(id), code, &message),
+        }
+    }
+
+    #[cfg(not(feature = "site"))]
+    async fn site(&mut self, id: u64, _path: String, _on: bool) {
+        self.refuse(Some(id), ErrorCode::Site, NO_SITE);
+    }
+
+    /// `site-link`: the note a link of the Site view's page leads to.
+    #[cfg(feature = "site")]
+    async fn site_link(&mut self, id: u64, url: String) {
+        let Some(view) = &self.site else {
+            return self.refuse(Some(id), ErrorCode::Site, "No Site view is on.");
+        };
+        let view = view.view();
+        let note = blocking(move || Ok(view.link(&url))).await;
+        self.answer(id, note, |note| Answer::SiteLink { note });
+    }
+
+    #[cfg(not(feature = "site"))]
+    async fn site_link(&mut self, id: u64, _url: String) {
+        self.refuse(Some(id), ErrorCode::Site, NO_SITE);
+    }
+
     async fn handle(&mut self, text: &str) {
         let request = match protocol::parse_request(text) {
             Ok(r) => r,
@@ -254,6 +307,10 @@ impl Conn {
                         .as_ref()
                         .is_some_and(|s| s.wants_menus()),
                     read_only: self.state.docs.library().is_read_only(),
+                    #[cfg(feature = "site")]
+                    site: self.state.sites.available(),
+                    #[cfg(not(feature = "site"))]
+                    site: false,
                 };
                 self.send(Message::ok(id, answer));
                 // what git is to the library, when it is anything (a page
@@ -350,7 +407,12 @@ impl Conn {
             }
             Request::Close { id, path } => {
                 if let Some(i) = self.find(&path) {
-                    self.open.swap_remove(i).unfollow(self.id);
+                    let doc = self.open.swap_remove(i);
+                    #[cfg(feature = "site")]
+                    if self.site.as_ref().is_some_and(|v| v.shows(&doc)) {
+                        self.site = None;
+                    }
+                    doc.unfollow(self.id);
                 }
                 // (and those a removal closed)
                 let me = self.id;
@@ -454,6 +516,10 @@ impl Conn {
                 )
                 .await;
             }
+            // the Site view (DESIGN, "The Site view"): its pages come as
+            // `site-page` events, made off this connection's path
+            Request::Site { id, path, on } => self.site(id, path, on).await,
+            Request::SiteLink { id, url } => self.site_link(id, url).await,
             // git (DESIGN, "Git in Panda", "What a hostile repository can
             // do"): handed to the library's git thread, answered when it is
             // done; this connection goes on at once

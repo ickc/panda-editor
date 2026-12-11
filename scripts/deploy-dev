@@ -30,12 +30,31 @@ home="${PANDA_DEV_HOME:-$HOME/.local/share/panda-dev}"
 port="${PANDA_DEV_PORT:-7263}"
 https="${PANDA_DEV_HTTPS:-8443}"
 
-cargo build --release -p panda-server
+# With the Site view (DESIGN, "The Site view"): its worker, panda-site,
+# beside panda; libpandoc's library and libpandoc.wasm, which only the
+# worker loads, copied to $PANDA_DEV_HOME/libpandoc, where every build's
+# worker finds them (its rpath, and the wasm's path built in), whatever
+# happens to the checkout's .libpandoc/. A new copy is moved into place,
+# never written over: a running worker keeps the one it mapped.
+. scripts/libpandoc.sh
+pandoc_home="$home/libpandoc"
+mkdir -p "$pandoc_home/lib"
+for f in "$LIBPANDOC_PREFIX"/lib/libpandoc.*; do
+    if ! cmp -s "$f" "$pandoc_home/lib/$(basename "$f")"; then
+        cp "$f" "$pandoc_home/lib/.new" && mv "$pandoc_home/lib/.new" "$pandoc_home/lib/$(basename "$f")"
+    fi
+done
+if ! cmp -s "$LIBPANDOC_WASM" "$pandoc_home/libpandoc.wasm"; then
+    cp "$LIBPANDOC_WASM" "$pandoc_home/.new" && mv "$pandoc_home/.new" "$pandoc_home/libpandoc.wasm"
+fi
+LIBPANDOC_RPATH="$pandoc_home/lib" LIBPANDOC_WASM="$pandoc_home/libpandoc.wasm" \
+    cargo build --release -p panda-server --features site
 (cd ui && npm ci --no-audit --no-fund && npm run build)
 
 build="$home/builds/$(date +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)"
 mkdir -p "$build/ui"
 cp target/release/panda "$build/panda"
+cp target/release/panda-site "$build/panda-site"
 cp -R ui/dist/. "$build/ui/"
 
 # (a library was called a vault until 2026-11-30: a copy installed by
@@ -89,6 +108,9 @@ cat >| "$unit" <<EOF
 Description=Panda, the working server (panda-editor's scripts/deploy-dev)
 
 [Service]
+# (wasmtime's cache, where libpandoc.wasm compiled is kept: a folder the
+# service may write; without it each start compiles it again, a minute)
+Environment="XDG_CACHE_HOME=$home/cache"
 ExecStart="$home/current/panda" serve "$home/library" --data "$home/data" --port $port --ui "$home/current/ui" --allow-login "$login" --tailnet-name "$name" --secret-file "$home/secret" --settings "$home/settings.json"
 Restart=on-failure
 NoNewPrivileges=yes

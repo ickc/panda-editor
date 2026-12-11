@@ -1,0 +1,1724 @@
+//! The Site view (DESIGN.md, "The Site view"): a note of a para site shown
+//! as para builds its page, beside the preview, in a sealed frame. Built
+//! only with the `site` feature. para and libpandoc run in a worker, a
+//! program of its own (`panda-site`, beside `panda`; [`wire`]): this
+//! process never links them.
+//!
+//! - **Finding the site** ([`site_of`]): the nearest folder at or above the
+//!   note, within the library, that holds `parasite.toml`; looked for when
+//!   the note is opened and when its Site view starts, nothing watched.
+//! - **Opening it** ([`Sites`]): one worker for the library, started
+//!   lazily at the first Site view, with the library's trust as para's;
+//!   it opens each site at its first view, again when the editor saves
+//!   the site's `parasite.toml` or another file of the site that is not a
+//!   note. The worker is killed when the library's trust changes, when a
+//!   render passes the time limit, and [`SITE_IDLE`] after the last view
+//!   of the library's sites ended (a site is let go then too). Its cache is in
+//!   Panda's data folder; its output is a folder of that cache that is
+//!   never written: the worker ([`Pages`]) has no `build` and no `update`.
+//! - **Rendering** ([`View`]): the open note's text now, on a blocking
+//!   thread, when the view starts and after each pause in typing
+//!   ([`SITE_PAUSE`]); one render at a time per site, the newest text of
+//!   each view waiting and the older dropped, a result already overtaken
+//!   dropped, a render past [`SITE_TIME`] stopped (its worker killed) and
+//!   said in words; the first page of a worker may take [`SITE_OPEN_TIME`]
+//!   (libpandoc.wasm compiled when wasmtime's cache is cold).
+//!   Nothing of it holds a document's lock while it works.
+//! - **The frame** ([`serve`]): the page and what it asks for, under
+//!   `/site/CAP/`, where `CAP` is a capability of 128 random bits that
+//!   grants that view's page and its site's resources only, for the view's
+//!   life and the library's trust at its making; answered outside the
+//!   secret path as well, so that the frame's address never holds the
+//!   secret. The frame has no origin of the editor's (`sandbox
+//!   allow-scripts`), and its policy is the library's ([`policy`]).
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
+use std::time::Duration;
+
+use axum::extract::{Path as UrlPath, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use panda_core::protocol::{ErrorCode, Message};
+use panda_core::{Kind, Library};
+use sha2::{Digest, Sha256};
+
+use crate::AppState;
+use crate::docs::{ConnId, Doc, Outbox, RENDERED_MAX, Refusal, Shared};
+
+pub mod wire;
+
+/// How long typing must pause before the Site view's page is made again:
+/// 500 ms after the last change (from
+/// `Site::preview` timed on nine sites under load: site medians
+/// 21 to 158 ms trusted, 104 to 353 ms untrusted, the worst page 2.2 s;
+/// DESIGN, "The Site view", the table). One render at a time per site,
+/// the newest text winning, makes a slow page throttle itself.
+pub const SITE_PAUSE: Duration = Duration::from_millis(500);
+
+/// How long one page may take: 10 s, five times the worst page seen under
+/// load (the same measurement). Past it the render is stopped (its worker
+/// killed, started again at the next) and the person told.
+pub const SITE_TIME: Duration = Duration::from_secs(10);
+
+/// How long a worker's first page may take (it is told slow at
+/// [`SITE_TIME`] all the same): the first restricted page of a process
+/// compiles libpandoc.wasm, 20 s on an idle machine with wasmtime's cache
+/// cold (DESIGN, "The Site view"); six times that. 
+pub const SITE_OPEN_TIME: Duration = Duration::from_secs(120);
+
+/// How long the worker stays once the last view of the library's sites
+/// ended (and a site once its last view ended): 60 s: a note closed and opened again, or another note,
+/// finds it open; one left alone gives its memory back.
+pub const SITE_IDLE: Duration = Duration::from_secs(60);
+
+/// Told with a restricted library's warnings (DESIGN, "The Site view",
+/// "Scripts in a restricted library").
+pub const RESTRICTED_SCRIPTS: &str = "This library is restricted: of the site’s scripts only \
+     para’s built-in theme’s run; the site’s own (its theme folder’s, a note’s) wait until the \
+     library is trusted.";
+
+/// The most a page sent to a page may be, as for the preview.
+pub const SITE_MAX: usize = RENDERED_MAX;
+
+/// What the person is told of a render past the limit: stopped, or (a
+/// worker's first page) still awaited.
+fn too_slow(stopped: bool, limit: Duration) -> String {
+    match stopped {
+        true => format!(
+            "The site’s page took longer than {} s to make and was stopped: the last page made is \
+             shown. (A filter of the site may be slow, or stuck.)",
+            limit.as_secs()
+        ),
+        false => format!(
+            "The site’s page is taking longer than {} s to make: the last page made is shown until \
+             it ends. (The first page in a restricted library may take a minute.)",
+            limit.as_secs()
+        ),
+    }
+}
+
+/// The name of a para site's config, in its folder.
+pub const CONFIG: &str = "parasite.toml";
+
+/// The para site a library's file is in: the nearest folder at or above
+/// it, within the library, that holds `parasite.toml`, as a path from the
+/// library's root (`""`: the root). `None` for a file opened alone or one
+/// outside the root (the person's own files).
+pub fn site_of(library: &Library, file: &Path) -> Option<String> {
+    if library.lone().is_some() {
+        return None;
+    }
+    let root = library.root();
+    let rel = file.strip_prefix(root).ok()?;
+    let mut dir = rel.parent();
+    while let Some(d) = dir {
+        if root.join(d).join(CONFIG).is_file() {
+            let names: Option<Vec<&str>> = d.components().map(|c| c.as_os_str().to_str()).collect();
+            return Some(names?.join("/"));
+        }
+        dir = d.parent();
+    }
+    None
+}
+
+/// What a page of the site asks for by its address (parasite's `Resource`).
+pub enum Resource {
+    /// A file of para's own (a built-in theme's asset).
+    Bytes(Cow<'static, [u8]>),
+    /// A file of the site (a static file, a picture), already confined by
+    /// para's rules for the site's trust.
+    File(PathBuf),
+    /// Another page of the site: its source (absolute, or from the site's
+    /// folder), so that a link to it opens that note.
+    Page(PathBuf),
+}
+
+/// What the Site view may ask of an opened site. Never a build or an
+/// update: the editor writes nothing of a site's output (DESIGN, "The Site
+/// view").
+pub trait Pages: Send + Sync {
+    /// The page of `source` (from the site's folder) made from `text`.
+    fn preview(&self, source: &Path, text: &str) -> Result<Vec<u8>, String>;
+    /// What `url` (from the output's root) is, with no build having run.
+    fn resource(&self, url: &str) -> Option<Resource>;
+    /// The address of `source`'s page, from the output's root.
+    fn page_url(&self, source: &Path) -> Option<String>;
+    /// What opening the site left out, and why.
+    fn warnings(&self) -> Vec<String>;
+    /// Ends it at once (its worker killed, and with it the library's other
+    /// sites): what runs fails.
+    fn stop(&self) {}
+    /// Lets it go (its worker stays for the others).
+    fn close(&self) {}
+    /// Whether it can still answer (its worker runs).
+    fn alive(&self) -> bool {
+        true
+    }
+    /// Its worker's process number, while it runs (the tests').
+    fn pid(&self) -> Option<u32> {
+        None
+    }
+}
+
+/// How a site is opened: parasite's in the build, a made-up one in tests.
+pub trait Opener: Send + Sync {
+    /// The site in `root`, as `trusted` says, its cache in `cache`.
+    fn open(&self, root: &Path, trusted: bool, cache: &Path) -> Result<Arc<dyn Pages>, String>;
+    /// Ends what it runs (a worker still opening a site included).
+    fn stop(&self) {}
+}
+
+/// The worker's program: `panda-site` beside this one (the macOS
+/// application's `Contents/MacOS`, the dev server's build folder).
+fn worker_beside() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let w = exe.parent()?.join("panda-site");
+    w.is_file().then_some(w)
+}
+
+/// libpandoc.wasm beside the worker, or in the bundle's `Resources`: given
+/// to it as `LIBPANDOC_WASM` (libpandoc-rs otherwise looks only where the
+/// build found it).
+fn wasm_beside(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    [
+        dir.join("libpandoc.wasm"),
+        dir.join("../Resources/libpandoc.wasm"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+}
+
+/// Sites opened by a worker, the program `exe`: one at a time, for the
+/// library's trust (one with the other trust is ended), started at the
+/// first site opened and again after it ended. One per library, not per
+/// site: libpandoc compiles its wasm module once per process (20 s with
+/// wasmtime's cache cold, much memory meanwhile), and a restricted
+/// worker's 470 MB of its own are had once (DESIGN, "The Site view").
+struct WorkerOpener {
+    exe: PathBuf,
+    library: PathBuf,
+    cache: PathBuf,
+    worker: Mutex<Option<Arc<Worker>>>,
+}
+
+impl WorkerOpener {
+    fn new(exe: PathBuf, library: &Path, cache: Option<&Path>) -> WorkerOpener {
+        WorkerOpener {
+            exe,
+            library: library.to_path_buf(),
+            cache: cache.map(Path::to_path_buf).unwrap_or_default(),
+            worker: Mutex::new(None),
+        }
+    }
+
+    /// The worker for `trusted`, started if none runs (one with the other
+    /// trust ended first).
+    fn worker(&self, trusted: bool) -> Result<Arc<Worker>, String> {
+        let mut w = lock(&self.worker);
+        if let Some(old) = w.as_ref() {
+            if old.trusted == trusted && !old.ended.load(Ordering::SeqCst) {
+                return Ok(old.clone());
+            }
+            old.stop();
+        }
+        let mut cmd = std::process::Command::new(&self.exe);
+        cmd.arg(&self.library)
+            .arg(&self.cache)
+            .arg(if trusted { "trusted" } else { "restricted" })
+            .current_dir(&self.cache)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        // a process group of its own: its filters end with it
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        if std::env::var_os("LIBPANDOC_WASM").is_none()
+            && let Some(wasm) = wasm_beside(&self.exe)
+        {
+            cmd.env("LIBPANDOC_WASM", wasm);
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("{}: {e}", self.exe.display()))?;
+        if let Some(err) = child.stderr.take() {
+            std::thread::spawn(move || relay(err));
+        }
+        let new = Worker::new(child, trusted);
+        *w = Some(new.clone());
+        Ok(new)
+    }
+}
+
+/// The most of a worker's standard error passed on to the server's: a
+/// site's filters write there, and may write without end. The rest is
+/// read and dropped (so that the worker never waits on it).
+const WORKER_STDERR_MAX: usize = 1 << 20;
+
+/// Passes `err` (a worker's standard error) on to this process's, up to
+/// [`WORKER_STDERR_MAX`].
+fn relay(mut err: impl std::io::Read) {
+    use std::io::Write;
+    let mut buf = [0u8; 8192];
+    let mut passed = 0;
+    loop {
+        let n = match err.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => n,
+        };
+        if passed < WORKER_STDERR_MAX {
+            let take = n.min(WORKER_STDERR_MAX - passed);
+            let mut e = std::io::stderr().lock();
+            let _ = e.write_all(&buf[..take]);
+            passed += take;
+            if passed == WORKER_STDERR_MAX {
+                let _ = writeln!(e, "\n[panda-site: more not shown]");
+            }
+        }
+    }
+}
+
+impl Opener for WorkerOpener {
+    fn stop(&self) {
+        if let Some(w) = lock(&self.worker).take() {
+            w.stop();
+        }
+    }
+
+    fn open(&self, root: &Path, trusted: bool, cache: &Path) -> Result<Arc<dyn Pages>, String> {
+        let rel = root
+            .strip_prefix(&self.library)
+            .ok()
+            .and_then(Path::to_str)
+            .ok_or("The site is not in the library.")?;
+        let name = cache
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("No cache for the site.")?;
+        let worker = self.worker(trusted)?;
+        let head = serde_json::json!({"op": "open", "root": rel, "cache": name});
+        let answer = worker.call(head, b"", None)?;
+        let site = answer
+            .head
+            .get("site")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or("The site’s worker answered nothing.")?;
+        let mut warnings: Vec<String> = answer
+            .head
+            .get("warnings")
+            .and_then(|w| w.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !trusted {
+            warnings.push(RESTRICTED_SCRIPTS.to_string());
+        }
+        Ok(Arc::new(WorkerPages {
+            worker,
+            site,
+            warnings,
+        }))
+    }
+}
+
+/// A running worker: its input, and the answers awaited by number.
+struct Worker {
+    pid: u32,
+    trusted: bool,
+    child: Mutex<Option<std::process::Child>>,
+    input: Mutex<Option<std::process::ChildStdin>>,
+    pending: Arc<Mutex<HashMap<u64, std::sync::mpsc::Sender<wire::Frame>>>>,
+    ended: Arc<AtomicBool>,
+    next: AtomicU64,
+}
+
+impl Worker {
+    fn new(mut child: std::process::Child, trusted: bool) -> Arc<Worker> {
+        let pending: Arc<Mutex<HashMap<u64, std::sync::mpsc::Sender<wire::Frame>>>> =
+            Arc::default();
+        let ended = Arc::new(AtomicBool::new(false));
+        let input = child.stdin.take();
+        if let Some(out) = child.stdout.take() {
+            let (pending, ended) = (pending.clone(), ended.clone());
+            std::thread::spawn(move || {
+                let mut out = std::io::BufReader::new(out);
+                while let Ok(Some(f)) = wire::read(&mut out) {
+                    let id = f.head.get("id").and_then(serde_json::Value::as_u64);
+                    if let Some(tx) = id.and_then(|i| lock(&pending).remove(&i)) {
+                        let _ = tx.send(f);
+                    }
+                }
+                ended.store(true, Ordering::SeqCst);
+                lock(&pending).clear();
+            });
+        } else {
+            ended.store(true, Ordering::SeqCst);
+        }
+        Arc::new(Worker {
+            pid: child.id(),
+            trusted,
+            child: Mutex::new(Some(child)),
+            input: Mutex::new(input),
+            pending,
+            ended,
+            next: AtomicU64::new(1),
+        })
+    }
+
+    /// Asks, and waits for the answer (`wait` at most).
+    fn call(
+        &self,
+        mut head: serde_json::Value,
+        body: &[u8],
+        wait: Option<Duration>,
+    ) -> Result<wire::Frame, String> {
+        const ENDED: &str = "The site’s worker ended.";
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        head["id"] = id.into();
+        let (tx, rx) = std::sync::mpsc::channel();
+        lock(&self.pending).insert(id, tx);
+        if self.ended.load(Ordering::SeqCst) {
+            lock(&self.pending).remove(&id);
+            return Err(ENDED.into());
+        }
+        {
+            let mut input = lock(&self.input);
+            let Some(w) = input.as_mut() else {
+                return Err(ENDED.into());
+            };
+            if wire::write(w, &head, body).is_err() {
+                return Err(ENDED.into());
+            }
+        }
+        let f = match wait {
+            Some(d) => rx.recv_timeout(d).map_err(|_| ENDED.to_string())?,
+            None => rx.recv().map_err(|_| ENDED.to_string())?,
+        };
+        if let Some(e) = f.head.get("error") {
+            return Err(e.as_str().unwrap_or("para failed").to_string());
+        }
+        Ok(f)
+    }
+
+    /// Kills it and its process group (a trusted site's filters).
+    fn stop(&self) {
+        self.ended.store(true, Ordering::SeqCst);
+        lock(&self.input).take();
+        if let Some(mut c) = lock(&self.child).take() {
+            // (before it is waited for: its number is still its own)
+            #[cfg(unix)]
+            if let Some(pid) = i32::try_from(self.pid)
+                .ok()
+                .and_then(rustix::process::Pid::from_raw)
+            {
+                let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+            }
+            let _ = c.kill();
+            std::thread::spawn(move || {
+                let _ = c.wait();
+            });
+        }
+        lock(&self.pending).clear();
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// An opened site, in its worker, and only what the Site view may do with
+/// it.
+struct WorkerPages {
+    worker: Arc<Worker>,
+    /// Its number in the worker.
+    site: u64,
+    warnings: Vec<String>,
+}
+
+impl Pages for WorkerPages {
+    fn preview(&self, source: &Path, text: &str) -> Result<Vec<u8>, String> {
+        let source = source.to_str().ok_or("The note’s name is not UTF-8.")?;
+        let head = serde_json::json!({"op": "preview", "site": self.site, "source": source});
+        Ok(self.worker.call(head, text.as_bytes(), None)?.body)
+    }
+
+    fn resource(&self, url: &str) -> Option<Resource> {
+        let head = serde_json::json!({"op": "resource", "site": self.site, "url": url});
+        let f = self.worker.call(head, b"", Some(SITE_TIME)).ok()?;
+        let path = || f.head.get("path")?.as_str().map(PathBuf::from);
+        match f.head.get("kind")?.as_str()? {
+            "bytes" => Some(Resource::Bytes(Cow::Owned(f.body.clone()))),
+            "file" => Some(Resource::File(path()?)),
+            "page" => Some(Resource::Page(path()?)),
+            _ => None,
+        }
+    }
+
+    fn page_url(&self, source: &Path) -> Option<String> {
+        let head =
+            serde_json::json!({"op": "page_url", "site": self.site, "source": source.to_str()?});
+        let f = self.worker.call(head, b"", Some(SITE_TIME)).ok()?;
+        f.head.get("url")?.as_str().map(String::from)
+    }
+
+    fn warnings(&self) -> Vec<String> {
+        self.warnings.clone()
+    }
+
+    fn stop(&self) {
+        self.worker.stop();
+    }
+
+    fn close(&self) {
+        let head = serde_json::json!({"op": "close", "site": self.site});
+        let _ = self.worker.call(head, b"", Some(SITE_TIME));
+    }
+
+    fn alive(&self) -> bool {
+        !self.worker.ended.load(Ordering::SeqCst)
+    }
+
+    fn pid(&self) -> Option<u32> {
+        (!self.worker.ended.load(Ordering::SeqCst)).then_some(self.worker.pid)
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The library's sites and the Site views of its pages.
+pub struct Sites {
+    shared: Arc<Shared>,
+    /// Where each site's cache goes (`sites/` in the library's folder of
+    /// the data folder); `None` without a data folder: no Site view.
+    cache: Option<PathBuf>,
+    /// How sites are opened: a worker beside this program; `None` when
+    /// there is none (the Site view then refused, `hello` silent).
+    opener: RwLock<Option<Arc<dyn Opener>>>,
+    slots: Mutex<HashMap<String, Arc<Slot>>>,
+    /// The live capabilities, each its view's.
+    caps: Mutex<HashMap<String, Arc<View>>>,
+    /// The runtime, for the work handed on from a blocking thread.
+    runtime: Mutex<Option<tokio::runtime::Handle>>,
+    /// [`SITE_TIME`], [`SITE_OPEN_TIME`] and [`SITE_IDLE`], but in the
+    /// tests.
+    limits: Mutex<(Duration, Duration, Duration)>,
+}
+
+/// One site of the library: its opened state, and the renders waiting.
+struct Slot {
+    /// Its folder in the library (`""`: the root), and on disk.
+    rel: String,
+    root: PathBuf,
+    state: Mutex<SlotState>,
+}
+
+#[derive(Default)]
+struct SlotState {
+    /// The site as opened, and the trust it was opened with.
+    opened: Option<Opened>,
+    /// How many times it was opened: a view is told the warnings of each.
+    opens: u64,
+    /// A render (with an opening) is running: the next waits for it.
+    busy: bool,
+    /// A page was made by the site as opened now (its worker's first may
+    /// take longer).
+    rendered: bool,
+    /// The views of the site that live: none for [`SITE_IDLE`], its
+    /// worker ends.
+    views: usize,
+    /// The newest render each view waits for (one each: the newest text
+    /// wins).
+    waiting: Vec<Job>,
+}
+
+#[derive(Clone)]
+struct Opened {
+    trusted: bool,
+    pages: Arc<dyn Pages>,
+    open: u64,
+}
+
+/// A page to make: a view's text of a version.
+struct Job {
+    view: Arc<View>,
+    version: u64,
+    text: String,
+    source: PathBuf,
+}
+
+/// What a render gives.
+struct Made {
+    view: Arc<View>,
+    version: u64,
+    trusted: bool,
+    url: String,
+    page: Result<String, String>,
+    warnings: Option<Vec<String>>,
+    /// It failed as its worker ended.
+    lost: bool,
+}
+
+/// A connection's Site view of one note.
+pub struct View {
+    sites: Weak<Sites>,
+    conn: ConnId,
+    tx: Outbox,
+    doc: Arc<Doc>,
+    slot: Arc<Slot>,
+    /// Its capability now, the trust its page was made with, and that page.
+    cap: Mutex<Cap>,
+    ended: AtomicBool,
+    end: tokio::sync::Notify,
+    /// The last version handed to a render (`u64::MAX`: none).
+    asked: AtomicU64,
+    /// The site's opening whose warnings this view was told.
+    told: AtomicU64,
+    /// The last version made again as its worker ended under it.
+    retried: AtomicU64,
+}
+
+struct Cap {
+    token: String,
+    trusted: bool,
+    /// The page made last: its address and its HTML.
+    page: Option<(String, Arc<String>)>,
+}
+
+/// The Site view a connection holds; dropped, it ends (its capability
+/// with it).
+pub struct ViewHandle(Arc<View>);
+
+impl Drop for ViewHandle {
+    fn drop(&mut self) {
+        self.0.finish();
+    }
+}
+
+impl ViewHandle {
+    /// Whether this view follows `doc`.
+    pub fn shows(&self, doc: &Arc<Doc>) -> bool {
+        Arc::ptr_eq(&self.0.doc, doc)
+    }
+
+    /// The view, for work off the connection's path.
+    pub fn view(&self) -> Arc<View> {
+        self.0.clone()
+    }
+}
+
+/// A new capability: 128 random bits.
+fn token() -> Option<String> {
+    panda_core::settings::random_id().ok()
+}
+
+impl Sites {
+    pub fn new(shared: Arc<Shared>, cache: Option<PathBuf>) -> Arc<Sites> {
+        let opener = worker_beside().map(|exe| {
+            Arc::new(WorkerOpener::new(
+                exe,
+                shared.library.root(),
+                cache.as_deref(),
+            )) as Arc<dyn Opener>
+        });
+        Arc::new(Sites {
+            shared,
+            cache,
+            opener: RwLock::new(opener),
+            slots: Mutex::new(HashMap::new()),
+            caps: Mutex::new(HashMap::new()),
+            runtime: Mutex::new(None),
+            limits: Mutex::new((SITE_TIME, SITE_OPEN_TIME, SITE_IDLE)),
+        })
+    }
+
+    /// Whether this server can show the Site view: a worker beside it.
+    pub fn available(&self) -> bool {
+        self.opener
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    /// Sites opened by `opener` from now on (the tests' made-up sites).
+    #[doc(hidden)]
+    pub fn set_opener(&self, opener: Arc<dyn Opener>) {
+        *self.opener.write().unwrap_or_else(|e| e.into_inner()) = Some(opener);
+        for slot in lock(&self.slots).values() {
+            slot.kill();
+        }
+    }
+
+    /// Sites opened by the worker program `exe` from now on (the tests':
+    /// Cargo's build of it is not beside the tests' program).
+    #[doc(hidden)]
+    pub fn set_worker(&self, exe: PathBuf) {
+        self.set_opener(Arc::new(WorkerOpener::new(
+            exe,
+            self.shared.library.root(),
+            self.cache.as_deref(),
+        )));
+    }
+
+    /// The limits: a page's, a worker's first page's, and a worker's
+    /// without a view (the tests': [`SITE_TIME`], [`SITE_OPEN_TIME`],
+    /// [`SITE_IDLE`]).
+    #[doc(hidden)]
+    pub fn set_limits(&self, time: Duration, open_time: Duration, idle: Duration) {
+        *lock(&self.limits) = (time, open_time, idle);
+    }
+
+    /// The process numbers of the workers running (the tests').
+    #[doc(hidden)]
+    pub fn worker_pids(&self) -> Vec<u32> {
+        let mut pids: Vec<u32> = lock(&self.slots)
+            .values()
+            .filter_map(|s| lock(&s.state).opened.as_ref().and_then(|o| o.pages.pid()))
+            .collect();
+        pids.sort_unstable();
+        pids.dedup();
+        pids
+    }
+
+    /// The view of capability `token`, while it lives.
+    fn view(&self, token: &str) -> Option<Arc<View>> {
+        lock(&self.caps).get(token).cloned()
+    }
+
+    /// How many capabilities live (the tests').
+    #[doc(hidden)]
+    pub fn live_capabilities(&self) -> usize {
+        lock(&self.caps).len()
+    }
+
+    /// Starts the Site view of `doc` (which connection `conn` follows) and
+    /// makes its first page; the site's folder. Call it off the async
+    /// threads (it looks for the site's config).
+    pub fn start(
+        self: &Arc<Sites>,
+        conn: ConnId,
+        tx: &Outbox,
+        doc: Arc<Doc>,
+    ) -> Result<(ViewHandle, String), Refusal> {
+        let refuse = |why: &str| Err((ErrorCode::Site, why.to_string()));
+        if doc.kind() != Kind::Markdown {
+            return refuse(
+                "The Site view shows notes: a notebook’s or another file’s page is not shown \
+                 there yet.",
+            );
+        }
+        let Some(rel) = site_of(&self.shared.library, &doc.file()) else {
+            return refuse(
+                "This note is in no para site: no folder at or above it, within the library, \
+                 has a parasite.toml.",
+            );
+        };
+        if !self.available() {
+            return refuse(
+                "This build of Panda has no Site view: its worker (panda-site) is not beside it.",
+            );
+        }
+        if self.cache.is_none() {
+            return refuse(
+                "The Site view needs Panda’s data folder (for para’s cache), and it cannot be \
+                 used.",
+            );
+        }
+        let Some(token) = token() else {
+            return Err((ErrorCode::Io, "no random numbers for the Site view".into()));
+        };
+        if let Ok(h) = tokio::runtime::Handle::try_current() {
+            lock(&self.runtime).get_or_insert(h);
+        }
+        let slot = {
+            let mut slots = lock(&self.slots);
+            slots
+                .entry(rel.clone())
+                .or_insert_with(|| {
+                    Arc::new(Slot {
+                        root: self.shared.library.root().join(&rel),
+                        rel: rel.clone(),
+                        state: Mutex::default(),
+                    })
+                })
+                .clone()
+        };
+        lock(&slot.state).views += 1;
+        let view = Arc::new(View {
+            sites: Arc::downgrade(self),
+            conn,
+            tx: tx.clone(),
+            doc,
+            slot,
+            cap: Mutex::new(Cap {
+                token: token.clone(),
+                trusted: self.shared.trust_now().0.trusted,
+                page: None,
+            }),
+            ended: AtomicBool::new(false),
+            end: tokio::sync::Notify::new(),
+            asked: AtomicU64::new(u64::MAX),
+            told: AtomicU64::new(0),
+            retried: AtomicU64::new(u64::MAX),
+        });
+        lock(&self.caps).insert(token, view.clone());
+        if let Some(h) = lock(&self.runtime).clone() {
+            h.spawn(view.clone().follow());
+        }
+        Ok((ViewHandle(view), rel))
+    }
+
+    /// A save of the editor's wrote `file`: a site whose config it is, or
+    /// another file of whose (a theme's template, a sidebar's file, its
+    /// metadata) that is not a note, is opened again, and its views' pages
+    /// made again. (Nothing on disk is watched: DESIGN, "The Site view".)
+    pub fn saved(&self, file: &Path) {
+        let note = file
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| panda_core::library::is_markdown(&format!("x.{e}")) || e == "ipynb");
+        let slots: Vec<Arc<Slot>> = lock(&self.slots).values().cloned().collect();
+        for slot in slots {
+            let config =
+                file.file_name().is_some_and(|n| n == CONFIG) && file.parent() == Some(&slot.root);
+            if !(config || (!note && file.starts_with(&slot.root))) {
+                continue;
+            }
+            slot.close();
+            let views: Vec<Arc<View>> = lock(&self.caps)
+                .values()
+                .filter(|v| Arc::ptr_eq(&v.slot, &slot))
+                .cloned()
+                .collect();
+            for v in views {
+                v.ask(true);
+            }
+        }
+    }
+
+    fn cache_of(&self, slot: &Slot) -> PathBuf {
+        let id = hex(&Sha256::digest(slot.rel.as_bytes()));
+        self.cache.clone().unwrap_or_default().join(&id[..16])
+    }
+
+    fn opener(&self) -> Option<Arc<dyn Opener>> {
+        self.opener
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn spawn_blocking(&self, f: impl FnOnce() + Send + 'static) {
+        if let Some(h) = lock(&self.runtime).clone() {
+            h.spawn_blocking(f);
+        }
+    }
+
+    fn spawn(&self, f: impl std::future::Future<Output = ()> + Send + 'static) {
+        if let Some(h) = lock(&self.runtime).clone() {
+            h.spawn(f);
+        }
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl Slot {
+    /// Queues `job` (replacing what its view waited for) and starts a
+    /// render if none runs.
+    fn queue(self: &Arc<Slot>, sites: &Arc<Sites>, job: Job) {
+        let mut s = lock(&self.state);
+        s.waiting.retain(|j| !Arc::ptr_eq(&j.view, &job.view));
+        s.waiting.push(job);
+        self.next(sites, s);
+    }
+
+    /// Starts the next render, if none runs and one waits.
+    fn next(self: &Arc<Slot>, sites: &Arc<Sites>, mut s: MutexGuard<'_, SlotState>) {
+        if s.busy {
+            return;
+        }
+        let job = loop {
+            if s.waiting.is_empty() {
+                return;
+            }
+            let job = s.waiting.remove(0);
+            if !job.view.ended.load(Ordering::SeqCst) {
+                break job;
+            }
+        };
+        s.busy = true;
+        let opened = s.opened.clone();
+        // a worker's first page may take longer (said slow all the same)
+        let trusted = self.shared_trust(sites);
+        let fresh = !(s.rendered
+            && opened
+                .as_ref()
+                .is_some_and(|o| o.trusted == trusted && o.pages.alive()));
+        drop(s);
+        let (done, result) = tokio::sync::oneshot::channel();
+        let (slot, sites2, view) = (self.clone(), sites.clone(), job.view.clone());
+        let version = job.version;
+        let (limit, open_limit, _) = *lock(&sites.limits);
+        sites.spawn_blocking(move || {
+            let made = slot.render(&sites2, opened, job);
+            // (overtaken: a newer text of the same view waits; seen before
+            // the next render takes it)
+            let mut s = lock(&slot.state);
+            let stale = s.waiting.iter().any(|j| Arc::ptr_eq(&j.view, &made.view));
+            let _ = done.send((made, stale));
+            s.busy = false;
+            slot.next(&sites2, s);
+        });
+        let (slot, sites3) = (self.clone(), sites.clone());
+        sites.spawn(async move {
+            let mut result = result;
+            let got = match tokio::time::timeout(limit, &mut result).await {
+                Ok(got) => got,
+                Err(_) if fresh => {
+                    view.slow(version, false, limit);
+                    match tokio::time::timeout(open_limit.saturating_sub(limit), &mut result).await
+                    {
+                        Ok(got) => got,
+                        Err(_) => {
+                            // (a worker still opening is not the slot's
+                            // yet: the opener's)
+                            slot.kill();
+                            if let Some(o) = sites3.opener() {
+                                o.stop();
+                            }
+                            return view.slow(version, true, open_limit);
+                        }
+                    }
+                }
+                Err(_) => {
+                    // stopped: its worker killed (the render fails at
+                    // once, and the next starts another)
+                    slot.kill();
+                    if let Some(o) = sites3.opener() {
+                        o.stop();
+                    }
+                    return view.slow(version, true, limit);
+                }
+            };
+            match got {
+                // (its worker ended under it, for another site's page past
+                // the limit: made again, once)
+                Ok((made, false)) if made.lost && view.retry(version) => {
+                    if let Some(sites) = view.sites.upgrade() {
+                        sites.spawn_blocking(move || view.ask(true));
+                    }
+                }
+                Ok((made, false)) => view.deliver(made),
+                _ => {}
+            }
+        });
+    }
+
+    fn shared_trust(&self, sites: &Sites) -> bool {
+        sites.shared.trust_now().0.trusted
+    }
+
+    /// Lets the site as opened go (its worker keeps the library's others);
+    /// the next render opens it again.
+    fn close(&self) {
+        let opened = {
+            let mut s = lock(&self.state);
+            s.rendered = false;
+            s.opened.take()
+        };
+        if let Some(o) = opened {
+            o.pages.close();
+        }
+    }
+
+    /// Ends the site as opened, its worker killed (the library's other
+    /// sites then opened again at their next render); the next render
+    /// opens it again.
+    fn kill(&self) {
+        let opened = {
+            let mut s = lock(&self.state);
+            s.rendered = false;
+            s.opened.take()
+        };
+        if let Some(o) = opened {
+            o.pages.stop();
+        }
+    }
+
+    /// Ends the site as opened if it was opened with another trust.
+    fn kill_unless(&self, trusted: bool) {
+        let other = lock(&self.state)
+            .opened
+            .as_ref()
+            .is_some_and(|o| o.trusted != trusted);
+        if other {
+            self.kill();
+        }
+    }
+
+    /// A view of the site ended: with none left for [`SITE_IDLE`], the site
+    /// is let go, and the worker ends if no site of the library has a
+    /// view.
+    fn left(self: &Arc<Slot>, sites: &Arc<Sites>) {
+        let none = {
+            let mut s = lock(&self.state);
+            s.views = s.views.saturating_sub(1);
+            s.views == 0
+        };
+        if !none {
+            return;
+        }
+        let (slot, sites, idle) = (self.clone(), sites.clone(), lock(&sites.limits).2);
+        sites.clone().spawn(async move {
+            tokio::time::sleep(idle).await;
+            let idle = {
+                let s = lock(&slot.state);
+                s.views == 0 && !s.busy
+            };
+            if !idle {
+                return;
+            }
+            let slots: Vec<Arc<Slot>> = lock(&sites.slots).values().cloned().collect();
+            let none = slots.iter().all(|s| {
+                let s = lock(&s.state);
+                s.views == 0 && !s.busy
+            });
+            if none {
+                for s in slots {
+                    s.kill();
+                }
+            } else {
+                slot.close();
+            }
+        });
+    }
+
+    /// Makes `job`'s page (on a blocking thread), opening the site first
+    /// with the library's trust now if it is not open with it.
+    fn render(&self, sites: &Arc<Sites>, opened: Option<Opened>, job: Job) -> Made {
+        let trusted = sites.shared.trust_now().0.trusted;
+        let opened = match opened.filter(|o| o.trusted == trusted && o.pages.alive()) {
+            Some(o) => o,
+            None => {
+                // (one opened with the other trust: its worker ends first)
+                self.kill_unless(trusted);
+                job.view.opening(job.version);
+                let cache = sites.cache_of(self);
+                let made = std::fs::create_dir_all(&cache)
+                    .map_err(|e| format!("{}: {e}", cache.display()))
+                    .and_then(|()| match sites.opener() {
+                        Some(o) => o.open(&self.root, trusted, &cache),
+                        None => Err("This build of Panda has no Site view.".into()),
+                    });
+                match made {
+                    Ok(pages) => {
+                        let mut s = lock(&self.state);
+                        s.opens += 1;
+                        s.rendered = false;
+                        let o = Opened {
+                            trusted,
+                            pages,
+                            open: s.opens,
+                        };
+                        s.opened = Some(o.clone());
+                        o
+                    }
+                    Err(why) => {
+                        return Made {
+                            view: job.view.clone(),
+                            version: job.version,
+                            trusted,
+                            url: String::new(),
+                            page: Err(why),
+                            warnings: None,
+                            lost: false,
+                        };
+                    }
+                }
+            }
+        };
+        let warnings = (job.view.told.swap(opened.open, Ordering::SeqCst) != opened.open)
+            .then(|| opened.pages.warnings());
+        let url = opened.pages.page_url(&job.source).unwrap_or_default();
+        let page = opened
+            .pages
+            .preview(&job.source, &job.text)
+            .map(|b| String::from_utf8_lossy(&b).into_owned());
+        {
+            let mut s = lock(&self.state);
+            if s.opened.as_ref().is_some_and(|o| o.open == opened.open) {
+                s.rendered = true;
+            }
+        }
+        let lost = page.is_err() && !opened.pages.alive();
+        Made {
+            view: job.view.clone(),
+            version: job.version,
+            trusted,
+            url,
+            page,
+            warnings,
+            lost,
+        }
+    }
+
+    /// The site as opened now, if with `trusted`.
+    fn pages(&self, trusted: bool) -> Option<Arc<dyn Pages>> {
+        lock(&self.state)
+            .opened
+            .as_ref()
+            .filter(|o| o.trusted == trusted && o.pages.alive())
+            .map(|o| o.pages.clone())
+    }
+}
+
+impl View {
+    fn frame(token: &str) -> String {
+        format!("/site/{token}/")
+    }
+
+    /// The name this view's connection follows the note by.
+    fn path(&self) -> Option<String> {
+        self.doc.followed_as(self.conn)
+    }
+
+    fn send(&self, version: u64, f: impl FnOnce(&mut SitePage)) {
+        let Some(path) = self.path() else { return };
+        let (frame, url) = {
+            let c = lock(&self.cap);
+            (
+                View::frame(&c.token),
+                c.page.as_ref().map(|p| p.0.clone()).unwrap_or_default(),
+            )
+        };
+        let mut m = SitePage {
+            path,
+            version,
+            frame,
+            url,
+            html: None,
+            failed: None,
+            slow: false,
+            opening: false,
+            warnings: None,
+        };
+        f(&mut m);
+        self.tx.send(&Message::SitePage {
+            path: m.path,
+            version: m.version,
+            frame: m.frame,
+            url: m.url,
+            html: m.html,
+            failed: m.failed,
+            slow: m.slow,
+            opening: m.opening,
+            warnings: m.warnings,
+        });
+    }
+
+    /// Hands the text now to a render; unless `again`, only when it is not
+    /// the version asked for last.
+    fn ask(self: &Arc<View>, again: bool) {
+        if self.ended.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(sites) = self.sites.upgrade() else {
+            return;
+        };
+        let Some((version, text)) = self.doc.text_now() else {
+            return self.send(0, |m| {
+                m.failed = Some("The note was closed.".into());
+            });
+        };
+        if !again && self.asked.swap(version, Ordering::SeqCst) == version {
+            return;
+        }
+        self.asked.store(version, Ordering::SeqCst);
+        let Ok(source) = self
+            .doc
+            .file()
+            .strip_prefix(&self.slot.root)
+            .map(Path::to_path_buf)
+        else {
+            return self.send(version, |m| {
+                m.failed = Some("The note is no longer in the site it was opened in.".into());
+            });
+        };
+        self.slot.clone().queue(
+            &sites,
+            Job {
+                view: self.clone(),
+                version,
+                text,
+                source,
+            },
+        );
+    }
+
+    /// Follows the note: a page now, then one after each pause in its
+    /// changes, and one when the library's trust changes.
+    async fn follow(self: Arc<View>) {
+        let Some(sites) = self.sites.upgrade() else {
+            return;
+        };
+        let mut changes = self.doc.changes();
+        let mut trust = sites.shared.trust.watch();
+        changes.borrow_and_update();
+        trust.borrow_and_update();
+        drop(sites);
+        let mut again = true;
+        loop {
+            let me = self.clone();
+            let _ = tokio::task::spawn_blocking(move || me.ask(again)).await;
+            tokio::select! {
+                () = self.end.notified() => return,
+                r = changes.changed() => {
+                    if r.is_err() {
+                        return;
+                    }
+                    // a pause: no change for SITE_PAUSE
+                    loop {
+                        tokio::select! {
+                            () = self.end.notified() => return,
+                            () = tokio::time::sleep(SITE_PAUSE) => break,
+                            r = changes.changed() => if r.is_err() { return },
+                        }
+                    }
+                    again = false;
+                }
+                r = trust.changed() => {
+                    if r.is_err() {
+                        return;
+                    }
+                    // the frame's capability ends at once (it was made
+                    // under the other policy); the page made again
+                    let trusted = *trust.borrow_and_update();
+                    if lock(&self.cap).trusted != trusted {
+                        self.rotate(trusted);
+                    }
+                    // (the site's worker ends at once: it was opened with
+                    // the other trust)
+                    let slot = self.slot.clone();
+                    let _ = tokio::task::spawn_blocking(move || slot.kill_unless(trusted)).await;
+                    again = true;
+                }
+            }
+        }
+    }
+
+    /// Whether `version` may be made again (once).
+    fn retry(&self, version: u64) -> bool {
+        self.retried.swap(version, Ordering::SeqCst) != version
+    }
+
+    fn opening(&self, version: u64) {
+        self.send(version, |m| m.opening = true);
+    }
+
+    /// A render's result (not overtaken), unless the view ended.
+    fn deliver(self: &Arc<View>, made: Made) {
+        if self.ended.load(Ordering::SeqCst) {
+            return;
+        }
+        // (the library's trust changed: a new capability, so that the
+        // frame is loaded again under the new policy)
+        if lock(&self.cap).trusted != made.trusted {
+            self.rotate(made.trusted);
+        }
+        let version = made.version;
+        let warnings = made.warnings;
+        match made.page {
+            Ok(html) if html.len() > SITE_MAX => self.send(version, |m| {
+                m.failed = Some(format!(
+                    "The site’s page is too large to show ({} MB, up to {} MB).",
+                    html.len() >> 20,
+                    SITE_MAX >> 20
+                ));
+                m.warnings = warnings;
+            }),
+            Ok(html) => {
+                lock(&self.cap).page = Some((made.url, Arc::new(html.clone())));
+                self.send(version, |m| {
+                    m.html = Some(html);
+                    m.warnings = warnings;
+                });
+            }
+            Err(why) => self.send(version, |m| {
+                m.failed = Some(why);
+                m.warnings = warnings;
+            }),
+        }
+    }
+
+    fn slow(&self, version: u64, stopped: bool, limit: Duration) {
+        if self.ended.load(Ordering::SeqCst) {
+            return;
+        }
+        self.send(version, |m| {
+            m.failed = Some(too_slow(stopped, limit));
+            m.slow = true;
+        });
+    }
+
+    /// A new capability for this view, the old one ended.
+    fn rotate(&self, trusted: bool) {
+        let Some(sites) = self.sites.upgrade() else {
+            return;
+        };
+        let Some(new) = token() else { return };
+        let mut caps = lock(&sites.caps);
+        let mut c = lock(&self.cap);
+        if let Some(me) = caps.remove(&c.token) {
+            caps.insert(new.clone(), me);
+        }
+        c.token = new;
+        c.trusted = trusted;
+        c.page = None;
+    }
+
+    /// Ends the view: its capability, its task, what it waited for.
+    fn finish(&self) {
+        if self.ended.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        lock(&self.slot.state)
+            .waiting
+            .retain(|j| !std::ptr::eq(Arc::as_ptr(&j.view), self));
+        if let Some(sites) = self.sites.upgrade() {
+            let token = lock(&self.cap).token.clone();
+            lock(&sites.caps).remove(&token);
+            self.slot.left(&sites);
+        }
+        self.end.notify_one();
+    }
+
+    /// `site-link`: the note whose page `url` (from the frame's address)
+    /// is, from the library's root; `""` for anything else.
+    pub fn link(&self, url: &str) -> String {
+        let Some(url) = clean_url(url.split(['#', '?']).next().unwrap_or("")) else {
+            return String::new();
+        };
+        let trusted = lock(&self.cap).trusted;
+        let Some(pages) = self.slot.pages(trusted) else {
+            return String::new();
+        };
+        let source = match pages.resource(&url) {
+            Some(Resource::Page(p)) => p,
+            _ => return String::new(),
+        };
+        let file = match source.is_absolute() {
+            true => source,
+            false => self.slot.root.join(source),
+        };
+        // (a note of the library, by its own rules)
+        let Some(sites) = self.sites.upgrade() else {
+            return String::new();
+        };
+        let lib = &sites.shared.library;
+        match file.strip_prefix(lib.root()) {
+            Ok(rel) => {
+                let rel: Option<Vec<&str>> =
+                    rel.components().map(|c| c.as_os_str().to_str()).collect();
+                let rel = rel.map(|r| r.join("/")).unwrap_or_default();
+                match lib.resolve_document(&rel) {
+                    Ok(_) => rel,
+                    Err(_) => String::new(),
+                }
+            }
+            Err(_) => String::new(),
+        }
+    }
+}
+
+/// A `site-page` being made.
+struct SitePage {
+    path: String,
+    version: u64,
+    frame: String,
+    url: String,
+    html: Option<String>,
+    failed: Option<String>,
+    slow: bool,
+    opening: bool,
+    warnings: Option<Vec<String>>,
+}
+
+/// `url` (percent-decoded, from the capability on) if it is a plain
+/// address of the site: segments of names, none empty (but a last one,
+/// for a folder's page), `.` or `..`, no backslash, no control character.
+pub fn clean_url(url: &str) -> Option<String> {
+    if url.starts_with('/') || url.len() > 4096 {
+        return None;
+    }
+    let parts: Vec<&str> = url.split('/').collect();
+    let last = parts.len() - 1;
+    for (i, p) in parts.iter().enumerate() {
+        let bad = (p.is_empty() && i != last)
+            || *p == "."
+            || *p == ".."
+            || p.contains('\\')
+            || p.chars().any(char::is_control);
+        if bad {
+            return None;
+        }
+    }
+    Some(url.to_string())
+}
+
+/// Panda's own script in the frame (`ui/frame/site.js`; DESIGN, "The Site
+/// view", "The frame's script"): admitted by its hash in a restricted
+/// library (where no other inline script runs) and by the trusted policy's
+/// `'unsafe-inline'`.
+const FRAME_SCRIPT: &str = include_str!("../../../ui/frame/site.js");
+
+/// The frame's script's hash, as a policy names it.
+fn script_hash() -> &'static str {
+    static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HASH.get_or_init(|| {
+        format!(
+            "'sha256-{}'",
+            base64(&Sha256::digest(FRAME_SCRIPT.as_bytes()))
+        )
+    })
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// The frame's policy (DESIGN, "The Site view", "The policies"). `own` is
+/// the capability's address as the browser has it, by both schemes
+/// (`http://HOST/site/CAP/ https://HOST/site/CAP/`): a source with a path
+/// ending in `/` allows what is under it only, so nothing else of this
+/// server, not the editor's routes, not the library's files, not another
+/// view's capability.
+pub fn policy(own: &str, trusted: bool) -> String {
+    let hash = script_hash();
+    match trusted {
+        // the site's own files; Panda's script by its hash; no inline
+        // script of the page, no eval, no other host, no frame, no worker
+        false => format!(
+            "sandbox allow-scripts; default-src 'none'; script-src {own} {hash}; \
+             style-src {own} 'unsafe-inline'; img-src {own} data:; font-src {own} data:; \
+             media-src {own}; connect-src {own}; frame-src 'none'; worker-src 'none'; \
+             object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; \
+             webrtc 'block'"
+        ),
+        // as the live site would: the page's own scripts, inline too, and
+        // other hosts over https; still no origin of the editor's
+        true => format!(
+            "sandbox allow-scripts; default-src 'none'; script-src {own} 'unsafe-inline' https:; \
+             style-src {own} 'unsafe-inline' https:; img-src {own} data: https:; \
+             font-src {own} data: https:; media-src {own} https:; connect-src {own} https:; \
+             frame-src https:; worker-src 'none'; object-src 'none'; base-uri 'none'; \
+             form-action 'none'; frame-ancestors 'self'"
+        ),
+    }
+}
+
+/// Whether a request's `Sec-Fetch-Dest` is one that runs what it gets as
+/// code: a script, a module, a worker, a worklet, an XSLT sheet.
+fn script_destination(dest: &str) -> bool {
+    matches!(
+        dest,
+        "script"
+            | "worker"
+            | "sharedworker"
+            | "serviceworker"
+            | "audioworklet"
+            | "paintworklet"
+            | "xslt"
+    )
+}
+
+/// What a frame may not use whatever it asks (as a live output's).
+const PERMISSIONS: &str = "camera=(), microphone=(), geolocation=(), fullscreen=(), \
+     clipboard-read=(), clipboard-write=(), display-capture=(), payment=(), usb=(), serial=(), \
+     midi=(), screen-wake-lock=()";
+
+/// A file of the site opened as a page of its own (an HTML or SVG file a
+/// frame of the page asks for): no script, no origin.
+const FILE_CSP: &str = "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'";
+
+/// The page with Panda's script first in its `<head>`.
+fn with_script(html: &str) -> String {
+    let script = format!("<script>{FRAME_SCRIPT}</script>");
+    let lower = html
+        .get(..html.len().min(64 << 10))
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let at = ["<head", "<html"]
+        .iter()
+        .find_map(|tag| {
+            let i = lower.find(tag)?;
+            let after = lower.as_bytes().get(i + tag.len())?;
+            (*after == b'>' || after.is_ascii_whitespace())
+                .then(|| lower[i..].find('>').map(|j| i + j + 1))
+                .flatten()
+        })
+        .unwrap_or(0);
+    let mut out = String::with_capacity(html.len() + script.len());
+    out.push_str(&html[..at]);
+    out.push_str(&script);
+    out.push_str(&html[at..]);
+    out
+}
+
+/// The browser's name of this server, from `Host` (checked by the guard),
+/// if it is plain enough to put into a policy.
+fn host(headers: &HeaderMap) -> Option<&str> {
+    let h = headers.get(header::HOST)?.to_str().ok()?;
+    let plain = !h.is_empty()
+        && h.len() <= 255
+        && h.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'));
+    plain.then_some(h)
+}
+
+fn set(res: &mut Response, name: HeaderName, value: &str) {
+    if let Ok(v) = HeaderValue::from_str(value) {
+        res.headers_mut().insert(name, v);
+    }
+}
+
+/// `GET /site/CAP/` (the site's root page).
+pub async fn serve_root(
+    State(state): State<Arc<AppState>>,
+    UrlPath(cap): UrlPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    serve_at(state, cap, String::new(), headers).await
+}
+
+/// `GET /site/CAP/URL`: the view's page, or what it asks for.
+pub async fn serve(
+    State(state): State<Arc<AppState>>,
+    UrlPath((cap, url)): UrlPath<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    serve_at(state, cap, url, headers).await
+}
+
+/// The site's cache, where a preview puts its page's pictures.
+fn sites_cache(state: &AppState, view: &View) -> PathBuf {
+    state.sites.cache_of(&view.slot)
+}
+
+async fn serve_at(state: Arc<AppState>, cap: String, url: String, headers: HeaderMap) -> Response {
+    let not_found = || StatusCode::NOT_FOUND.into_response();
+    let Some(view) = state.sites.view(&cap) else {
+        return not_found();
+    };
+    let Some(url) = clean_url(&url) else {
+        return not_found();
+    };
+    let (trusted, page) = {
+        let c = lock(&view.cap);
+        // (a capability rotated meanwhile: this one is over)
+        if c.token != cap {
+            return not_found();
+        }
+        (c.trusted, c.page.clone())
+    };
+    // the page itself (its folder's address, or its file's)
+    if let Some((at, html)) = page {
+        let same = at == url
+            || (at.ends_with('/') && format!("{at}index.html") == url)
+            || (url.ends_with('/') && format!("{url}index.html") == at);
+        if same {
+            let Some(host) = host(&headers) else {
+                return StatusCode::FORBIDDEN.into_response();
+            };
+            let own = format!("http://{host}/site/{cap}/ https://{host}/site/{cap}/");
+            let mut res = with_script(&html).into_response();
+            set(&mut res, header::CONTENT_TYPE, "text/html; charset=utf-8");
+            set(
+                &mut res,
+                header::CONTENT_SECURITY_POLICY,
+                &policy(&own, trusted),
+            );
+            set(
+                &mut res,
+                HeaderName::from_static("permissions-policy"),
+                PERMISSIONS,
+            );
+            set(&mut res, header::CACHE_CONTROL, "no-store");
+            // (no name looked up ahead of a link: Chromium's and Firefox's)
+            set(
+                &mut res,
+                HeaderName::from_static("x-dns-prefetch-control"),
+                "off",
+            );
+            return res;
+        }
+    }
+    let Some(pages) = view.slot.pages(trusted) else {
+        return not_found();
+    };
+    // (a restricted site's own files are never run: below)
+    let as_script = headers
+        .get("sec-fetch-dest")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(script_destination);
+    let roots = [view.slot.root.clone(), sites_cache(&state, &view)];
+    let looked = tokio::task::spawn_blocking(move || {
+        let r = pages.resource(&url)?;
+        Some(match r {
+            Resource::Bytes(b) => Ok((b.into_owned(), url)),
+            Resource::File(p) => {
+                // the site's own files only, or a picture a preview put in
+                // the site's cache, whatever para said (a link that leads
+                // out of the site is not followed); only in a trusted site
+                // may para have taken one from elsewhere
+                let real = p.canonicalize().ok()?;
+                let inside = roots
+                    .iter()
+                    .any(|r| r.canonicalize().is_ok_and(|r| real.starts_with(r)));
+                if !trusted && !inside || !real.is_file() {
+                    return None;
+                }
+                // a restricted site's own file asked for as a script (a
+                // note's `<script src>`, a module, a worker): refused;
+                // para's own (`Bytes`, a built-in theme's) are not files
+                if !trusted && as_script {
+                    return None;
+                }
+                Err(real)
+            }
+            Resource::Page(_) => return None,
+        })
+    })
+    .await
+    .ok()
+    .flatten();
+    let mut res = match looked {
+        None => return not_found(),
+        Some(Ok((bytes, url))) => {
+            let mut res = bytes.into_response();
+            set(
+                &mut res,
+                header::CONTENT_TYPE,
+                crate::content_type(Path::new(&url)),
+            );
+            res
+        }
+        Some(Err(file)) => {
+            let mut res = crate::file_response(&file, None).await;
+            // and, for a browser that does not say what it asks for, a
+            // restricted site's file never has a script's type: with
+            // `nosniff` (every answer's) no engine runs it as one, and a
+            // module needs a script's type anyway
+            let script = res
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|t| t.contains("javascript") || t.contains("ecmascript"));
+            if !trusted && script {
+                set(&mut res, header::CONTENT_TYPE, "text/plain; charset=utf-8");
+            }
+            res
+        }
+    };
+    // the frame has no origin: what it loads is cross-origin to it
+    // (`same-origin`, every other answer's, would refuse it), and a module
+    // script or a font is fetched with CORS
+    set(
+        &mut res,
+        HeaderName::from_static("cross-origin-resource-policy"),
+        "cross-origin",
+    );
+    set(&mut res, header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+    // (a file of the site opened as a page of its own runs nothing)
+    set(&mut res, header::CONTENT_SECURITY_POLICY, FILE_CSP);
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urls_of_the_site_only() {
+        for ok in [
+            "",
+            "a.html",
+            "a/",
+            "a/b.css",
+            "assets/css/all-nocdn.css",
+            "ü/é.png",
+            "a..b",
+        ] {
+            assert_eq!(clean_url(ok).as_deref(), Some(ok), "{ok}");
+        }
+        for bad in [
+            "/a",
+            "../a",
+            "a/../../b",
+            "./a",
+            "a/./b",
+            "a//b",
+            "..",
+            ".",
+            "a\\..\\b",
+            "a/\u{0}b",
+            "a/\nb",
+            "//x",
+        ] {
+            assert_eq!(clean_url(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_script_goes_first_in_the_head() {
+        assert!(
+            with_script("<!DOCTYPE html><html><head><title>t</title>")
+                .starts_with("<!DOCTYPE html><html><head><script>")
+        );
+        assert!(with_script("<html lang=\"en\"><HEAD >x").contains("<HEAD ><script>"));
+        assert!(with_script("<p>no head</p>").starts_with("<script>"));
+        // (`<header>` is not a head)
+        assert!(with_script("<header>x</header>").starts_with("<script>"));
+    }
+
+    #[test]
+    fn base64_as_policies_read_it() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn the_frame_script_can_be_inline() {
+        assert!(!FRAME_SCRIPT.to_ascii_lowercase().contains("</script"));
+        assert!(!FRAME_SCRIPT.contains("<!--"));
+    }
+}

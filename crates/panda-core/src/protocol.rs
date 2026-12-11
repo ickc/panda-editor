@@ -421,6 +421,31 @@ pub enum Request {
         #[serde(default)]
         on: Vec<String>,
     },
+    /// The Site view of an open note (added 2026-12-10; DESIGN, "The Site
+    /// view"): its page as para builds it, sent as `site-page` events now
+    /// and after each pause in typing, until `on` is false (or another
+    /// note's Site view, `close`, or the connection's end). One per
+    /// connection. Refused (`site`) where this build has none (`hello`'s
+    /// `site`), for a note in no para site, a notebook, and a library
+    /// without a data folder.
+    Site {
+        id: u64,
+        path: String,
+        #[serde(default = "yes")]
+        on: bool,
+    },
+    /// Where a link of the Site view's page leads (added 2026-12-10):
+    /// `url` is relative to the view's `frame`; the answer's `note` is the
+    /// note whose page it is, or `""` (a file, an asset, nothing).
+    #[serde(rename = "site-link")]
+    SiteLink {
+        id: u64,
+        url: String,
+    },
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// A secret a page sends (a Jupyter server's token): never written by
@@ -507,7 +532,9 @@ impl Request {
             | Request::OpenFolder { id, .. }
             | Request::Forget { id, .. }
             | Request::Manual { id }
-            | Request::Menus { id, .. } => *id,
+            | Request::Menus { id, .. }
+            | Request::Site { id, .. }
+            | Request::SiteLink { id, .. } => *id,
         }
     }
 }
@@ -734,6 +761,37 @@ pub enum Message {
         #[serde(flatten)]
         view: crate::git::View,
     },
+    /// The Site view's page of a version (added 2026-12-10; DESIGN, "The
+    /// Site view"), to the connection that asked (`site`). `frame` is the
+    /// address its sealed frame loads pages from (a capability: it ends
+    /// with the view, and changes with the library's trust), `url` the
+    /// page's address under it, as the site has it. With `html`, the page
+    /// para made of that version's text; with `failed` instead, why it
+    /// could not (para's words; `slow`: it is taking longer than the limit,
+    /// and its page will come when it ends unless a newer text came), the
+    /// last page shown kept. `warnings`: what para
+    /// left out of the site, and why, with the view's first page and after
+    /// the site is opened again.
+    #[serde(rename = "site-page")]
+    SitePage {
+        path: String,
+        version: u64,
+        frame: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        html: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failed: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        slow: bool,
+        /// The site is being opened (its config and theme read, the first
+        /// time or after a change): no page yet, one follows.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        opening: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warnings: Option<Vec<String>>,
+    },
 }
 
 /// Whether this library is trusted on this device (`hello`, the `trust`
@@ -904,6 +962,11 @@ pub enum Answer {
             skip_serializing_if = "std::ops::Not::not"
         )]
         read_only: bool,
+        /// This build has the Site view (added 2026-12-10; DESIGN, "The
+        /// Site view"): a note in a para site (`open`'s `site`) can be shown
+        /// as para builds it (`site`). Absent, it has none.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        site: bool,
     },
     List {
         files: Vec<FileEntry>,
@@ -926,6 +989,13 @@ pub enum Answer {
         /// The document's kind (added 2026-11-27).
         #[serde(default)]
         kind: Kind,
+        /// The para site the note is in (added 2026-12-10, where `hello`
+        /// says `site`): the nearest folder at or above it, within the
+        /// library, that holds `parasite.toml` (`""`: the library's root).
+        /// Absent: in none. Found by looking for that file when the note
+        /// is opened, nothing watched.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        site: Option<String>,
     },
     Push {
         accepted: bool,
@@ -1080,6 +1150,16 @@ pub enum Answer {
     /// order (the current one first).
     Libraries {
         libraries: Vec<LibraryRow>,
+    },
+    /// `site` (added 2026-12-10): the site's folder in the library (`""`:
+    /// its root); its pages follow as `site-page` events. `site` with `on`
+    /// false: `Done`.
+    Site {
+        site: String,
+    },
+    /// `site-link`: the note whose page `url` is, or `""`.
+    SiteLink {
+        note: String,
     },
     /// `close`, `restore`: nothing more to say.
     Done {},
@@ -1405,6 +1485,11 @@ pub enum ErrorCode {
     /// move, a removal, an image, a restore) in a read-only library
     /// (added 2026-12-02; DESIGN, "The manual"): the message says so.
     ReadOnly,
+    /// The Site view cannot be shown (added 2026-12-10; DESIGN, "The Site
+    /// view"): a build without it, a note in no para site, a notebook, no
+    /// data folder for para's cache, no Site view for `site-link`; the
+    /// message says which.
+    Site,
 }
 
 /// A file's line ending (integrity rule 4).
@@ -1539,6 +1624,7 @@ mod tests {
                 manual: false,
                 menus: false,
                 read_only: false,
+                site: false,
             },
         );
         assert_eq!(
@@ -1608,6 +1694,7 @@ mod tests {
                     version: 0,
                     text: "x".into(),
                     kind: Kind::Markdown,
+                    site: None,
                 },
             ),
             Message::ok(
@@ -1617,6 +1704,7 @@ mod tests {
                     version: 0,
                     text: "x".into(),
                     kind: Kind::Text,
+                    site: None,
                 },
             ),
             Message::ok(
@@ -1971,6 +2059,7 @@ mod tests {
                     manual: true,
                     menus: true,
                     read_only: true,
+                    site: false,
                 },
             ),
             Message::Trust {
