@@ -391,7 +391,8 @@ test.describe("the Site view", () => {
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await site(page).locator("#delta").evaluate((e) => e.scrollIntoView({ block: "start" }));
     await expect.poll(async () => Math.abs(await editorHeightOf(page, "## Delta"))).toBeLessThan(4);
-    expect(await editorTopLine(page)).toBe("## Delta");
+    // (waited for: the scroll may still be on its way when the height first fits)
+    await expect.poll(() => editorTopLine(page)).toBe("## Delta");
     // a click on a heading in the Site view: the editor's cursor there,
     // the focus in the editor
     await site(page).locator("#alpha").scrollIntoViewIfNeeded();
