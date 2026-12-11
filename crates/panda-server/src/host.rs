@@ -95,6 +95,12 @@ pub trait Host: Send + Sync + 'static {
     /// against the table by the server first: `menubar::menu_state`). Sent
     /// when it changes; nothing to answer.
     fn menus(&self, _state: crate::menubar::MenuState) {}
+    /// Shows (`true`) or ends the page that runs pandoc for the Site view
+    /// in a build without pandoc of its own (the `site-store` feature:
+    /// `engine/` under the server's secret path), in a web view of the
+    /// application's that no one sees. Nothing by default (a test opens
+    /// the page itself).
+    fn engine(&self, _shown: bool) {}
 }
 
 /// Why the menus' state is not taken where the application has no menus.

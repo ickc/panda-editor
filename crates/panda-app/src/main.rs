@@ -328,6 +328,15 @@ fn main() {
     let carry_failed = carry_over(&home, &places);
     #[cfg(feature = "github")]
     panda_server::site::set_trusted_path(login_path);
+    // (the launch check's: the engine page's idle time shortened, to see
+    // it closed; never in the shipped build)
+    #[cfg(all(feature = "bench", feature = "site-store"))]
+    if let Some(s) = std::env::var("PANDA_BENCH_ENGINE_IDLE")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        panda_server::site::store::set_engine_idle(std::time::Duration::from_secs(s));
+    }
     let data = places.data.clone();
     // Sync now with Panda's own SSH (DESIGN, "Git in Panda", "Panda's
     // own SSH"), its key in the Keychain where this build has one, else
@@ -699,7 +708,7 @@ fn server_for(
         Kind::Folder => shell::start(&root, data, ui, settings, hosted)?,
         Kind::Manual => shell::start_manual(&root, data, ui, settings, hosted)?,
     };
-    host.serves(running.library());
+    host.serves(running.library(), running.base());
     // (the address holds the secret: said only by a build with the `bench`
     // feature, for the launch check, when asked; never by the shipped one)
     #[cfg(feature = "bench")]
@@ -1378,6 +1387,12 @@ fn stop(app: &AppHandle, root: &Path) {
         if let Some(w) = app.get_webview_window(&label) {
             let _ = w.close();
         }
+    }
+    // (the Site view's pandoc page, `site-store`)
+    if let Some(w) = app.get_webview_window(&switcher::engine_label(root)) {
+        let _ = w.destroy();
+        #[cfg(feature = "bench")]
+        eprintln!("bench: engine closed with the library");
     }
     if let Some(server) = server {
         server.running.stop();

@@ -12,7 +12,7 @@ pub mod manual;
 pub mod menubar;
 pub mod open;
 pub mod shell;
-#[cfg(feature = "site")]
+#[cfg(feature = "site-view")]
 pub mod site;
 pub mod trust;
 mod ui;
@@ -246,7 +246,7 @@ pub struct AppState {
     switcher: Option<host::Switcher>,
     /// The library's para sites and their Site views (DESIGN, "The Site
     /// view").
-    #[cfg(feature = "site")]
+    #[cfg(feature = "site-view")]
     pub sites: Arc<site::Sites>,
 }
 
@@ -499,12 +499,16 @@ impl AppState {
         }
         // (para's caches in the library's folder of the data folder, never
         // in the library; none without one)
-        #[cfg(feature = "site")]
+        #[cfg(feature = "site-view")]
         let sites = {
             let sites = site::Sites::new(
                 docs.shared_arc().clone(),
                 data_dir.as_deref().map(|d| d.join("sites")),
             );
+            #[cfg(feature = "site-store")]
+            if let Some(h) = &config.host {
+                sites.set_host(h.clone());
+            }
             let told = Arc::downgrade(&sites);
             let _ = docs.shared().on_save.set(Box::new(move |file: &Path| {
                 if let Some(s) = told.upgrade() {
@@ -534,7 +538,7 @@ impl AppState {
             _lock: lock,
             watcher,
             switcher: config.host.map(host::Switcher::new),
-            #[cfg(feature = "site")]
+            #[cfg(feature = "site-view")]
             sites,
         }))
     }
@@ -599,10 +603,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/output/{*path}", get(output_image))
         .route("/live/{*path}", get(live_output))
         .route("/attach", post(attach));
-    #[cfg(feature = "site")]
+    #[cfg(feature = "site-view")]
     let app = app
         .route("/site/{cap}/", get(site::serve_root))
         .route("/site/{cap}/{*url}", get(site::serve));
+    #[cfg(feature = "site-store")]
+    let app = app.merge(site::store::routes());
     let app = app
         .fallback(ui_file)
         .layer(middleware::from_fn_with_state(state.clone(), guard))
@@ -614,7 +620,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     // routes also outside the secret path, so that the frame's address (which
     // its scripts read) holds no secret; a capability grants that view's
     // page and its site's files only.
-    #[cfg(feature = "site")]
+    #[cfg(feature = "site-view")]
     let sites: Option<Router> = Some(
         Router::new()
             .route("/site/{cap}/", get(site::serve_root))
@@ -622,7 +628,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             .layer(middleware::from_fn_with_state(state.clone(), guard))
             .with_state(state),
     );
-    #[cfg(not(feature = "site"))]
+    #[cfg(not(feature = "site-view"))]
     let sites: Option<Router> = {
         let _ = state;
         None

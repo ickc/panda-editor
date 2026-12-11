@@ -44,7 +44,7 @@ tokio-tungstenite = { workspace = true, optional = true }
 # takes). Used by the worker (`panda-site`) only: `panda` never refers to
 # it, so does not link libpandoc (found at build time as libpandoc-rs
 # finds it, `LIBPANDOC_PREFIX`).
-parasite = { path = "../../../parasite-rs/parasite", default-features = false, features = ["subprocess"], optional = true }
+parasite = { path = "../../../parasite-rs/parasite", default-features = false, optional = true }
 # (for `DEP_PANDOC_RPATH` in build.rs: Cargo passes a `links` crate's
 # values only to the packages that depend on it directly; the revision is
 # parasite-rs's, so that there is one libpandoc-sys)
@@ -52,6 +52,11 @@ libpandoc-sys = { git = "https://github.com/ickc/libpandoc-rs", rev = "78b2fd5c0
 # (the worker's `--prepare`: libpandoc.wasm compiled ahead, in a process of
 # its own; the same revision)
 libpandoc = { git = "https://github.com/ickc/libpandoc-rs", rev = "78b2fd5c0bfd7fce02549c854c82e1c7a6b2fc57", features = ["wasm"], optional = true }
+# (`site-store`: pandoc-forge's pandoc-wasm package unpacked, a `.conda`:
+# a zip of zstd tars; pure Rust)
+zip = { version = "9.9", default-features = false, optional = true }
+ruzstd = { version = "0.9.1", optional = true }
+tar = { version = "0.4", default-features = false, optional = true }
 # (the frame script's hash, for its policy)
 sha2 = { workspace = true, optional = true }
 # (the worker's process group ended with it; its frames kept apart from
@@ -88,7 +93,29 @@ jupyter = [
 # plain `cargo build` do not have. On for the dev server
 # (scripts/deploy-dev). Without it none of it is compiled, and `hello`
 # says nothing of it.
-site = ["dep:parasite", "dep:libpandoc-sys", "dep:libpandoc", "dep:sha2", "dep:rustix", "dep:toml"]
+site = ["site-view", "dep:parasite", "parasite/libpandoc", "parasite/subprocess", "dep:libpandoc-sys", "dep:libpandoc", "dep:toml"]
+# The Site view with no pandoc of Panda's own (DESIGN, "The Site view in the
+# App Store build"): para in the server's process, its pandoc
+# libpandoc.wasm run by a page (`engine/`) that the application shows in a
+# hidden web view of its own, through parasite's `webview` engine. No
+# worker, no libpandoc, no program started. Takes the place of the worker
+# when both are on.
+site-store = [
+    "site-view",
+    "dep:parasite",
+    "parasite/webview",
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:http-body-util",
+    "dep:native-tls",
+    "dep:tokio-native-tls",
+    "dep:zip",
+    "dep:ruzstd",
+    "dep:tar",
+]
+# The server's half of the Site view (its routes, the frame, the sites'
+# coordination), whichever runs para: on with `site` or `site-store`.
+site-view = ["dep:sha2", "dep:rustix"]
 
 [dev-dependencies]
 tempfile.workspace = true

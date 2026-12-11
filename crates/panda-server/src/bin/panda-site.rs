@@ -223,6 +223,7 @@ fn open(
         cache: Some(cache.join("cache")),
         config: None,
         programs,
+        engine: None,
     };
     parasite::Site::open(library.join(root), trust, options)
         .map(|s| (Arc::new(s), said))
