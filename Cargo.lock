@@ -1951,6 +1951,7 @@ dependencies = [
  "libz-sys",
  "log",
  "panda-gitmem",
+ "pandablack",
  "pandadown",
  "proptest",
  "ropey",
@@ -2019,6 +2020,15 @@ dependencies = [
  "toml 1.2.2+spec-1.1.0",
  "tower",
  "zip",
+]
+
+[[package]]
+name = "pandablack"
+version = "0.1.0"
+dependencies = [
+ "pandadown",
+ "panir",
+ "saphyr-parser",
 ]
 
 [[package]]

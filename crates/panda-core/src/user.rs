@@ -14,6 +14,7 @@
 //!   "math": { "font": "tex" },
 //!   "indent": 4,
 //!   "paste": "markdown",
+//!   "format_on_save": "off",
 //!   "git": { "name": "Your Name", "email": "you@example.com" }
 //! }
 //! ```
@@ -192,6 +193,22 @@ pub enum Paste {
     Plain,
 }
 
+/// A switch written as a word, Zed's way (`format_on_save`: "on" or
+/// "off").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnOff {
+    On,
+    #[default]
+    Off,
+}
+
+impl OnOff {
+    pub fn is_on(self) -> bool {
+        self == OnOff::On
+    }
+}
+
 /// The settings in force.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserSettings {
@@ -201,6 +218,10 @@ pub struct UserSettings {
     pub math: Math,
     pub indent: Indent,
     pub paste: Paste,
+    /// Whether Save (Cmd-S) formats the note (DESIGN, "Formatting"): off
+    /// by default; a library's `.panda/library.toml` may say otherwise
+    /// for itself.
+    pub format_on_save: OnOff,
     /// Not in the page's settings: only a commit needs it, on the server.
     #[serde(skip)]
     pub git: Option<GitPerson>,
@@ -223,6 +244,7 @@ impl Default for UserSettings {
             math: Math::default(),
             indent: Indent::default(),
             paste: Paste::default(),
+            format_on_save: OnOff::Off,
             git: None,
         }
     }
@@ -330,10 +352,14 @@ pub fn parse(text: &str, last: &UserSettings) -> Loaded {
             "math" => settings.math = math(value, &last.math, &mut notes),
             "indent" => settings.indent = indent(value, last.indent, &mut notes),
             "paste" => settings.paste = paste(value, last.paste, &mut notes),
+            "format_on_save" => {
+                settings.format_on_save = on_off(key, value, last.format_on_save, &mut notes)
+            }
             "git" => settings.git = git(value, &mut notes),
             _ => notes.push(format!(
                 "the key \"{key}\" is not known (the keys are \"write\", \"read\", \"code\", \
-                 \"math\", \"indent\", \"paste\" and \"git\"), so it was left out"
+                 \"math\", \"indent\", \"paste\", \"format_on_save\" and \"git\"), so it \
+                 was left out"
             )),
         }
     }
@@ -481,6 +507,16 @@ fn paste(v: &Value, last: Paste, notes: &mut Vec<String>) -> Paste {
     serde_json::from_value::<Paste>(v.clone()).unwrap_or_else(|_| {
         notes.push(format!(
             "\"paste\" is {v}; it takes \"markdown\" or \"plain\", so it stays {}",
+            serde_json::to_string(&last).unwrap_or_default()
+        ));
+        last
+    })
+}
+
+fn on_off(name: &str, v: &Value, last: OnOff, notes: &mut Vec<String>) -> OnOff {
+    serde_json::from_value::<OnOff>(v.clone()).unwrap_or_else(|_| {
+        notes.push(format!(
+            "\"{name}\" is {v}; it takes \"on\" or \"off\", so it stays {}",
             serde_json::to_string(&last).unwrap_or_default()
         ));
         last
@@ -850,7 +886,7 @@ mod tests {
     fn written_as_the_protocol_sends_it() {
         assert_eq!(
             serde_json::to_string(&UserSettings::default()).unwrap(),
-            r#"{"write":{"ground":"auto","font":"","size":16},"read":{"ground":"auto","font":"","size":17},"code":{"font":""},"math":{"font":"tex"},"indent":4,"paste":"markdown"}"#
+            r#"{"write":{"ground":"auto","font":"","size":16},"read":{"ground":"auto","font":"","size":17},"code":{"font":""},"math":{"font":"tex"},"indent":4,"paste":"markdown","format_on_save":"off"}"#
         );
     }
 
@@ -868,6 +904,26 @@ mod tests {
             assert_eq!(l.settings.paste, Paste::Plain, "{bad}");
             assert_eq!(l.notes.len(), 1, "{bad}");
             assert!(l.notes[0].contains("stays \"plain\""), "{:?}", l.notes);
+        }
+    }
+
+    #[test]
+    fn format_on_save_is_a_word() {
+        assert_eq!(UserSettings::default().format_on_save, OnOff::Off);
+        assert_eq!(ok(r#"{"format_on_save": "on"}"#).format_on_save, OnOff::On);
+        assert_eq!(
+            ok(r#"{"format_on_save": "off"}"#).format_on_save,
+            OnOff::Off
+        );
+        let last = UserSettings {
+            format_on_save: OnOff::On,
+            ..UserSettings::default()
+        };
+        for bad in [r#"true"#, r#""On""#, r#""always""#, r#"null"#] {
+            let l = parse(&format!(r#"{{"format_on_save": {bad}}}"#), &last);
+            assert_eq!(l.settings.format_on_save, OnOff::On, "{bad}");
+            assert_eq!(l.notes.len(), 1, "{bad}");
+            assert!(l.notes[0].contains("stays \"on\""), "{:?}", l.notes);
         }
     }
 }

@@ -348,9 +348,11 @@ impl AppState {
         // what the history belongs to: the folder, or the file alone
         let home = library.home();
         let mut notes = settings.notes.clone();
+        let mut format = settings.format.clone();
         let extensions = match render::extensions(&settings.format) {
             Ok(e) => e,
             Err(why) => {
+                format = render::DEFAULT_FORMAT.to_string();
                 notes.push(format!(
                     "{}: the format {:?} is refused ({why}); the library is read as {}",
                     settings.file,
@@ -465,6 +467,12 @@ impl AppState {
             config.own.as_ref().map(|o| o.temporary.clone()),
             gate,
         ));
+        // what Format Document reads of the library's settings (DESIGN,
+        // "Formatting")
+        let _ = docs.shared().formatting.set(crate::docs::Formatting {
+            format,
+            format_on_save: settings.format_on_save,
+        });
         // the library's git, read on its own thread (DESIGN, "Git in
         // Panda"), shown with or without `--git`, written to only with it
         let _ = docs.shared().git.set(git::Git::start(

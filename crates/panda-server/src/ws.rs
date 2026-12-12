@@ -311,6 +311,13 @@ impl Conn {
                     site: self.state.sites.available(),
                     #[cfg(not(feature = "site-view"))]
                     site: false,
+                    format_on_save: self
+                        .state
+                        .docs
+                        .shared()
+                        .formatting
+                        .get()
+                        .and_then(|f| f.format_on_save),
                 };
                 self.send(Message::ok(id, answer));
                 // what git is to the library, when it is anything (a page
@@ -374,6 +381,12 @@ impl Conn {
                 if let Some(doc) = self.followed(id, &path) {
                     let done = blocking(move || doc.taskpaper(version, &request)).await;
                     self.answer(id, done, |answer| Answer::TaskPaper { answer });
+                }
+            }
+            Request::Format { id, path, version } => {
+                if let Some(doc) = self.followed(id, &path) {
+                    let done = blocking(move || doc.format(version)).await;
+                    self.answer(id, done, |answer| Answer::Format { answer });
                 }
             }
             Request::TaskPaperQuery {

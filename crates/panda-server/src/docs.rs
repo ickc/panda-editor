@@ -299,9 +299,34 @@ pub struct Shared {
     /// Told of each file a save of the editor's wrote (the Site view opens
     /// a site again when its `parasite.toml` is saved: `site.rs`).
     pub on_save: std::sync::OnceLock<OnSave>,
+    /// The library's reading format by its name and its own
+    /// `format_on_save` (DESIGN, "Formatting"); set once by the server at
+    /// start (unset: `pfm`, and the person's setting).
+    pub formatting: std::sync::OnceLock<Formatting>,
+}
+
+/// What Format Document needs of the library's settings.
+#[derive(Clone, Debug, Default)]
+pub struct Formatting {
+    /// pandadown's name of the reading format (the one in force: the
+    /// default when the library's was refused).
+    pub format: String,
+    pub format_on_save: Option<panda_core::user::OnOff>,
 }
 
 impl Shared {
+    /// What formatting reads of the library.
+    pub fn format_context(&self) -> panda_core::format::Context<'_> {
+        panda_core::format::Context {
+            library: &self.library,
+            format: self
+                .formatting
+                .get()
+                .map_or(render::DEFAULT_FORMAT, |f| f.format.as_str()),
+            extensions: self.extensions,
+        }
+    }
+
     /// Refuses every write in a read-only library (`Library::read_only`;
     /// DESIGN, "The manual"): what the page asks (an edit, a note, a
     /// rename, a move, a removal, an image, a restore, a merge, a kernel's
@@ -963,6 +988,7 @@ impl Docs {
                 trust,
                 git: std::sync::OnceLock::new(),
                 on_save: std::sync::OnceLock::new(),
+                formatting: std::sync::OnceLock::new(),
             }),
             open: Mutex::new(HashMap::new()),
             loading: Mutex::new(()),
@@ -1056,6 +1082,10 @@ impl Docs {
                 }
             }
         };
+        // whether Format Document can act on it (a few `stat`s, and its
+        // `.panblack.yaml` read when there is one)
+        let format_refused =
+            panda_core::format::cannot(&self.shared.format_context(), path, doc.kind());
         // the para site it is in, if this build shows one (a few `stat`s)
         #[cfg(feature = "site-view")]
         let site = crate::site::site_of(self.library(), &file);
@@ -1092,6 +1122,7 @@ impl Docs {
                 text,
                 kind: doc.kind(),
                 site: site.clone(),
+                format_refused,
             };
             tx.send(&Message::ok(id, answer));
             if let Some(u) = &s.unshown {
@@ -2665,6 +2696,22 @@ impl Doc {
         self.taskpaper_only()?;
         let text = self.text_at(version)?;
         outline::answer(&text, request).map_err(|r| (ErrorCode::TaskPaper, r.0))
+    }
+
+    /// `format` (off the async threads): the edits Format Document makes
+    /// on the text at `version` (`panda_core::format`: pandablack for a
+    /// note, pandadown's TaskPaper formatter for an outline); the document
+    /// is not changed (the page applies them as its own typing). Refused
+    /// when the document is at another version.
+    pub fn format(&self, version: u64) -> Result<panda_core::format::Answer, Refusal> {
+        let text = self.text_at(version)?;
+        let cx = self.shared.format_context();
+        panda_core::format::format(&cx, &self.key(), self.kind(), &text, version).map_err(|r| {
+            match r {
+                panda_core::format::Refused::Rejected(m) => (ErrorCode::Format, m),
+                panda_core::format::Refused::Cannot(m) => (ErrorCode::FormatRefused, m),
+            }
+        })
     }
 
     /// `taskpaper-query` (off the async threads): the lines a filter by
