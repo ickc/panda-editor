@@ -131,16 +131,15 @@ test("typing while it formats is kept: an edit it touches is left out", async ({
   writeDoc(name, text);
   await openDoc(page, name, text);
   await page.locator(".cm-content").click();
-  // the command, and the person typing over the second run of spaces
-  // before the answer comes (in either order, nothing typed is lost)
+  // the command, and the person typing over the second run of spaces in
+  // the same task, so surely before the answer comes (a timer could fire
+  // after it, in WebKit: then the run of spaces is gone already)
   await page.evaluate(() => {
+    const content = document.querySelector(".cm-content") as unknown as { cmTile?: { root?: { view?: View } } };
+    const view = content.cmTile!.root!.view!;
+    const at = view.state.doc.toString().indexOf("c  d") + 1;
     window.dispatchEvent(new CustomEvent("panda-app", { detail: { command: "note.format" }, cancelable: true }));
-    setTimeout(() => {
-      const content = document.querySelector(".cm-content") as unknown as { cmTile?: { root?: { view?: View } } };
-      const view = content.cmTile!.root!.view!;
-      const at = view.state.doc.toString().indexOf("c  d") + 1;
-      view.dispatch({ changes: { from: at, to: at + 2, insert: "-" }, userEvent: "input.type" });
-    }, 0);
+    view.dispatch({ changes: { from: at, to: at + 2, insert: "-" }, userEvent: "input.type" });
   });
   await expect.poll(() => editorDoc(page)).toBe("a b\n\nc-d\n");
   await expectOnDisk(name, "a b\n\nc-d\n");
