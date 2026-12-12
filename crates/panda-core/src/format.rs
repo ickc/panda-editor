@@ -662,4 +662,78 @@ mod tests {
         let again = format(&cx, "t.taskpaper", Kind::TaskPaper, &out, 3).unwrap();
         assert!(again.edits.is_empty(), "{out:?}");
     }
+
+    /// The table editor's tables (the core's `table` operations, as the
+    /// table editor asks them: `keep-pipe`) are formatted already under the
+    /// default profile: the table editor and Format Document never rewrite
+    /// each other's pipe tables.
+    #[test]
+    fn the_table_editors_pipe_tables_are_formatted_already() {
+        let ext = crate::render::default_extensions();
+        let profile = Profile::recommended("pfm").unwrap();
+        let op = |text: &str, at: usize, op: serde_json::Value| -> String {
+            let at = text[..at].encode_utf16().count();
+            let r: crate::table::Request =
+                serde_json::from_value(serde_json::json!({"at": at, "op": op, "keep-pipe": true}))
+                    .unwrap();
+            let a = crate::table::answer(text, ext, &r).unwrap();
+            let e = a.edit.expect("an edit");
+            let mut u: Vec<u16> = text.encode_utf16().collect();
+            u.splice(e.from as usize..e.to as usize, e.insert.encode_utf16());
+            String::from_utf16(&u).unwrap()
+        };
+        let check = |what: &str, text: &str| {
+            let edits = format_with(text, &profile).unwrap();
+            assert!(
+                edits.is_empty(),
+                "{what}: {text:?} becomes {:?}",
+                applied(text, &edits)
+            );
+        };
+        let pipe = "Before.\n\n| a | bb |\n|---|----|\n| ccc | d |\n\nAfter.\n";
+        let at = pipe.find("| a").unwrap() + 2;
+        let set = op(
+            pipe,
+            at,
+            serde_json::json!({"do": "set-text", "text": "longer text"}),
+        );
+        check("set-text", &set);
+        let at = set.find("| longer").unwrap() + 2;
+        let rows = op(
+            &set,
+            at,
+            serde_json::json!({"do": "insert-row", "below": true}),
+        );
+        check("insert-row", &rows);
+        let at = rows.find("| longer").unwrap() + 2;
+        let cols = op(
+            &rows,
+            at,
+            serde_json::json!({"do": "insert-column", "right": true}),
+        );
+        check("insert-column", &cols);
+        let at = cols.find("| longer").unwrap() + 2;
+        let aligned = op(
+            &cols,
+            at,
+            serde_json::json!({"do": "align", "align": "right"}),
+        );
+        check("align", &aligned);
+    }
+
+    /// The text's table commands write grid tables (DESIGN, "Tables in
+    /// the text"), which the default profile writes as pipe tables when
+    /// they fit (pandablack's style): known (DESIGN,
+    /// "Formatting"). This says what happens today, so that a change of
+    /// either side is seen.
+    #[test]
+    fn a_grid_table_that_fits_a_pipe_table_becomes_one() {
+        let profile = Profile::recommended("pfm").unwrap();
+        let grid = "+-----+----+\n| a   | bb |\n+=====+====+\n| ccc | d  |\n+-----+----+\n";
+        let edits = format_with(grid, &profile).unwrap();
+        assert_eq!(
+            applied(grid, &edits),
+            "| a   | bb |\n|-----|----|\n| ccc | d  |\n"
+        );
+    }
 }

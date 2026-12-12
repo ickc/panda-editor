@@ -512,13 +512,19 @@ export class Session {
     try {
       for (let attempt = 0; ; attempt++) {
         await this.synced();
+        // (typed since it resolved, not yet sent: the core's text is not
+        // this page's; confirmed first)
+        if (sendableUpdates(this.view.state).length > 0) {
+          if (attempt < 10) continue;
+          return { did: "lost", say: null };
+        }
         track.since = ChangeSet.empty(this.view.state.doc.length);
         const version = getSyncedVersion(this.view.state);
         let a: FormatAnswer;
         try {
           a = await this.conn.request({ t: "format", path: this.path, version });
         } catch (e) {
-          if (e instanceof ProtocolError && e.code === "bad-version" && attempt < 3) continue;
+          if (e instanceof ProtocolError && e.code === "bad-version" && attempt < 10) continue;
           if (e instanceof ProtocolError && e.code === "format") return { did: "rejected", say: e.message };
           if (e instanceof ProtocolError && e.code === "format-refused") {
             this.formatRefused = e.message;
