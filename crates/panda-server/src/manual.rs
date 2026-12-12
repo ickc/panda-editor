@@ -20,6 +20,10 @@ pub const NOTES: &[(&str, &str)] = &[
     ("words.md", include_str!("../../../manual/words.md")),
     ("keys.md", include_str!("../../../manual/keys.md")),
     (
+        "formatting.md",
+        include_str!("../../../manual/formatting.md"),
+    ),
+    (
         "from-vs-code.md",
         include_str!("../../../manual/from-vs-code.md"),
     ),

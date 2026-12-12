@@ -247,7 +247,7 @@ test("an outline is formatted by TaskPaper's formatter", async ({ page }, info) 
 // to the text changed. FORMAT_MEASURE=1 scripts/e2e tests/formatdoc.spec.ts
 
 test("by hand: Format Document's time in long notes", async ({ page }, info) => {
-  test.skip(process.env.FORMAT_MEASURE === undefined, "FORMAT_MEASURE=1 to measure");
+  test.skip(!process.env.FORMAT_MEASURE, "FORMAT_MEASURE=1 to measure");
   test.setTimeout(600_000);
   // made-up paragraphs, each with two runs of spaces the formatter takes
   // out (so every paragraph has an edit), headings, a list and code
@@ -262,7 +262,7 @@ test("by hand: Format Document's time in long notes", async ({ page }, info) => 
     for (let run = 0; run < 3; run++) {
       writeDoc(name, text);
       await page.goto(`/#${name}`);
-      await expect.poll(() => page.evaluate(() => (document.querySelector(".cm-content") as unknown as { cmTile?: { root?: { view?: View } } }).cmTile?.root?.view?.state.doc.length ?? 0), { timeout: 60_000 }).toBe(text.length);
+      await expect.poll(() => page.evaluate(() => (document.querySelector(".cm-content") as unknown as { cmTile?: { root?: { view?: View } } } | null)?.cmTile?.root?.view?.state.doc.length ?? 0), { timeout: 60_000 }).toBe(text.length);
       await page.locator(".cm-content").click();
       const ms = await page.evaluate(
         () =>
