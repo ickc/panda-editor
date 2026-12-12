@@ -21,6 +21,9 @@ export const NEEDS = [
   "writable-library",
   // the cursor outside a table (a new table goes after its block)
   "outside-table",
+  // the file has a formatter and its style can be honoured (Format
+  // Document: DESIGN, "Formatting")
+  "formattable",
   // the note drawn as a document (markup hidden, spelling checked)
   "document-view",
   // the note shown as text (whitespace marked)

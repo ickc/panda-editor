@@ -57,6 +57,7 @@ import { type Panel, PreviewSwitch, RightSidebar } from "./panels";
 import { hrefOf, type LinkTarget, placeOfHash, resolveLink, resolveWikilink } from "./paths";
 import { closeMenu, type MenuItems, menuOpen, showMenu } from "./menu";
 import { canAct, menuState, type MenuState, sentence, type Situation, titleNow } from "./menustate";
+import { formatsOnSave } from "./formatdoc";
 import { type LinkClick, Preview } from "./preview";
 import { SiteView } from "./siteview";
 import {
@@ -866,8 +867,21 @@ const app: AppCommands = {
     return true;
   },
   // Typing is saved as it is typed: the key is taken so that the browser
-  // does not offer to save the page.
-  "note.save": () => true,
+  // does not offer to save the page. With `format_on_save` on, it formats
+  // the note (DESIGN, "Formatting"; Zed's and VS Code's: an explicit
+  // save formats, the save while typing never does).
+  "note.save": () => {
+    const tab = current();
+    if (tab !== null && formatsOnSave(libraryFormatsOnSave, personFormatsOnSave)) void formatTab(tab, false);
+    return true;
+  },
+  // Format Document (VS Code's name): no key of its own by default
+  "note.format": () => {
+    const tab = current();
+    if (tab === null) return false;
+    void formatTab(tab, true);
+    return true;
+  },
   // the link the cursor is in, followed as a click in the preview would
   "link.follow": () => followAtCursor(false),
   "link.follow_new_tab": () => followAtCursor(true),
@@ -1040,6 +1054,7 @@ function situation(): Situation {
     editable: state !== undefined && !state.readOnly,
     "writable-library": !readOnly,
     "outside-table": !(markdown && state !== undefined && tableAt(state, state.selection.main.head) !== null),
+    formattable: tab !== null && tab.session.formatRefused === null,
     "document-view": tab !== null && !asText,
     "text-view": tab !== null && asText,
     preview: !previewSwitch.isAbsent,
@@ -1599,6 +1614,40 @@ let connected = false;
 /** Whether nothing in this library can be changed (`hello`'s `read-only`:
  * Panda's manual). */
 let readOnly = false;
+/** `format_on_save` (DESIGN, "Formatting"): the person's (`settings`) and
+ * the library's own (`hello`), the library's over the person's. */
+let personFormatsOnSave: "on" | "off" | undefined;
+let libraryFormatsOnSave: "on" | "off" | undefined;
+/** The sentences Format Document said once on this page (that the
+ * profile reads a note otherwise than the library does). */
+const saidOnce = new Set<string>();
+
+/** Format Document on the tab `tab` (DESIGN, "Formatting"): `asked`,
+ * the command itself; else Save with `format_on_save` on, which says
+ * nothing for a file that has no formatter. Says what is to be said:
+ * nothing when it formatted or the note was formatted already. */
+async function formatTab(tab: Tab, asked: boolean): Promise<void> {
+  const s = tab.session;
+  if (s.view.state.readOnly) {
+    if (asked) status.say("This note cannot be changed here: it is not formatted.");
+    return;
+  }
+  if (s.formatRefused !== null) {
+    if (asked || tab.kind === "markdown") status.say(s.formatRefused);
+    return;
+  }
+  try {
+    const r = await s.format();
+    if (r.say !== null && (r.did === "rejected" || r.did === "refused" || !saidOnce.has(r.say))) {
+      saidOnce.add(r.say);
+      status.say(r.say);
+    }
+  } catch {
+    status.say("Not formatted: the server is not reachable.");
+  } finally {
+    menusChanged();
+  }
+}
 
 function showStatus(): void {
   // (and the strip's dots and names: a tab's typing on disk or not, a
@@ -2491,6 +2540,7 @@ function applySettings(settings: Settings | undefined): string[] {
   keys = resolve([...defaults(apple), ...(settings?.keymap ?? [])], apple, app);
   indent = settings?.indent ?? DEFAULT_INDENT;
   pasteMarkdown = settings?.paste !== "plain";
+  personFormatsOnSave = settings?.format_on_save;
   for (const t of tabs.all()) t.session.setKeys([editorKeys(keys, app, apple, t.kind), indentOf(indent, t.kind), pasteSetting.of(pasteMarkdown)]);
   settingsPath = settings?.file ?? "";
   const rightKey = keyOf("view.right");
@@ -2674,6 +2724,7 @@ conn.onReady((hello) => {
   // the status line says so where it says Saved)
   readOnly = hello["read-only"] === true;
   setLibraryReadOnly(readOnly);
+  libraryFormatsOnSave = hello["format-on-save"];
   // (the menus told again on every connection: the application may have
   // started this server anew)
   menusHosted = hello.menus === true;

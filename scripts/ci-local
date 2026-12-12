@@ -61,6 +61,7 @@ ui_() {
     node --experimental-strip-types --test ui/tests/keys.test.mjs >/dev/null
     # what the formatting commands write at lines' beginnings (lists.ts)
     node --experimental-strip-types --test ui/tests/format.test.mjs >/dev/null
+    node --experimental-strip-types --test ui/tests/formatdoc.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/links.test.mjs >/dev/null
     # HTML pasted as Markdown: saved clipboards and a hostile set (pastehtml.ts)
     node --experimental-strip-types --test ui/tests/pastehtml.test.mjs >/dev/null

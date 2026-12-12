@@ -101,7 +101,7 @@ test("the menus' commands are the application's to ask for, read from the one ta
   for (const m of table.menus) walk(m.items);
   assert.deepEqual(menuCommands(), named);
   assert.ok(named.length > 30, `${named.length}`);
-  assert.deepEqual([...APP_COMMANDS].sort(), [...new Set(["tab.new", "tab.close", "tab.next", "tab.previous", ...named])].sort());
+  assert.deepEqual([...APP_COMMANDS].sort(), [...new Set(["tab.new", "tab.close", "tab.next", "tab.previous", "note.save", ...named])].sort());
   const a = answers();
   for (const command of ["format.strong", "commands.show", "view.preview", "note.quick_open", "find.replace"]) {
     assert.equal(answerApp({ command }, a), true, command);

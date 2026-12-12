@@ -34,8 +34,10 @@ export function menuCommands(items: readonly (TableItem | string)[] = table.menu
 /** The commands the application asks for as their keys would (left when
  * they do nothing): File > New Tab and Close Tab, and Ctrl-Tab and
  * Ctrl-Shift-Tab, which the application takes before the web view (left
- * with one file tab: macOS's next tab, the next library). */
-export const KEY_COMMANDS: ReadonlySet<string> = new Set(["tab.new", "tab.close", "tab.next", "tab.previous"]);
+ * with one file tab: macOS's next tab, the next library); and File > Save
+ * (`note.save`: it formats the note when `format_on_save` is on, DESIGN,
+ * "Formatting"). */
+export const KEY_COMMANDS: ReadonlySet<string> = new Set(["tab.new", "tab.close", "tab.next", "tab.previous", "note.save"]);
 
 /** The page's commands the application may ask for: `KEY_COMMANDS`, and
  * every command its menus name (menus.json, the one table Rust's menus
