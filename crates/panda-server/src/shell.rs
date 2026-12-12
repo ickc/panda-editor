@@ -470,6 +470,10 @@ pub enum ToPage<'a> {
     NextTab,
     /// Ctrl-Shift-Tab: `tab.previous`.
     PreviousTab,
+    /// File > Save in a window whose notes have their place: `note.save`,
+    /// which formats the note when `format_on_save` is on (DESIGN,
+    /// "Formatting"), and else does nothing.
+    Save,
     /// A page's command its menu item names (`menubar::commands`: the
     /// table's, and no other; any other name is told nothing).
     Command(&'a str),
@@ -495,6 +499,7 @@ pub fn to_page(what: ToPage<'_>) -> String {
         ToPage::CloseTab => json!({ "command": "tab.close" }),
         ToPage::NextTab => json!({ "command": "tab.next" }),
         ToPage::PreviousTab => json!({ "command": "tab.previous" }),
+        ToPage::Save => json!({ "command": "note.save" }),
         ToPage::Open(path) => json!({ "open": path }),
         ToPage::Command(name) if crate::menubar::is_command(name) => json!({ "command": name }),
         // (not the menus': nothing is asked, and nothing is left)
@@ -1995,6 +2000,7 @@ mod tests {
         assert!(detail.contains("\\u2028") && detail.contains("\\u2029"));
         assert!(line(ToPage::NextTab).contains(r#"{"command":"tab.next"}"#));
         assert!(line(ToPage::PreviousTab).contains(r#"{"command":"tab.previous"}"#));
+        assert!(line(ToPage::Save).contains(r#"{"command":"note.save"}"#));
         // a menu's command: the table's only (`menubar`)
         assert_eq!(
             line(ToPage::Command("format.strong")),

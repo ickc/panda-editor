@@ -43,6 +43,7 @@ While you are still typing in the file, Panda waits for a moment before it says 
   "math": { "font": "tex" },
   "indent": 4,
   "paste": "markdown",
+  "format_on_save": "off",
   "git": { "name": "Your Name", "email": "you@example.com" }
 }
 ```
@@ -85,6 +86,10 @@ Each of the two has three keys:
 : What pasting formatted text, such as a web page's, writes in a note: `"markdown"`, the default, keeps its headings, emphasis, links, lists, tables and code as Markdown; `"plain"` pastes only its text.
   Either way, Paste and Match Style (Option-Shift-Cmd-V on a Mac, Ctrl-Alt-Shift-V elsewhere) pastes only the text.
   Chosen from the command list, or with the key on Linux or Windows, it reads the clipboard itself, and the browser may first ask you to allow that or show a Paste button to press.
+
+**`format_on_save`**
+: Whether Save (Cmd-S) formats the note you are in: `"off"`, the default, or `"on"`.
+  A library can say otherwise for itself; see [Formatting a note](formatting.md).
 
 **`git.name`** and **`git.email`**
 : Who commits, where git itself has no name and address for you: the Mac and iOS applications cannot read git's global configuration (`~/.gitconfig`), so a name set with `git config --global` is not seen there.

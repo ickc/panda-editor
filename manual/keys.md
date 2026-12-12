@@ -104,6 +104,7 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 - Tick or Untick Task
 - Insert Table
 - Open Table Editor (Option-Cmd-Enter)
+- Format Document
 
 ### View
 
@@ -340,7 +341,8 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 |---|---|---|---|
 | Open a file by name | Cmd-P | Ctrl-P | `note.quick_open` |
 | Search the text of every note | Shift-Cmd-F | Ctrl-Shift-F | `note.search` |
-| Save (typing is saved as it is typed) | Cmd-S | Ctrl-S | `note.save` |
+| Save (typing is saved as it is typed; formats the note when format_on_save is on) | Cmd-S | Ctrl-S | `note.save` |
+| Format Document |  |  | `note.format` |
 | Save a copy as a notebook |  |  | `note.copy_notebook` |
 
 ### Links

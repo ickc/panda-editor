@@ -1491,11 +1491,14 @@ fn app_action(app: &AppHandle, name: &str) {
             // window shows (the settings file, the keymap: DESIGN,
             // "Opened in Panda") have their place too: they are
             // not asked where to go.
-            if let Some(label) = front(app)
-                && kind_of(app, &label) == Some(Kind::Drafts)
-                && !shows_own(app, &label)
-            {
-                save_as(app, &label);
+            // With `format_on_save` on, the page's `note.save` formats
+            // the note (DESIGN, "Formatting"): it is told, and decides.
+            if let Some(label) = front(app) {
+                if kind_of(app, &label) == Some(Kind::Drafts) && !shows_own(app, &label) {
+                    save_as(app, &label);
+                } else if let Some(window) = app.get_webview_window(&label) {
+                    tell_page(&window, shell::ToPage::Save, |_| {});
+                }
             }
         }
         "save-as" => {

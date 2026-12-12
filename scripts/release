@@ -2,13 +2,15 @@
 # Builds of a commit, put on this repository's GitHub Releases (DESIGN,
 # "Releases").
 #
-#     scripts/release [--dry-run] [--pandadown REV] [--parasite REV] [COMMIT]
+#     scripts/release [--dry-run] [--pandadown REV] [--pandablack REV] [--parasite REV] [COMMIT]
 #     scripts/release [--dry-run] --app ZIP [--flavour github|store] COMMIT
 #
 # The first form, on Linux: `panda` and its `ui/` built from a
 # clean checkout of COMMIT (default: origin/main), which must be on
 # origin/main, beside clean checkouts of pandadown at REV (default:
-# pandadown's origin/main) and of parasite-rs (--parasite; default: its
+# pandadown's origin/main), of pandablack (--pandablack; default: its
+# origin/main: the formatter, DESIGN "Formatting") and of parasite-rs
+# (--parasite; default: its
 # origin/main: panda-server names it as a dependency, used by the `site`
 # feature only, which this build leaves off); packed as panda-SHORT-linux-x86_64.tar.gz.
 #
@@ -33,6 +35,7 @@
 #                      so that the dependencies are not built again)
 #   PANDADOWN_REPO     pandadown's repository (default: the main
 #                      checkout's sibling)
+#   PANDABLACK_REPO    pandablack's repository (the same)
 #   PARASITE_REPO      parasite-rs's repository (the same)
 #
 # `gh` uses its own login; no token is read or written here.
@@ -50,6 +53,7 @@ dry=0
 app=
 flavour=github
 pandadown_rev=origin/main
+pandablack_rev=origin/main
 parasite_rev=origin/main
 commit=
 while [ $# -gt 0 ]; do
@@ -58,6 +62,7 @@ while [ $# -gt 0 ]; do
         --app) [ $# -ge 2 ] || die "--app needs a path"; app=$2; shift ;;
         --flavour) [ $# -ge 2 ] || die "--flavour needs github or store"; flavour=$2; shift ;;
         --pandadown) [ $# -ge 2 ] || die "--pandadown needs a revision"; pandadown_rev=$2; shift ;;
+        --pandablack) [ $# -ge 2 ] || die "--pandablack needs a revision"; pandablack_rev=$2; shift ;;
         --parasite) [ $# -ge 2 ] || die "--parasite needs a revision"; parasite_rev=$2; shift ;;
         -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
         -*) die "unknown option $1" ;;
@@ -115,6 +120,7 @@ cleanup() {
     if [ -n "$src" ]; then
         git -C "$here" worktree remove --force "$src/panda-editor" 2>/dev/null || true
         git -C "$pandadown_repo" worktree remove --force "$src/pandadown" 2>/dev/null || true
+        git -C "$pandablack_repo" worktree remove --force "$src/pandablack" 2>/dev/null || true
         git -C "$parasite_repo" worktree remove --force "$src/parasite-rs" 2>/dev/null || true
     fi
     if [ "$made_work" = 1 ] && [ "$dry" != 1 ]; then
@@ -142,22 +148,29 @@ if [ -z "$app" ]; then
     git -C "$pandadown_repo" fetch --quiet origin
     pd_sha=$(git -C "$pandadown_repo" rev-parse --verify --quiet "$pandadown_rev^{commit}") ||
         die "no such pandadown revision: $pandadown_rev"
+    pandablack_repo=${PANDABLACK_REPO:-$main/../pandablack}
+    git -C "$pandablack_repo" fetch --quiet origin
+    pb_sha=$(git -C "$pandablack_repo" rev-parse --verify --quiet "$pandablack_rev^{commit}") ||
+        die "no such pandablack revision: $pandablack_rev"
     parasite_repo=${PARASITE_REPO:-$main/../parasite-rs}
     git -C "$parasite_repo" fetch --quiet origin
     pa_sha=$(git -C "$parasite_repo" rev-parse --verify --quiet "$parasite_rev^{commit}") ||
         die "no such parasite-rs revision: $parasite_rev"
 
     # The clean checkouts, side by side (panda-core
-    # finds pandadown at ../../../pandadown); removed at the end (cleanup).
+    # finds pandadown and pandablack at ../../../, pandablack pandadown at
+    # ../pandadown); removed at the end (cleanup).
     src=$work/src
     git -C "$here" worktree add --quiet --detach "$src/panda-editor" "$sha"
     git -C "$pandadown_repo" worktree add --quiet --detach "$src/pandadown" "$pd_sha"
     pd_short=$(git -C "$pandadown_repo" rev-parse --short=9 "$pd_sha")
+    git -C "$pandablack_repo" worktree add --quiet --detach "$src/pandablack" "$pb_sha"
+    pb_short=$(git -C "$pandablack_repo" rev-parse --short=9 "$pb_sha")
     git -C "$parasite_repo" worktree add --quiet --detach "$src/parasite-rs" "$pa_sha"
     pa_short=$(git -C "$parasite_repo" rev-parse --short=9 "$pa_sha")
 
     export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$main/target}
-    echo "== panda-editor $short, pandadown $pd_short, parasite-rs $pa_short; cargo's target $CARGO_TARGET_DIR"
+    echo "== panda-editor $short, pandadown $pd_short, pandablack $pb_short, parasite-rs $pa_short; cargo's target $CARGO_TARGET_DIR"
     (cd "$src/panda-editor" && cargo build --release --locked -p panda-server)
     (cd "$src/panda-editor/ui" && npm ci --no-audit --no-fund && npm run build)
     [ -z "$(git -C "$src/panda-editor" status --porcelain --untracked-files=no)" ] ||
@@ -185,7 +198,7 @@ if [ -z "$app" ]; then
     os=$(sed -n 's/^PRETTY_NAME="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /etc/os-release)
     section="### Linux x86-64: \`$asset\`
 
-- Commit \`$short\` ($subject), built $today; pandadown \`$pd_short\`, parasite-rs \`$pa_short\`.
+- Commit \`$short\` ($subject), built $today; pandadown \`$pd_short\`, pandablack \`$pb_short\`, parasite-rs \`$pa_short\`.
 - Built by \`scripts/release\` on Linux ($os): \`cargo build --release --locked -p panda-server\` (Rust $rustc_v), the page by \`npm ci && npm run build\` (Node $node_v), each from a clean checkout of its commit.
 - Needs glibc $glibc or newer (older distributions refuse it).
 - Unpack and run \`panda-$short-linux-x86_64/panda open FOLDER\` (the \`ui/\` beside the program is the page). \`panda --help\` says the rest.

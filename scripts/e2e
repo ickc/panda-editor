@@ -23,7 +23,8 @@
 # following its notes ..."); CURSORS_MEASURE=1 how many cursors stay
 # usable (e2e/tests/cursors.spec.ts, "by hand: ..."); PASTE_MEASURE=1 a
 # paste of HTML's time to its Markdown (e2e/tests/pastehtml.spec.ts, "by
-# hand: ..."); MATH_FONT_MEASURE=1 the
+# hand: ..."); FORMAT_MEASURE=1 Format Document's time in long notes
+# (e2e/tests/formatdoc.spec.ts, "by hand: ..."); MATH_FONT_MEASURE=1 the
 # time to the first formula with each math font (e2e/tests/settings.spec.ts,
 # "by hand: ..."); RELAUNCH_MEASURE=1 a
 # fresh page restoring a library's tabs (e2e/tests/relaunch.spec.ts, "by
@@ -696,7 +697,7 @@ podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -e PANDA_SOAK="$work/soak" -e SOAK_ENGINES="$soak_engines" -e SOAK_SEED="${SOAK_SEED:-}" -e SOAK_SECONDS="${SOAK_SECONDS:-}" -e SOAK_WITHOUT="${SOAK_WITHOUT:-}" -e FIGURES_MEASURE="${FIGURES_MEASURE:-}" -e CSV_MEASURE="${CSV_MEASURE:-}" \
     -e NOTEBOOK_MEASURE="${NOTEBOOK_MEASURE:-}" -e CONTENTS_MEASURE="${CONTENTS_MEASURE:-}" -e SITE_MEASURE="${SITE_MEASURE:-}" -e LIVE_MEASURE="${LIVE_MEASURE:-}" -e TYPING_MEASURE="${TYPING_MEASURE:-}" \
     -e LONGLIST_MEASURE="${LONGLIST_MEASURE:-}" -e LONGLIST_HUNT="${LONGLIST_HUNT:-}" \
-    -e APP_MEASURE="${APP_MEASURE:-}" -e LIST_SEED="${LIST_SEED:-}" -e LIST_CASES="${LIST_CASES:-}" -e BOUNCE_MEASURE="${BOUNCE_MEASURE:-}" -e BOUNCE_DELAY="${BOUNCE_DELAY:-}" -e CURSORS_MEASURE="${CURSORS_MEASURE:-}" -e MATH_FONT_MEASURE="${MATH_FONT_MEASURE:-}" -e PASTE_MEASURE="${PASTE_MEASURE:-}" \
+    -e APP_MEASURE="${APP_MEASURE:-}" -e LIST_SEED="${LIST_SEED:-}" -e LIST_CASES="${LIST_CASES:-}" -e BOUNCE_MEASURE="${BOUNCE_MEASURE:-}" -e BOUNCE_DELAY="${BOUNCE_DELAY:-}" -e CURSORS_MEASURE="${CURSORS_MEASURE:-}" -e MATH_FONT_MEASURE="${MATH_FONT_MEASURE:-}" -e PASTE_MEASURE="${PASTE_MEASURE:-}" -e FORMAT_MEASURE="${FORMAT_MEASURE:-}" \
     "$image" npx playwright test "$@" || status=$?
 
 if [ -f e2e/test-results/results.json ]; then

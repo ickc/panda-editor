@@ -48,6 +48,11 @@ pub struct Settings {
     pub file: &'static str,
     /// pandadown's name of the reading format (checked by the renderer).
     pub format: String,
+    /// `format_on_save` (DESIGN, "Formatting"): whether Save formats a note
+    /// of this library, over the person's own setting; `None` when the
+    /// file does not say (or says something else than "on" or "off",
+    /// which is told in `notes`).
+    pub format_on_save: Option<crate::user::OnOff>,
     /// What the person should be told: the file could not be read or
     /// written, and what was done instead.
     pub notes: Vec<String>,
@@ -57,6 +62,7 @@ pub struct Settings {
 struct SettingsFile {
     id: Option<String>,
     format: Option<String>,
+    format_on_save: Option<toml::Value>,
 }
 
 /// An identifier from the settings file: it becomes a folder's name, so
@@ -99,6 +105,7 @@ pub fn lone(file: &Path) -> Settings {
         id: path_id(file),
         file: SETTINGS_FILE,
         format: DEFAULT_FORMAT.to_string(),
+        format_on_save: None,
         notes: Vec::new(),
     }
 }
@@ -112,6 +119,9 @@ const NEW_FILE: &str = "\
 #
 # format is how Markdown is read: pandadown's pfm, with extensions added
 # (+name) or removed (-name), for example pfm+wikilinks_title_after_pipe.
+#
+# format_on_save = \"on\" makes Save (Cmd-S) format a note of this library,
+# whatever the person's own setting; \"off\" keeps it from doing so.
 ";
 
 /// Reads the library's settings, making the file if there is none. Never
@@ -147,9 +157,22 @@ fn read(root: &Path, make: bool, c: Option<&Coordinated>) -> Settings {
         ));
         path_id(root)
     };
+    let mut format_on_save = None;
     let (id, format) = match read {
         Ok(text) => match toml::from_str::<SettingsFile>(&text) {
             Ok(s) => {
+                format_on_save = match s.format_on_save {
+                    None => None,
+                    Some(toml::Value::String(w)) if w == "on" => Some(crate::user::OnOff::On),
+                    Some(toml::Value::String(w)) if w == "off" => Some(crate::user::OnOff::Off),
+                    Some(v) => {
+                        notes.push(format!(
+                            "{name}: format_on_save is {v}; it takes \"on\" or \"off\", so the \
+                             person's own setting is followed"
+                        ));
+                        None
+                    }
+                };
                 let id = match s.id {
                     Some(id) if valid_id(&id) => id,
                     Some(_) => fallback(
@@ -191,6 +214,7 @@ fn read(root: &Path, make: bool, c: Option<&Coordinated>) -> Settings {
         id,
         file: name,
         format: format.unwrap_or_else(|| DEFAULT_FORMAT.to_string()),
+        format_on_save,
         notes,
     }
 }
@@ -732,5 +756,39 @@ mod tests {
         let (again, _) = history_folder(&top.join("data"), &file, &s.id);
         assert_eq!(again, top.join("data").join(&s.id));
         assert!(!top.join(".panda").exists());
+    }
+
+    #[test]
+    fn a_library_may_say_format_on_save() {
+        use crate::user::OnOff;
+        let v = tempfile::tempdir().unwrap();
+        let root = v.path().canonicalize().unwrap();
+        // made: says nothing (the person's setting is followed)
+        let s = load(&root);
+        assert_eq!(s.format_on_save, None);
+        let with = |line: &str| {
+            fs::write(
+                root.join(SETTINGS_FILE),
+                format!("id = \"{}\"\n{line}\n", s.id),
+            )
+            .unwrap();
+            load(&root)
+        };
+        assert_eq!(
+            with("format_on_save = \"on\"").format_on_save,
+            Some(OnOff::On)
+        );
+        assert_eq!(
+            with("format_on_save = \"off\"").format_on_save,
+            Some(OnOff::Off)
+        );
+        let bad = with("format_on_save = true");
+        assert_eq!(bad.format_on_save, None);
+        assert_eq!(bad.id, s.id);
+        assert!(
+            bad.notes[0].contains("format_on_save is true"),
+            "{:?}",
+            bad.notes
+        );
     }
 }

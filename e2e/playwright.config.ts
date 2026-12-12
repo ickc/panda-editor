@@ -10,7 +10,7 @@ if (!process.env.PANDA_URL || !process.env.PANDA_LIBRARY) {
 }
 
 /** The tests of the projects that run last (below). */
-const LAST = ["settings.spec.ts", "memory.spec.ts", "mathfonts.spec.ts", "shots.spec.ts"];
+const LAST = ["settings.spec.ts", "memory.spec.ts", "formatsave.spec.ts", "mathfonts.spec.ts", "shots.spec.ts"];
 
 /** Safari's focus rule (tests/focusrule.ts) in every WebKit project:
  * the shells are macOS's and iOS's WebKit, and Linux's focuses a clicked
@@ -56,9 +56,15 @@ export default defineConfig<{ focusRule: FocusRule }>({
       testMatch: ["settings.spec.ts", "memory.spec.ts"],
       dependencies: ["webkit", "chromium", "firefox", "iphone", "ipad"],
     },
+    // Cmd-S formatting with `format_on_save`, named in the settings file:
+    // after it, in the three engines one after another
+    // (tests/formatsave.spec.ts)
+    { name: "format-save", use: { ...devices["Desktop Safari"], ...apple }, testMatch: "formatsave.spec.ts", dependencies: ["settings"] },
+    { name: "format-save-chromium", use: { ...devices["Desktop Chrome"] }, testMatch: "formatsave.spec.ts", dependencies: ["format-save"] },
+    { name: "format-save-firefox", use: { ...devices["Desktop Firefox"] }, testMatch: "formatsave.spec.ts", dependencies: ["format-save-chromium"] },
     // The formulas' fonts, each named in the settings file: after it, in
     // the three engines one after another (tests/mathfonts.spec.ts)
-    { name: "math-fonts", use: { ...devices["Desktop Safari"], ...apple }, testMatch: "mathfonts.spec.ts", dependencies: ["settings"] },
+    { name: "math-fonts", use: { ...devices["Desktop Safari"], ...apple }, testMatch: "mathfonts.spec.ts", dependencies: ["format-save-firefox"] },
     { name: "math-fonts-chromium", use: { ...devices["Desktop Chrome"] }, testMatch: "mathfonts.spec.ts", dependencies: ["math-fonts"] },
     { name: "math-fonts-firefox", use: { ...devices["Desktop Firefox"] }, testMatch: "mathfonts.spec.ts", dependencies: ["math-fonts-chromium"] },
     // and after them, when the settings file is gone again

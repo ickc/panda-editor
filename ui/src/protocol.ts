@@ -198,6 +198,12 @@ export type Request =
    * done. `at` is the selection (anchor, head); `today` the person's
    * date, `YYYY-MM-DD`. */
   | { t: "taskpaper"; path: string; version: number; op: OutlineOp; at: [number, number]; today?: string }
+  /** Format Document on a document's text at `version` (added
+   * 2026-12-12; DESIGN, "Formatting"): the edits that format it, for the
+   * page to apply as one transaction of its own; `format` (in words,
+   * naming the line) when the result would read differently,
+   * `format-refused` (in words) when the file cannot be formatted. */
+  | { t: "format"; path: string; version: number }
   /** The lines a filter by a TaskPaper 3 query shows of the text at
    * `version` (added 2026-11-27): `query` (in words, with its place) when
    * it cannot be read or costs too much. `now` is `YYYY-MM-DDTHH:MM`, the
@@ -275,6 +281,16 @@ export type OutlineOp = "done" | "cancelled" | "note" | "sort-due" | "archive" |
 /** Its answer: edits of the text asked about (in its order, apart), the
  * selection after them when they do not carry it (an item moved), or the
  * text as Markdown. */
+/** `format`'s answer: the version the edits were worked out on, the edits
+ * (in the text's order, apart; none when formatted already), and a
+ * sentence when there is one to say (the profile reads the note otherwise
+ * than the library does). */
+export interface FormatAnswer {
+  version: number;
+  edits: { from: number; to: number; insert: string }[];
+  notice?: string;
+}
+
 export interface OutlineAnswer {
   edits: { from: number; to: number; insert: string }[];
   selection?: [number, number];
@@ -434,6 +450,9 @@ export interface HelloAnswer {
    * note in a para site (`open`'s `site`) can be shown as para builds it.
    * Absent, it has none. */
   site?: boolean;
+  /** The library's own `format_on_save` (added 2026-12-12), over the
+   * person's; absent when the library does not say. */
+  "format-on-save"?: "on" | "off";
 }
 
 /** Whether the library is trusted on this device (DESIGN, "Trusting a
@@ -456,6 +475,9 @@ export interface Settings extends LookSettings {
   /** What a paste of formatted text writes in a note (added 2026-12-04):
    * Markdown, or its plain text. */
   paste?: "markdown" | "plain";
+  /** Whether Save formats the note (added 2026-12-12; DESIGN,
+   * "Formatting"): off by default. */
+  format_on_save?: "on" | "off";
   keymap?: KeyBlock[];
 }
 /** A block of a keymap: keystrokes to commands' names (null: to nothing),
@@ -483,6 +505,10 @@ export interface OpenAnswer {
    * `site`): its folder in the library ("": the library's root); absent,
    * none. */
   site?: string;
+  /** Why Format Document cannot act on it (added 2026-12-12): no
+   * formatter for its kind, or a `.panblack.yaml` it cannot honour, in
+   * words; absent: it can. */
+  "format-refused"?: string;
 }
 export interface PushAnswer {
   accepted: boolean;
@@ -734,6 +760,7 @@ export interface Answers {
   search: SearchAnswer;
   table: TableAnswer;
   taskpaper: OutlineAnswer;
+  format: FormatAnswer;
   "taskpaper-query": QueryAnswer;
   remember: Record<string, never>;
   trust: Record<string, never>;

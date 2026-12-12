@@ -16,7 +16,7 @@ import {
   sendableUpdates,
   type Update,
 } from "./collab";
-import { history } from "@codemirror/commands";
+import { history, isolateHistory } from "@codemirror/commands";
 import { search } from "@codemirror/search";
 import { type ChangeDesc, ChangeSet, Compartment, EditorState, type Extension, Prec, StateEffect, StateField, Text, Transaction } from "@codemirror/state";
 import { Decoration, drawSelection, EditorView, highlightSpecialChars, tooltips, type ViewUpdate } from "@codemirror/view";
@@ -26,6 +26,7 @@ import { codeColours } from "./codeblocks";
 import { closePairs, htmlPaste, killBuffer, linkOnPaste, noteComments, plainPaste, sayFacet, severalCursors, wrapSelection } from "./commands";
 import type { Connection } from "./connection";
 import { imageBase } from "./drawing";
+import { editsNow } from "./formatdoc";
 import { isApple } from "./keymap";
 import { cursorGap, keptGap } from "./margin";
 import { type GitBase, gitBaseEffects, gitGutter } from "./gitgutter";
@@ -33,6 +34,7 @@ import { kernelConnected, notebookOutputs, outputsArrived } from "./notebook";
 import { type OutlineHost, outlineMode } from "./outline";
 import {
   ConnectionLost,
+  type FormatAnswer,
   type HelloAnswer,
   type Kind,
   type OpenAnswer,
@@ -283,6 +285,7 @@ export class Session {
     this.saved = opened.version;
     this.kind = opened.kind ?? "markdown";
     this.site = opened.site ?? null;
+    this.formatRefused = opened["format-refused"] ?? null;
     // (a CSV file's text view is a file of text's, uncoloured; its grid
     // asks the core through the tables' host)
     this.text = this.kind === "text" || this.kind === "csv" ? new TextMode(path) : null;
@@ -484,6 +487,63 @@ export class Session {
           if (e instanceof ProtocolError && e.code === "bad-version" && attempt < 1) continue;
           throw e;
         }
+      }
+    } finally {
+      this.tracking.delete(track);
+    }
+  }
+
+  /** Why Format Document cannot act on this file (`open`'s
+   * `format-refused`, and each answer to `format` since), in words; null
+   * when it can (DESIGN, "Formatting"). The menus grey the command. */
+  formatRefused: string | null = null;
+
+  /** Format Document (DESIGN, "Formatting"): the core formats the text at
+   * the version this page has confirmed and answers the edits, applied
+   * here as one transaction of its own (one Undo takes it back; the
+   * selections move with the text, the scroll stays), which then goes to
+   * the core and the other pages as typing does. What was typed while the
+   * request was in flight is kept: the edits are moved over it, and one
+   * that touches it is dropped. What it did, and the sentence to say
+   * (null: nothing, as when it formatted). */
+  async format(): Promise<{ did: "formatted" | "unchanged" | "rejected" | "refused" | "lost"; say: string | null }> {
+    const track: { since: ChangeSet | null } = { since: ChangeSet.empty(this.view.state.doc.length) };
+    this.tracking.add(track);
+    try {
+      for (let attempt = 0; ; attempt++) {
+        await this.synced();
+        // (typed since it resolved, not yet sent: the core's text is not
+        // this page's; confirmed first)
+        if (sendableUpdates(this.view.state).length > 0) {
+          if (attempt < 10) continue;
+          return { did: "lost", say: null };
+        }
+        track.since = ChangeSet.empty(this.view.state.doc.length);
+        const version = getSyncedVersion(this.view.state);
+        let a: FormatAnswer;
+        try {
+          a = await this.conn.request({ t: "format", path: this.path, version });
+        } catch (e) {
+          if (e instanceof ProtocolError && e.code === "bad-version" && attempt < 10) continue;
+          if (e instanceof ProtocolError && e.code === "format") return { did: "rejected", say: e.message };
+          if (e instanceof ProtocolError && e.code === "format-refused") {
+            this.formatRefused = e.message;
+            return { did: "refused", say: e.message };
+          }
+          throw e;
+        }
+        this.formatRefused = null;
+        const since = track.since;
+        if (since === null || since.newLength !== this.view.state.doc.length || !this.view.dom.isConnected) return { did: "lost", say: null };
+        const notice = a.notice ?? null;
+        if (a.edits.length === 0) return { did: "unchanged", say: notice };
+        const { changes } = editsNow(a.edits, since);
+        if (changes.length > 0) {
+          // (not "input": the table helpers and the outline's filter take
+          // typing; this is the whole text's own step)
+          this.view.dispatch({ changes, userEvent: "format", annotations: isolateHistory.of("full") });
+        }
+        return { did: "formatted", say: notice };
       }
     } finally {
       this.tracking.delete(track);

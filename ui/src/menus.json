@@ -103,7 +103,9 @@
         { "command": "list.toggle_task", "title": "Tick or Untick Task", "when": ["editable"] },
         "-",
         { "command": "table.insert", "title": "Insert Table", "when": ["editable", "outside-table"] },
-        { "command": "table.open_editor", "title": "Open Table Editor", "key": "secondary-alt-enter", "when": ["note"] }
+        { "command": "table.open_editor", "title": "Open Table Editor", "key": "secondary-alt-enter", "when": ["note"] },
+        "-",
+        { "command": "note.format", "title": "Format Document", "when": ["editable", "formattable"] }
       ]
     },
     {

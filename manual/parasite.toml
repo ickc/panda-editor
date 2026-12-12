@@ -33,6 +33,9 @@ text = "The words"
 href = "keys.md"
 text = "Keys and menus"
 [[nav]]
+href = "formatting.md"
+text = "Formatting"
+[[nav]]
 text = "Coming from"
 menu = [
     { href = "from-vs-code.md", text = "VS Code or Zed" },

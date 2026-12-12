@@ -293,6 +293,17 @@ pub enum Request {
         #[serde(flatten)]
         request: crate::outline::Request,
     },
+    /// Format Document on a followed document's text at `version` (added
+    /// 2026-12-12; DESIGN, "Formatting"): the edits that format it, for the
+    /// page to apply as its own, as `taskpaper`; the document is not
+    /// changed. Refused (`bad-version`) at another version; `format` when
+    /// the guard rejects the result; `format-refused` when the file cannot
+    /// be formatted (its kind, its `.panblack.yaml`).
+    Format {
+        id: u64,
+        path: String,
+        version: u64,
+    },
     /// The rows a filter by a TaskPaper 3 query shows of a followed
     /// TaskPaper document's text at `version` (added 2026-11-27): `now` is
     /// the page's (`YYYY-MM-DDTHH:MM`, the person's clock and zone).
@@ -518,6 +529,7 @@ impl Request {
             | Request::Search { id, .. }
             | Request::Table { id, .. }
             | Request::TaskPaper { id, .. }
+            | Request::Format { id, .. }
             | Request::TaskPaperQuery { id, .. }
             | Request::Remember { id, .. }
             | Request::Trust { id, .. }
@@ -973,6 +985,15 @@ pub enum Answer {
         /// as para builds it (`site`). Absent, it has none.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         site: bool,
+        /// The library's own `format_on_save` (added 2026-12-12; DESIGN,
+        /// "Formatting"), over the person's: absent when its
+        /// `.panda/library.toml` does not say.
+        #[serde(
+            rename = "format-on-save",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        format_on_save: Option<crate::user::OnOff>,
     },
     List {
         files: Vec<FileEntry>,
@@ -1002,6 +1023,16 @@ pub enum Answer {
         /// is opened, nothing watched.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         site: Option<String>,
+        /// Why Format Document cannot act on it (added 2026-12-12; DESIGN,
+        /// "Formatting"): no formatter for its kind, or its `.panblack.yaml`
+        /// cannot be honoured, in words; the page greys the command. Absent:
+        /// it can. Looked at when the note is opened and at each `format`.
+        #[serde(
+            rename = "format-refused",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        format_refused: Option<String>,
     },
     Push {
         accepted: bool,
@@ -1121,6 +1152,13 @@ pub enum Answer {
     Table {
         #[serde(flatten)]
         answer: crate::table::Answer,
+    },
+    /// `format`: the version the edits were worked out on, the edits, and
+    /// a sentence for the person when there is one (before `TaskPaper`,
+    /// which has no `version`, for the tests' clients that read answers).
+    Format {
+        #[serde(flatten)]
+        answer: crate::format::Answer,
     },
     /// `taskpaper`: the edits, and the selection after them when they do
     /// not carry it; or the text as Markdown.
@@ -1458,6 +1496,14 @@ pub enum ErrorCode {
     /// A TaskPaper query that could not be read, or that would cost too
     /// much (added 2026-11-27): the message says where and what.
     Query,
+    /// Format Document did not format the note (added 2026-12-12): the
+    /// result would read differently (the guard); the message names the
+    /// line.
+    Format,
+    /// Format Document cannot act on this file (added 2026-12-12): no
+    /// formatter for its kind, a `.panblack.yaml` that cannot be honoured
+    /// or read, no profile covering it; the message says why.
+    FormatRefused,
     /// A file opened alone, with no folder (added 2026-11-28): only that
     /// file is written, so making, renaming, moving or removing anything,
     /// or keeping an image beside it, is refused; the message says so and
@@ -1602,6 +1648,7 @@ mod tests {
             r#"{"t":"git-changes","id":42}"#,
             r#"{"t":"git-commit","id":43,"message":"m","paths":["a.md"]}"#,
             r#"{"t":"git-discard","id":44,"path":"a.md"}"#,
+            r#"{"t":"format","id":45,"path":"a/b.md","version":7}"#,
         ];
         for (i, c) in cases.iter().enumerate() {
             let r = parse_request(c).unwrap();
@@ -1631,6 +1678,7 @@ mod tests {
                 menus: false,
                 read_only: false,
                 site: false,
+                format_on_save: None,
             },
         );
         assert_eq!(
@@ -1647,7 +1695,7 @@ mod tests {
         };
         assert_eq!(
             m.to_json(),
-            r#"{"t":"settings","settings":{"file":"s.json","write":{"ground":"auto","font":"","size":16},"read":{"ground":"auto","font":"","size":17},"code":{"font":""},"math":{"font":"tex"},"indent":4,"paste":"markdown"}}"#
+            r#"{"t":"settings","settings":{"file":"s.json","write":{"ground":"auto","font":"","size":16},"read":{"ground":"auto","font":"","size":17},"code":{"font":""},"math":{"font":"tex"},"indent":4,"paste":"markdown","format_on_save":"off"}}"#
         );
         let m = Message::ok(4, Answer::Push { accepted: true });
         assert_eq!(m.to_json(), r#"{"t":"ok","id":4,"accepted":true}"#);
@@ -1701,6 +1749,7 @@ mod tests {
                     text: "x".into(),
                     kind: Kind::Markdown,
                     site: None,
+                    format_refused: None,
                 },
             ),
             Message::ok(
@@ -1711,6 +1760,9 @@ mod tests {
                     text: "x".into(),
                     kind: Kind::Text,
                     site: None,
+                    format_refused: Some(
+                        "Panda has no formatter for a file of code or plain text.".into(),
+                    ),
                 },
             ),
             Message::ok(
@@ -2066,6 +2118,21 @@ mod tests {
                     menus: true,
                     read_only: true,
                     site: false,
+                    format_on_save: Some(crate::user::OnOff::On),
+                },
+            ),
+            Message::ok(
+                9,
+                Answer::Format {
+                    answer: crate::format::Answer {
+                        version: 7,
+                        edits: vec![crate::format::Edit {
+                            from: 3,
+                            to: 5,
+                            insert: " ".into(),
+                        }],
+                        notice: None,
+                    },
                 },
             ),
             Message::Trust {

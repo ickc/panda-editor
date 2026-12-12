@@ -2476,6 +2476,7 @@ dependencies = [
  "git2",
  "libz-sys",
  "panda-gitmem",
+ "pandablack",
  "pandadown",
  "ropey",
  "rusqlite",
@@ -2531,6 +2532,15 @@ dependencies = [
  "tokio-native-tls",
  "tokio-tungstenite",
  "tower",
+]
+
+[[package]]
+name = "pandablack"
+version = "0.1.0"
+dependencies = [
+ "pandadown",
+ "panir",
+ "saphyr-parser",
 ]
 
 [[package]]
