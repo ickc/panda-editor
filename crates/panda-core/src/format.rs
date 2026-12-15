@@ -722,18 +722,34 @@ mod tests {
     }
 
     /// The text's table commands write grid tables (DESIGN, "Tables in
-    /// the text"), which the default profile writes as pipe tables when
-    /// they fit (pandablack's style): known (DESIGN,
-    /// "Formatting"). This says what happens today, so that a change of
-    /// either side is seen.
+    /// the text"); the default profile keeps a grid table a grid table,
+    /// even where it fits a pipe table (pandablack's pfm profiles read and
+    /// write with pandadown's table_syntax),
+    /// so Insert Table and Format Document leave each other's
+    /// tables as they are.
     #[test]
-    fn a_grid_table_that_fits_a_pipe_table_becomes_one() {
+    fn a_grid_table_that_fits_a_pipe_table_stays_a_grid_table() {
         let profile = Profile::recommended("pfm").unwrap();
         let grid = "+-----+----+\n| a   | bb |\n+=====+====+\n| ccc | d  |\n+-----+----+\n";
-        let edits = format_with(grid, &profile).unwrap();
+        assert!(format_with(grid, &profile).unwrap().is_empty());
+        // drawn wider by hand: formatted, as a grid table
+        let wide = "+---------+------+\n| a       | bb   |\n+=========+======+\n| ccc     | d    |\n+---------+------+\n";
+        assert_eq!(applied(wide, &format_with(wide, &profile).unwrap()), grid);
+        // with a caption: the table's syntax is not written
+        let captioned = format!("{grid}\n: A table {{#t}}\n");
+        assert!(format_with(&captioned, &profile).unwrap().is_empty());
+    }
+
+    /// A pipe table stays a pipe table.
+    #[test]
+    fn a_pipe_table_stays_a_pipe_table() {
+        let profile = Profile::recommended("pfm").unwrap();
+        let pipe = "| a   | bb |\n|-----|----|\n| ccc | d  |\n";
+        assert!(format_with(pipe, &profile).unwrap().is_empty());
+        let crooked = "|a|bb|\n|-|-|\n|ccc|d|\n";
         assert_eq!(
-            applied(grid, &edits),
-            "| a   | bb |\n|-----|----|\n| ccc | d  |\n"
+            applied(crooked, &format_with(crooked, &profile).unwrap()),
+            pipe
         );
     }
 }
