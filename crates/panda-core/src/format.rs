@@ -426,13 +426,13 @@ mod tests {
     fn a_rejection_names_the_line() {
         let (_d, lib) = library();
         let cx = cx(&lib);
-        // a note in a metadata field: pandadown's pfm writer cannot write
-        // it back (pandablack's own example), on the title's line
-        let text = "---\ntitle: a^[note]\n---\n\nx  y\n";
+        // a note whose only content is an image: pandadown's pfm writer
+        // writes it as a figure (pandablack's own example), on its line
+        let text = "x\n\na^[![b](c.png)]\n";
         match format(&cx, "a.md", Kind::Markdown, text, 0) {
             Err(Refused::Rejected(m)) => assert_eq!(
                 m,
-                "Not formatted: this note would read differently after formatting (line 2)."
+                "Not formatted: this note would read differently after formatting (line 3)."
             ),
             other => panic!("{other:?}"),
         }

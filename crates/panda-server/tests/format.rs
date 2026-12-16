@@ -84,7 +84,9 @@ async fn a_note_is_formatted_by_edits_the_page_pushes() {
 #[tokio::test]
 async fn a_rejection_and_a_refusal_in_words() {
     let s = start().await;
-    std::fs::write(s.file("t.md"), "---\ntitle: a^[note]\n---\n\nx  y\n").unwrap();
+    // a note whose only content is an image: pandadown's pfm writer writes
+    // it as a figure, so the HTML check rejects it
+    std::fs::write(s.file("t.md"), "x\n\na^[![b](c.png)]\n").unwrap();
     std::fs::write(s.file("c.py"), "x  = 1\n").unwrap();
     std::fs::create_dir(s.file("old")).unwrap();
     std::fs::write(s.file("old/n.md"), "a  b\n").unwrap();
@@ -101,7 +103,7 @@ async fn a_rejection_and_a_refusal_in_words() {
     assert_eq!(a["code"], "format", "{a}");
     assert_eq!(
         a["message"],
-        "Not formatted: this note would read differently after formatting (line 2)."
+        "Not formatted: this note would read differently after formatting (line 3)."
     );
     // pandoc's markdown: greyed at the opening, and said
     let o = c.request(json!({"t": "open", "path": "old/n.md"})).await;
