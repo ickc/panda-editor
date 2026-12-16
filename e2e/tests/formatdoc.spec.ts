@@ -147,13 +147,13 @@ test("typing while it formats is kept: an edit it touches is left out", async ({
 
 test("a rejection says the line, and changes nothing", async ({ page }, info) => {
   const name = docName(info, "fmt-rejected");
-  // a note in a metadata field, which the writer cannot write back
-  const text = "---\ntitle: a^[note]\n---\n\nx  y\n";
+  // a note whose only content is an image, which the writer writes as a figure
+  const text = "x\n\na^[![b](c.png)]\n";
   writeDoc(name, text);
   await openDoc(page, name, text);
   await page.locator(".cm-content").click();
   await formatFromList(page);
-  await expect(answer(page)).toHaveText(/Not formatted: this note would read differently after formatting \(line 2\)\./);
+  await expect(answer(page)).toHaveText(/Not formatted: this note would read differently after formatting \(line 3\)\./);
   expect(await editorDoc(page)).toBe(text);
 });
 

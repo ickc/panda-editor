@@ -857,6 +857,7 @@ fn misfit_words(m: &Misfit) -> String {
         Misfit::Foot => "a foot".into(),
         Misfit::Bodies(n) => format!("{n} bodies"),
         Misfit::Attributes => "attributes of a row or a part".into(),
+        Misfit::NoHead => "no head row".into(),
     }
 }
 
