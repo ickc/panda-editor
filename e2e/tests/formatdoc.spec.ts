@@ -147,8 +147,8 @@ test("typing while it formats is kept: an edit it touches is left out", async ({
 
 test("a rejection says the line, and changes nothing", async ({ page }, info) => {
   const name = docName(info, "fmt-rejected");
-  // a note whose only content is an image, which the writer writes as a figure
-  const text = "x\n\na^[![b](c.png)]\n";
+  // emphasis inside emphasis that opens mid-word, which the writer cannot write
+  const text = "x\n\no*b***b*o*\n";
   writeDoc(name, text);
   await openDoc(page, name, text);
   await page.locator(".cm-content").click();

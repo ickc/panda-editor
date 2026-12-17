@@ -426,9 +426,9 @@ mod tests {
     fn a_rejection_names_the_line() {
         let (_d, lib) = library();
         let cx = cx(&lib);
-        // a note whose only content is an image: pandadown's pfm writer
-        // writes it as a figure (pandablack's own example), on its line
-        let text = "x\n\na^[![b](c.png)]\n";
+        // emphasis inside emphasis that opens mid-word: pandadown's pfm
+        // writer cannot write it (pandablack's own example), on its line
+        let text = "x\n\no*b***b*o*\n";
         match format(&cx, "a.md", Kind::Markdown, text, 0) {
             Err(Refused::Rejected(m)) => assert_eq!(
                 m,
