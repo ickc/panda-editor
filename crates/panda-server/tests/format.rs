@@ -84,9 +84,9 @@ async fn a_note_is_formatted_by_edits_the_page_pushes() {
 #[tokio::test]
 async fn a_rejection_and_a_refusal_in_words() {
     let s = start().await;
-    // a note whose only content is an image: pandadown's pfm writer writes
-    // it as a figure, so the HTML check rejects it
-    std::fs::write(s.file("t.md"), "x\n\na^[![b](c.png)]\n").unwrap();
+    // emphasis inside emphasis that opens mid-word: pandadown's pfm writer
+    // cannot write it, so the HTML check rejects it
+    std::fs::write(s.file("t.md"), "x\n\no*b***b*o*\n").unwrap();
     std::fs::write(s.file("c.py"), "x  = 1\n").unwrap();
     std::fs::create_dir(s.file("old")).unwrap();
     std::fs::write(s.file("old/n.md"), "a  b\n").unwrap();
