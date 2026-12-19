@@ -1108,16 +1108,24 @@ body[data-sidebar="hidden"] #work {
   height: 100%;
   font-size: var(--write-size, 16px);
 }
-/* the text as typed, every character its own: a font's ligatures (Fira
-   Code's, JetBrains Mono's) drew `:::` and `</` as one glyph
-   (VS Code's default, editor.fontLigatures off) */
+/* a font's ligatures (`=>` as one glyph): the person's settings,
+   write.ligatures and code.ligatures (look.ts), off by default as in VS
+   Code, so each character typed is drawn as itself (
+   `:::` and `</` were drawn as one glyph) */
 #editor,
-#table-editor,
+#table-editor {
+  font-variant-ligatures: var(--write-ligatures, none);
+}
 pre,
 code,
 kbd,
-samp {
-  font-variant-ligatures: none;
+samp,
+#editor .pd-text,
+#editor .ps-code,
+#editor .ps-raw-inline,
+#editor .ps-code-block,
+#editor .ps-raw-block {
+  font-variant-ligatures: var(--code-ligatures, none);
 }
 #editor .cm-scroller {
   font-family: var(--write-font, var(--panda-mono));

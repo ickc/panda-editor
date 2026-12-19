@@ -21,6 +21,9 @@ export interface SideSettings {
   font: string;
   /** Pixels. */
   size: number;
+  /** Whether the font's ligatures are drawn (off for writing, on for
+   * reading, by default). */
+  ligatures: boolean;
 }
 
 export interface LookSettings {
@@ -29,16 +32,16 @@ export interface LookSettings {
   /** What is fixed-width and not the person's writing (code in the
    * preview, files of code, the text view, code spans and blocks in the
    * editor): a CSS font list, "" for Panda's own. */
-  code: { font: string };
+  code: { font: string; ligatures: boolean };
   /** The formulas' font, one of the core's `MATH_FONTS` (mathfonts.ts). */
   math: { font: string };
 }
 
 /** Panda's own, as the core's (`user.rs`). */
 export const DEFAULT_LOOK: LookSettings = {
-  write: { ground: "auto", font: "", size: 16 },
-  read: { ground: "auto", font: "", size: 17 },
-  code: { font: "" },
+  write: { ground: "auto", font: "", size: 16, ligatures: false },
+  read: { ground: "auto", font: "", size: 17, ligatures: true },
+  code: { font: "", ligatures: false },
   math: { font: "tex" },
 };
 
@@ -91,11 +94,11 @@ export class Look {
     this.els.mark.dataset["ground"] = narrow && !this.layout.menuShown ? bar : write;
     this.els.reading.dataset["ground"] = read;
     side(root.style, "write", this.settings.write);
-    codeFont(root.style, this.settings.code.font);
+    codeFont(root.style, this.settings.code);
     this.preview.setRoot((frameRoot) => {
       frameRoot.dataset["ground"] = read;
       side(frameRoot.style, "read", this.settings.read);
-      codeFont(frameRoot.style, this.settings.code.font);
+      codeFont(frameRoot.style, this.settings.code);
     });
     if (this.themeColor !== null) {
       // (the bar's colour, as the style sheet computes it from the tokens)
@@ -106,9 +109,11 @@ export class Look {
 
 /** The code font as a custom property (style.css's `--mono` and
  * preview.css read it, with Panda's own list as their fallback). */
-function codeFont(style: CSSStyleDeclaration, font: string): void {
-  if (font === "") style.removeProperty("--code-font");
-  else style.setProperty("--code-font", font);
+function codeFont(style: CSSStyleDeclaration, code: LookSettings["code"]): void {
+  if (code.font === "") style.removeProperty("--code-font");
+  else style.setProperty("--code-font", code.font);
+  // (older cores send no `ligatures`: the default, off)
+  style.setProperty("--code-ligatures", code.ligatures === true ? "normal" : "none");
 }
 
 /** A side's font and size as custom properties (style.css and
@@ -117,4 +122,6 @@ function side(style: CSSStyleDeclaration, name: string, s: SideSettings): void {
   if (s.font === "") style.removeProperty(`--${name}-font`);
   else style.setProperty(`--${name}-font`, s.font);
   style.setProperty(`--${name}-size`, `${s.size}px`);
+  // (font-variant-ligatures: style.css and preview.css)
+  style.setProperty(`--${name}-ligatures`, (s.ligatures ?? name === "read") ? "normal" : "none");
 }
