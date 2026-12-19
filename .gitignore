@@ -12,3 +12,4 @@ playwright-report/
 /manual/.panda/
 # libpandoc's release, fetched by scripts/libpandoc.sh for the Site view's build
 /.libpandoc
+/.libpandoc.old
