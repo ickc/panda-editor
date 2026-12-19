@@ -37,9 +37,9 @@ While you are still typing in the file, Panda waits for a moment before it says 
 
 ```json
 {
-  "write": { "ground": "auto", "font": "", "size": 16 },
-  "read": { "ground": "auto", "font": "", "size": 17 },
-  "code": { "font": "" },
+  "write": { "ground": "auto", "font": "", "size": 16, "ligatures": false },
+  "read": { "ground": "auto", "font": "", "size": 17, "ligatures": true },
+  "code": { "font": "", "ligatures": false },
   "math": { "font": "tex" },
   "indent": 4,
   "paste": "markdown",
@@ -58,7 +58,7 @@ The file is strict JSON: no comments, and no comma after the last item.
 **`read`**
 : The preview's side.
 
-Each of the two has three keys:
+Each of the two has four keys:
 
 - `ground`: light or dark.
   `"ink"` is light text on black, `"paper"` black text on white, and `"system"` follows your system's light or dark setting.
@@ -68,10 +68,15 @@ Each of the two has three keys:
   Letters, digits, spaces, commas, quotes, hyphens, underscores and full stops are allowed.
 - `size`: the size of the text in pixels, a whole number from 12 to 32.
   Panda's own are 16 for writing and 17 for reading.
+- `ligatures`: `true` draws the font's ligatures (in a font that has them, `=>` or `!=` as one glyph), `false` draws each character as itself.
+  Off for writing, so what you type is drawn as you typed it (as in VS Code), and on for reading.
 
 **`code.font`**
 : The font of fixed width: code in the editor and in the preview, and files shown as text.
   The same rule as the other fonts; `""` is Panda's own.
+
+**`code.ligatures`**
+: `true` draws the code font's ligatures, in the editor and in the preview; `false`, the default, draws each character as itself.
 
 **`math.font`**
 : The font of formulas, one of the eleven fonts of MathJax 4, by its short name: `"tex"` (the default, the font of TeX), `"asana"` (Asana Math), `"bonum"` (TeX Gyre Bonum Math), `"dejavu"` (TeX Gyre DejaVu Math), `"fira"` (Fira Math), `"modern"` (Latin Modern Math), `"newcm"` (New Computer Modern Math), `"pagella"` (TeX Gyre Pagella Math), `"schola"` (TeX Gyre Schola Math), `"stix2"` (STIX Two Math) or `"termes"` (TeX Gyre Termes Math).

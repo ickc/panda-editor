@@ -462,3 +462,27 @@ test("the wheel may put the cursor at the bottom edge; the next key brings the g
   expect((await where(page)).top).toBeLessThan(4 * before.line + 6);
   await page.context().close();
 });
+
+test("a page of room below the last line: the end of a note scrolls to the top, and typing there never presses the end of what scrolls", async ({ browser }, info) => {
+  const page = await openNote(browser, docName(info, "bounce-room"), { markup: "hidden", preview: "shown" }, { width: 1280, height: 800 });
+  await placeCursor(page, "end");
+  const room = () =>
+    page.evaluate(() => {
+      const content = document.querySelector(".cm-content") as HTMLElement;
+      const s = content.closest(".cm-scroller") as HTMLElement;
+      return { pad: parseFloat(getComputedStyle(content).paddingBottom), client: s.clientHeight, spare: s.scrollHeight - s.clientHeight - s.scrollTop };
+    });
+  await expect.poll(async () => (await room()).pad).toBeGreaterThan(0);
+  const r = await room();
+  // a page less about a line
+  expect(r.pad).toBeGreaterThanOrEqual(r.client - 60);
+  expect(r.pad).toBeLessThanOrEqual(r.client);
+  // Returns and words at the end: there is always more to scroll below
+  for (let i = 0; i < 8; i++) {
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("more words");
+  }
+  await page.waitForTimeout(300);
+  expect((await room()).spare).toBeGreaterThan(100);
+  await page.context().close();
+});

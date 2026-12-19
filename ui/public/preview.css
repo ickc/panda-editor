@@ -17,6 +17,8 @@ body {
   padding: 1.25rem max(1.25rem, env(safe-area-inset-right)) 5rem max(1.25rem, env(safe-area-inset-left));
   font-family: var(--read-font, ui-serif, "New York", "Iowan Old Style", Charter, Georgia, serif);
   font-size: var(--read-size, 17px);
+  /* the person's read.ligatures (look.ts), on by default */
+  font-variant-ligatures: var(--read-ligatures, normal);
   line-height: 1.55;
   color: var(--text);
   background: var(--ground);
@@ -151,6 +153,9 @@ kbd,
 samp {
   font-family: var(--code-font, ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace);
   font-size: 0.85em;
+  /* the person's code.ligatures (look.ts), off by default as in VS Code
+     */
+  font-variant-ligatures: var(--code-ligatures, none);
 }
 code {
   padding: 0.1em 0.3em;

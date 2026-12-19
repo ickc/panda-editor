@@ -1108,14 +1108,34 @@ body[data-sidebar="hidden"] #work {
   height: 100%;
   font-size: var(--write-size, 16px);
 }
+/* a font's ligatures (`=>` as one glyph): the person's settings,
+   write.ligatures and code.ligatures (look.ts), off by default as in VS
+   Code, so each character typed is drawn as itself (
+   `:::` and `</` were drawn as one glyph) */
+#editor,
+#table-editor {
+  font-variant-ligatures: var(--write-ligatures, none);
+}
+pre,
+code,
+kbd,
+samp,
+#editor .pd-text,
+#editor .ps-code,
+#editor .ps-raw-inline,
+#editor .ps-code-block,
+#editor .ps-raw-block {
+  font-variant-ligatures: var(--code-ligatures, none);
+}
 #editor .cm-scroller {
   font-family: var(--write-font, var(--panda-mono));
   line-height: 1.55;
 }
 #editor .cm-content {
-  /* (below the last line: room for the gap kept under the cursor, three
-     lines of 1.55em, margin.ts; and the top's padding again) */
-  padding: 1.25rem 0 calc(3 * 1.55em + 1.25rem);
+  /* (below the last line: a page of room, --room from margin.ts, at
+     least the gap kept under the cursor, three lines of 1.55em, and the
+     top's padding again) */
+  padding: 1.25rem 0 max(calc(3 * 1.55em + 1.25rem), var(--room, 0px));
   caret-color: var(--text);
 }
 /* (the text's margins, which what is drawn in place keeps to: drawn.css) */

@@ -8,9 +8,9 @@
 //!
 //! ```json
 //! {
-//!   "write": { "ground": "auto", "font": "", "size": 16 },
-//!   "read": { "ground": "auto", "font": "", "size": 17 },
-//!   "code": { "font": "" },
+//!   "write": { "ground": "auto", "font": "", "size": 16, "ligatures": false },
+//!   "read": { "ground": "auto", "font": "", "size": 17, "ligatures": true },
+//!   "code": { "font": "", "ligatures": false },
 //!   "math": { "font": "tex" },
 //!   "indent": 4,
 //!   "paste": "markdown",
@@ -68,6 +68,10 @@ pub struct Side {
     pub font: String,
     /// Pixels.
     pub size: u32,
+    /// Whether the font's ligatures are drawn (`=>` as one glyph): off
+    /// for writing, as VS Code's default, so each character typed is
+    /// drawn as itself; on for reading.
+    pub ligatures: bool,
 }
 
 /// The font of what is fixed-width and not the person's writing: code in
@@ -77,6 +81,8 @@ pub struct Side {
 pub struct Code {
     /// A CSS font-family list; empty for Panda's own.
     pub font: String,
+    /// Whether the font's ligatures are drawn: off by default (VS Code's).
+    pub ligatures: bool,
 }
 
 /// The formulas' font: one of MathJax 4's own that Panda carries
@@ -234,11 +240,13 @@ impl Default for UserSettings {
                 ground: Ground::Auto,
                 font: String::new(),
                 size: 16,
+                ligatures: false,
             },
             read: Side {
                 ground: Ground::Auto,
                 font: String::new(),
                 size: 17,
+                ligatures: true,
             },
             code: Code::default(),
             math: Math::default(),
@@ -379,9 +387,10 @@ fn side(name: &str, value: &Value, default: &Side, last: &Side, notes: &mut Vec<
             "ground" => out.ground = ground(name, v, last.ground, notes),
             "font" => out.font = font(name, v, &last.font, notes),
             "size" => out.size = size(name, v, last.size, notes),
+            "ligatures" => out.ligatures = flag(name, key, v, last.ligatures, notes),
             _ => notes.push(format!(
-                "the key \"{name}.{key}\" is not known (the keys are \"ground\", \"font\" and \
-                 \"size\"), so it was left out"
+                "the key \"{name}.{key}\" is not known (the keys are \"ground\", \"font\", \
+                 \"size\" and \"ligatures\"), so it was left out"
             )),
         }
     }
@@ -411,12 +420,37 @@ fn only_font<'a>(
 }
 
 fn code(value: &Value, last: &Code, notes: &mut Vec<String>) -> Code {
-    match only_font("code", value, "{\"font\": \"Menlo\"}", notes) {
-        None => last.clone(),
-        Some(None) => Code::default(),
-        Some(Some(v)) => Code {
-            font: font("code", v, &last.font, notes),
-        },
+    let Value::Object(m) = value else {
+        notes.push(
+            "\"code\" must be an object such as {\"font\": \"Menlo\"}, so it stays as it was"
+                .to_string(),
+        );
+        return last.clone();
+    };
+    let mut out = Code::default();
+    for (key, v) in m {
+        match key.as_str() {
+            "font" => out.font = font("code", v, &last.font, notes),
+            "ligatures" => out.ligatures = flag("code", key, v, last.ligatures, notes),
+            _ => notes.push(format!(
+                "the key \"code.{key}\" is not known (the keys are \"font\" and \"ligatures\"), \
+                 so it was left out"
+            )),
+        }
+    }
+    out
+}
+
+/// `true` or `false` for `name.key`; else a sentence and `last`.
+fn flag(name: &str, key: &str, v: &Value, last: bool, notes: &mut Vec<String>) -> bool {
+    match v {
+        Value::Bool(b) => *b,
+        _ => {
+            notes.push(format!(
+                "\"{name}.{key}\" is {v}; it takes true or false, so it stays {last}"
+            ));
+            last
+        }
     }
 }
 
@@ -883,10 +917,24 @@ mod tests {
     }
 
     #[test]
+    fn ligatures_on_and_off() {
+        let s = ok(r#"{"write": {"ligatures": true}, "code": {"ligatures": true}}"#);
+        assert!(s.write.ligatures && s.code.ligatures && s.read.ligatures);
+        let s = ok(r#"{"read": {"ligatures": false}}"#);
+        assert!(!s.write.ligatures && !s.code.ligatures && !s.read.ligatures);
+        let mut last = UserSettings::default();
+        last.code.ligatures = true;
+        let l = parse(r#"{"code": {"ligatures": "yes"}}"#, &last);
+        assert!(l.settings.code.ligatures);
+        assert_eq!(l.notes.len(), 1, "{:?}", l.notes);
+        assert!(l.notes[0].contains("takes true or false"), "{}", l.notes[0]);
+    }
+
+    #[test]
     fn written_as_the_protocol_sends_it() {
         assert_eq!(
             serde_json::to_string(&UserSettings::default()).unwrap(),
-            r#"{"write":{"ground":"auto","font":"","size":16},"read":{"ground":"auto","font":"","size":17},"code":{"font":""},"math":{"font":"tex"},"indent":4,"paste":"markdown","format_on_save":"off"}"#
+            r#"{"write":{"ground":"auto","font":"","size":16,"ligatures":false},"read":{"ground":"auto","font":"","size":17,"ligatures":true},"code":{"font":"","ligatures":false},"math":{"font":"tex"},"indent":4,"paste":"markdown","format_on_save":"off"}"#
         );
     }
 
