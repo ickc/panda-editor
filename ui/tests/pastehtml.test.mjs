@@ -169,7 +169,7 @@ const EXPECT = {
   "images that are not kept": "**i**",
   "what is not text, with its content": "form text\n\n**kept**",
   "comments and hidden text": "**v**",
-  "pandoc's syntax in text": "**p** \\$x$ $5 \\@doe a@b.org H\\~2\\~O 2\\^10\\^ \\[\\^1\\] \\[t\\]\\{.c\\} \\`x\\`\\{=html\\} \\=\\=mark\\=\\= \\<http://example.org> \\\\(x\\\\) :smile:",
+  "pandoc's syntax in text": "**p** \\$x$ $5 \\@doe a@b.org H\\~2\\~O 2\\^10\\^ \\[\\^1\\] \\[t\\]\\{.c\\} \\`x\\`\\{=html\\} \\=\\=mark\\=\\= \\<http://example.org> \\\\(x\\\\) \\:smile:",
   "an image's ! before a link": "**x**\\![y](https://example.org/i.png)",
   "a heading with a link and a line break": "## A [link](https://example.org/) and more",
   "markup split across elements": "**s** \\<script\\> \\&lt; \\=\\=x\\=\\= \\[*a*\\](javascript:alert(1))",
@@ -250,8 +250,9 @@ test("the reader of pandadown finds no raw HTML and no address of another scheme
   const links = [...nodes(read(EXPECT["an address that tries to end its link and start another"]).blocks)].filter((n) => n.t === "Link");
   assert.deepEqual(
     links.map((l) => l.c[2][0]),
-    // (pandadown writes the brackets as the address's own escapes)
-    ["https://example.org/a)%20%5Bx%5D(javascript:alert(1)"],
+    // (its brackets kept, as commonmark_x reads an address: pfm since
+    // 2026-12-16; pandoc's markdown percent-encoded them)
+    ["https://example.org/a)%20[x](javascript:alert(1)"],
   );
 });
 
@@ -267,6 +268,9 @@ test("escapeText: what is syntax only where it is", () => {
   assert.equal(escapeText("x <"), "x \\<");
   assert.equal(escapeText("x &"), "x \\&");
   assert.equal(escapeText("wow!"), "wow\\!");
+  // an emoji's name between colons; a lone colon is text
+  assert.equal(escapeText("a :smile: b: c :x"), "a \\:smile: b: c :x");
+  assert.equal(escapeText(":+1:"), "\\:+1:");
 });
 
 test("destination: the web's and mail's addresses, nothing in them that ends the link", () => {

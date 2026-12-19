@@ -70,3 +70,8 @@ git2 = { version = "0.21", default-features = false, features = ["vendored-libgi
 russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-gcm", "kex-mlkem", "key-rsa"] }
 # the key's seed wiped from memory when dropped
 zeroize = "1"
+
+# libpandoc-rs hashes libpandoc.wasm (62 MB) to find its compiled module:
+# 0.7 s unoptimised, under the Site view's page limit in debug builds
+[profile.dev.package.sha2]
+opt-level = 3

@@ -201,12 +201,13 @@ export function markdownLink(text: string, from: string, to: string): string {
 /** `text` with what Markdown (pandoc's, with its extensions) would read as
  * syntax in a link's text backslash-escaped: brackets, emphasis, code,
  * math, sub- and superscript (and a note's `^`), strikeout, raw HTML, a
- * citation's `@`, a highlight's `==`, a table's pipe, and the `&` of a
- * character reference. An `_` or `@` inside a word is left as it is (it is
- * no syntax there). */
+ * citation's `@`, a highlight's `==`, a table's pipe, an emoji's `:`
+ * (`:smile:`), and the `&` of a character reference. An `_` or `@`
+ * inside a word is left as it is (it is no syntax there). */
 export function escapeText(text: string): string {
   const word = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
-  return text.replace(/[\\`*_[\]<>$~^@&=|]/g, (c: string, i: number) => {
+  return text.replace(/[\\`*_[\]<>$~^@&=|:]/g, (c: string, i: number) => {
+    if (c === ":") return /^:[A-Za-z0-9_+-]+:/.test(text.slice(i)) ? "\\:" : c;
     if ((c === "_" || c === "@") && word(text[i - 1]) && word(text[i + 1])) return c;
     if (c === "&" && !/^&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);/.test(text.slice(i))) return c;
     if (c === "=" && text[i - 1] !== "=" && text[i + 1] !== "=") return c;
