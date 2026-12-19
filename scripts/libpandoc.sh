@@ -5,8 +5,10 @@
 # (an unpacked release) and LIBPANDOC_WASM (libpandoc.wasm, which runs
 # pandoc in a directory sandbox for a restricted library). Set already,
 # they are kept; unset, libpandoc's `continuous` release is fetched once
-# into .libpandoc/ (git-ignored; delete it to fetch again) and checked
-# against the release's SHA256SUMS.
+# into .libpandoc/ (git-ignored) and checked against the release's
+# SHA256SUMS, and fetched again whenever `continuous` has moved (its
+# SHA256SUMS compared, when `gh` can reach it: a copy kept from before
+# pandoc 3.15 went on building with pandoc 3.14, 2026-12-19).
 if [ -z "${LIBPANDOC_PREFIX:-}" ]; then
     case "$(uname -s)-$(uname -m)" in
         Linux-x86_64) libpandoc_subdir=linux-64 ;;
@@ -15,6 +17,14 @@ if [ -z "${LIBPANDOC_PREFIX:-}" ]; then
         Darwin-arm64) libpandoc_subdir=osx-arm64 ;;
         *) echo "libpandoc.sh: set LIBPANDOC_PREFIX" >&2; exit 1 ;;
     esac
+    if [ -f .libpandoc/SHA256SUMS ]; then
+        libpandoc_now=$(gh release download continuous -R ickc/libpandoc -p SHA256SUMS -O - 2>/dev/null || true)
+        if [ -n "$libpandoc_now" ] && [ "$libpandoc_now" != "$(cat .libpandoc/SHA256SUMS)" ]; then
+            echo "libpandoc.sh: libpandoc's continuous has moved: fetched again" >&2
+            rm -rf .libpandoc.old && mv .libpandoc .libpandoc.old
+        fi
+        unset libpandoc_now
+    fi
     if [ ! -d ".libpandoc/$libpandoc_subdir" ]; then
         mkdir -p .libpandoc
         (
