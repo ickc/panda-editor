@@ -56,13 +56,17 @@ const SCHEMES = new Set(["http:", "https:", "mailto:"]);
 /** A code block's language as an info string may hold it. */
 const LANGUAGE = /(?:^|\s)(?:language|lang|highlight-source|highlight-text)-([A-Za-z0-9_+#.-]{1,40})(?:\s|$)/;
 
+/** An emoji's name between colons, as pfm (commonmark_x) reads it. */
+const EMOJI = /^:[A-Za-z0-9_+-]+:/;
+
 /** Text escaped so that the reader reads it as the same text (pfm:
  * CommonMark's rules and pandoc's extensions), as paths.ts's
  * `escapeText` does for a link's text: a backslash, brackets, braces
  * (attributes), emphasis, code, strikeout and subscript, superscript and
  * a note's `^`, a highlight's `==`, a tag's or a comment's `<`, a
  * formula's `$` (not before a digit or a space, where pandoc opens none),
- * a citation's `@` and an entity's `&`; an `_` or `@` inside a word is
+ * a citation's `@`, an entity's `&` and an emoji's `:` (`:smile:`); an
+ * `_` or `@` inside a word is
  * left (no syntax there). Turndown's own escapes leave out `<` and `&`
  * (its issue 395) and pandoc's syntax. A text node may begin a line, so
  * what is special at a line's beginning is escaped at the node's too (a
@@ -74,8 +78,9 @@ const LANGUAGE = /(?:^|\s)(?:language|lang|highlight-source|highlight-text)-([A-
 export function escapeText(text: string): string {
   const word = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
   return text
-    .replace(/[\\`*_[\]{}<$~^@&=|]/g, (c: string, i: number) => {
+    .replace(/[\\`*_[\]{}<$~^@&=|:]/g, (c: string, i: number) => {
       const next = text[i + 1];
+      if (c === ":") return EMOJI.test(text.slice(i)) ? "\\:" : c;
       // (at the node's end the next node may make it syntax: escaped)
       if (next === undefined) return "\\" + c;
       if ((c === "_" || c === "@") && word(text[i - 1]) && word(next)) return c;
