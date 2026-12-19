@@ -151,6 +151,9 @@ kbd,
 samp {
   font-family: var(--code-font, ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace);
   font-size: 0.85em;
+  /* code as typed: a font's ligatures (Fira Code's, JetBrains Mono's) made
+     `:::` and `</` one glyph (VS Code's default) */
+  font-variant-ligatures: none;
 }
 code {
   padding: 0.1em 0.3em;

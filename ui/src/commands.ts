@@ -293,6 +293,37 @@ function insertIndent(view: EditorView): boolean {
   return true;
 }
 
+/** Backspace in a line's leading spaces: back to the stop before, by
+ * the person's level, as Tab put them (VS Code's convention:
+ * CodeMirror's own goes by `indentUnit`, two spaces in a note, so a Tab
+ * of four took two Backspaces). Anything else, or a level of tabs: not
+ * taken. */
+export function deleteIndentStop(view: EditorView): boolean {
+  const { state } = view;
+  const indent = state.facet(indentSetting);
+  if (state.readOnly || indent === "tab") return false;
+  const ranges = state.selection.ranges;
+  if (ranges.some((r) => !r.empty)) return false;
+  const spans: { from: number; to: number }[] = [];
+  for (const r of ranges) {
+    const line = state.doc.lineAt(r.head);
+    const before = line.text.slice(0, r.head - line.from);
+    if (before.length === 0 || !/^ +$/.test(before)) return false;
+    const take = ((before.length - 1) % indent) + 1;
+    spans.push({ from: r.head - take, to: r.head });
+  }
+  view.dispatch(
+    state.update(
+      state.changeByRange((r) => {
+        const s = spans.find((x) => x.to === r.head)!;
+        return { changes: s, range: EditorSelection.cursor(s.from) };
+      }),
+      { scrollIntoView: true, userEvent: "delete.backward" },
+    ),
+  );
+  return true;
+}
+
 /** Tab and Shift-Tab, which never leave the text: in a list, its items move (`shiftItems`); elsewhere
  * spaces to the next tab stop, or the lines a level in or out. The key is
  * always taken: CodeMirror's Escape-then-Tab, or `editor.toggle_tab_focus`,
@@ -356,6 +387,8 @@ function toggleMark(kind: "strong" | "emphasis" | "strikeout"): (view: EditorVie
       while (from < to && /\s/.test(state.sliceDoc(from, from + 1))) from++;
       while (to > from && /\s/.test(state.sliceDoc(to - 1, to))) to--;
       if (from === to) return true;
+      // over more than one line: each block's text on its own
+      if (state.doc.lineAt(from).number !== state.doc.lineAt(to).number) return markLines(view, from, to, mark);
     }
     // (the selection stays on its text: CodeMirror moves it with the change)
     const remove = (a: number, b: number) => {
@@ -412,6 +445,87 @@ function toggleMark(kind: "strong" | "emphasis" | "strikeout"): (view: EditorVie
     });
     return true;
   };
+}
+
+/** A line that is no prose to mark: blank, a fence (code's or a div's),
+ * a table's row, a rule, HTML, a line of `$$`. */
+const UNMARKABLE = /^\s*$|^[ \t]*(?:`{3,}|~{3,}|:{3,}|\||<|\$\$|([-*_])(?:[ \t]*\1){2,}[ \t]*$)/;
+
+/** The pieces of `from`..`to` that a mark goes around when the selection
+ * crosses lines: on each line its text after a quote's, an item's or a
+ * heading's marker, inside its spaces; a paragraph's lines one piece,
+ * since emphasis may cross a line ending inside one. Lines that are no
+ * prose (`UNMARKABLE`, and in code, a table and the like by the reader)
+ * are passed over and end a piece. One mark around the whole would cross
+ * blocks: pandoc would read it as stars. Exported for the tests. */
+export function markPieces(state: EditorState, from: number, to: number): [number, number][] {
+  const syn = syntaxOf(state);
+  const opaque = (line: Line): boolean => {
+    if (syn === null || !syn.current(line.from, line.to)) return false;
+    return reaching(syn, line.from, line.to).some((i) => OPAQUE.includes(named(syn, i)));
+  };
+  const out: [number, number][] = [];
+  let joinable = false;
+  for (let n = state.doc.lineAt(from).number; n <= state.doc.lineAt(to).number; n++) {
+    const line = state.doc.line(n);
+    const lead = leadOf(line.text);
+    let rest = lead === null ? 0 : lead.end;
+    const heading = /^ {0,3}#{1,6}(?:[ \t]+|$)/.exec(line.text.slice(rest));
+    if (heading !== null) rest += heading[0].length;
+    if (UNMARKABLE.test(line.text.slice(rest)) || opaque(line)) {
+      joinable = false;
+      continue;
+    }
+    let a = Math.max(from, line.from + rest);
+    let b = Math.min(to, heading === null ? line.to : line.from + rest + line.text.slice(rest).replace(/[ \t]+#+[ \t]*$/, "").length);
+    while (a < b && /\s/.test(state.sliceDoc(a, a + 1))) a++;
+    while (b > a && /\s/.test(state.sliceDoc(b - 1, b))) b--;
+    if (a >= b) {
+      joinable = false;
+      continue;
+    }
+    // a paragraph's next line: no marker of its own, after a line of prose
+    // that ran to its end
+    const last = out[out.length - 1];
+    if (joinable && lead === null && heading === null && last !== undefined && a === line.from + rest) last[1] = b;
+    else out.push([a, b]);
+    joinable = heading === null && b === line.to;
+  }
+  return out;
+}
+
+/** `mark` around each piece of a selection over lines (`markPieces`); off
+ * each instead when every piece has it right around. */
+function markLines(view: EditorView, from: number, to: number, mark: string): boolean {
+  const { state } = view;
+  const width = mark.length;
+  const pieces = markPieces(state, from, to);
+  if (pieces.length === 0) return true;
+  // where a piece's marks are: right around it, or (its markers selected
+  // too) its own first and last characters; null for none
+  const marks = ([a, b]: [number, number]): [number, number] | null => {
+    const n = Math.min(count(state, a, mark[0]!, false), count(state, b, mark[0]!, true));
+    if (width === 2 ? n >= 2 : n % 2 === 1) return [a - width, b];
+    const inner = Math.min(count(state, a, mark[0]!, true), count(state, b, mark[0]!, false));
+    if (b - a > 2 * width && (width === 2 ? inner >= 2 : inner % 2 === 1)) return [a, b - width];
+    return null;
+  };
+  const found = pieces.map(marks);
+  const off = found.every((m) => m !== null);
+  const changes = pieces.flatMap(([a, b], i): ChangeSpec[] => {
+    const m = found[i];
+    return off && m
+      ? [
+          { from: m[0], to: m[0] + width },
+          { from: m[1], to: m[1] + width },
+        ]
+      : [
+          { from: a, insert: mark },
+          { from: b, insert: mark },
+        ];
+  });
+  view.dispatch({ changes, scrollIntoView: true, userEvent: off ? "delete" : "input" });
+  return true;
 }
 
 /** Strong's, emphasis's or strikeout's `mark` at one of several cursors: taken off
@@ -1226,7 +1340,7 @@ export const EDITOR_COMMANDS: Readonly<Record<string, EditorCommand>> = {
   "select.next_occurrence": { run: selectNextOccurrence, prevent: true },
   "select.all_occurrences": { run: (v) => select(v, allOccurrences(v.state)), prevent: true },
   // deleting
-  "delete.left": { run: (v) => deleteBracketPair(v) || cm.deleteCharBackward(v), prevent: true },
+  "delete.left": { run: (v) => deleteBracketPair(v) || deleteIndentStop(v) || cm.deleteCharBackward(v), prevent: true },
   "delete.right": { run: cm.deleteCharForward, prevent: true },
   "delete.word_left": { run: kill(cm.deleteGroupBackward, true), prevent: true },
   "delete.word_right": { run: kill(cm.deleteGroupForward, false), prevent: true },

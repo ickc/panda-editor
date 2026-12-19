@@ -6,9 +6,12 @@
 // puts any line anywhere; the gap comes back at the next key. In a short
 // editor (a phone's keyboard up) the gap is at most half of what is left
 // beside the cursor's line, so that the cursor never stands still in a
-// band too thin to see. The text has room below its last line for the gap
-// (the content's bottom padding, style.css), so the gap holds at the end
-// of a note too.
+// band too thin to see. The text has a page of room below its last line
+// (the content's bottom padding, style.css, from `--room` here: VS Code's
+// and Zed's "scroll beyond last line", where the
+// gap alone still let the text bounce at a note's end on macOS), so the
+// gap holds at the end of a note too and typing there never presses the
+// end of what scrolls.
 //
 // CodeMirror's `cursorScrollMargin` is the margin of what keys scroll into
 // view (a transaction's `scrollIntoView`); explicit scrolls (a heading
@@ -30,20 +33,34 @@ export function gapFor(height: number, line: number): number {
   return Math.max(0, Math.min(GAP_LINES, Math.floor((lines - 1) / 2))) * line;
 }
 
-const setGap = StateEffect.define<number>();
-const gapField = StateField.define<number>({
-  create: () => 0,
-  update: (gap, tr) => tr.effects.reduce((g, e) => (e.is(setGap) ? e.value : g), gap),
-  provide: (f) =>
-    EditorView.cursorScrollMargin.from(f, (gap) => ({
+/** The room below the last line for an editor `height` pixels tall whose
+ * lines are `line` pixels: a page less a line, so that the last line can
+ * be scrolled to the top (VS Code's and Zed's convention). */
+export function roomFor(height: number, line: number): number {
+  return Math.max(0, Math.round(height - line));
+}
+
+interface Kept {
+  gap: number;
+  room: number;
+}
+
+const setGap = StateEffect.define<Kept>();
+const gapField = StateField.define<Kept>({
+  create: () => ({ gap: 0, room: 0 }),
+  update: (kept, tr) => tr.effects.reduce((k, e) => (e.is(setGap) ? e.value : k), kept),
+  provide: (f) => [
+    EditorView.cursorScrollMargin.from(f, (k) => ({
       x: 5,
-      y: Math.max(5, gap),
+      y: Math.max(5, k.gap),
     })),
+    EditorView.contentAttributes.from(f, (k) => ({ style: `--room: ${k.room}px` })),
+  ],
 });
 
 /** The gap kept now (pixels). */
 export function cursorGap(view: EditorView): number {
-  return Math.max(5, view.state.field(gapField, false) ?? 0);
+  return Math.max(5, view.state.field(gapField, false)?.gap ?? 0);
 }
 
 /** Keeps the gap's size to the editor's height and line height. */
@@ -59,10 +76,17 @@ export const keptGap: Extension = [
       }
       measure(): void {
         this.view.requestMeasure({
-          read: (view) => gapFor(view.scrollDOM.clientHeight, view.defaultLineHeight),
-          write: (gap, view) => {
+          read: (view) => ({
+            gap: gapFor(view.scrollDOM.clientHeight, view.defaultLineHeight),
+            room: roomFor(view.scrollDOM.clientHeight, view.defaultLineHeight),
+          }),
+          write: (kept, view) => {
+            const same = () => {
+              const now = view.state.field(gapField);
+              return now.gap === kept.gap && now.room === kept.room;
+            };
             // (no update is allowed during a measure: right after it)
-            if (gap !== view.state.field(gapField)) queueMicrotask(() => gap !== view.state.field(gapField) && view.dispatch({ effects: setGap.of(gap) }));
+            if (!same()) queueMicrotask(() => same() || view.dispatch({ effects: setGap.of(kept) }));
           },
         });
       }

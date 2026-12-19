@@ -949,6 +949,12 @@ pub fn target(base: &str, url: &str, new_window: bool) -> Target {
     if !new_window && (url == "about:blank" || url == "about:srcdoc") {
         return Target::Here;
     }
+    // the Site view's frame: this server's `/site/CAP/`, outside the secret
+    // path (site.rs, "The frame"); the web view asks for a frame's address
+    // as for the window's, and it went to the browser
+    if !new_window && site_frame(base, url) {
+        return Target::Here;
+    }
     let scheme = url.split_once(':').map(|(s, _)| s);
     match scheme {
         Some("http" | "https") if url[scheme.map_or(0, str::len)..].starts_with("://") => {
@@ -957,6 +963,23 @@ pub fn target(base: &str, url: &str, new_window: bool) -> Target {
         Some("mailto") => Target::Browser,
         _ => Target::Refused,
     }
+}
+
+/// Whether `url` is under `/site/` of the origin of the server at `base`
+/// (`http://127.0.0.1:PORT/SECRET/`): the Site view's frame and what its
+/// page loads.
+fn site_frame(base: &str, url: &str) -> bool {
+    let Some(rest) = base.strip_prefix("http://127.0.0.1:") else {
+        return false;
+    };
+    let Some((port, _)) = rest.split_once('/') else {
+        return false;
+    };
+    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    url.strip_prefix(&format!("http://127.0.0.1:{port}/site/"))
+        .is_some_and(|cap| !cap.is_empty())
 }
 
 /// The note an address of the page names (`BASE#PATH`, or
@@ -1124,10 +1147,11 @@ pub fn keeps(bases: &[String], committed: Option<&str>, file_window: bool) -> bo
     } else {
         Target::Here
     };
-    // ("": no server, so an empty page only)
+    // ("": no server, so an empty page only; a window never stays on the
+    // Site view's frame, which only a frame shows)
     std::iter::once("")
         .chain(bases.iter().map(String::as_str))
-        .any(|base| target(base, url, false) == want)
+        .any(|base| !site_frame(base, url) && target(base, url, false) == want)
 }
 
 /// The key the switcher's list gives Panda's own folder (the Mac's
@@ -1752,6 +1776,24 @@ mod tests {
         );
         assert_eq!(target("", "about:blank", false), Target::Here);
         assert_eq!(target(BASE, "about:blank", true), Target::Refused);
+        // the Site view's frame, outside the secret path; never a
+        // window of its own, never another port's
+        assert_eq!(
+            target(BASE, "http://127.0.0.1:4321/site/c4p/posts/a.html", false),
+            Target::Here
+        );
+        assert_eq!(
+            target(BASE, "http://127.0.0.1:4321/site/c4p/", true),
+            Target::Browser
+        );
+        assert_eq!(
+            target(BASE, "http://127.0.0.1:4322/site/c4p/", false),
+            Target::Browser
+        );
+        assert_eq!(
+            target(BASE, "http://127.0.0.1:4321/site/", false),
+            Target::Browser
+        );
         for web in [
             "https://example.com/",
             "http://example.com/a?b#c",
@@ -1817,6 +1859,8 @@ mod tests {
             assert!(!main(Some(host)), "{host}");
             assert!(!file(Some(host)), "{host}");
         }
+        // the Site view's frame, which a frame shows, never the window
+        assert!(!main(Some("http://127.0.0.1:4321/site/c4p/a.html")));
         // with no server, only an empty page
         assert!(keeps(&[], Some("about:blank"), false));
         assert!(!keeps(&[], Some(BASE), false));

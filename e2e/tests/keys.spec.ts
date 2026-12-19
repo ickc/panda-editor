@@ -17,6 +17,13 @@ async function secondary(page: Page): Promise<string> {
   return (await page.locator("html").getAttribute("data-keyboard")) === "apple" ? "Meta" : "Control";
 }
 
+/** The selection stretched to the end of the note, line by line. */
+async function toEnd(page: Page): Promise<void> {
+  const lines = await page.locator(".cm-content .cm-line").count();
+  for (let i = 0; i < lines; i++) await page.keyboard.press("Shift+ArrowDown");
+  await page.keyboard.press("Shift+End");
+}
+
 /** Puts the cursor at the start of line `n` (from 0) and selects its
  * first `chars` characters. */
 async function selectAt(page: Page, n: number, chars: number): Promise<void> {
@@ -151,6 +158,25 @@ test("strong and emphasis by their keys, on and off, around a selection and whil
   await expectOnDisk(name, "**one** two three **four** five *six*.!");
 });
 
+test("strong over several blocks: each block's text marked on its own, and off again", async ({ page }, info) => {
+  const name = docName(info, "keys-strong-blocks");
+  const text = "# Head\n\none\ntwo\n\n- item\n\n```\ncode\n```\n\n> quoted\n\nend";
+  writeDoc(name, text);
+  await openDoc(page, name, text);
+  const mod = await secondary(page);
+  // from the heading's text to the end of the note
+  await selectAt(page, 0, 0);
+  await toEnd(page);
+  await page.keyboard.press(`${mod}+b`);
+  const marked = "# **Head**\n\n**one\ntwo**\n\n- **item**\n\n```\ncode\n```\n\n> **quoted**\n\n**end**";
+  await expectOnDisk(name, marked);
+  // the same selection (moved with its text): the key takes them off
+  await selectAt(page, 0, 0);
+  await toEnd(page);
+  await page.keyboard.press(`${mod}+b`);
+  await expectOnDisk(name, text);
+});
+
 test("inside strong text the key takes its markers off, once the reader has seen it", async ({ page }, info) => {
   const name = docName(info, "keys-unwrap");
   const text = "a **strong word** and _an emphasis_ here";
@@ -246,6 +272,30 @@ test("Tab never leaves the text: spaces to the next stop, lines a level in and o
   await page.keyboard.press("Tab");
   expect(await inText(page)).toBe(false);
   await expectOnDisk(name, "ab  |   |\none\ntwo\nxthree");
+});
+
+test("Backspace in a line's leading spaces goes back to the stop before, as Tab put them", async ({ page }, info) => {
+  const name = docName(info, "keys-backspace-stop");
+  const text = "x";
+  writeDoc(name, text);
+  await openDoc(page, name, text);
+  await selectAt(page, 0, 0);
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expectOnDisk(name, "        x");
+  await page.keyboard.press("Backspace");
+  await expectOnDisk(name, "    x");
+  // a stop part way: back to the stop before
+  await page.keyboard.type("  ");
+  await page.keyboard.press("Backspace");
+  await expectOnDisk(name, "    x");
+  await page.keyboard.press("Backspace");
+  await expectOnDisk(name, "x");
+  // after text, one character as always
+  await page.keyboard.press("End");
+  await page.keyboard.type("  ");
+  await page.keyboard.press("Backspace");
+  await expectOnDisk(name, "x ");
 });
 
 test("brackets close themselves and are typed over; Backspace takes an empty pair; undo", async ({ page }, info) => {

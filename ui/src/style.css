@@ -1108,14 +1108,26 @@ body[data-sidebar="hidden"] #work {
   height: 100%;
   font-size: var(--write-size, 16px);
 }
+/* the text as typed, every character its own: a font's ligatures (Fira
+   Code's, JetBrains Mono's) drew `:::` and `</` as one glyph
+   (VS Code's default, editor.fontLigatures off) */
+#editor,
+#table-editor,
+pre,
+code,
+kbd,
+samp {
+  font-variant-ligatures: none;
+}
 #editor .cm-scroller {
   font-family: var(--write-font, var(--panda-mono));
   line-height: 1.55;
 }
 #editor .cm-content {
-  /* (below the last line: room for the gap kept under the cursor, three
-     lines of 1.55em, margin.ts; and the top's padding again) */
-  padding: 1.25rem 0 calc(3 * 1.55em + 1.25rem);
+  /* (below the last line: a page of room, --room from margin.ts, at
+     least the gap kept under the cursor, three lines of 1.55em, and the
+     top's padding again) */
+  padding: 1.25rem 0 max(calc(3 * 1.55em + 1.25rem), var(--room, 0px));
   caret-color: var(--text);
 }
 /* (the text's margins, which what is drawn in place keeps to: drawn.css) */
