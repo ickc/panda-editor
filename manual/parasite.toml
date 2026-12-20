@@ -8,7 +8,7 @@ description = "How to use Panda, the Markdown editor"
 # (where it is served: set it to the address of the site as deployed)
 url = "https://example.org/panda"
 lang = "en-US"
-theme = "para"
+theme = "ink"
 sitemap = true
 footer = "<p>© 2026 Kolen Cheung · GPL-2.0-or-later</p>"
 
