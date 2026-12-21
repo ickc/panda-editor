@@ -47,3 +47,7 @@ href = "settings.md"
 text = "Settings"
 
 [search]
+
+[images]
+# responsive images; AVIF needs libavif and aom in the pixi environment
+avif = true
