@@ -42,7 +42,11 @@ https="${PANDA_DEV_HTTPS:-8443}"
 pandoc_home="$home/libpandoc"
 mkdir -p "$pandoc_home/lib"
 for f in "$LIBPANDOC_PREFIX"/lib/libpandoc.*; do
-    if ! cmp -s "$f" "$pandoc_home/lib/$(basename "$f")"; then
+    # (the library is libpandoc.so.1; libpandoc.so is a link to it, which
+    # builds linked before it had the number still look for)
+    if [ -L "$f" ]; then
+        ln -sfn "$(readlink "$f")" "$pandoc_home/lib/.new" && mv "$pandoc_home/lib/.new" "$pandoc_home/lib/$(basename "$f")"
+    elif ! cmp -s "$f" "$pandoc_home/lib/$(basename "$f")"; then
         cp "$f" "$pandoc_home/lib/.new" && mv "$pandoc_home/lib/.new" "$pandoc_home/lib/$(basename "$f")"
     fi
 done

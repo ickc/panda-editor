@@ -858,6 +858,7 @@ fn misfit_words(m: &Misfit) -> String {
         Misfit::Bodies(n) => format!("{n} bodies"),
         Misfit::Attributes => "attributes of a row or a part".into(),
         Misfit::NoHead => "no head row".into(),
+        _ => "something a pipe table cannot hold".into(),
     }
 }
 
@@ -876,6 +877,7 @@ fn why(e: &TableError, what: &str) -> String {
         TableError::Parts => format!("The {what} cannot leave the table's head, body or foot."),
         TableError::Empty => format!("The table's last {what} cannot be deleted."),
         TableError::OutOfRange => format!("There is no {what} there."),
+        _ => format!("The table cannot be changed so at this {what}."),
     }
 }
 

@@ -7,7 +7,7 @@
       "site/licences/": "licences/libpandoc/"
     },
     "macOS": {
-      "frameworks": ["site/libpandoc.dylib"]
+      "frameworks": ["site/libpandoc.1.dylib"]
     }
   }
 }

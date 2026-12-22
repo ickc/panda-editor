@@ -9,7 +9,7 @@
 #       libpandoc.wasm; unset, scripts/libpandoc.sh fetches them with `gh`),
 #       finding libpandoc at `@executable_path/../Frameworks`, and puts in
 #       site/ what tauri.site.conf.json bundles: the worker (Contents/MacOS),
-#       libpandoc.dylib (Contents/Frameworks), libpandoc.wasm
+#       libpandoc.1.dylib (Contents/Frameworks), libpandoc.wasm
 #       (Contents/Resources) and libpandoc's licence texts
 #       (Contents/Resources/licences/libpandoc).
 #   bash site.sh stage-store
@@ -58,7 +58,7 @@ stage() {
     cd "$root"
     # shellcheck source=SCRIPTDIR/../../scripts/libpandoc.sh
     . scripts/libpandoc.sh
-    local lib=$LIBPANDOC_PREFIX/lib/libpandoc.dylib
+    local lib=$LIBPANDOC_PREFIX/lib/libpandoc.1.dylib
     [ -f "$lib" ] || { echo "site.sh: no $lib" >&2; exit 1; }
     [ -f "$LIBPANDOC_WASM" ] || { echo "site.sh: no $LIBPANDOC_WASM" >&2; exit 1; }
     # (libpandoc-sys's override of the rpath, for the bundle's layout)
@@ -70,16 +70,16 @@ stage() {
     rm -rf "$here/site"
     mkdir -p "$here/site/licences"
     cp "$target/release/panda-site" "$here/site/panda-site-$triple"
-    cp "$lib" "$here/site/libpandoc.dylib"
+    cp "$lib" "$here/site/libpandoc.1.dylib"
     cp "$LIBPANDOC_WASM" "$here/site/libpandoc.wasm"
-    chmod u+w "$here/site/panda-site-$triple" "$here/site/libpandoc.dylib"
-    # The library found by its rpath: its own name `@rpath/libpandoc.dylib`
+    chmod u+w "$here/site/panda-site-$triple" "$here/site/libpandoc.1.dylib"
+    # The library found by its rpath: its own name `@rpath/libpandoc.1.dylib`
     # (set if the release says another), and the worker naming it so.
     local id
-    id=$(otool -D "$here/site/libpandoc.dylib" | sed -n 2p)
-    if [ "$id" != "@rpath/libpandoc.dylib" ]; then
-        install_name_tool -id @rpath/libpandoc.dylib "$here/site/libpandoc.dylib"
-        install_name_tool -change "$id" @rpath/libpandoc.dylib "$here/site/panda-site-$triple"
+    id=$(otool -D "$here/site/libpandoc.1.dylib" | sed -n 2p)
+    if [ "$id" != "@rpath/libpandoc.1.dylib" ]; then
+        install_name_tool -id @rpath/libpandoc.1.dylib "$here/site/libpandoc.1.dylib"
+        install_name_tool -change "$id" @rpath/libpandoc.1.dylib "$here/site/panda-site-$triple"
     fi
     # libpandoc's licence texts: its own (GPL-2.0-or-later) and the notices
     # of what it is built from, the native library's and the wasm module's
@@ -99,10 +99,10 @@ stage() {
     # each rpath relative to the bundle (the release's library has
     # `@loader_path/libpandoc`, where pandoc's own libraries would be: its
     # osx-arm64 archive has none, the folder is empty, so it is not carried)
-    local bins=("$here/site/panda-site-$triple" "$here/site/libpandoc.dylib")
+    local bins=("$here/site/panda-site-$triple" "$here/site/libpandoc.1.dylib")
     local stray
     stray=$(otool -L "${bins[@]}" | grep -E '^[[:space:]]' |
-        grep -v -E '^[[:space:]]+(/usr/lib/|/System/Library/|@rpath/libpandoc\.dylib )' || true)
+        grep -v -E '^[[:space:]]+(/usr/lib/|/System/Library/|@rpath/libpandoc\.1\.dylib )' || true)
     stray+=$(otool -l "${bins[@]}" | grep -A2 LC_RPATH | sed -n 's/^ *path \(.*\) (offset.*/\1/p' |
         grep -v -E '^@(executable|loader)_path/' || true)
     if [ -n "$(find "$LIBPANDOC_PREFIX/lib/libpandoc" -type f 2>/dev/null)" ]; then
@@ -144,8 +144,8 @@ module() {
     # of its own for libpandoc-rs's cache
     mkdir -p "$tmp/MacOS" "$tmp/Frameworks" "$tmp/home"
     cp "$here/site/panda-site-$triple" "$tmp/MacOS/panda-site"
-    cp "$here/site/libpandoc.dylib" "$tmp/Frameworks/libpandoc.dylib"
-    codesign --force --sign - "$tmp/MacOS/panda-site" "$tmp/Frameworks/libpandoc.dylib" 2>/dev/null
+    cp "$here/site/libpandoc.1.dylib" "$tmp/Frameworks/libpandoc.1.dylib"
+    codesign --force --sign - "$tmp/MacOS/panda-site" "$tmp/Frameworks/libpandoc.1.dylib" 2>/dev/null
     HOME=$tmp/home LIBPANDOC_WASM=$here/site/libpandoc.wasm "$tmp/MacOS/panda-site" --prepare
     rm -rf "$here/site/libpandoc-compiled"
     mkdir "$here/site/libpandoc-compiled"
@@ -162,7 +162,7 @@ sign() {
     local app=$1
     local ents=$here/$worker_ents
     if [ "$identity" = - ]; then
-        # Signed ad hoc, the worker and libpandoc.dylib have no team, and
+        # Signed ad hoc, the worker and libpandoc.1.dylib have no team, and
         # the hardened runtime's library validation refuses the library
         # ("different Team IDs"): an ad hoc build's worker alone may load
         # it. Signed with an identity, both have its team, and this is not
