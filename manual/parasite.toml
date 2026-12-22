@@ -5,8 +5,8 @@
 [site]
 title = "Panda manual"
 description = "How to use Panda, the Markdown editor"
-# (where it is served: set it to the address of the site as deployed)
-url = "https://example.org/panda"
+# where it is served
+url = "https://ickc.github.io/panda-editor"
 lang = "en-US"
 theme = "ink"
 sitemap = true
