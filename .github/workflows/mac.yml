@@ -8,9 +8,9 @@ name: mac
 on:
   push:
     branches: [main]
-    paths: [crates/panda-app/**, scripts/mac-smoke, scripts/notices, .github/workflows/mac.yml]
+    paths: [crates/panda-app/**, scripts/mac-smoke, scripts/notices, scripts/libpandoc.sh, .github/workflows/mac.yml]
   pull_request:
-    paths: [crates/panda-app/**, scripts/mac-smoke, scripts/notices, .github/workflows/mac.yml]
+    paths: [crates/panda-app/**, scripts/mac-smoke, scripts/notices, scripts/libpandoc.sh, .github/workflows/mac.yml]
   workflow_dispatch:
 
 permissions:

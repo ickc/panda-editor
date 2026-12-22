@@ -19,8 +19,10 @@ if [ -z "${LIBPANDOC_PREFIX:-}" ]; then
     esac
     if [ -f .libpandoc/SHA256SUMS ]; then
         libpandoc_now=$(gh release download continuous -R ickc/libpandoc -p SHA256SUMS -O - 2>/dev/null || true)
-        if [ -n "$libpandoc_now" ] && [ "$libpandoc_now" != "$(cat .libpandoc/SHA256SUMS)" ]; then
-            echo "libpandoc.sh: libpandoc's continuous has moved: fetched again" >&2
+        # (or a copy from before the notices were fetched with it)
+        if { [ -n "$libpandoc_now" ] && [ "$libpandoc_now" != "$(cat .libpandoc/SHA256SUMS)" ]; } ||
+            [ ! -f .libpandoc/libpandoc-wasm-THIRD-PARTY-NOTICES.txt ]; then
+            echo "libpandoc.sh: libpandoc's continuous has moved, or the copy is not whole: fetched again" >&2
             rm -rf .libpandoc.old && mv .libpandoc .libpandoc.old
         fi
         unset libpandoc_now
@@ -30,7 +32,8 @@ if [ -z "${LIBPANDOC_PREFIX:-}" ]; then
         (
             cd .libpandoc || exit 1
             gh release download continuous -R ickc/libpandoc --clobber \
-                -p "libpandoc-$libpandoc_subdir.tar.gz" -p libpandoc.wasm -p SHA256SUMS
+                -p "libpandoc-$libpandoc_subdir.tar.gz" -p libpandoc.wasm \
+                -p libpandoc-wasm-THIRD-PARTY-NOTICES.txt -p SHA256SUMS
             if command -v sha256sum >/dev/null; then sha256sum -c --ignore-missing SHA256SUMS
             else shasum -a 256 -c --ignore-missing SHA256SUMS; fi
             mkdir "$libpandoc_subdir.tmp"
