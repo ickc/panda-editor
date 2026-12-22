@@ -16,7 +16,8 @@
 set -euo pipefail
 usage="usage: scripts/notices linux|mac OUTPUT"
 [ $# -eq 2 ] || { echo "$usage" >&2; exit 2; }
-out=$(realpath -m "$2")
+mkdir -p "$(dirname "$2")"
+out=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 cd "$(dirname "$0")/.."
 case "$1" in
 linux) what=(--target x86_64-unknown-linux-gnu -m crates/panda-server/Cargo.toml) ;;

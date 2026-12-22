@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# A first look at a built Panda.app on a Mac with a session on its screen:
+#
+#   scripts/mac-smoke APP OUT
+#
+# opens a made-up folder with APP as the Finder would, and checks that its
+# signature holds, a window of it comes on the screen, its server listens on the
+# loopback address only and answers nothing without its secret, the folder is
+# in the recent list, and it quits when asked to. OUT gets a picture of the
+# screen, the windows and the application's log. "ok" and "FAIL" lines; ends
+# with status 1 after any FAIL. For CI's Mac (.github/workflows/mac.yml), whose
+# account has no Panda of its own: it opens one, and quits it.
+set -uo pipefail
+app=${1:?usage: scripts/mac-smoke APP OUT}
+out=${2:?usage: scripts/mac-smoke APP OUT}
+mkdir -p "$out"
+app=$(cd "$app" && pwd)
+out=$(cd "$out" && pwd)
+fails=0
+check() { # NAME COMMAND...
+    local name=$1
+    shift
+    if "$@" >>"$out/checks.log" 2>&1; then echo "ok   $name"; else echo "FAIL $name"; fails=$((fails + 1)); fi
+}
+within() { # SECONDS COMMAND...: true as soon as the command is
+    local n=$(($1 * 2))
+    shift
+    while [ "$n" -gt 0 ]; do
+        "$@" && return 0
+        sleep 0.5
+        n=$((n - 1))
+    done
+    return 1
+}
+pid() { pgrep -u "$(id -u)" -n -f "$app/Contents/MacOS/panda-app"; }
+
+cat >"$out/windows.swift" <<'SWIFT'
+import CoreGraphics
+let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+for w in all {
+    let b = w[kCGWindowBounds as String] as? [String: Any] ?? [:]
+    print(w[kCGWindowOwnerPID as String] ?? 0, w[kCGWindowLayer as String] ?? 0, b["Width"] ?? 0, b["Height"] ?? 0, w[kCGWindowOwnerName as String] ?? "?")
+}
+SWIFT
+swiftc -o "$out/windows" "$out/windows.swift" || exit 1
+window() { "$out/windows" | awk -v p="$(pid)" '$1 == p && $2 == 0 && $3 > 300 && $4 > 200 { f = 1 } END { exit !f }'; }
+
+id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")
+library=$out/library
+mkdir -p "$library"
+printf '# A note\n\nSome *text*, and $x^2$.\n' >"$library/note.md"
+listed() { grep -rqs --include=recent.json -F "$library" "$HOME/Library/Application Support/$id" "$HOME/Library/Containers/$id/Data/Library/Application Support"; }
+ports() { lsof -nP -a -p "$(pid)" -iTCP -sTCP:LISTEN | awk 'NR > 1 { print $9 }'; }
+loopback() { local p; p=$(ports); [ -n "$p" ] && ! grep -qv '^127\.0\.0\.1:' <<<"$p"; }
+closed() { [ "$(curl -s -o /dev/null -w '%{http_code}' "http://$(ports | head -1)/")" = 404 ]; }
+gone() { ! pid >/dev/null; }
+
+check "its signature holds ($id)" codesign --verify --deep --strict "$app"
+open -n --stderr "$out/panda.log" -a "$app" "$library"
+check "it starts" within 60 pid
+check "a window of it on the screen" within 60 window
+check "its server on the loopback address only" within 20 loopback
+check "nothing answered without the secret" closed
+check "the folder in the recent list" within 20 listed
+sleep 3
+"$out/windows" >"$out/windows.txt"
+screencapture -x "$out/screen.png" || echo "(no picture of the screen)"
+kill -TERM "$(pid)"
+check "it quits when asked to" within 20 gone
+exit $((fails > 0))

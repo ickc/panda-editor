@@ -1,0 +1,102 @@
+# Panda.app built on GitHub's Mac (Apple silicon), both builds (DESIGN, "Two
+# builds"), and opened there once (scripts/mac-smoke). The applications are
+# kept as artifacts for a week; nothing is released from here. The sibling
+# repositories are taken at their main, as README's instructions do; actions
+# are pinned by commit.
+name: mac
+
+on:
+  push:
+    branches: [main]
+    paths: [crates/panda-app/**, scripts/mac-smoke, scripts/notices, .github/workflows/mac.yml]
+  pull_request:
+    paths: [crates/panda-app/**, scripts/mac-smoke, scripts/notices, .github/workflows/mac.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TAURI_CLI: 2.12.6
+
+jobs:
+  app:
+    name: Panda.app (${{ matrix.flavour }})
+    runs-on: macos-26
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        flavour: [github, store]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FLAVOUR: ${{ matrix.flavour }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    defaults:
+      run:
+        working-directory: panda-editor
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: panda-editor, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/pandadown, path: pandadown, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/pandablack, path: pandablack, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/parasite, path: parasite, persist-credentials: false }
+      # cargo-about, for the licences (scripts/notices)
+      - uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
+        with: { manifest-path: panda-editor/pixi.toml, locked: true }
+      - name: Tools
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version; node --version; xcodebuild -version
+          sysctl -n hw.memsize hw.ncpu; df -h /
+      - name: The page
+        run: cd ui && npm ci && npm run build
+      - name: What the bundle carries
+        run: bash crates/panda-app/site.sh "$([ "$FLAVOUR" = github ] && echo stage || echo stage-store)"
+      # several gigabytes of memory, more than the runner has: without it, Panda
+      # compiles the module when it is first needed
+      - name: libpandoc.wasm compiled ahead
+        id: module
+        if: matrix.flavour == 'github'
+        continue-on-error: true
+        timeout-minutes: 15
+        run: /usr/bin/time -l bash crates/panda-app/site.sh module
+      - name: Panda.app
+        run: |
+          cd crates/panda-app
+          if [ "$FLAVOUR" = github ]; then
+            args=(--features github --config tauri.site.conf.json --config tauri.github.conf.json)
+            if [ "${{ steps.module.outcome }}" = success ]; then args+=(--config tauri.module.conf.json); fi
+          else
+            args=(--features site-store --config tauri.store.conf.json)
+          fi
+          npx --yes "@tauri-apps/cli@$TAURI_CLI" build --bundles app "${args[@]}"
+          app=$CARGO_TARGET_DIR/release/bundle/macos/Panda.app
+          if [ "$FLAVOUR" = github ]; then bash site.sh sign "$app"; fi
+          du -sh "$app"; df -h /
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/Panda-$FLAVOUR.zip"
+      - name: Opened once
+        run: scripts/mac-smoke "$CARGO_TARGET_DIR/release/bundle/macos/Panda.app" "$RUNNER_TEMP/smoke"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: smoke-${{ matrix.flavour }}
+          path: |
+            ${{ runner.temp }}/smoke/*.png
+            ${{ runner.temp }}/smoke/*.txt
+            ${{ runner.temp }}/smoke/*.log
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Panda-${{ matrix.flavour }}
+          path: ${{ runner.temp }}/Panda-${{ matrix.flavour }}.zip
+          if-no-files-found: error
+          retention-days: 7
