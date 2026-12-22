@@ -1,7 +1,7 @@
 //! How long `Library::list` takes on made-up libraries of 2,000, 20,000
 //! and 100,000 notes, of the shape the iOS probe makes (`panda-ios`'s
 //! `first.rs`, `PANDA_LIST_SCALE`: 20 notes a folder, three levels of
-//! folders): the measure of DESIGN's "The first opening of a library, shown as it happens", on this machine.
+//! folders): the measure of DESIGN, "The first opening of a library, shown as it happens", on this machine.
 //!
 //! `cargo run --release -p panda-core --example list_scale -- FOLDER [COUNTS]`
 //!

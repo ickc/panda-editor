@@ -1030,7 +1030,7 @@ fn a_git_folder_elsewhere_is_neither_read_nor_written() {
     assert_eq!(snapshot(&other.join(".git")), before);
 }
 
-/// A (what is still allowed): a linked worktree and a submodule's
+/// What is still allowed: a linked worktree and a submodule's
 /// checkout name their git folder back, and commit in their own.
 #[test]
 fn a_linked_worktree_and_a_submodule_commit_in_their_own() {
@@ -1467,7 +1467,7 @@ fn a_git_folder_sharing_anothers_is_neither_read_nor_written() {
     }
 }
 
-/// K's kin (the `./hidden` cases): a `.git` file naming a
+/// Its kin: a `.git` file naming a
 /// folder inside the library, which names the `.git` back as a linked
 /// worktree's does (`gitdir`, a `commondir` naming the other repository;
 /// even under a `worktrees` folder of the library's), or as a
@@ -1510,8 +1510,7 @@ fn a_git_folder_inside_the_library_names_nothing_back() {
     }
 }
 
-/// The
-/// library's own repository with a link where a commit writes (its
+/// The library's own repository with a link where a commit writes (its
 /// branch's folder, its refs, its objects or one of their folders, its
 /// logs), or a log with a second name (a hard link to another's log, to
 /// which a commit appends): refused, saying where, before anything is

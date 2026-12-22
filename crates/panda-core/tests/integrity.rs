@@ -1,5 +1,6 @@
 //! DESIGN.md's integrity rules 1, 2, 4, 5 and 7, each with its tests.
-//! (Rule 3, the journal, and rule 6, outside changes, are not built yet.)
+//! (Rule 3, the journal, is in panda-server's `kills.rs`, and rule 6,
+//! outside changes, in its `outside.rs`.)
 
 use std::fs;
 use std::path::Path;

@@ -22,9 +22,9 @@ import { type EditorView, layer, type LayerMarker, RectangleMarker } from "@code
 import { D_MAX, lineDiff } from "./linediff";
 
 /** Line by line, as git and VS Code compare (linediff.ts): whole lines
- * added, changed or removed. Measured (scripts/gutter-measure.mjs): the
- * whole comparison, once when the note opens or its last commit changes,
- * and a key after it, in DESIGN's table. */
+ * added, changed or removed. scripts/gutter-measure.mjs measures the
+ * whole comparison, made once when the note opens or its last commit
+ * changes, and a key after it. */
 const DIFF = { override: lineDiff };
 
 class Mark extends RangeValue {

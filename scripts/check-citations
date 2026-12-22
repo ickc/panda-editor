@@ -1,0 +1,69 @@
+#!/usr/bin/env node
+// Checks that every section of DESIGN.md that a comment, a test, a script
+// or a page of the repository cites is there: `DESIGN, "Messages"` needs a
+// heading `Messages`. A citation of several (`DESIGN, "A", "B" and "C"`)
+// needs each. Run by `scripts/ci-local lint`.
+//
+//     scripts/check-citations [--list]
+//
+// `--list` prints how often each section is cited.
+const { execFileSync } = require("node:child_process");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+
+const root = join(__dirname, "..");
+const headings = new Set();
+let fenced = false;
+for (const line of readFileSync(join(root, "DESIGN.md"), "utf8").split("\n")) {
+  if (/^\s*```/.test(line)) fenced = !fenced;
+  const h = fenced ? null : /^#+ (.*)$/.exec(line);
+  if (h) headings.add(h[1].replaceAll("`", "").trim());
+}
+
+const files = execFileSync("git", ["-C", root, "ls-files", "-z"], { encoding: "utf8" })
+  .split("\0")
+  .filter((f) => f !== "" && f !== "scripts/check-citations" && !/\.(lock|ipynb|png|icns)$/.test(f));
+
+const cited = new Map();
+let bad = 0;
+for (const file of files) {
+  let text;
+  try {
+    text = readFileSync(join(root, file), "utf8");
+  } catch {
+    continue; // removed in the working tree
+  }
+  if (!text.includes("DESIGN")) continue;
+  // a comment goes on over its lines: each line break, with the mark that
+  // begins the next line, is a space (and the place of each line is kept)
+  const lines = [];
+  let flat = "";
+  for (const line of text.split("\n")) {
+    lines.push(flat.length);
+    flat += line.replace(/^\s*(?:\/\/[/!]?|#+|\*(?!\/)|--|%|<!--)?\s*/, "") + " ";
+  }
+  const lineAt = (at) => {
+    let n = 0;
+    while (n < lines.length && lines[n] <= at) n++;
+    return n;
+  };
+  const cite = /\bDESIGN(?:\.md)?(?:['’]s)?[\s,:(]*((?:\\?["“][^"“”\\]{2,120}\\?["”][\s,;]*(?:and\s+)?)+)/g;
+  for (const m of flat.matchAll(cite)) {
+    for (const q of m[1].matchAll(/["“]([^"“”\\]+)\\?["”]/g)) {
+      const name = q[1].replaceAll("`", "").replace(/\s+/g, " ").trim().replace(/[,.]$/, "");
+      cited.set(name, (cited.get(name) ?? 0) + 1);
+      if (!headings.has(name)) {
+        console.error(`${file}:${lineAt(m.index)}: DESIGN.md has no section "${name}"`);
+        bad++;
+      }
+    }
+  }
+}
+
+if (process.argv.includes("--list")) {
+  for (const [name, n] of [...cited].sort()) console.log(`${n}\t${name}`);
+}
+if (bad > 0) {
+  console.error(`check-citations: ${bad} citations of a section that DESIGN.md does not have`);
+  process.exit(1);
+}

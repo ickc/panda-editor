@@ -1110,8 +1110,8 @@ body[data-sidebar="hidden"] #work {
 }
 /* a font's ligatures (`=>` as one glyph): the person's settings,
    write.ligatures and code.ligatures (look.ts), off by default as in VS
-   Code, so each character typed is drawn as itself (
-   `:::` and `</` were drawn as one glyph) */
+   Code, so each character typed is drawn as itself
+   (`:::` and `</` were drawn as one glyph) */
 #editor,
 #table-editor {
   font-variant-ligatures: var(--write-ligatures, none);

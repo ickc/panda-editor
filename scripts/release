@@ -14,8 +14,13 @@
 # origin/main: panda-server names it as a dependency, used by the `site`
 # feature only, which this build leaves off); packed as panda-SHORT-linux-x86_64.tar.gz.
 #
-# The second form uploads Panda.app, built on a Mac from COMMIT and zipped
-# there with ditto, which keeps what a bundle's signature needs.
+# The second form uploads Panda.app, built on a Mac from COMMIT with
+# `cargo tauri build --bundles app` (crates/panda-app; its Site view staged
+# by site.sh) and zipped there with ditto, which keeps what a bundle's
+# signature needs (zip on Linux would not). Two builds (DESIGN, "Two
+# builds"), one call each: --flavour github (the default) as
+# Panda-SHORT-macos-arm64.zip, --flavour store as
+# Panda-store-SHORT-macos-arm64.zip, each with its own part of the notes.
 #
 # (On a Mac that has `gh` and this repository, a Panda.app folder may be
 # given instead of the zip: it is zipped with ditto.)

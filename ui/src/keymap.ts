@@ -228,7 +228,7 @@ const APPLE: Block[] = [
   // in Panda's applications Cmd-1 to Cmd-9 are the page's too, Cmd-9 the
   // last tab: shell.rs's `keys`). Elsewhere VS
   // Code's are Alt-1 to Alt-9, Firefox's and Chrome's own tabs on Linux:
-  // none (decision 9), the command list and keymap.json
+  // none, the command list and keymap.json
   {
     bindings: {
       "ctrl-1": "tab.show_1",

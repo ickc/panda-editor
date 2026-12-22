@@ -1,5 +1,5 @@
 // Panda's own script in the Site view's sealed frame (DESIGN, "The Site
-// view", "The frame's script", and "The Site view's page"). The server
+// view", "The frame", and "The Site view's page"). The server
 // puts it first in the page's <head>, before any of the site's: it runs
 // with no origin of the editor's (`sandbox allow-scripts`), beside the
 // site's own scripts, which can read and change all it does here. So it
@@ -76,7 +76,7 @@
     let url;
     try {
       // a link from the site's root (`/x`): from the frame's site root,
-      // which is not its origin's (DESIGN, "The frame's address")
+      // which is not its origin's (DESIGN, "The frame")
       const root = /^\/site\/[0-9a-f]{32}\//.exec(location.pathname);
       url =
         root !== null && raw.startsWith("/") && !raw.startsWith("//")

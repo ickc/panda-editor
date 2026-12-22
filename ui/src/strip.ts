@@ -1,7 +1,7 @@
 // The tab strip (DESIGN, "Tabs inside one page": the strip): one row of a
 // group's tabs, under the bar, over the editor and the preview that show
 // its current tab. It is given a group (tabs.ts) and draws it: shown from
-// two tabs, gone again at one (decision 4, as macOS's own tab bar); not on
+// two tabs, gone again at one (as macOS's own tab bar); not on
 // a phone (the style sheet: quick open lists the open tabs there). Nothing
 // of it is the bar's or the page's, so that a second group can have one
 // of its own.

@@ -382,7 +382,7 @@ fn run(
 /// nothing, so that the web view leaves it to the system, which gives it to
 /// File > Save (elsewhere it is the page's `note.save`, which does nothing:
 /// typing is saved as it is typed; File > Save asks where a draft goes).
-/// The tabs' keys, which a browser keeps for its own tabs (decision 9), are
+/// The tabs' keys, which a browser keeps for its own tabs, are
 /// the page's here: Cmd-W `tab.close`, Cmd-T `tab.new`, Ctrl-Tab and
 /// Cmd-Shift-] the next tab, Ctrl-Shift-Tab and Cmd-Shift-[ the one
 /// before, Cmd-Shift-T `tab.reopen` (the tab closed last: VS Code's key,

@@ -1693,7 +1693,7 @@ let newTabNext: string | null = null;
 
 /** Opens `path` in a new ordinary tab beside the current one (Command-
  * click, a middle click, quick open, "Open in a new tab", a note made); a
- * file open already: its tab shows (decision 5: a note is open once in a
+ * file open already: its tab shows (a note is open once in a
  * page), kept open if it was the temporary one (asked for on purpose). */
 function openNew(path: string, fragment = ""): void {
   const open = tabs.find(path);
@@ -1785,8 +1785,8 @@ function moveTab(by: number): boolean {
 /** Closes `tab` at the person's asking (`tab.close`): nothing is asked;
  * its typing not yet confirmed is handed over as when another note opens
  * (sent as kept typing: the soak's seed 303); the current tab closed, the
- * one on its right shows (`TabGroup.remove`). The last tab closes too
-: the window is left as a library just opened, no
+ * one on its right shows (`TabGroup.remove`). The last tab closes too:
+ * the window is left as a library just opened, no
  * note shown ("Open a note…"), the address naming none, no note
  * remembered as last. With no tab, nothing: in the application the key
  * goes on to File > Close Tab, which closes the window. */

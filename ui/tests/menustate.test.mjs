@@ -26,7 +26,7 @@ test("every command of the menus has a rule, every need is one the page knows", 
   }
 });
 
-test("each switch takes one convention, as DESIGN's table says", () => {
+test("each switch takes one convention", () => {
   // what is shown and hidden: Apple's Show/Hide words (HIG, "The menu
   // bar"; the Finder's View > Show Sidebar, Show Preview)
   assert.equal(titleNow("view.files", false), "Show Sidebar");

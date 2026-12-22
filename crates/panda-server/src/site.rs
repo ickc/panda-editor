@@ -1638,7 +1638,7 @@ pub fn clean_url(url: &str) -> Option<String> {
 }
 
 /// Panda's own script in the frame (`ui/frame/site.js`; DESIGN, "The Site
-/// view", "The frame's script"): admitted by its hash in a restricted
+/// view", "The frame"): admitted by its hash in a restricted
 /// library (where no other inline script runs) and by the trusted policy's
 /// `'unsafe-inline'`.
 const FRAME_SCRIPT: &str = include_str!("../../../ui/frame/site.js");

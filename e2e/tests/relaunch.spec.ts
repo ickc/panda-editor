@@ -461,7 +461,7 @@ test("by hand: a fresh page restoring 1, 20, 50 and 100 tabs", async ({ browser 
   fs.mkdirSync(path.join(library, "measure"), { recursive: true });
   fs.writeFileSync(path.join(library, shown), `# Shown\n\n${body}`);
   // (RELAUNCH_COUNTS=200,500 with the bounds raised in memory.rs and tabs.ts:
-  // the rows past the bound in DESIGN's table)
+  // what lies past the bound)
   const counts = (process.env.RELAUNCH_COUNTS || "1,20,50,100").split(",").map(Number);
   const others = Array.from({ length: Math.max(...counts) - 1 }, (_, i) => `measure/other ${String(i).padStart(3, "0")}.md`);
   for (const o of others) fs.writeFileSync(path.join(library, o), `# ${o}\n\n${"A paragraph of words. ".repeat(200)}\n`);

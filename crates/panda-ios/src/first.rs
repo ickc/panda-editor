@@ -78,7 +78,7 @@ const LONGEST: Duration = Duration::from_secs(600);
 const EVERY: Duration = Duration::from_secs(1);
 /// The threads of `threads` and `ask-coordinate`, unless
 /// `PANDA_FIRST_THREADS` says otherwise: past 8 a walk of 20,000 notes in
-/// 1,000 folders stops getting faster in the simulator (DESIGN's table).
+/// 1,000 folders stops getting faster in the simulator.
 pub const THREADS: usize = 8;
 
 /// `<sys/resource.h>`'s (public, documented in `setiopolicy_np(3)`)

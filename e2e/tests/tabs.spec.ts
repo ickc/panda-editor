@@ -1,11 +1,11 @@
 // Tabs inside one page (DESIGN, "Tabs inside one page"; main.ts, tabs.ts,
 // tab.ts, groupview.ts): several notes open at once in one page, reached
 // without the strip by the commands, quick open's list of open tabs
-// and modified clicks. The opening rules (decision 3): a click opens in
+// and modified clicks. The opening rules: a click opens in
 // the current tab, as before; Command-click (Ctrl-click elsewhere), a
 // middle click, the tree's menu, Command-Enter (Ctrl-Enter) in quick open,
 // a link with Shift added, and `tab.new` open a new tab; a note open
-// already shows its tab (decision 5). What a tab keeps while hidden (its
+// already shows its tab. What a tab keeps while hidden (its
 // editor out of the page, its scroll place moved through the changes made
 // meanwhile), what a hidden tab still follows, closing, moving, the
 // address and Back, and a reload.

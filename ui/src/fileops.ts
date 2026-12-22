@@ -1,5 +1,5 @@
 // Making, renaming, moving and removing notes and folders from the page
-// (DESIGN.md, "Notes and folders"; "The sides by purpose"). "New note"
+// (DESIGN.md, "Notes and folders: making, renaming, moving, removing"; "The sides by purpose"). "New note"
 // under the tree, the tree's menu (a right click, a long press, the
 // keyboard's menu key or Shift-F10 on an item, or the "⋯" beside New
 // note), F2 and Delete in the tree, and the commands `files.*` act on the

@@ -1,5 +1,5 @@
 //! The end-to-end tests' made-up application (DESIGN, "The library
-//! switcher", "The test host"): a server of LIBRARY as `panda serve` runs
+//! switcher"): a server of LIBRARY as `panda serve` runs
 //! one, with the application's keys (`shell::keys`, Ctrl-R among them) and
 //! a host of made-up libraries around it, so that the page's switcher is
 //! tested in the browsers. Built only for the tests (`cargo build

@@ -6,7 +6,7 @@
 import { CharCategory, countColumn, EditorSelection, type EditorState, findColumn, type SelectionRange } from "@codemirror/state";
 
 /** The most cursors a command makes at once (Cmd-Shift-L, Shift-Option-I,
- * a column). Measured (DESIGN, "Several cursors", "How many"): a key at
+ * a column). Measured (DESIGN, "Several cursors"): a key at
  * every cursor costs CodeMirror time that grows as the square of their
  * number (its `changeByRange` maps every range through every other's
  * change); at 3,000 a key took 0.41 to 0.51 s in WebKit and Chromium

@@ -5,7 +5,7 @@
 //! as the page's tabs, each window one of macOS's own tabs (DESIGN, "Tabs
 //! inside one page"); a Markdown file the system gives without its
 //! folder is served alone. The page never calls Tauri and is given no
-//! command (decision 1); the application tells it what its menus ask by
+//! command (DESIGN, decision 1); the application tells it what its menus ask by
 //! one fixed line (`shell::to_page`). What is plain Rust is
 //! `panda_server::shell`, tested on Linux; this is the thin part: windows,
 //! menus, the dialogs, the sandbox's bookmarks, the Drafts folder, Save As.
@@ -1090,7 +1090,7 @@ fn forget_library(app: &AppHandle, key: &str) -> Result<(), String> {
 
 /// File > New Tab (Cmd-T, when the page leaves the key): the page in
 /// front's `tab.new`, quick open whose choice opens in a new tab (never an
-/// empty tab: decision 6); with no window, a new note.
+/// empty tab); with no window, a new note.
 fn new_tab(app: &AppHandle) {
     match front(app).and_then(|l| app.get_webview_window(&l)) {
         Some(window) => tell_page(&window, shell::ToPage::NewTab, |_| {}),

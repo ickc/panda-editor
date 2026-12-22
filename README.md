@@ -1,80 +1,41 @@
-# panda-editor
+# Panda
 
-Panda: a Markdown editor on pandoc's own reading of Markdown
-([pandadown](https://github.com/ickc/pandadown)), meant for every platform.
-At its beginning: today a server that edits a folder of
-Markdown files in a browser, the folder's files of code and plain text
-beside them (coloured by their language, with no preview), and its
-TaskPaper outlines (an outliner's keys, a filter by TaskPaper's queries,
-the outline as the preview), and its Jupyter notebooks (edited as one
-text, Jupytext's Markdown, their outputs shown and never run).
+Panda is an editor for Markdown as [pandoc](https://pandoc.org) reads it.
+What the preview shows, what the editor colours and what the commands
+change all come from one parser,
+[pandadown](https://github.com/ickc/pandadown), so a heading in the editor
+is a heading to pandoc.
 
-- [DESIGN.md](DESIGN.md): the decisions and the architecture.
+- **Your files stay yours.** A library is a folder of ordinary files. Panda
+  writes only what you change, byte for byte, and keeps its history in a
+  database of its own, outside the folder.
+- **More than notes**: grid and pipe tables with a table editor, CSV files,
+  Jupyter notebooks edited as text, TaskPaper outlines, and files of code.
+- **A preview that runs nothing** of a document's, and a trust to give, a
+  library at a time, before anything of it may run.
+- **Git, by hand**: what changed, Commit… and Sync now.
 
-## Layout
-
-- `crates/panda-core`: the core, plain synchronous Rust: the library and
-  its settings file, documents, CodeMirror's change sets, the integrity
-  rules, the history database (SQLite), the three-way merge, rendering
-  through pandadown and the text's styling from its source spans,
-  protocol 0's types, the rules for names and the
-  operations on notes and folders (a trash, never an unlink), the
-  person's settings file, Jupyter notebooks as Jupytext's Markdown
-  (`notebook`, a library) and their outputs as shown (`shown`).
-- `crates/panda-server`: the command `panda` (`panda serve`, `panda
-  export-git`): HTTP and a WebSocket over the core, with axum and tokio;
-  the journal before each acknowledgement, the watchers of the library and
-  of the person's settings file.
-- `ui/`: the interface: Vite, strict TypeScript, CodeMirror 6, MathJax 4
-  (loaded when a document has a formula), no framework. The folder tree
-  with its actions (new note, new folder, rename, move, remove), the
-  filter and the quick-open (Ctrl-P or Cmd-P), the editor (its text
-  styled by the reader that makes the preview; markup hidden and
-  bullets, task boxes, formulas and images drawn in place, away from
-  the cursor; code blocks coloured by their language, as in the
-  preview), the preview in
-  a sandboxed frame, the status line, one pane at a time on a phone with
-  the menu a drawer; the look is "ink and paper" (two grounds, no hue;
-  code alone has a palette); a file of code or plain text (`.py`, `.txt`,
-  `Makefile`…) opens in the same editor as text, without Markdown:
-  coloured by its language, with line numbers (DESIGN.md, "Kinds, and
-  files of text"; files of text under `node_modules`, `target`, `dist`,
-  `build` and the like are not listed); a TaskPaper outline
-  (`.taskpaper`) opens styled by the core (projects heavier, notes
-  quieter, what is done struck through with everything under it), its
-  tasks' dashes drawn as boxes that mark them `@done`, with an
-  outliner's Enter, Tab and moves (an item with its subtree), Command-D
-  for done, a filter by TaskPaper 3's queries (`secondary-alt-f`) and
-  "Save a copy as Markdown" (DESIGN.md, "TaskPaper"); a Jupyter notebook
-  (`.ipynb`) opens as its text, Jupytext's Markdown, styled cell by cell
-  (each code cell a fenced block, coloured), each code cell's outputs
-  under it (text, errors, images) and in the preview (HTML in a shadow
-  root of the sandboxed frame), never run; a save puts the text back into
-  the file cell by cell; "a new code cell", "Save a copy as Markdown",
-  and on a note "Save a copy as a notebook" (DESIGN.md, "Notebooks: the
-  text and the file" and "Notebooks in the editor"); and, in power mode,
-  a notebook's cells run through a Jupyter server the person names
-  (address and token, the token kept in memory only), their outputs
-  written into the notebook; nothing runs until a person asks, and a build
-  without the `jupyter` feature cannot run code at all (DESIGN.md, "Power
-  mode: a Jupyter server"; the tests start a Jupyter server through
-  pixi's `jupyter` environment).
-  DESIGN.md's "Architecture" lists its modules.
-- `e2e/`: the end-to-end tests (Playwright) and their small library of
-  invented text; `global-setup.ts` adds 3000 generated files to the
-  tests' copy of it.
-- `scripts/`: `ci-local` (everything), `e2e`, `check-js-licences.mjs`,
-  `deploy-dev` (the working server on this machine, published to a
-  tailnet with `tailscale serve`), `release` (builds put on the
-  repository's GitHub Releases).
+**It is an alpha.** It is tested in three browser engines, but it has
+had few users, and what it calls things may still change.
+[STATUS.md](STATUS.md) says what works and on which platforms; keep a copy
+of what you cannot lose. [DESIGN.md](DESIGN.md) says how it is made and
+why, and the [manual](manual/index.md) how to use it.
 
 ## Build and run
 
-Needs Rust 1.97, Node 22 or later and npm; for the tests also `podman`
-(with the image `mcr.microsoft.com/playwright:v1.65.1-noble`) and `pixi`
-(for cargo-deny, from conda-forge).
+There is a macOS application, an iOS application, and `panda`, a program
+that serves a folder to a browser on the same machine. The last one is the
+quickest to try, and runs on Linux and macOS.
+
+It needs Rust 1.97, Node 22 or later and npm, and three repositories beside
+this one, which it builds with:
 
 ```sh
+git clone https://github.com/ickc/pandadown
+git clone https://github.com/ickc/pandablack
+git clone https://github.com/ickc/parasite-rs
+git clone https://github.com/ickc/panda-editor
+cd panda-editor
 (cd ui && npm ci && npm run build)       # the interface, into ui/dist
 cargo build --release -p panda-server    # target/release/panda
 target/release/panda open path/to/folder-or-note.md
@@ -87,9 +48,9 @@ reach over your tailnet, `panda open --tailnet 443 PATH` asks Tailscale
 to publish it at `https://MACHINE.TAILNET/` for your tailnet only
 (`tailscale serve`, never `funnel`), accepts your own Tailscale login
 only, and takes the port back when it stops (Ctrl-C, or the terminal
-closing). The first time, it makes `.panda/` in the folder: the library's
+closing). The first time, Panda makes `.panda/` in the folder: the library's
 identifier (`library.toml`, to commit if the folder is a repository) and a
-`.gitignore` for the trash. DESIGN.md, "Opening a folder", says what
+`.gitignore` for the trash. DESIGN.md, "Opening a folder: `panda open`", says what
 guards it and what does not.
 
 `panda serve FOLDER` is the same server on a port that stays (7263): then
@@ -209,16 +170,29 @@ and offers to change the links so that they keep working, or to rename
 only. Names that would not work on another system (Windows' reserved
 characters and names, a final space or full stop, a hidden name, two
 names that differ only by case) are refused, and the page says why.
-DESIGN.md ("Notes and folders") has the rules and what each operation
+DESIGN.md ("Notes and folders: making, renaming, moving, removing") has the rules and what each operation
 guarantees.
+
+### The applications
+
+They are built on a Mac, with Xcode and Tauri's command
+(`cargo install tauri-cli`), after the interface is built as above:
+
+```sh
+cd crates/panda-app && cargo tauri build --bundles app     # Panda.app
+cd crates/panda-ios && cargo tauri ios init && \
+    cargo tauri ios build --target aarch64-sim              # for the simulator
+```
+
+DESIGN.md, "Two builds", says what the macOS application's two builds may
+do, and `crates/panda-app/site.sh` stages the Site view's parts.
 
 ### Builds on GitHub Releases
 
-The pre-release `continuous` holds the newest build of each platform,
-(no supported product): `panda` with
-its `ui/` for Linux x86-64 (glibc 2.39 or newer), and `Panda.app` for
-Apple-silicon Macs (ad hoc signed: "Open Anyway" in Privacy & Security
-the first time).
+The pre-release `continuous` holds the newest build made for each platform:
+`panda` with its `ui/` for Linux x86-64 (glibc 2.39 or newer), and
+`Panda.app` for Apple-silicon Macs, signed ad hoc and not notarized, so the
+first opening needs "Open Anyway" in System Settings > Privacy & Security.
 
 ```sh
 gh release download continuous -R ickc/panda-editor -p 'panda-*' -p SHA256SUMS
@@ -227,13 +201,37 @@ tar -xzf panda-*-linux-x86_64.tar.gz
 panda-*-linux-x86_64/panda open path/to/folder
 ```
 
-`scripts/release` makes them (`--dry-run` builds and packs only);
-DESIGN.md, "Releases", says how.
+`scripts/release` makes them; DESIGN.md, "Releases", says how.
+
+## The repository
+
+- `crates/panda-core`: the core, plain synchronous Rust: the library,
+  documents, the integrity rules, the history, rendering and styling
+  through pandadown, notebooks, tables, git.
+- `crates/panda-server`: `panda`, and the server the applications hold:
+  HTTP and a WebSocket over the core.
+- `crates/panda-app`, `crates/panda-ios`: the applications, on Tauri 2.
+  `crates/panda-keychain` and `crates/panda-gitmem` hold the few calls that
+  need `unsafe`.
+- `ui/`: the interface: strict TypeScript, CodeMirror 6 and MathJax 4, with
+  no framework.
+- `manual/`: the manual, a site of its own.
+- `e2e/`: the end-to-end tests (Playwright) and their small library of
+  invented text.
+- `scripts/`: `ci-local` (every check), `e2e`, `release`, `deploy-dev` (a
+  server kept running, published to a tailnet) and the smaller checks.
+
+DESIGN.md, "Architecture", has the modules.
 
 For work on the interface, `cd ui && npm run dev` serves it with Vite and
 sends `/ws` and `/library` to a `panda serve` on port 7263.
 
 ## Test
+
+The tests need `podman`, with the image
+`mcr.microsoft.com/playwright:v1.65.1-noble`, and
+[`pixi`](https://pixi.sh) (cargo-deny and a Jupyter server, from
+conda-forge).
 
 ```sh
 scripts/ci-local                  # format, clippy, Rust tests, the interface's build, licences, end to end
@@ -256,8 +254,8 @@ small screens' tests also as Playwright's iPhone and iPad (WebKit,
 the times the tests record (a key to the preview, 500 formulas, 3000
 files) and what became of each hostile TeX case.
 
-Licences: every dependency, Rust or JavaScript, must be permissive (DESIGN,
-decision 9). `pixi run deny` checks the Rust ones (`deny.toml`);
+Licences: every dependency, Rust or JavaScript, must be permissive, with the
+exceptions DESIGN's decision 9 names. `pixi run deny` checks the Rust ones (`deny.toml`);
 `node scripts/check-js-licences.mjs` checks the JavaScript that ships in
 the page: the packages the build put in it (`ui/dist/shipped.json`, so
 build the interface first). The build also writes their licences' texts

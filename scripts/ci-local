@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Everything that checks this repository, run here (DESIGN, "Testing and
-# the loop":). Run from anywhere; stops at the first failure.
+# the loop"). Run from anywhere; stops at the first failure.
 #
 #     scripts/ci-local               # all: lint test ui licences site e2e
 #     scripts/ci-local lint test     # some
@@ -26,6 +26,8 @@ lint_() {
     cargo clippy -p panda-server --all-targets -- -D warnings
     # the restricted build (DESIGN, "Power mode: a Jupyter server"): no network client
     cargo clippy -p panda-server --all-targets --no-default-features -- -D warnings
+    # every section of DESIGN.md that is cited is there
+    scripts/check-citations
     # the macOS application's `panda` command, POSIX sh (DESIGN, "The
     # panda command"): shellcheck where it is installed, else the syntax
     if command -v shellcheck >/dev/null; then
