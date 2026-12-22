@@ -4,7 +4,8 @@
     "externalBin": ["site/panda-site"],
     "resources": {
       "site/libpandoc.wasm": "libpandoc.wasm",
-      "site/licences/": "licences/libpandoc/"
+      "site/licences/": "licences/libpandoc/",
+      "site/third-party-licences.txt": "licences/third-party-licences.txt"
     },
     "macOS": {
       "frameworks": ["site/libpandoc.1.dylib"]

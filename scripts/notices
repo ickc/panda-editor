@@ -9,6 +9,8 @@
 # crate with another fails the run), about.hbs the text. It reads the
 # licence files in the crates cargo has fetched (--offline), so the same
 # lock gives the same file on any machine: the Mac's is made on Linux too.
+# The Mac's ends with the web assets compiled into para (the Site view), by
+# their licence files in the sibling folder `parasite`.
 # The page's JavaScript has its own (`ui/dist/third-party-licences.txt`), and
 # so have libgit2 (crates/panda-core/licences) and libpandoc (its release).
 set -euo pipefail
@@ -26,3 +28,14 @@ esac
 cargo fetch --locked --manifest-path "${what[3]}"
 pixi run cargo-about generate --locked --offline --fail "${what[@]}" -o "$out" about.hbs
 [ -s "$out" ] || { echo "scripts/notices: $out is empty" >&2; exit 1; }
+if [ "$1" = mac ]; then
+    {
+        printf '\n\nWeb assets compiled into para, the Site view'"'"'s generator\n'
+        printf '========================================================\n'
+        for asset in revealjs photoswipe paragraphic; do
+            printf '\n------------------------------------------------------------------------\n%s\n' "$asset"
+            printf -- '------------------------------------------------------------------------\n\n'
+            cat "../parasite/parasite/src/theme/$asset/LICENSE"
+        done
+    } >>"$out"
+fi

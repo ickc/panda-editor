@@ -42,6 +42,10 @@
 #       Entitlements.github.plist) or `store` (the App Sandbox, inherited
 #       by the worker; Worker.entitlements, Entitlements.plist).
 #
+# Both stages also put the licences of the Rust crates in site/
+# (Contents/Resources/licences/third-party-licences.txt): PANDA_NOTICES, a
+# file scripts/notices made (for a Mac without pixi); unset, made here.
+#
 # CARGO_TARGET_DIR is honoured. POSIX tools and Xcode's only.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -53,6 +57,14 @@ github) worker_ents=Worker.github.entitlements app_ents=Entitlements.github.plis
 store) worker_ents=Worker.entitlements app_ents=Entitlements.plist ;;
 *) echo "site.sh: FLAVOUR is github or store, not $flavour" >&2; exit 2 ;;
 esac
+
+notices() {
+    if [ -n "${PANDA_NOTICES:-}" ]; then
+        cp "$PANDA_NOTICES" "$here/site/third-party-licences.txt"
+    else
+        "$root/scripts/notices" mac "$here/site/third-party-licences.txt"
+    fi
+}
 
 stage() {
     cd "$root"
@@ -94,6 +106,7 @@ stage() {
         echo "site.sh: no $wasm_notices (libpandoc.wasm's notices)" >&2
         exit 1
     fi
+    notices
     # nothing of the worker's or the library's may point at this machine:
     # each library they load the system's or libpandoc by its rpath, and
     # each rpath relative to the bundle (the release's library has
@@ -132,6 +145,7 @@ stage_store() {
         echo "site.sh: no $wasm_notices (libpandoc.wasm's notices)" >&2
         exit 1
     fi
+    notices
     ls -l "$here/site" "$here/site/licences"
 }
 
