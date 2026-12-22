@@ -44,10 +44,10 @@ tokio-tungstenite = { workspace = true, optional = true }
 # takes). Used by the worker (`panda-site`) only: `panda` never refers to
 # it, so does not link libpandoc (found at build time as libpandoc-rs
 # finds it, `LIBPANDOC_PREFIX`).
-parasite = { path = "../../../parasite-rs/parasite", default-features = false, optional = true }
+parasite = { path = "../../../parasite/parasite", default-features = false, optional = true }
 # (for `DEP_PANDOC_RPATH` in build.rs: Cargo passes a `links` crate's
 # values only to the packages that depend on it directly; the revision is
-# parasite-rs's, so that there is one libpandoc-sys)
+# parasite's, so that there is one libpandoc-sys)
 libpandoc-sys = { git = "https://github.com/ickc/libpandoc-rs", rev = "251126cfcac78bfb6d9486c39a1f0ad6880925dd", optional = true }
 # (the worker's `--prepare`: libpandoc.wasm compiled ahead, in a process of
 # its own; the same revision)
