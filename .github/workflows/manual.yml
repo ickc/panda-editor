@@ -1,0 +1,62 @@
+# The manual (manual/, DESIGN, "The manual") as a site: built by para, checked,
+# and from main served at https://ickc.github.io/panda-editor by GitHub Pages.
+# para is ickc/parasite's newest release, installed by its own script, which
+# checks the download; actions are pinned by commit.
+name: manual
+
+on:
+  push:
+    branches: [main]
+    paths: [manual/**, .github/workflows/manual.yml]
+  pull_request:
+    paths: [manual/**, .github/workflows/manual.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: manual
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
+        with:
+          manifest-path: manual/pixi.toml
+          locked: true
+      - run: pixi run para-install
+      - run: pixi run build
+      - run: pixi run check
+      # what GitHub Pages takes: one tar file, in an artifact of this name
+      - run: tar -cf "$RUNNER_TEMP/artifact.tar" -C output .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/artifact.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write # what GitHub Pages checks the deployment by
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
