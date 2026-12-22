@@ -137,7 +137,8 @@ fn main() {
                     json!({"id": id, "kind": "page", "path": path_text(&p)}),
                     b"",
                 ),
-                None => send(&out, json!({"id": id, "kind": "none"}), b""),
+                // (none, or of a kind this build does not know)
+                _ => send(&out, json!({"id": id, "kind": "none"}), b""),
             },
             ("page_url", Some(o)) => send(
                 &out,

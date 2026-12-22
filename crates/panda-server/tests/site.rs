@@ -1310,7 +1310,7 @@ async fn one_prepare_for_the_library_the_second_view_waits() {
         &exe,
         format!(
             "#!/bin/sh\nif [ \"$1\" = --prepare ]; then echo x >> '{0}'; echo preparing; \
-             sleep 2; fi\nexec '{1}' \"$@\"\n",
+             sleep 5; fi\nexec '{1}' \"$@\"\n",
             count.display(),
             env!("CARGO_BIN_EXE_panda-site"),
         ),
@@ -1320,9 +1320,10 @@ async fn one_prepare_for_the_library_the_second_view_waits() {
     std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
     s.state.sites.set_worker(exe);
     // (the page's limits shorter than preparing, which is not counted;
-    // what follows it, the module mapped and the page made, well within)
+    // what follows it, the module mapped and the page made, well within,
+    // on a busy machine too)
     s.state.sites.set_limits(
-        Duration::from_secs(1),
+        Duration::from_secs(4),
         Duration::from_secs(60),
         Duration::from_secs(60),
     );

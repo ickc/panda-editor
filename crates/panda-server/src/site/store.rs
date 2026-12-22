@@ -311,6 +311,7 @@ impl Pages for StorePages {
             parasite::Resource::Bytes { bytes } => Resource::Bytes(bytes),
             parasite::Resource::File(p) => Resource::File(p),
             parasite::Resource::Page(p) => Resource::Page(p),
+            _ => return None, // (of a kind this build does not know)
         })
     }
 
