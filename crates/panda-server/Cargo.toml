@@ -48,10 +48,10 @@ parasite = { path = "../../../parasite/parasite", default-features = false, opti
 # (for `DEP_PANDOC_RPATH` in build.rs: Cargo passes a `links` crate's
 # values only to the packages that depend on it directly; the revision is
 # parasite's, so that there is one libpandoc-sys)
-libpandoc-sys = { git = "https://github.com/ickc/libpandoc-rs", rev = "251126cfcac78bfb6d9486c39a1f0ad6880925dd", optional = true }
+libpandoc-sys = { git = "https://github.com/ickc/libpandoc-rs", rev = "d7989d0956a71d2898c6d13b082aa94b427b7ba6", optional = true }
 # (the worker's `--prepare`: libpandoc.wasm compiled ahead, in a process of
 # its own; the same revision)
-libpandoc = { git = "https://github.com/ickc/libpandoc-rs", rev = "251126cfcac78bfb6d9486c39a1f0ad6880925dd", features = ["wasm"], optional = true }
+libpandoc = { git = "https://github.com/ickc/libpandoc-rs", rev = "d7989d0956a71d2898c6d13b082aa94b427b7ba6", features = ["wasm"], optional = true }
 # (`site-store`: pandoc-forge's pandoc-wasm package unpacked, a `.conda`:
 # a zip of zstd tars; pure Rust)
 zip = { version = "9.9", default-features = false, optional = true }
