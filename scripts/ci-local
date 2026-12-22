@@ -45,6 +45,9 @@ licences_() {
     # Rust: deny.toml; JavaScript that ships in the page: what the build
     # put in it (ui/dist/shipped.json), so the interface is built first
     pixi run deny
+    # and what a release says of them can be made (scripts/notices)
+    mkdir -p target
+    for w in linux mac; do scripts/notices "$w" "target/notices-$w.txt"; done
     [ -f ui/dist/shipped.json ] || ui_
     node scripts/check-js-licences.mjs
 }

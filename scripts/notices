@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# The licences of the Rust crates a release of Panda links, in one file to
+# ship beside it (MIT, BSD, the IJG's and the rest ask for their notice):
+#
+#   scripts/notices linux OUTPUT    `panda`, for Linux x86-64
+#   scripts/notices mac OUTPUT      the Mac application (and its worker)
+#
+# By cargo-about, from pixi.toml: about.toml has the licences accepted (a
+# crate with another fails the run), about.hbs the text. It reads the
+# licence files in the crates cargo has fetched (--offline), so the same
+# lock gives the same file on any machine: the Mac's is made on Linux too.
+# The page's JavaScript has its own (`ui/dist/third-party-licences.txt`), and
+# so have libgit2 (crates/panda-core/licences) and libpandoc (its release).
+set -euo pipefail
+usage="usage: scripts/notices linux|mac OUTPUT"
+[ $# -eq 2 ] || { echo "$usage" >&2; exit 2; }
+out=$(realpath -m "$2")
+cd "$(dirname "$0")/.."
+case "$1" in
+linux) what=(--target x86_64-unknown-linux-gnu -m crates/panda-server/Cargo.toml) ;;
+mac) what=(--target aarch64-apple-darwin -m crates/panda-app/Cargo.toml --all-features) ;;
+*) echo "$usage" >&2; exit 2 ;;
+esac
+# (cargo's metadata names the crates of every platform; a build fetches its
+# own only)
+cargo fetch --locked --manifest-path "${what[3]}"
+pixi run cargo-about generate --locked --offline --fail "${what[@]}" -o "$out" about.hbs
+[ -s "$out" ] || { echo "scripts/notices: $out is empty" >&2; exit 1; }
