@@ -73,6 +73,9 @@ jobs:
         run: |
           cd crates/panda-app
           if [ "$FLAVOUR" = github ]; then
+            # (libpandoc-sys's build asks for the library, as in the staging)
+            pushd ../.. > /dev/null; . scripts/libpandoc.sh; popd > /dev/null
+            export LIBPANDOC_RPATH='@executable_path/../Frameworks'
             args=(--features github --config tauri.site.conf.json --config tauri.github.conf.json)
             if [ "${{ steps.module.outcome }}" = success ]; then args+=(--config tauri.module.conf.json); fi
           else
