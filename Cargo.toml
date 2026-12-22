@@ -75,3 +75,9 @@ zeroize = "1"
 # 0.7 s unoptimised, under the Site view's page limit in debug builds
 [profile.dev.package.sha2]
 opt-level = 3
+
+# libpandoc-rs (the Site view's) has pandadown in it too: the same one, the
+# sibling folder, so that a page and its preview are read alike and it is
+# built in once.
+[patch."https://github.com/ickc/pandadown"]
+pandadown = { path = "../pandadown" }
