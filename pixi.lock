@@ -33,19 +33,24 @@ environments:
     packages:
       linux-64:
       - conda: https://conda.anaconda.org/conda-forge/linux-64/_openmp_mutex-4.5-20_gnu.conda
+      - conda: https://conda.anaconda.org/conda-forge/linux-64/cargo-about-0.9.3-h39d0f39_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/cargo-deny-0.22.0-hf19af3b_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/libgcc-16.2.0-ha9f2e26_7.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/libgomp-16.2.0-he0feb66_7.conda
       linux-aarch64:
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/_openmp_mutex-4.5-20_gnu.conda
+      - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/cargo-about-0.9.3-h4cb7313_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/cargo-deny-0.22.0-h328a733_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/libgcc-16.2.0-h205dda4_7.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/libgomp-16.2.0-h8acb6b2_7.conda
       osx-64:
+      - conda: https://conda.anaconda.org/conda-forge/osx-64/cargo-about-0.9.3-h20c45bb_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/cargo-deny-0.22.0-h3047c83_0.conda
       osx-arm64:
+      - conda: https://conda.anaconda.org/conda-forge/osx-arm64/cargo-about-0.9.3-h05808a5_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/cargo-deny-0.22.0-ha19a7bb_0.conda
       win-64:
+      - conda: https://conda.anaconda.org/conda-forge/win-64/cargo-about-0.9.3-h2852063_0.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/cargo-deny-0.22.0-h5d0c3f9_0.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/ucrt-10.0.26100.0-h57928b3_0.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/vc-14.5-hda273ae_44.conda
@@ -672,6 +677,18 @@ packages:
     - bzip2 >=1.0.8,<2.0a0
   size: 257808
   timestamp: 1785906269155
+- conda: https://conda.anaconda.org/conda-forge/linux-64/cargo-about-0.9.3-h39d0f39_0.conda
+  sha256: 1657f97de1a7401ef8f1c5cce57a365272b62585d4eafcaa7476ffb017bae7be
+  md5: 6f8cdb00092bcdee9f81564480bd4c49
+  depends:
+  - libgcc >=15
+  - __glibc >=2.17,<3.0.a0
+  constrains:
+  - __glibc >=2.17
+  license: MIT OR Apache-2.0
+  run_exports: {}
+  size: 5590240
+  timestamp: 1793118268554
 - conda: https://conda.anaconda.org/conda-forge/linux-64/cargo-deny-0.22.0-hf19af3b_0.conda
   sha256: 921533036721ff4127210afe2bf1df00c73c6533a79fe5982ec28e2df6f11a82
   md5: ad3cebbc586c8100cb68078e46e02f78
@@ -1175,6 +1192,17 @@ packages:
     - bzip2 >=1.0.8,<2.0a0
   size: 194694
   timestamp: 1785906301397
+- conda: https://conda.anaconda.org/conda-forge/linux-aarch64/cargo-about-0.9.3-h4cb7313_0.conda
+  sha256: e23938dc0dc6fdabcd5eb466fc5c9717c536aedf8cfae0bc67c2b18247932a62
+  md5: 60a1aa9232d5e20041a0d0239e2b15b2
+  depends:
+  - libgcc >=15
+  constrains:
+  - __glibc >=2.17
+  license: MIT OR Apache-2.0
+  run_exports: {}
+  size: 5516019
+  timestamp: 1793118270502
 - conda: https://conda.anaconda.org/conda-forge/linux-aarch64/cargo-deny-0.22.0-h328a733_0.conda
   sha256: c1809483a49fcf76e58f7c7812c2b8fa279c6e076b0d8cf215d5ecfc4957d8a6
   md5: afb803516de486a290743039c648443c
@@ -2823,6 +2851,17 @@ packages:
     - bzip2 >=1.0.8,<2.0a0
   size: 133271
   timestamp: 1785906721507
+- conda: https://conda.anaconda.org/conda-forge/osx-64/cargo-about-0.9.3-h20c45bb_0.conda
+  sha256: 808e6be2c52c26fa175bd50be858fb9af99a86e30a5ea4fc2efe4b3d1a933a80
+  md5: 3e428169bd641cd10f85700c406f0ad7
+  depends:
+  - __osx >=11.0
+  constrains:
+  - __osx >=11.0
+  license: MIT OR Apache-2.0
+  run_exports: {}
+  size: 5539600
+  timestamp: 1793118378463
 - conda: https://conda.anaconda.org/conda-forge/osx-64/cargo-deny-0.22.0-h3047c83_0.conda
   sha256: 1034a4cc02d4e8a69609824643c0387f4ebd98f91cefafc5b10fd85da90fe502
   md5: 4da1a6f0406466ea8b0361767791311f
@@ -3245,6 +3284,17 @@ packages:
     - bzip2 >=1.0.8,<2.0a0
   size: 124965
   timestamp: 1785906749812
+- conda: https://conda.anaconda.org/conda-forge/osx-arm64/cargo-about-0.9.3-h05808a5_0.conda
+  sha256: c660c9b732afbf1505a2d16f87ac03ad1bbd0337b18eb66f4846cd2b590f3a99
+  md5: 689c8eaa0f8c05aa19498adadfd69e6f
+  depends:
+  - __osx >=11.0
+  constrains:
+  - __osx >=11.0
+  license: MIT OR Apache-2.0
+  run_exports: {}
+  size: 5294047
+  timestamp: 1793118358774
 - conda: https://conda.anaconda.org/conda-forge/osx-arm64/cargo-deny-0.22.0-ha19a7bb_0.conda
   sha256: 5ff6a17968abcb1701a0fc4749a3adbcc8a9389b11c17450ae59bdf8aad76e1d
   md5: 7a1d6d509c98a2ace81dff1cdef26bfb
@@ -3671,6 +3721,17 @@ packages:
     - bzip2 >=1.0.8,<2.0a0
   size: 55919
   timestamp: 1785906343696
+- conda: https://conda.anaconda.org/conda-forge/win-64/cargo-about-0.9.3-h2852063_0.conda
+  sha256: ec7b527a9deeb36ceae228cf2fcb7ef9f379e7c2b59f39fe6c271b5f7c8d1d0a
+  md5: 15f979aeb6d8ece25d51933a8922641a
+  depends:
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35208
+  - ucrt >=10.0.20348.0
+  license: MIT OR Apache-2.0
+  run_exports: {}
+  size: 5490285
+  timestamp: 1793118263857
 - conda: https://conda.anaconda.org/conda-forge/win-64/cargo-deny-0.22.0-h5d0c3f9_0.conda
   sha256: 88546bf2b32d90c5f832884670433b373d84f7a693cdbf69ee108592837bac16
   md5: e239d115b39b8a3ec0049830a1915a2e

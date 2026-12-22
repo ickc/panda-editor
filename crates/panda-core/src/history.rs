@@ -92,8 +92,49 @@ impl Origin {
 /// in pieces: its `bytes` is an integer, which `rusqlite` refuses as
 /// bytes), never what it would misread. DESIGN.md, "The history
 /// database", says what a Panda of version 2 or 3 does with a database of
-/// 4.
+/// 4. A version that cannot keep to that writes [`OLDEST_READER`].
 const SCHEMA_VERSION: i64 = 4;
+
+/// The key of `meta` that a later Panda writes when an older one would
+/// misread its database or damage it: the lowest schema version a Panda
+/// must know to open it. Nothing writes it yet. A Panda that knows less
+/// refuses the database and leaves it exactly as it is ([`too_new`]).
+const OLDEST_READER: &str = "oldest_reader";
+
+/// Refuses a database whose [`OLDEST_READER`] is above this Panda's
+/// schema, before anything is written in it. The error is of neither kind
+/// that [`History::open_or_recover`] moves aside. A value that is not a
+/// number is a later Panda's too.
+fn too_new(db: &Connection) -> Result<()> {
+    let has_meta: bool = db.query_row(
+        "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_meta {
+        return Ok(());
+    }
+    let needs: Option<String> = db
+        .query_row(
+            "SELECT CAST(value AS TEXT) FROM meta WHERE key = ?1",
+            [OLDEST_READER],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match needs {
+        Some(v) if !v.parse::<i64>().is_ok_and(|v| v <= SCHEMA_VERSION) => {
+            Err(Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+                Some(
+                    "a newer Panda has written it in a way this one cannot read; it is left as \
+                     it is: update Panda to use it"
+                        .into(),
+                ),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
 
 /// The longest text kept whole: a larger one is kept in pieces.
 pub const WHOLE_MAX: usize = 256 << 10;
@@ -597,7 +638,7 @@ impl History {
             Ok(h) => (h, notes),
             Err(e) => {
                 notes.push(format!(
-                    "no history database could be made at {} ({e}): this run keeps history and \
+                    "no history database could be opened or made at {} ({e}): this run keeps history and \
                      journal in memory only, so an edit not yet saved to its file is lost if the \
                      server stops",
                     path.display()
@@ -632,6 +673,7 @@ impl History {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         // the connection refuses any write, whatever a caller tries
         db.pragma_update(None, "query_only", "ON")?;
+        too_new(&db)?;
         Ok(History {
             db,
             whole_max: WHOLE_MAX,
@@ -649,6 +691,7 @@ impl History {
 
     fn setup(db: Connection) -> Result<History> {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
+        too_new(&db)?;
         db.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))?;
         // every commit flushed to the disk: rule 3 against a power cut too
         db.pragma_update(None, "synchronous", "FULL")?;
@@ -1788,6 +1831,56 @@ mod tests {
         .unwrap();
         assert_eq!(kept_as(&h, &big), "integer");
         assert_eq!(h.fetch("a.ipynb", 1).unwrap().unwrap(), big);
+    }
+
+    /// A database a later Panda says an older one must not open: refused
+    /// for writing and for reading, not one byte of it changed, not moved
+    /// aside, the run's history in memory and the person told. One that
+    /// asks for this version or an older one opens.
+    #[test]
+    fn a_database_for_a_newer_panda_is_left_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("h.sqlite");
+        let needs = |v: &str| {
+            let db = Connection::open(&file).unwrap();
+            db.execute(
+                "INSERT OR REPLACE INTO meta VALUES (?1, ?2)",
+                [OLDEST_READER, v],
+            )
+            .unwrap();
+        };
+        let files = || {
+            let mut names: Vec<_> = std::fs::read_dir(d.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        History::open(&file)
+            .unwrap()
+            .checkpoint("a.md", 0, b"a", Origin::Saved, b"a")
+            .unwrap();
+        for v in ["1", &SCHEMA_VERSION.to_string()] {
+            needs(v);
+            assert!(History::open(&file).is_ok(), "{v}");
+            assert!(History::open_read_only(&file).is_ok(), "{v}");
+        }
+        for v in [&(SCHEMA_VERSION + 1).to_string(), "five", ""] {
+            needs(v);
+            let before = (files(), std::fs::read(&file).unwrap());
+            assert!(History::open_read_only(&file).is_err(), "{v}");
+            let (h, notes) = History::open_or_recover(&file);
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            assert!(notes[0].contains("update Panda"), "{notes:?}");
+            assert!(notes[0].contains("in memory only"), "{notes:?}");
+            assert!(h.fetch("a.md", 1).unwrap().is_none());
+            drop(h);
+            assert_eq!((files(), std::fs::read(&file).unwrap()), before, "{v}");
+        }
+        needs("4");
+        let h = History::open(&file).unwrap();
+        assert_eq!(h.fetch("a.md", 1).unwrap().unwrap(), b"a");
     }
 
     /// Schema 2, exactly as it was (the versions' table and the rest).

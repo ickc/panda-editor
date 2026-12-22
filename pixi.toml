@@ -6,6 +6,8 @@ platforms = ["linux-64", "linux-aarch64", "osx-64", "osx-arm64", "win-64"]
 [dependencies]
 # the licence check of the Rust dependencies (deny.toml; DESIGN, decision 9)
 cargo-deny = "0.22.*"
+# the notices of the crates a release links (scripts/notices)
+cargo-about = "0.9.*"
 
 [tasks]
 # (first, what libgit2 compiles into Panda: scripts/check-libgit2.mjs;

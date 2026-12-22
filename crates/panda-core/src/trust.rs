@@ -47,6 +47,9 @@ pub struct Place {
     pub folder: String,
 }
 
+/// The file's shape. An older Panda ignores a field it does not know, so a
+/// narrower kind of trust must never be a field of a [`Place`] here (it
+/// would be read as trust in full): it would be a list of its own.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct List {
     libraries: Vec<Place>,
