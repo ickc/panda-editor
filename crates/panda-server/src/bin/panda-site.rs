@@ -221,9 +221,8 @@ fn open(
     let options = parasite::Options {
         output: Some(cache.join("output-never-written")),
         cache: Some(cache.join("cache")),
-        config: None,
         programs,
-        engine: None,
+        ..parasite::Options::default()
     };
     parasite::Site::open(library.join(root), trust, options)
         .map(|s| (Arc::new(s), said))
