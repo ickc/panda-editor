@@ -39,7 +39,7 @@ exceptions = [
     { crate = "libpandoc-sys", allow = ["GPL-2.0-or-later"] },
     # para's, for its smaller images: MIT or Apache-2.0, and for the part
     # that comes from the IJG's libjpeg its licence, permissive too, with a
-    # notice to keep (parasite-rs accepts it in its about.toml)
+    # notice to keep (parasite accepts it in its about.toml)
     { crate = "jpeg-encoder", allow = ["IJG"] },
 ]
 

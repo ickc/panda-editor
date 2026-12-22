@@ -33,7 +33,7 @@ this one, which it builds with:
 ```sh
 git clone https://github.com/ickc/pandadown
 git clone https://github.com/ickc/pandablack
-git clone https://github.com/ickc/parasite-rs
+git clone https://github.com/ickc/parasite
 git clone https://github.com/ickc/panda-editor
 cd panda-editor
 (cd ui && npm ci && npm run build)       # the interface, into ui/dist

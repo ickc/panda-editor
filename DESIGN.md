@@ -1321,7 +1321,7 @@ In a trusted library, still: the most it can do is keep **one thread stuck, unti
 
 ## The Site view
 
-A second view of a note that is in a **para site** (a folder with a `parasite.toml`): the page [parasite](https://github.com/ickc/parasite-rs) makes of the note's text now, saved or not, with the site's theme, filters and links.
+A second view of a note that is in a **para site** (a folder with a `parasite.toml`): the page [parasite](https://github.com/ickc/parasite) makes of the note's text now, saved or not, with the site's theme, filters and links.
 The preview is not changed and stays the same for every note.
 
 **Finding and opening.**

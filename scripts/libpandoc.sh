@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # libpandoc for the build with the Site view (DESIGN, "The Site view"),
-# found as parasite-rs's CI finds it: sourced from the repository's root
+# found as parasite's CI finds it: sourced from the repository's root
 # by scripts/ci-local and scripts/deploy-dev, it exports LIBPANDOC_PREFIX
 # (an unpacked release) and LIBPANDOC_WASM (libpandoc.wasm, which runs
 # pandoc in a directory sandbox for a restricted library). Set already,

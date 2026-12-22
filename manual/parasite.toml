@@ -1,4 +1,4 @@
-# The manual's site, built by para (ickc/parasite-rs) on its own theme: the
+# The manual's site, built by para (ickc/parasite) on its own theme: the
 # pages and the navigation bar. Built from this folder with its own pixi.toml
 # (`pixi run build`), so that the editor's pixi.toml, its lock and its CI need
 # no site generator.

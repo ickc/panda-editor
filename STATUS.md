@@ -32,7 +32,7 @@ The page is tested in WebKit, Chromium and Firefox.
 | Outlines | TaskPaper files, with an outliner's keys, `@done` and TaskPaper 3's queries |
 | Finding | files by name, words in every note, the headings of the note |
 | Git | what changed, Commit…, a note's changes discarded, and Sync now over SSH |
-| Site view | a note as [para](https://github.com/ickc/parasite-rs) builds its page, in the macOS application or in a server built with the `site` feature |
+| Site view | a note as [para](https://github.com/ickc/parasite) builds its page, in the macOS application or in a server built with the `site` feature |
 
 ## What does not
 
