@@ -1638,13 +1638,16 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 [[package]]
 name = "libpandoc"
 version = "0.1.0"
-source = "git+https://github.com/ickc/libpandoc-rs?rev=b93d23c9c85108294f6c4719963ed800e8f94934#b93d23c9c85108294f6c4719963ed800e8f94934"
+source = "git+https://github.com/ickc/libpandoc-rs?rev=251126cfcac78bfb6d9486c39a1f0ad6880925dd#251126cfcac78bfb6d9486c39a1f0ad6880925dd"
 dependencies = [
+ "bytes",
  "libpandoc-sys",
+ "pandadown",
  "panir",
  "rayon",
  "serde_json",
  "sha2 0.11.1",
+ "tokio",
  "wasmtime",
  "wasmtime-wasi",
 ]
@@ -1652,7 +1655,7 @@ dependencies = [
 [[package]]
 name = "libpandoc-sys"
 version = "0.1.0"
-source = "git+https://github.com/ickc/libpandoc-rs?rev=b93d23c9c85108294f6c4719963ed800e8f94934#b93d23c9c85108294f6c4719963ed800e8f94934"
+source = "git+https://github.com/ickc/libpandoc-rs?rev=251126cfcac78bfb6d9486c39a1f0ad6880925dd#251126cfcac78bfb6d9486c39a1f0ad6880925dd"
 dependencies = [
  "pkg-config",
 ]

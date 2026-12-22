@@ -6,6 +6,10 @@ Format Document rewrites a note in one consistent style: the same headings, list
 It never changes what the note says: before it changes anything, Panda reads the note again as it would be and checks that it renders the same.
 If it would not, the note is left as it is and Panda says which line would read differently.
 
+The names you gave to footnotes, links (`[text][name]`) and numbered examples stay, and so do footnotes written in the line (`^[...]`).
+A footnote's text goes right after the paragraph that first refers to it, or stays at the end if it was there; links' addresses go to the end.
+Three things do go: a footnote or a link's address that nothing refers to, a comment between such lines, and numbering by hand (`1. 1. 1.` becomes `1. 2. 3.`).
+
 ## How to format
 
 - Choose Format > Format Document in the Mac application, or "Format Document" in the command list (Shift-Cmd-P on a Mac, Ctrl-Shift-P elsewhere).

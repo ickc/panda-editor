@@ -89,3 +89,7 @@ unsafe_code = "deny"
 # their libraries unloadable ("mis-aligned LINKEDIT string pool").
 [profile.release.build-override]
 strip = false
+
+# One pandadown, the sibling folder, in libpandoc-rs too (as ../../Cargo.toml).
+[patch."https://github.com/ickc/pandadown"]
+pandadown = { path = "../../../pandadown" }
