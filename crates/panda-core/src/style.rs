@@ -227,6 +227,7 @@ fn style(kind: SpanKind) -> Option<Id> {
         K::DefinitionMarker => Id::DefinitionMarker,
         K::LineBlockMarker => Id::LineBlockMarker,
         K::HtmlTag => Id::HtmlTag,
+        _ => return None, // (a kind this build does not know: plain)
     })
 }
 
@@ -782,6 +783,7 @@ pub fn taskpaper(text: &str) -> Styling {
             T::Tag => Id::TpTag,
             T::TagName => Id::TpTagName,
             T::TagValue => Id::TpTagValue,
+            _ => continue, // (a kind this build does not know: plain)
         };
         if s.kind.is_line() {
             line = i;
