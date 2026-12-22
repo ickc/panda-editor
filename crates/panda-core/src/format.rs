@@ -721,6 +721,16 @@ mod tests {
         check("align", &aligned);
     }
 
+    /// Format Document leaves the names of notes, links by reference and
+    /// examples as typed, and a note's definition after its paragraph.
+    #[test]
+    fn labels_stay_as_typed() {
+        let profile = Profile::recommended("pfm").unwrap();
+        let text =
+            "A[^why], b^[aside] and [it][ref].\n\n[^why]: The reason.\n\nMore.\n\n[ref]: /url\n";
+        assert!(format_with(text, &profile).unwrap().is_empty());
+    }
+
     /// The text's table commands write grid tables (DESIGN, "Tables in
     /// the text"); the default profile keeps a grid table a grid table,
     /// even where it fits a pipe table (pandablack's pfm profiles read and
