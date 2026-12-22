@@ -1464,5 +1464,5 @@ The macOS and iOS applications cannot be built or driven on Linux: what can be p
 
 `scripts/release` builds a commit for Linux from clean checkouts and puts it, with `SHA256SUMS`, on the GitHub pre-release `continuous`, which each release moves; `--app ZIP` does the same with an application built on a Mac.
 Before a stable version there are no numbered releases.
-`scripts/notices` writes the licences of everything a build carries.
+`scripts/notices` writes the licences of everything a build carries: beside the program on Linux, in `Contents/Resources/licences` of the application, which `scripts/release` refuses without them.
 The applications are signed ad hoc until there is a Developer ID.

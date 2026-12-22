@@ -21,7 +21,9 @@
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.png"],
     "resources": {
       "../../ui/dist/": "ui/",
-      "bin/panda": "bin/panda"
+      "bin/panda": "bin/panda",
+      "../../LICENSE.md": "licences/LICENSE.md",
+      "../panda-core/licences/": "licences/libgit2/"
     },
     "macOS": {
       "minimumSystemVersion": "13.0",

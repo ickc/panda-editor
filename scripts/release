@@ -227,6 +227,12 @@ else
             ditto -c -k --keepParent "${app%/}" "$work/out/$asset" ;;
         *) die "--app takes Panda.app or a zip of it made by ditto" ;;
     esac
+    # what a build of others' work must carry (scripts/notices, site.sh)
+    held=$(unzip -l "$work/out/$asset")
+    for f in LICENSE.md third-party-licences.txt libgit2/libgit2-COPYING.txt libpandoc/COPYING.md; do
+        [[ $held == *"Contents/Resources/licences/$f"* ]] ||
+            die "the application lacks its licences/$f"
+    done
     if [ "$flavour" = github ]; then
         what="### macOS arm64, the GitHub build: \`$asset\`
 
