@@ -121,6 +121,9 @@ ui_() {
 site_() {
     . scripts/libpandoc.sh
     cargo clippy -p panda-server --all-targets --features site -- -D warnings
+    # a libpandoc.wasm not used here before is compiled first, as the server
+    # has it done: in the tests, each waiting 20 s, it failed most of them
+    cargo run -q -p panda-server --features site --bin panda-site -- --prepare
     cargo test -p panda-server --features site
     # the store build's (DESIGN, "The Site view in the App Store build"):
     # no libpandoc linked, pandoc in an engine page
