@@ -752,6 +752,139 @@ async fn a_failure_is_said_and_the_frame_keeps_the_last_page() {
     assert!(!answer.contains("fail"));
 }
 
+/// A made-up site whose render, and whose end, wait to be let go on, so
+/// that a change of trust comes between them.
+#[derive(Clone, Default)]
+struct Held {
+    /// The next preview, and the next stop, wait.
+    preview: Arc<Gate>,
+    stop: Arc<Gate>,
+}
+
+#[derive(Default)]
+struct Gate {
+    armed: std::sync::atomic::AtomicBool,
+    entered: std::sync::atomic::AtomicBool,
+    go: std::sync::atomic::AtomicBool,
+}
+
+impl Gate {
+    fn pass(&self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !self.armed.swap(false, SeqCst) {
+            return;
+        }
+        self.entered.store(true, SeqCst);
+        // (never for ever: a test that fails must end)
+        let start = Instant::now();
+        while !self.go.load(SeqCst) && start.elapsed() < Duration::from_secs(8) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    async fn reached(&self) {
+        let start = Instant::now();
+        while !self.entered.load(std::sync::atomic::Ordering::SeqCst) {
+            assert!(start.elapsed() < Duration::from_secs(8), "never reached");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn open(&self) {
+        self.go.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Opener for Held {
+    fn open(&self, _root: &Path, _trusted: bool, _cache: &Path) -> Result<Arc<dyn Pages>, String> {
+        Ok(Arc::new(self.clone()))
+    }
+}
+
+impl Pages for Held {
+    fn preview(&self, _source: &Path, text: &str) -> Result<Vec<u8>, String> {
+        self.preview.pass();
+        Ok(format!("<!DOCTYPE html><html><body>{text}</body></html>").into_bytes())
+    }
+
+    fn resource(&self, _url: &str) -> Option<Resource> {
+        None
+    }
+
+    fn page_url(&self, _source: &Path) -> Option<String> {
+        Some("posts/note.html".into())
+    }
+
+    fn warnings(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn stop(&self) {
+        self.stop.pass();
+    }
+}
+
+/// The policy the page named by `m` is served with.
+async fn served_policy(s: &Server, m: &Value) -> Option<String> {
+    let at = format!("{}{}", m["frame"].as_str()?, m["url"].as_str()?);
+    let (status, answer) = http_get(s.addr, &at, &[]).await;
+    (status == 200).then(|| {
+        header(&parts(&answer).0, "content-security-policy")
+            .unwrap()
+            .to_string()
+    })
+}
+
+/// A render made while the library was trusted, on its way when trust is
+/// taken back, does not bring the trusted policy (scripts) back.
+#[tokio::test]
+async fn a_page_made_before_trust_was_taken_back_is_not_shown() {
+    let s = server().await;
+    let held = Held::default();
+    s.state.sites.set_opener(Arc::new(held.clone()));
+    let mut c = Client::connect(&s).await;
+    c.trust().await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    let p = page(&mut c).await;
+    let trusted = served_policy(&s, &p).await.expect("a page");
+    assert!(trusted.contains("'unsafe-inline' https:;"), "{trusted}");
+    // a render under way, held
+    held.preview
+        .armed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let len = NOTE.encode_utf16().count();
+    c.request(
+        json!({"t": "push", "path": "blog/posts/note.md", "version": p["version"],
+        "updates": [{"client": "test", "changes": insert(len, len, "more")}]}),
+    )
+    .await;
+    held.preview.reached().await;
+    // trust taken back: the view is told, and is held as it ends the site,
+    // before it asks for the page again
+    held.stop
+        .armed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let a = c.request(json!({"t": "trust", "trusted": false})).await;
+    assert_eq!(a["t"], "ok", "{a}");
+    held.stop.reached().await;
+    held.preview.open();
+    // (what the render delivers, if anything, is here well within this)
+    let early = tokio::time::timeout(Duration::from_millis(700), page(&mut c)).await;
+    if let Ok(m) = early {
+        let policy = served_policy(&s, &m).await;
+        assert!(
+            !policy
+                .as_ref()
+                .is_some_and(|p| p.contains("'unsafe-inline' https:;")),
+            "{m} {policy:?}"
+        );
+    }
+    held.stop.open();
+    let p = page(&mut c).await;
+    let policy = served_policy(&s, &p).await.expect("a page again");
+    assert!(!policy.contains("'unsafe-inline' https:;"), "{policy}");
+}
+
 #[tokio::test]
 async fn a_change_of_trust_ends_the_capability() {
     let s = server().await;
@@ -769,8 +902,8 @@ async fn a_change_of_trust_ends_the_capability() {
     assert!(p["html"].is_string(), "{p}");
     let new = format!(
         "{}{}",
-        p["frame"].as_str().unwrap(),
-        p["url"].as_str().unwrap()
+        p["frame"].as_str().unwrap_or_else(|| panic!("{p}")),
+        p["url"].as_str().unwrap_or_else(|| panic!("{p}"))
     );
     assert_ne!(new, old);
     assert_eq!(http_get(s.addr, &old, &[]).await.0, 404);
