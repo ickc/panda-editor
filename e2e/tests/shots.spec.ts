@@ -107,6 +107,22 @@ test("the look, as pictures", async ({ browser }) => {
       await expect(page.locator("#contents-pane [role=treeitem]")).toHaveCount(2);
     });
   }
+  for (const [size, options] of [["wide", wide], ["phone", phone]] as const) {
+    await shot(browser, `${size}-start`, { ...options, colorScheme: "light" }, async (page) => {
+      await page.goto(hrefOf("t/look/Bamboo.md"));
+      await expect(page).toHaveTitle("t/look/Bamboo.md · Panda");
+      await page.locator(".cm-content").click();
+      await page.keyboard.press("F1");
+      await page.getByRole("dialog", { name: "Run a command" }).getByRole("combobox").fill("tab.close");
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("region", { name: "Start" })).toBeVisible();
+    });
+    await shot(browser, `${size}-settings`, { ...options, colorScheme: "light" }, async (page) => {
+      await page.locator("#mark").click();
+      await page.getByRole("menuitem", { name: /^Settings/ }).click();
+      await expect(page.getByRole("menu", { name: "Settings" })).toBeVisible();
+    });
+  }
   await shot(browser, "wide-contents-preview-hidden", wide, async (page) => {
     await page.locator("#right-toggle").click();
     await page.locator("#preview-toggle").click();
