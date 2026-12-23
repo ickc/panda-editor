@@ -1,0 +1,100 @@
+# Building Panda
+
+There is a macOS application, an iOS application, and `panda`, a program that
+serves a folder to a browser on the same machine. The last one is the
+quickest to build, on Linux and macOS.
+
+It needs Rust 1.97, Node 22 or later and npm, and three repositories beside
+this one, which it builds with:
+
+```sh
+git clone https://github.com/ickc/pandadown
+git clone https://github.com/ickc/pandablack
+git clone https://github.com/ickc/parasite
+git clone https://github.com/ickc/panda-editor
+cd panda-editor
+(cd ui && npm ci && npm run build)       # the interface, into ui/dist
+cargo build --release -p panda-server    # target/release/panda
+target/release/panda try                 # or: open path/to/folder-or-note.md
+```
+
+`scripts/pack OUT` makes what a release holds: `panda` with the interface,
+the Site view and the licences, in one folder that runs anywhere. GitHub runs
+it at each change of the code and replaces the pre-release `continuous`;
+DESIGN.md, "Releases", says how.
+
+## The applications
+
+They are built on a Mac, with Xcode and Tauri's command
+(`cargo install tauri-cli`), after the interface is built as above:
+
+```sh
+cd crates/panda-app && cargo tauri build --bundles app     # Panda.app
+cd crates/panda-ios && cargo tauri ios init && \
+    cargo tauri ios build --target aarch64-sim              # for the simulator
+```
+
+DESIGN.md, "Two builds", says what the macOS application's two builds may
+do, and `crates/panda-app/site.sh` stages the Site view's parts.
+
+## The repository
+
+- `crates/panda-core`: the core, plain synchronous Rust: the library,
+  documents, the integrity rules, the history, rendering and styling
+  through pandadown, notebooks, tables, git.
+- `crates/panda-server`: `panda`, and the server the applications hold:
+  HTTP and a WebSocket over the core.
+- `crates/panda-app`, `crates/panda-ios`: the applications, on Tauri 2.
+  `crates/panda-keychain` and `crates/panda-gitmem` hold the few calls that
+  need `unsafe`.
+- `ui/`: the interface: strict TypeScript, CodeMirror 6 and MathJax 4, with
+  no framework.
+- `manual/`: the manual, a site of its own.
+- `e2e/`: the end-to-end tests (Playwright) and their small library of
+  invented text.
+- `scripts/`: `ci-local` (every check), `e2e`, `pack` (a release of `panda`),
+  `pictures` (the manual's, taken again), `deploy-dev` (a server kept running,
+  published to a tailnet) and the smaller checks.
+
+DESIGN.md, "Architecture", has the modules.
+
+For work on the interface, `cd ui && npm run dev` serves it with Vite and
+sends `/ws` and `/library` to a `panda serve` on port 7263.
+
+## Test
+
+The tests need `podman`, with the image
+`mcr.microsoft.com/playwright:v1.65.1-noble`, and
+[`pixi`](https://pixi.sh) (cargo-deny and a Jupyter server, from
+conda-forge).
+
+```sh
+scripts/ci-local                  # format, clippy, Rust tests, the interface's build, licences, end to end
+scripts/ci-local lint test        # some of them
+cargo test --workspace            # the Rust tests alone
+scripts/e2e                       # the browsers alone; arguments go to Playwright:
+scripts/e2e --project webkit tests/hostile.spec.ts
+```
+
+`cargo run --release -p panda-core --example durability [FOLDER]` measures
+what a synchronous commit costs on a disk (DESIGN.md, rule 3).
+
+`scripts/e2e` builds the server and the interface, starts the server on
+the host on a free port against a temporary copy of `e2e/library` (with a
+temporary data folder), and a second one that a loop restarts whenever a
+test asks for it to be killed (`tests/restart.spec.ts`), and runs
+Playwright in the container, in WebKit, Chromium and Firefox, and the
+small screens' tests also as Playwright's iPhone and iPad (WebKit,
+`--project iphone`, `--project ipad`). It prints each project's count and
+the times the tests record (a key to the preview, 500 formulas, 3000
+files) and what became of each hostile TeX case.
+
+Licences: every dependency, Rust or JavaScript, must be permissive, with the
+exceptions DESIGN's decision 9 names. `pixi run deny` checks the Rust ones (`deny.toml`);
+`node scripts/check-js-licences.mjs` checks the JavaScript that ships in
+the page: the packages the build put in it (`ui/dist/shipped.json`, so
+build the interface first). The build also writes their licences' texts
+to `ui/dist/third-party-licences.txt`, served beside the page. The icons are Tabler's
+(MIT): `node scripts/icons.mjs` writes those the page uses into
+`ui/src/icondata.ts` from the package, and the build counts the package as
+shipped.

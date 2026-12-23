@@ -44,6 +44,8 @@ Each kind opens in its own view (below).
 
 **Table file**
 : A file of comma- or tab-separated values (`.csv`, `.tsv`).
+  An edit changes the cells it touches and nothing else in the file.
+  One of more than 5,000 rows or 10,000 cells opens as text.
 
 **File of text**
 : Code, settings and plain text, such as `.py`, `.toml` or `.txt`: the characters as they are, coloured by their language.

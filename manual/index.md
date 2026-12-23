@@ -23,7 +23,7 @@ To open a folder:
 - in the Mac application, choose File > Open Folder… (Shift-Cmd-O), or a folder in File > Open Recent;
 - on an iPhone or an iPad, tap the library's name at the top of the files and choose "Open a folder…";
 - from a terminal on a Mac, run `panda .` for the folder you are in, or `panda FOLDER` (choose Panda > Install Command Line Tool… once: it gives the line that puts `panda` in `~/.local/bin`);
-- with the server build, from a terminal, run `panda open FOLDER`, then open the address it prints in your web browser.
+- [in a web browser](panda-command.md), run `panda open FOLDER` in a terminal, then open the address it prints.
 
 Panda adds one hidden folder to a library, `.panda`, for the library's own settings and for the notes you remove, which go to a trash there.
 Their history is kept in Panda's own folder, never in yours.
@@ -197,3 +197,4 @@ Panda's menu has it too ("Every command…"), and so does Help in the Mac applic
 - [Keys and menus](keys.md): every command and its keys.
 - Coming from [VS Code or Zed](from-vs-code.md), from [a Markdown editor](from-markdown-editors.md), or from [any Mac application](from-mac.md).
 - [Settings](settings.md): fonts, sizes, light and dark.
+- [In a web browser](panda-command.md): the `panda` program, for Linux and for a Mac.

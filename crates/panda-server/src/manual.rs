@@ -33,6 +33,7 @@ pub const FILES: &[(&str, &[u8])] = files![
     "from-markdown-editors.md",
     "from-mac.md",
     "settings.md",
+    "panda-command.md",
     "parasite.toml",
     "examples/bamboo.svg",
     "examples/rainfall.csv",
