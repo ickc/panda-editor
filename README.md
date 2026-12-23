@@ -35,6 +35,7 @@ works, and on which platforms.
 | **Linux** (ARM) | [panda-linux-aarch64.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-linux-aarch64.tar.gz) |
 | **Alpine** and other musl systems (x86-64) | [panda-linux-x86_64-musl.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-linux-x86_64-musl.tar.gz) |
 | **Alpine** and other musl systems (ARM) | [panda-linux-aarch64-musl.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-linux-aarch64-musl.tar.gz) |
+| **Windows** 10 or 11 (Intel or AMD) | [panda-windows-x86_64.zip](https://github.com/ickc/panda-editor/releases/download/continuous/panda-windows-x86_64.zip) |
 | **Mac, in a browser** (Apple silicon) | [panda-macos-arm64.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-macos-arm64.tar.gz) |
 | **Mac, in a browser** (Intel) | [panda-macos-x86_64.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-macos-x86_64.tar.gz) |
 
@@ -63,6 +64,18 @@ built in; which certificates are trusted is still the system's to say (its
 The `-musl` builds are for Alpine Linux and other systems whose C library is
 musl, and run nowhere else; they need two of the system's libraries
 (`apk add gmp libstdc++`). Everywhere else take the ones above.
+
+**On Windows** it is the same program. Extract the `.zip` (right-click it,
+Extract All), open the folder `panda-windows-x86_64` in it, right-click there
+and choose Open in Terminal, then:
+
+```powershell
+.\panda try
+.\panda open C:\path\to\folder
+```
+
+Each prints an address to open in your browser. The program is not signed, so
+Windows may say that it protected your PC: More info, then Run anyway.
 
 These are the newest builds, made by GitHub from each change
 ([all of them, with checksums](https://github.com/ickc/panda-editor/releases/tag/continuous)).

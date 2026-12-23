@@ -14,8 +14,8 @@ Names of commands, keys, settings and the protocol between the page and the core
 | Linux (x86-64 and ARM), `panda` in a browser | works, on glibc 2.28 or newer; the platform most tests run on |
 | Alpine and other musl systems (x86-64 and ARM), `panda` in a browser | works; the releases are tried on Alpine, the tests run on x86-64 (those of power mode that need a Jupyter server do not) |
 | macOS 15 or later (Apple silicon and Intel), `panda` in a browser | works |
-| Windows | not built and not tested |
-| Android, and an application on Linux | not made |
+| Windows (x86-64), `panda` in a browser | works; its Rust tests run on each change, no browser test does |
+| Android, and an application on Linux or Windows | not made |
 
 The page is tested in WebKit, Chromium and Firefox.
 
@@ -49,4 +49,4 @@ The page is tested in WebKit, Chromium and Firefox.
 ## Checks
 
 `scripts/ci-local` runs them all: format and lints, the citations of DESIGN.md, the Rust and interface tests, the licences, and the end-to-end tests in the three engines.
-GitHub runs the Rust tests on Linux (x86-64 and ARM, and musl on x86-64) and macOS (Apple silicon and Intel), and the lints (`.github/workflows/ci.yml`).
+GitHub runs the Rust tests on Linux (x86-64 and ARM, and musl on x86-64), macOS (Apple silicon and Intel) and Windows (x86-64), and the lints (`.github/workflows/ci.yml`).

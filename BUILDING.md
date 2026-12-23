@@ -2,7 +2,7 @@
 
 There is a macOS application, an iOS application, and `panda`, a program that
 serves a folder to a browser on the same machine. The last one is the
-quickest to build, on Linux and macOS.
+quickest to build, on Linux, macOS and Windows.
 
 It needs Rust 1.97, Node 22 or later and npm, and three repositories beside
 this one, which it builds with:
@@ -17,6 +17,9 @@ cd panda-editor
 cargo build --release -p panda-server    # target/release/panda
 target/release/panda try                 # or: open path/to/folder-or-note.md
 ```
+
+On Windows these are for Git's bash, with Visual Studio's C++ build tools; the
+program is `target/release/panda.exe`.
 
 `scripts/pack OUT` makes what a release holds: `panda` with the interface,
 the Site view and the licences, in one folder that runs anywhere. GitHub runs
@@ -49,8 +52,8 @@ do, and `crates/panda-app/site.sh` stages the Site view's parts.
 - `crates/panda-server`: `panda`, and the server the applications hold:
   HTTP and a WebSocket over the core.
 - `crates/panda-app`, `crates/panda-ios`: the applications, on Tauri 2.
-  `crates/panda-keychain` and `crates/panda-gitmem` hold the few calls that
-  need `unsafe`.
+- `crates/panda-keychain`, `crates/panda-gitmem` and `crates/panda-windows`
+  hold the few calls that need `unsafe`.
 - `ui/`: the interface: strict TypeScript, CodeMirror 6 and MathJax 4, with
   no framework.
 - `manual/`: the manual, a site of its own.
@@ -67,7 +70,7 @@ sends `/ws` and `/library` to a `panda serve` on port 7263.
 
 ## Test
 
-GitHub runs the Rust tests on Linux (glibc and musl) and macOS, and the lints, at each change
+GitHub runs the Rust tests on Linux (glibc and musl), macOS and Windows, and the lints, at each change
 (`.github/workflows/ci.yml`); the browser tests and the licences are run
 here.
 

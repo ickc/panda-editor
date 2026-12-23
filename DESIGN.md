@@ -320,6 +320,69 @@ Each rule has tests; the files named hold most of them.
 A session token against other programs of the same account for a plain `panda open` or `panda serve`: today the loopback port is trusted to the machine's own programs.
 After a click inside it, a live output can write, never read, the clipboard in WebKit and Firefox; one in an endless loop freezes its tab.
 
+## Windows
+
+The integrity and the security rules hold on Windows by other means, and in the places named here less.
+What only Windows gives is asked for in one small crate, `panda-windows`, the only one here whose `unsafe` calls it.
+
+**Saves.**
+
+- *The replacement*: the temporary is renamed over the note by one call, which NTFS makes whole or not at all.
+  `ReplaceFileW`, made for this, is two renames, with a state in its own documentation where the note has no name.
+  What it would have kept is kept by Panda: the note's attributes, its own access list, its time of creation, its streams (where a download came from), and its encryption by the system.
+- *The folder cannot be flushed*: Windows has no call for it.
+  The renamed file is flushed through a handle held open over the rename, which on NTFS writes the disk's log up to it.
+  What may be lost by a power cut where that is not so (a memory stick with exFAT, a server's share) is the last save's place in the folder: the note is then the one before it, and the journal, in the data folder, has what was typed.
+- *A note another program holds*: a reader such as a virus scanner holds it for a moment, so the rename is tried again for about a second.
+  One held longer is not saved, and the page says to close it there; what is typed stays in the journal and is saved at the next edit.
+- *A read-only note is refused*, in words. On Unix the folder's permission decides, and Panda writes it; Windows' own programs do not.
+- *A new file* is made by a rename that refuses to replace, so nothing made in the same instant is lost.
+
+**Names** (rule 7).
+
+- `a:b` is a stream of `a`, `nul.md` a device, `\` a separator, and `a.md.` another spelling of `a.md`: a part of a path that Windows does not take for one entry of exactly that name is refused before the system is asked (`paths::nameable`).
+  A file with such a name, made by another system, is not listed.
+- A short name (`NOTEOF~1.MD`) and another case are refused by the listing, as everywhere.
+- A junction is a link to a folder. So is any link to another disk.
+- *A link to a server is never followed*, nor is one to another disk: asking Windows what is at `\\server\share` connects to it and offers it the person's name and hashed password.
+  Each link is read, and only then followed (`paths::stays_on_disk`).
+  libgit2, reading `.gitignore` and `.gitattributes`, does not ask this: only a library the person trusts is read by it.
+- Paths are kept without the `\\?\` that Windows puts before a resolved one, so that two are compared in one form; paths over 260 letters work.
+- `/` is what a page, the history and a settings file say on every system.
+
+**The person's alone.**
+
+- The data folder's place, `%LOCALAPPDATA%`, is the person's by its access list.
+  With `--data` in a place others may read or write (another drive's root gives every account both), the folder Panda makes there is made the person's alone.
+  One that was there already is as the person made it.
+  A disk that keeps no access lists (exFAT) cannot: Panda goes on, and the page says that others who use the computer may read its data.
+- The list of trusted libraries, the SSH key and the secret's file are refused when their access lists let others in, as their modes are on Unix.
+  Administrators and the system itself are not counted, as root is not on Unix.
+- *A trusted folder* is known by its disk's number, its own number and its time of creation, so another put in its place is restricted.
+
+**Processes.**
+
+- The Site view's worker, `ssh` and what they start are in a job object, which ends them with Panda, however it ends.
+  None opens a console's window.
+- A program is looked for on `PATH` only, in its absolute folders, never in the current folder or in the library.
+- Ctrl-C, Ctrl-Break, the window closed, the session ended and the computer shut down save first.
+  Windows gives a program about five seconds for the last three. Task Manager's End Task gives none: the journal has what was typed.
+
+**OneDrive**: a file that is online only is listed, and brought to the disk by what reads it, search in the notes' text too.
+
+**Changes by other programs** (rule 6): Windows says when more changed at once than it had room for, but `notify` (8.2) does not pass it on, so 32 changes or more in one gathering are taken for a change of anything, and the whole library is looked at.
+
+**Git.**
+
+- *Line endings*: Git for Windows is installed with `core.autocrlf=true`, which has CRLF in the working tree and LF in a commit.
+  Panda converts as git does (`git/endings.rs`: `text`, `eol`, `crlf`, `core.autocrlf` and `core.eol`), for Commit…, a discard and Sync now.
+  Elsewhere it refuses such a file.
+- A name that Windows does not take, sent by a remote, refuses that Sync whole, as git's checkout does.
+- A file's executable bit is the last commit's (`core.filemode` is false).
+- `ssh` is Windows' own, or Git's; an address like `C:/notes` is a path and no host.
+
+**Not made**: an application, and a build for Windows on ARM.
+
 # The page and the core
 
 ## The interface between `ui/` and the core
@@ -769,6 +832,7 @@ The first time it makes `.panda/library.toml`, and `.panda/.gitignore` with `tra
 Without `--tailnet` it serves this machine only.
 With `--tailnet PORT` it asks Tailscale for the machine's name and owner, admits only that login, and serves under a secret path new at each run, which Tailscale adds itself, so that no browser's address holds it.
 Ctrl-C, SIGTERM and SIGHUP save first.
+Started with nothing after its name in a window of its own (a double click on Windows), it says what to type and waits for Enter.
 
 ## Images pasted or dropped
 
@@ -1531,7 +1595,7 @@ The folder's own file was `.panda/vault.toml` in early builds: it is read by tha
 ## Testing and the loop
 
 - **`scripts/ci-local [lint] [test] [ui] [licences]`** is what the checks are; it runs on Linux with no network but the package managers'.
-- **`.github/workflows/ci.yml`** runs on GitHub what needs no container: the Rust tests, the Site view's among them, on linux-64, linux-aarch64, osx-64 and osx-arm64; `lint` and `ui` on Linux; clippy on a Mac, with the applications'.
+- **`.github/workflows/ci.yml`** runs on GitHub what needs no container: the Rust tests, the Site view's among them, on linux-64, linux-aarch64, osx-64, osx-arm64 and win-64; `lint` and `ui` on Linux; clippy on Windows, and on a Mac with the applications'.
   The browser tests and the licences stay local. No test there bounds a time on an Intel Mac, whose runners are slow.
 - **Rust**: unit tests beside the code, the server's over real sockets and files (`crates/panda-server/tests/`), with the crash tests killing a real process between the steps of a save, a commit and a sync.
 - **`ui/tests/`**: the page's modules that need no page, by Node.
@@ -1554,7 +1618,7 @@ The macOS and iOS applications cannot be built or driven on Linux: what can be p
 Their names do not change, so an address to one of them keeps working.
 Before a stable version there are no numbered releases.
 
-- **`scripts/pack`** makes `panda` for the platform it runs on: one folder with the program, the page, the Site view's worker and its libpandoc, and the licences, which runs from wherever it is unpacked.
+- **`scripts/pack`** makes `panda` for the platform it runs on: one folder with the program, the page, the Site view's worker and its libpandoc, and the licences, which runs from wherever it is unpacked (a `.zip` on Windows, a `.tar.gz` elsewhere).
   It then tries what it packed, unpacked elsewhere with an empty environment.
 - **Linux has two builds for each processor.**
   `panda-linux-x86_64` and `-aarch64` are compiled in `manylinux_2_28`, so that they need glibc 2.28 at most (an old floor costs nothing: a program uses the system's glibc).

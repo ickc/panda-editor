@@ -2,7 +2,8 @@
 title: In a web browser
 ---
 
-On Linux, and on a Mac if you like, Panda is a program called `panda`: it shows a folder in your web browser.
+On Linux and Windows, and on a Mac if you like, Panda is a program called `panda`: it shows a folder in your web browser.
+On Windows, type its commands in Windows Terminal, as `.\panda` in the folder you extracted (or as `panda` anywhere, once that folder is in your `Path`).
 Everything stays on your computer: only programs on it can reach the page.
 
 ## Open a folder
@@ -26,7 +27,7 @@ It is taken back when Panda stops.
 
 ## Where Panda keeps things
 
-The history of your notes is in `~/.local/share/panda` on Linux and `~/Library/Application Support/panda` on a Mac, never in your folder.
+The history of your notes is in `~/.local/share/panda` on Linux, `%LOCALAPPDATA%\panda` on Windows and `~/Library/Application Support/panda` on a Mac, never in your folder.
 `--data FOLDER` keeps it somewhere else.
 Your settings are in [a file of their own](settings.md).
 
@@ -42,5 +43,6 @@ git -C history checkout main
 
 Each version is one commit, with the time it was saved.
 It only reads your library, which can stay open meanwhile.
+On Windows, type these in a Command Prompt: PowerShell changes what goes through `|`.
 
 `panda --help` lists every option.
