@@ -4,11 +4,11 @@
 # - `app`: Panda.app for Apple silicon, both builds (DESIGN, "Two builds"),
 #   and for Intel Macs the GitHub build, each opened once where it was
 #   built (scripts/mac-smoke);
-# - `server`: `panda`, which serves a library to a browser, for Linux and
-#   macOS, packed by scripts/pack, which tries macOS's; Linux's are compiled in
-#   the containers of their C libraries (manylinux_2_28 and musllinux_1_2,
-#   pinned as libpandoc's CI pins them), packed outside them, and tried in
-#   plain containers (scripts/try-release);
+# - `server`: `panda`, which serves a library to a browser, for Linux, macOS
+#   and Windows, packed by scripts/pack, which tries macOS's and Windows';
+#   Linux's are compiled in the containers of their C libraries
+#   (manylinux_2_28 and musllinux_1_2, pinned as libpandoc's CI pins them),
+#   packed outside them, and tried in plain containers (scripts/try-release);
 # - `publish`, from main only: the pre-release `continuous`, its files
 #   replaced by these once all of them are built.
 #
@@ -154,12 +154,14 @@ jobs:
             image: quay.io/pypa/musllinux_1_2_aarch64:2026.11.14-1@sha256:202c3e7e9a872d4e8d712621d3f63f02e4760a9b958679506841c452ad91f959
           - { os: macos-15, platform: macos-arm64 }
           - { os: macos-15-intel, platform: macos-x86_64 }
+          - { os: windows-2022, platform: windows-x86_64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}
     defaults:
       run:
+        shell: bash
         working-directory: panda-editor
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -243,7 +245,7 @@ jobs:
         run: |
           cat -- *.sha256 > SHA256SUMS
           sha256sum -c SHA256SUMS
-          test "$(wc -l < SHA256SUMS)" -eq 9
+          test "$(wc -l < SHA256SUMS)" -eq 10
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
@@ -267,6 +269,7 @@ jobs:
           | \`panda-linux-x86_64.tar.gz\`, \`panda-linux-aarch64.tar.gz\` | \`panda\`, used in a browser, on Linux (glibc 2.28 or newer: RHEL 8, Debian 10, Ubuntu 20.04 or later) |
           | \`panda-linux-x86_64-musl.tar.gz\`, \`panda-linux-aarch64-musl.tar.gz\` | the same on Alpine and other systems with musl, and only there (\`apk add gmp libstdc++\`) |
           | \`panda-macos-arm64.tar.gz\`, \`panda-macos-x86_64.tar.gz\` | the same on a Mac: Apple silicon, Intel |
+          | \`panda-windows-x86_64.zip\` | the same on Windows (10 or 11, an Intel or AMD processor) |
           | \`Panda-store-macos-arm64.zip\` | the Mac application as built for the App Store, in the App Sandbox: for trying that build (Apple silicon) |
 
           Which Mac: Apple menu > About This Mac says "Chip: Apple …" (Apple silicon) or "Processor: … Intel …".

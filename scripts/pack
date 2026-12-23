@@ -5,7 +5,8 @@
 #     scripts/pack OUT        # OUT/panda-PLATFORM.tar.gz and its .sha256
 #
 # PLATFORM is linux-x86_64, linux-aarch64 (each with -musl after it on musl's
-# systems), macos-arm64 or macos-x86_64. Built from this
+# systems), macos-arm64, macos-x86_64 or windows-x86_64 (a .zip there, by
+# Git's bash). Built from this
 # checkout and the sibling folders as they are, so a release is made from
 # clean ones (.github/workflows/release.yml). One folder, which runs from
 # wherever it is unpacked:
@@ -13,13 +14,15 @@
 #     panda               the program
 #     ui/                 the page
 #     panda-site          the Site view's worker, and what it alone loads:
-#     lib/                  libpandoc
+#     lib/                  libpandoc (on Windows pandoc.dll, beside it:
+#                           Windows looks for it nowhere else)
 #     libpandoc.wasm        pandoc for a restricted library
 #     licences/           LICENSE.md and everybody else's
 #     BUILDINFO           the commits and the tools
 #
-# Then the tarball is unpacked elsewhere and tried: the server answers with
-# its page, and the worker finds its libraries.
+# (On Windows the programs are panda.exe and panda-site.exe.) Then it is
+# unpacked elsewhere and tried: the server answers with its page, and the
+# worker finds its libraries.
 #
 # libpandoc is found or fetched by scripts/libpandoc.sh. CARGO_TARGET_DIR is
 # honoured.
@@ -38,9 +41,18 @@ case "$(uname -s)-$(uname -m)" in
     Linux-aarch64) platform=linux-aarch64 ;;
     Darwin-arm64) platform=macos-arm64 ;;
     Darwin-x86_64) platform=macos-x86_64 ;;
+    MINGW64_NT-*-x86_64 | MSYS_NT-*-x86_64) platform=windows-x86_64 ;;
     *) echo "pack: no release for $(uname -sm)" >&2; exit 1 ;;
 esac
 if ! command -v sha256sum >/dev/null; then sha256sum() { shasum -a 256 "$@"; }; fi
+exe='' archive=tar.gz
+if [ "$platform" = windows-x86_64 ]; then
+    exe=.exe archive=zip
+    # the C runtime in the programs: a fresh Windows has no vcruntime140.dll
+    export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS='-C target-feature=+crt-static'
+    # Windows' own tar, which writes and reads zip (Git's does not)
+    wintar=$(cygpath -u "$SYSTEMROOT")/System32/tar.exe
+fi
 
 # shellcheck source=SCRIPTDIR/libpandoc.sh
 . scripts/libpandoc.sh
@@ -53,16 +65,24 @@ name=panda-$platform
 work=$(mktemp -d "${TMPDIR:-/tmp}/panda-pack.XXXXXX")
 server=
 cleanup() {
-    [ -z "$server" ] || kill "$server" 2>/dev/null || true
+    if [ -n "$server" ]; then
+        kill "$server" 2>/dev/null || true
+        # (Windows removes no file that is still open)
+        wait "$server" 2>/dev/null || true
+    fi
     case "$work" in */panda-pack.*) rm -rf -- "$work" ;; esac
 }
 trap cleanup EXIT
 pack=$work/$name
 mkdir -p "$pack/licences/libpandoc"
-cp "$target/release/panda" "$target/release/panda-site" "$pack/"
+cp "$target/release/panda$exe" "$target/release/panda-site$exe" "$pack/"
 cp -R ui/dist "$pack/ui"
-cp -R "$LIBPANDOC_PREFIX/lib" "$pack/lib"
-rm -rf "$pack/lib/pkgconfig"
+if [ "$platform" = windows-x86_64 ]; then
+    cp "$LIBPANDOC_PREFIX/bin/pandoc.dll" "$pack/"
+else
+    cp -R "$LIBPANDOC_PREFIX/lib" "$pack/lib"
+    rm -rf "$pack/lib/pkgconfig"
+fi
 cp "$LIBPANDOC_WASM" "$pack/libpandoc.wasm"
 chmod -R u+w "$pack"
 cp LICENSE.md "$pack/licences/"
@@ -93,33 +113,56 @@ rev() { git -C "$1" rev-parse HEAD; }
     fi
 } >"$pack/BUILDINFO"
 cat "$pack/BUILDINFO"
-tar -C "$work" -czf "$out/$name.tar.gz" "$name"
-(cd "$out" && sha256sum "$name.tar.gz" >"$name.tar.gz.sha256" && cat "$name.tar.gz.sha256" && ls -l "$name.tar.gz")
+packed=$name.$archive
+if [ "$archive" = zip ]; then
+    (cd "$work" && "$wintar" -a -cf "$name.zip" "$name" && mv "$name.zip" "$out/")
+else
+    tar -C "$work" -czf "$out/$packed" "$name"
+fi
+# (without the mark of a binary file that Windows' sha256sum writes)
+(cd "$out" && sha256sum "$packed" | sed 's/ \*/  /' >"$packed.sha256" && cat "$packed.sha256" && ls -l "$packed")
 
 if [ -n "${PANDA_BUILT:-}" ]; then
-    echo "== packed: $out/$name.tar.gz"
+    echo "== packed: $out/$packed"
     exit 0
 fi
 
 # Tried where it was not built, with nothing of the person's environment
 try=$work/try
 mkdir -p "$try/home" "$try/notes"
-tar -C "$try" -xzf "$out/$name.tar.gz"
+if [ "$archive" = zip ]; then
+    (cd "$try" && "$wintar" -xf "$(cygpath -w "$out/$packed")")
+else
+    tar -C "$try" -xzf "$out/$packed"
+fi
 printf '# A note\n' >"$try/notes/a.md"
-clean() { env -i HOME="$try/home" PATH=/usr/bin:/bin "$@"; }
+if [ "$platform" = windows-x86_64 ]; then
+    home=$(cygpath -w "$try/home")
+    clean=(env -i SYSTEMROOT="$SYSTEMROOT" USERPROFILE="$home" LOCALAPPDATA="$home" APPDATA="$home"
+        TEMP="$home" TMP="$home" PATH="$(cygpath -u "$SYSTEMROOT")/System32")
+    for f in panda.exe panda-site.exe pandoc.dll; do
+        if grep -aqi 'vcruntime140\|msvcp140' "$try/$name/$f"; then
+            echo "pack: $f needs the C runtime installed" >&2
+            exit 1
+        fi
+    done
+else
+    clean=(env -i HOME="$try/home" PATH=/usr/bin:/bin)
+fi
 if [ "$(uname -s)" = Linux ]; then
     for f in panda panda-site; do
-        if clean ldd "$try/$name/$f" | grep "not found"; then echo "pack: $f lacks a library" >&2; exit 1; fi
+        if "${clean[@]}" ldd "$try/$name/$f" | grep "not found"; then echo "pack: $f lacks a library" >&2; exit 1; fi
     done
 fi
 # (its usage, once its libraries are loaded)
-{ clean "$try/$name/panda-site" 2>&1 || true; } | grep -q "^usage: panda-site" ||
+{ "${clean[@]}" "$try/$name/panda-site$exe" 2>&1 || true; } | grep -q "^usage: panda-site" ||
     { echo "pack: panda-site does not start" >&2; exit 1; }
-clean "$try/$name/panda" serve "$try/notes" --port 7293 --data "$try/data" >"$try/log" 2>&1 &
+# (no function: `$!` is then the server's own number, not a shell's)
+"${clean[@]}" "$try/$name/panda$exe" serve "$try/notes" --port 7293 --data "$try/data" >"$try/log" 2>&1 &
 server=$!
 for _ in $(seq 40); do
     if curl -fs http://127.0.0.1:7293/ -o "$try/page.html"; then break; fi
     sleep 0.25
 done
 grep -q "<title>" "$try/page.html" || { cat "$try/log" >&2; echo "pack: no page" >&2; exit 1; }
-echo "== packed and tried: $out/$name.tar.gz"
+echo "== packed and tried: $out/$packed"
