@@ -3,7 +3,10 @@
 //! `.panda/library.toml` (`settings.rs`), which travels with a library: this
 //! one is the person's, the same for every library they open.
 //!
-//! A plain file they edit, read by the core; the page never writes it.
+//! A plain file they edit, read by the core. Two things in it can also be
+//! chosen in the page, the text's size and light or dark ([`Look`]):
+//! those keys alone are written, the rest left as the person wrote it
+//! ([`with_look`]).
 //! Strict JSON, version 0 of its schema, every key optional:
 //!
 //! ```json
@@ -318,6 +321,86 @@ pub fn read(path: &Path, last: &UserSettings) -> Loaded {
             )],
         },
     }
+}
+
+/// What the page may change in the file: nothing else of it is ever a
+/// page's word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Look {
+    /// Both sides on this ground.
+    Ground(Ground),
+    /// Both sides' text larger or smaller by a pixel.
+    Larger,
+    Smaller,
+}
+
+/// The file's text with `look` chosen, `now` being the settings in force:
+/// the values of the keys it changes replaced where they stand, or the keys
+/// put first in their side when they are not there; every other byte kept.
+/// Why not, in a sentence, when the text is not a settings file's.
+pub fn with_look(text: &str, look: Look, now: &UserSettings) -> Result<String, String> {
+    let mut text = text.to_string();
+    for (name, side) in [("write", &now.write), ("read", &now.read)] {
+        let (key, value) = match look {
+            Look::Ground(g) => ("ground", serde_json::to_string(&g).expect("a word")),
+            Look::Larger | Look::Smaller => {
+                let by = if look == Look::Larger { 1 } else { -1 };
+                let size =
+                    (i64::from(side.size) + by).clamp(*SIZES.start() as i64, *SIZES.end() as i64);
+                ("size", size.to_string())
+            }
+        };
+        text = with_key(&text, name, key, &value)?;
+    }
+    Ok(text)
+}
+
+/// `text` with `value` (JSON) under `key` of the object `name` at its top.
+fn with_key(text: &str, name: &str, key: &str, value: &str) -> Result<String, String> {
+    type Object<'a> = std::collections::HashMap<String, &'a serde_json::value::RawValue>;
+    let object = |t| serde_json::from_str::<Object>(t);
+    /// `more` as the first member of the object that begins at `at`.
+    fn first(text: &str, at: usize, more: &str, empty: bool) -> String {
+        let inside = at + 1;
+        let rest = &text[inside..];
+        let space = &rest[..rest.len() - rest.trim_start().len()];
+        let after = match (empty, space.is_empty()) {
+            (true, true) => String::new(),
+            (true, false) => space.to_string(),
+            (false, true) => ", ".into(),
+            (false, false) => format!(",{space}"),
+        };
+        let kept = if empty {
+            &rest[space.len()..]
+        } else {
+            rest.trim_start()
+        };
+        format!("{}{space}{more}{after}{kept}", &text[..inside])
+    }
+    // (a value's place: the parser lends it from the text itself)
+    let place = |part: &str| part.as_ptr() as usize - text.as_ptr() as usize;
+    let top = object(text)
+        .map_err(|e| format!("it is not JSON as it stands ({e}): put it right first"))?;
+    let Some(side) = top.get(name).map(|v| v.get()) else {
+        let at = text.len() - text.trim_start().len();
+        let more = format!("\"{name}\": {{ \"{key}\": {value} }}");
+        return Ok(first(text, at, &more, top.is_empty()));
+    };
+    let members =
+        object(side).map_err(|_| format!("its {name:?} is not an object: put it right first"))?;
+    Ok(match members.get(key).map(|v| v.get()) {
+        Some(old) => {
+            let at = place(old);
+            format!("{}{value}{}", &text[..at], &text[at + old.len()..])
+        }
+        None => first(
+            text,
+            place(side),
+            &format!("\"{key}\": {value}"),
+            members.is_empty(),
+        ),
+    })
 }
 
 /// Reads the file's text. A key that is not there takes its default; a key
@@ -972,6 +1055,60 @@ mod tests {
             assert_eq!(l.settings.format_on_save, OnOff::On, "{bad}");
             assert_eq!(l.notes.len(), 1, "{bad}");
             assert!(l.notes[0].contains("stays \"on\""), "{:?}", l.notes);
+        }
+    }
+
+    /// The look chosen in the page: its keys alone change, wherever they
+    /// stand; every other byte is the person's.
+    #[test]
+    fn a_look_changes_its_keys_alone() {
+        let now = UserSettings::default();
+        let set = |t: &str, l| with_look(t, l, &parse(t, &now).settings).unwrap();
+        // in place, on lines or on one, the spacing and the rest kept
+        let text = "{\n  \"indent\": 2,\n  \"write\": {\"font\":\"A, B\",\"size\" : 20 },\n  \"mine\": [1,  2],\n  \"read\": {\n    \"ground\": \"ink\"\n  }\n}\n";
+        let larger = set(text, Look::Larger);
+        assert_eq!(
+            larger,
+            "{\n  \"indent\": 2,\n  \"write\": {\"font\":\"A, B\",\"size\" : 21 },\n  \"mine\": [1,  2],\n  \"read\": {\n    \"size\": 18,\n    \"ground\": \"ink\"\n  }\n}\n"
+        );
+        let paper = set(&larger, Look::Ground(Ground::Paper));
+        assert_eq!(
+            paper,
+            "{\n  \"indent\": 2,\n  \"write\": {\"ground\": \"paper\", \"font\":\"A, B\",\"size\" : 21 },\n  \"mine\": [1,  2],\n  \"read\": {\n    \"size\": 18,\n    \"ground\": \"paper\"\n  }\n}\n"
+        );
+        // sides not there, empty, at the bounds, a key written twice (the
+        // last holds, as it is read)
+        for text in [
+            "{}",
+            "{ }",
+            "{\n}\n",
+            " {\"indent\":2}",
+            r#"{"write":{},"read":{ }}"#,
+            r#"{"write":{"size":12,"size":31},"read":{"size":32}}"#,
+            r#"{"write":{"size":"no"},"read":{"size":12}}"#,
+        ] {
+            for look in [Look::Larger, Look::Smaller, Look::Ground(Ground::System)] {
+                let before = parse(text, &now).settings;
+                let after = parse(&with_look(text, look, &before).unwrap(), &now);
+                let mut want = before.clone();
+                for side in [&mut want.write, &mut want.read] {
+                    match look {
+                        Look::Larger => side.size = (side.size + 1).min(32),
+                        Look::Smaller => side.size = (side.size - 1).max(12),
+                        Look::Ground(g) => side.ground = g,
+                    }
+                }
+                assert_eq!(after.settings, want, "{text} {look:?}");
+                assert!(
+                    after.notes.len() <= parse(text, &now).notes.len(),
+                    "{:?}",
+                    after.notes
+                );
+            }
+        }
+        // not a settings file's text: said, nothing guessed
+        for text in ["", "[1]", "{\"write\": 3}", "{\"write\": {}", "// no\n{}"] {
+            assert!(with_look(text, Look::Larger, &now).is_err(), "{text}");
         }
     }
 }

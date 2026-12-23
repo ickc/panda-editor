@@ -3,7 +3,8 @@ title: Settings
 ---
 
 Panda's settings are a small file you edit, `settings.json`.
-There is no settings window.
+There is no settings window, but the two things most people change are also in Panda's menu (the Panda mark at the top left): choose Settings… there for larger or smaller text, and for light or dark.
+Panda writes what you choose in the file, and leaves the rest of it as you wrote it.
 Every setting can be left out: what is missing takes Panda's own value.
 
 ## Opening it
@@ -13,7 +14,7 @@ The file opens in a tab of the Drafts window, as a file of text.
 If you have none yet, Panda first writes one with its own values in it.
 It is saved as you type, like any note.
 
-When you use Panda in a web browser, the last line of Panda's menu (the Panda mark at the top left) says where the file is.
+When you use Panda in a web browser, Settings… in Panda's menu says where the file is, and copies its path.
 Edit it with any editor.
 It is in your own configuration folder:
 

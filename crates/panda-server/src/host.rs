@@ -74,6 +74,15 @@ pub trait Host: Send + Sync + 'static {
     /// Takes the library of `key` off the list (its history stays in the
     /// data folder). `Err`: one sentence.
     fn forget(&self, key: &str) -> Result<(), String>;
+    /// Whether the application opens the person's settings file
+    /// ([`Host::settings`]): the macOS application's.
+    fn has_settings(&self) -> bool {
+        false
+    }
+    /// Shows the person's settings file, as Panda > Settings… does.
+    fn settings(&self) -> Result<(), String> {
+        Err(NO_SETTINGS.into())
+    }
     /// Whether the application opens Panda's manual ([`Host::manual`]):
     /// the page offers its command then. None by default.
     fn has_manual(&self) -> bool {
@@ -105,6 +114,9 @@ pub trait Host: Send + Sync + 'static {
 
 /// Why the menus' state is not taken where the application has no menus.
 pub const NO_MENUS: &str = "No menus here follow the page.";
+
+/// Why the settings file is not opened where the application does not.
+pub const NO_SETTINGS: &str = "Panda opens its settings file in the Mac application only.";
 
 /// Why the manual is not opened where the application has none.
 pub const NO_MANUAL: &str = "Panda’s manual opens from the Mac application’s Help menu.";
@@ -226,6 +238,19 @@ impl Switcher {
             return Err((ErrorCode::NoLibraries, NO_MANUAL.to_string()));
         }
         self.host.manual().map_err(|why| (ErrorCode::Io, why))
+    }
+
+    /// Whether the application opens the person's settings file.
+    pub(crate) fn has_settings(&self) -> bool {
+        self.host.has_settings()
+    }
+
+    /// The settings file, shown by the application.
+    pub(crate) fn settings(&self) -> Result<(), Refusal> {
+        if !self.host.has_settings() {
+            return Err((ErrorCode::NoLibraries, NO_SETTINGS.to_string()));
+        }
+        self.host.settings().map_err(|why| (ErrorCode::Io, why))
     }
 
     /// Whether the application's menus follow the page's state.

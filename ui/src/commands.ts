@@ -1694,6 +1694,7 @@ export const TITLES: Readonly<Record<string, string>> = {
   "library.switch": "Switch library…",
   "library.manual": "Open Panda’s manual (Panda Help)",
   "commands.show": "Show every command",
+  "settings.show": "Settings: the text’s size, light or dark, and the file",
   "tab.new": "Tab: open a file in a new tab…",
   "tab.close": "Tab: close this tab",
   "tab.keep": "Tab: keep this tab open",

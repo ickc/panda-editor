@@ -170,6 +170,17 @@ impl Host for MacHost {
         self.on_main(move |app| forget_library(app, &key))
     }
 
+    fn has_settings(&self) -> bool {
+        true
+    }
+
+    fn settings(&self) -> Result<(), String> {
+        self.on_main(|app| {
+            crate::open_settings(app);
+            Ok(())
+        })
+    }
+
     fn has_manual(&self) -> bool {
         true
     }

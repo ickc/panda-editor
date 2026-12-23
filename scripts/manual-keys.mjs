@@ -110,6 +110,7 @@ const GROUPS = {
   library: "Libraries",
   git: "Git",
   commands: "The command list",
+  settings: "Settings",
   tab: "Tabs",
   debug: "Telling us about a problem",
   files: "The files",

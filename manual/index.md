@@ -176,7 +176,7 @@ On a wide window there are four parts, from left to right:
   The button at the top right, or Option-Cmd-B (Ctrl-Alt-B elsewhere), opens and closes it.
 
 At the top of the editor is the note's name: click it to open another note by its name.
-The Panda mark at the top left opens Panda's menu: the preview, the sidebar's panels, a few switches, and where your settings file is.
+The Panda mark at the top left opens Panda's menu: the preview, the sidebar's panels, a few switches, and the settings (the text's size, light or dark).
 When two or more notes are open, their tabs show in a row above the editor.
 
 On a phone you see one part at a time.

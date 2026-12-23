@@ -51,11 +51,11 @@ import { Layout, type Pane } from "./layout";
 import { DEFAULT_INDENT, type Indent } from "./lists";
 import { onCodeLoading, retryCode } from "./code";
 import { onMathLoading, retryMath, setMathFont } from "./mathload";
-import { DEFAULT_LOOK, Look } from "./look";
+import { DEFAULT_LOOK, type GroundSetting, Look, SIZES } from "./look";
 import { connect as connectMemory, hello as memoryHello, recall, remember, watch } from "./memory";
 import { type Panel, PreviewSwitch, RightSidebar } from "./panels";
 import { hrefOf, type LinkTarget, placeOfHash, resolveLink, resolveWikilink } from "./paths";
-import { closeMenu, type MenuItems, menuOpen, showMenu } from "./menu";
+import { closeMenu, type MenuItem, type MenuItems, menuOpen, showMenu } from "./menu";
 import { canAct, menuState, type MenuState, sentence, type Situation, titleNow } from "./menustate";
 import { formatsOnSave } from "./formatdoc";
 import { type LinkClick, Preview } from "./preview";
@@ -204,6 +204,8 @@ const look = new Look(layout, preview, {
 });
 /** The person's settings file, for Panda's menu's last line. */
 let settingsPath = "";
+/** Whether the application around the server opens it (`hello`). */
+let opensSettings = false;
 /** Their level of indentation (DESIGN, "The person's settings file"). */
 let indent: Indent = DEFAULT_INDENT;
 /** Whether a paste of HTML writes Markdown (their `paste`). */
@@ -484,8 +486,61 @@ function pandaMenu(): MenuItems {
     { label: "Check spelling", keys: keyOf("view.spelling"), checked: checksSpelling, toggle: true, disabled: off("view.spelling"), run: switchSpelling },
     null,
     { label: "Every command…", keys: keyOf("commands.show"), run: () => runCommand("commands.show") },
-    ...(settingsPath === "" ? [] : [null, { label: `Settings: ${settingsPath}`, keys: "", disabled: true, run: () => {} }]),
+    { label: "Settings…", keys: keyOf("settings.show"), run: () => showSettings() },
   ];
+}
+/** The settings' own menu, in the place of Panda's (`settings.show`): the
+ * two things most would change, chosen here and written in the person's
+ * settings file, which has the rest; and the file. Its size's items leave
+ * it open, for another step. */
+function showSettings(again?: "larger" | "smaller"): boolean {
+  const { write, read } = look.settings;
+  const choose = (choice: "larger" | "smaller" | { ground: GroundSetting }) => () => {
+    conn.request({ t: "look", look: choice }).then(
+      // (the new values came first, to every page: `settings`)
+      () => typeof choice === "string" && showSettings(choice),
+      (e: unknown) => status.say(e instanceof ProtocolError ? e.message : "The settings were not changed: Panda’s server is not reachable."),
+    );
+  };
+  const sizes = `Writing ${write.size}, reading ${read.size}`;
+  const larger: MenuItem = { label: "Larger text", keys: "", detail: sizes, disabled: Math.min(write.size, read.size) >= SIZES.max, run: choose("larger") };
+  const smaller: MenuItem = { label: "Smaller text", keys: "", disabled: Math.max(write.size, read.size) <= SIZES.min, run: choose("smaller") };
+  const grounds: [GroundSetting, string][] = [
+    ["auto", "Write on dark, read on light"],
+    ["system", "Light or dark as the system"],
+    ["paper", "Light"],
+    ["ink", "Dark"],
+  ];
+  const file: MenuItem = opensSettings
+    ? { label: "Open the settings file", keys: "", run: () => void conn.request({ t: "settings-file" }).catch((e: unknown) => status.say(e instanceof Error ? e.message : String(e))) }
+    : {
+        label: "Copy the settings file’s path",
+        keys: "",
+        detail: settingsPath,
+        run: () =>
+          void navigator.clipboard.writeText(settingsPath).then(
+            () => status.say(`Copied: ${settingsPath}. Panda follows the file as it is saved.`),
+            () => status.say(`The settings file is ${settingsPath}.`),
+          ),
+      };
+  if (settingsPath === "") {
+    status.say("No settings file is known here: start Panda with --settings FILE.");
+    return true;
+  }
+  showMenu(
+    [
+      larger,
+      smaller,
+      null,
+      ...grounds.map(([ground, label]) => ({ label, keys: "", checked: write.ground === ground && read.ground === ground, run: choose({ ground }) })),
+      null,
+      file,
+    ],
+    mark,
+    "Settings",
+    { opener: mark, focus: again === "larger" ? larger : again === "smaller" ? smaller : undefined },
+  );
+  return true;
 }
 mark.setAttribute("aria-expanded", "false");
 mark.addEventListener("click", () => {
@@ -842,6 +897,7 @@ const app: AppCommands = {
     quickOpen.show("commands");
     return true;
   },
+  "settings.show": () => showSettings(),
   // the tabs (DESIGN, "Tabs inside one page"): no key of a browser's (its
   // own tabs' keys are its own); bound in keymap.json, or the
   // application's. One that does nothing leaves its key to the browser or
@@ -2760,6 +2816,7 @@ conn.onReady((hello) => {
   }
   libraryHeading.title = `The library: ${hello.library}`;
   const unknown = applySettings(hello.settings);
+  opensSettings = hello["settings-file"] === true;
   // (after the settings: the switcher's key is the application's block's)
   switcher.hello(hello.library, hello.libraries === true, hello.manual === true);
   // (a read-only library, Panda's manual: the text takes no typing, and

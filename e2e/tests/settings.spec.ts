@@ -58,8 +58,11 @@ test("the file says where it is, and a ground it forces applies at once", async 
   fs.rmSync(file, { force: true });
   await openNote(page, docName(info, "settings-ground"));
   await page.locator("#mark").click();
-  await expect(page.getByRole("menu", { name: "Panda" })).toContainText(`Settings: ${file}`);
+  await page.getByRole("menuitem", { name: /^Settings/ }).click();
+  const menu = page.getByRole("menu", { name: "Settings" });
+  await expect(menu).toContainText(file);
   await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
   await expect.poll(() => background(page, "#editor")).toBe("rgb(28, 28, 28)");
   settings(JSON.stringify({ write: { ground: "paper" }, read: { ground: "ink" } }));
   await expect.poll(() => background(page, "#editor")).toBe("rgb(255, 255, 255)");
@@ -70,6 +73,28 @@ test("the file says where it is, and a ground it forces applies at once", async 
   await openNote(other, docName(info, "settings-ground"));
   await expect.poll(() => background(other, "#editor")).toBe("rgb(255, 255, 255)");
   await other.close();
+});
+
+test("the text's size and the ground chosen in the menu: at once, and in the file, the rest of it as it was", async ({ page }, info) => {
+  settings('{\n  "read": { "font": "Georgia" },\n  "indent": 2\n}\n');
+  await openNote(page, docName(info, "settings-menu"));
+  await page.locator("#mark").click();
+  await page.getByRole("menuitem", { name: /^Settings/ }).click();
+  const menu = page.getByRole("menu", { name: "Settings" });
+  // twice: the menu stays for another step, on the same item
+  await menu.getByRole("menuitem", { name: /^Larger text/ }).click();
+  await expect(menu).toContainText("Writing 17, reading 18");
+  await expect(menu.getByRole("menuitem", { name: /^Larger text/ })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(menu).toContainText("Writing 18, reading 19");
+  await expect.poll(() => editor(page, "#editor .cm-editor", "fontSize")).toBe("18px");
+  await expect.poll(() => previewBody(page, "fontSize")).toBe("19px");
+  await expect(menu.getByRole("menuitemradio", { name: "Write on dark, read on light" })).toHaveAttribute("aria-checked", "true");
+  await menu.getByRole("menuitemradio", { name: "Light", exact: true }).click();
+  await expect.poll(() => background(page, "#editor")).toBe("rgb(255, 255, 255)");
+  expect(fs.readFileSync(file, "utf8")).toBe(
+    '{\n  "write": { "ground": "paper", "size": 18 },\n  "read": { "ground": "paper", "size": 19, "font": "Georgia" },\n  "indent": 2\n}\n',
+  );
 });
 
 test("a font and a size, for the editor and for the preview", async ({ page }, info) => {

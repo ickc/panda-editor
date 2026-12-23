@@ -301,6 +301,11 @@ impl Conn {
                     trust: Some(trust),
                     libraries: self.state.switcher.is_some(),
                     manual: self.state.switcher.as_ref().is_some_and(|s| s.has_manual()),
+                    settings_file: self
+                        .state
+                        .switcher
+                        .as_ref()
+                        .is_some_and(|s| s.has_settings()),
                     menus: self
                         .state
                         .switcher
@@ -745,6 +750,20 @@ impl Conn {
                 )
                 .await;
             }
+            Request::Look { id, look } => {
+                self.run(
+                    id,
+                    move |s| {
+                        let told = s.user.choose(look).map_err(|why| (ErrorCode::Io, why))?;
+                        if let Some(m) = told {
+                            s.docs.shared().tell_all(&m);
+                        }
+                        Ok(())
+                    },
+                    |()| Answer::Done {},
+                )
+                .await;
+            }
             Request::Trust { id, trusted } => {
                 self.run(
                     id,
@@ -813,6 +832,10 @@ impl Conn {
                     |libraries| Answer::Libraries { libraries },
                 )
                 .await;
+            }
+            Request::SettingsFile { id } => {
+                self.hosted(id, move |s| s.settings(), |()| Answer::Done {})
+                    .await;
             }
             Request::Manual { id } => {
                 self.hosted(id, move |s| s.manual(), |()| Answer::Done {})
