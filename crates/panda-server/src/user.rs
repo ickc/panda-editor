@@ -79,6 +79,37 @@ impl UserFile {
         (self.message(&loaded), notes_of(&loaded))
     }
 
+    /// `look` chosen in the page, written in the settings file (its keys
+    /// alone; the file made with Panda's defaults when there is none); the
+    /// event for every page, when something changed. Why not, in a
+    /// sentence, naming the file. A symbolic link is followed, never
+    /// replaced: a settings file kept with others in a repository.
+    pub fn choose(&self, look: user::Look) -> Result<Option<Message>, String> {
+        let Some(path) = &self.path else {
+            return Err("No settings file is known here: start Panda with --settings FILE.".into());
+        };
+        let why = |e: &dyn std::fmt::Display| {
+            format!("The settings file {} was not changed: {e}.", path.display())
+        };
+        crate::menubar::settings_file(path).map_err(|e| why(&e))?;
+        let file = path.canonicalize().map_err(|e| why(&e))?;
+        let text = std::fs::read_to_string(&file).map_err(|e| why(&e))?;
+        // (as the file is now: a save a moment ago may not be read yet)
+        let last = self
+            .loaded
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+            .settings
+            .clone();
+        let now = user::parse(&text, &last).settings;
+        let new = user::with_look(&text, look, &now).map_err(|e| why(&e))?;
+        if new != text {
+            panda_core::save::write_atomic(&file, new.as_bytes()).map_err(|e| why(&e))?;
+        }
+        Ok(self.reload())
+    }
+
     fn message(&self, (settings, keys): &(Loaded, keymap::Loaded)) -> Settings {
         Settings {
             file: self

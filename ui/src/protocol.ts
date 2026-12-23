@@ -2,7 +2,7 @@
 // TypeScript. panda-core's `protocol.rs` is the other half; keep the two
 // alike.
 
-import type { LookSettings } from "./look";
+import type { GroundSetting, LookSettings } from "./look";
 import type { GitView, HostKey } from "./git";
 
 /** CodeMirror's `ChangeSet.toJSON()`. */
@@ -214,6 +214,12 @@ export type Request =
    * 2026-11-28; memory.ts): only the keys and values the core allows
    * (`bad-request` otherwise). */
   | { t: "remember"; key: string; value: string }
+  /** The text's size or light and dark, written in the person's settings
+   * file (added 2026-12-23): every page is told (`settings`). */
+  | { t: "look"; look: "larger" | "smaller" | { ground: GroundSetting } }
+  /** The settings file, opened by the application (added 2026-12-23):
+   * offered when `hello` says `settings-file`. */
+  | { t: "settings-file" }
   /** Trusts this library on this device, or restricts it again (added
    * 2026-11-28; trust.ts): kept by the core in the data folder; every page
    * of the library hears `trust`. */
@@ -439,6 +445,8 @@ export interface HelloAnswer {
   /** The application opens Panda's manual (added 2026-12-02): the page
    * offers its command. */
   manual?: boolean;
+  /** The application opens the settings file (added 2026-12-23). */
+  "settings-file"?: boolean;
   /** The application has menus that say the page's state (added
    * 2026-12-02): the page tells it (`menus`) when it changes. */
   menus?: boolean;
@@ -763,6 +771,8 @@ export interface Answers {
   format: FormatAnswer;
   "taskpaper-query": QueryAnswer;
   remember: Record<string, never>;
+  look: Record<string, never>;
+  "settings-file": Record<string, never>;
   trust: Record<string, never>;
   "kernel-connect": ConnectAnswer;
   "kernel-run": { queued: number };

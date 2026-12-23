@@ -45,8 +45,11 @@ export const DEFAULT_LOOK: LookSettings = {
   math: { font: "tex" },
 };
 
+/** The sizes a side's text may take, as the core's (`user.rs`). */
+export const SIZES = { min: 12, max: 32 } as const;
+
 export class Look {
-  private settings: LookSettings = DEFAULT_LOOK;
+  settings: LookSettings = DEFAULT_LOOK;
   private readonly dark = matchMedia("(prefers-color-scheme: dark)");
   private readonly themeColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
 

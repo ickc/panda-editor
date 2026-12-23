@@ -326,6 +326,20 @@ pub enum Request {
         key: String,
         value: String,
     },
+    /// Changes the text's size or light and dark in the person's settings
+    /// file (added 2026-12-23; DESIGN, "The person's settings file"): those
+    /// keys alone, by name; every page is told (`settings`).
+    Look {
+        id: u64,
+        look: crate::user::Look,
+    },
+    /// Opens the person's settings file in the application (added
+    /// 2026-12-23): `no-libraries` when there is none that does (`hello`'s
+    /// `settings-file`).
+    #[serde(rename = "settings-file")]
+    SettingsFile {
+        id: u64,
+    },
     /// Trusts this library on this device (`trusted`), or restricts it
     /// again (added 2026-11-28; DESIGN, "Trusting a library"): kept in the
     /// data folder, never in the library. Every page of the library is
@@ -532,6 +546,8 @@ impl Request {
             | Request::Format { id, .. }
             | Request::TaskPaperQuery { id, .. }
             | Request::Remember { id, .. }
+            | Request::Look { id, .. }
+            | Request::SettingsFile { id }
             | Request::Trust { id, .. }
             | Request::KernelConnect { id, .. }
             | Request::KernelRun { id, .. }
@@ -966,6 +982,14 @@ pub enum Answer {
         /// 2026-12-02): the page offers its command.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         manual: bool,
+        /// The application opens the person's settings file
+        /// (`settings-file`; added 2026-12-23).
+        #[serde(
+            rename = "settings-file",
+            default,
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        settings_file: bool,
         /// The application around the server has menus that say the page's
         /// state (`menus`; added 2026-12-02, DESIGN, "Menus that say their
         /// state"): the page tells it when it changes.
@@ -1649,6 +1673,9 @@ mod tests {
             r#"{"t":"git-commit","id":43,"message":"m","paths":["a.md"]}"#,
             r#"{"t":"git-discard","id":44,"path":"a.md"}"#,
             r#"{"t":"format","id":45,"path":"a/b.md","version":7}"#,
+            r#"{"t":"look","id":46,"look":"larger"}"#,
+            r#"{"t":"look","id":47,"look":{"ground":"paper"}}"#,
+            r#"{"t":"settings-file","id":48}"#,
         ];
         for (i, c) in cases.iter().enumerate() {
             let r = parse_request(c).unwrap();
@@ -1675,6 +1702,7 @@ mod tests {
                 trust: None,
                 libraries: false,
                 manual: false,
+                settings_file: false,
                 menus: false,
                 read_only: false,
                 site: false,
@@ -2115,6 +2143,7 @@ mod tests {
                     }),
                     libraries: true,
                     manual: true,
+                    settings_file: false,
                     menus: true,
                     read_only: true,
                     site: false,

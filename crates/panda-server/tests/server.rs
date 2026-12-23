@@ -968,6 +968,68 @@ async fn a_page_that_does_not_read_is_disconnected() {
     assert!(closed, "the slow page was never disconnected");
 }
 
+/// The text's size and light or dark chosen in a page: written in the
+/// person's file, those keys alone, and told to every page; the file made
+/// when there is none, a link to it followed, one that is not JSON left as
+/// it is; and nothing else of it can be asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_chosen_is_written_in_the_persons_settings() {
+    let config = tempfile::tempdir().unwrap();
+    let file = config.path().join("settings.json");
+    let s = start_with_user_settings(file.clone()).await;
+    let mut c = Client::connect(&s).await;
+    let mut d = Client::connect(&s).await;
+    for p in [&mut c, &mut d] {
+        p.request(json!({"t": "hello", "protocol": 0, "client": "c"}))
+            .await;
+    }
+    let a = c.request(json!({"t": "look", "look": "larger"})).await;
+    assert_eq!(a["t"], "ok", "{a}");
+    for p in [&mut c, &mut d] {
+        let e = p.wait(|m| m["t"] == "settings").await;
+        assert_eq!(e["settings"]["write"]["size"], 17, "{e}");
+        assert_eq!(e["settings"]["read"]["size"], 18, "{e}");
+    }
+    let made = std::fs::read_to_string(&file).unwrap();
+    assert!(made.contains(r#""indent": 4"#), "{made}");
+    // the person's own file, kept elsewhere and linked to
+    let own = config.path().join("own.json");
+    std::fs::write(&own, "{ \"indent\":2,  \"read\": {\"size\": 20} }\n").unwrap();
+    std::fs::remove_file(&file).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&own, &file).unwrap();
+    #[cfg(unix)]
+    {
+        let a = d
+            .request(json!({"t": "look", "look": {"ground": "paper"}}))
+            .await;
+        assert_eq!(a["t"], "ok", "{a}");
+        assert_eq!(
+            std::fs::read_to_string(&own).unwrap(),
+            "{ \"write\": { \"ground\": \"paper\" }, \"indent\":2,  \"read\": {\"ground\": \"paper\", \"size\": 20} }\n"
+        );
+        assert!(std::fs::symlink_metadata(&file).unwrap().is_symlink());
+    }
+    // not JSON: refused, the file as it was
+    std::fs::write(&own, "{ \"read\": ").unwrap();
+    let a = c.request(json!({"t": "look", "look": "smaller"})).await;
+    assert_eq!(a["t"], "error", "{a}");
+    assert!(a["message"].as_str().unwrap().contains("not JSON"), "{a}");
+    assert_eq!(std::fs::read_to_string(&own).unwrap(), "{ \"read\": ");
+    // (no other key, and no other ground)
+    for look in [
+        json!({"font": "x"}),
+        json!({"ground": "red"}),
+        json!({"git": {"name": "x"}}),
+    ] {
+        let a = c.request(json!({"t": "look", "look": look})).await;
+        assert_eq!(a["code"], "bad-request", "{a}");
+    }
+    // no application here to open the file
+    let a = c.request(json!({"t": "settings-file"})).await;
+    assert_eq!(a["t"], "error", "{a}");
+}
+
 /// The person's settings file (`panda_core::user`): in `hello`, and a
 /// `settings` event to every page when it changes; bad JSON says so and
 /// keeps the values.

@@ -391,7 +391,8 @@ The types are in `crates/panda-core/src/protocol.rs` and `ui/src/protocol.ts`; a
 | `remember` | `key`, `value` | ("What the page remembers") |
 | `libraries` | | `libraries`, each by a random `token` of this run, never a path it could be asked by |
 | `switch`, `open-folder`, `forget` | `library` | ("The library switcher") |
-| `manual` | | the application shows the manual |
+| `manual`, `settings-file` | | the application shows the manual, or the person's settings file |
+| `look` | `look`: `"larger"`, `"smaller"` or `{"ground": …}` | the person's settings file has it, and every page a `settings` event |
 | `menus` | `off`, `on` | what the native menus say for this window |
 
 **`hello`'s answer**: `protocol`, `library` (its name), `library-id`, `instance`, `styles` (those that `styled` numbers, each with a `shape`: `line`, `text` or `marker`), `kinds` (the names of each kind of document: the core alone decides a file's kind), `settings` and `settings-notes`, `format-on-save`, `memory`, `notes` (what there is to tell of the library), `trust`, and what this build or application can do: `power`, `site`, `libraries`, `manual`, `menus`, `read-only`.
@@ -622,7 +623,14 @@ It runs with the other end-to-end tests, in Chromium alone, since the rules read
 ## The person's settings file
 
 `settings.json` in the person's configuration folder: `$XDG_CONFIG_HOME/panda` or `~/.config/panda`, `~/Library/Application Support/panda` on macOS, `%APPDATA%\panda` on Windows, or `--settings FILE`.
-Strict JSON, every key optional, and **the page never writes it**; there is no settings screen.
+Strict JSON, every key optional; there is no settings screen.
+
+**The page writes two things in it, and only when asked**: the text's size and light or dark (`write` and `read`, their `size` and `ground`), from "Settings…" in Panda's menu, since they are what most people would change and few would look for in a file.
+
+- The server changes those keys where they stand, or puts them in, and keeps every other byte (`user::with_look`); a file that is not JSON is left alone, and the page says so.
+- The request names a step or a ground (`look`), never a key or a value: nothing else in the file is ever a page's word.
+- A file that is a link is written where it leads, and the link stays; a file that is not there is made with Panda's own values.
+- The rest is the file's: the menu opens it in the application, and gives its path in a browser.
 
 ```json
 {

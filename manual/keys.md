@@ -408,6 +408,12 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 |---|---|---|---|
 | Show every command | Shift-Cmd-P, F1 | Ctrl-Shift-P, F1 | `commands.show` |
 
+### Settings
+
+| Command | Apple keyboard | Other keyboard | Name |
+|---|---|---|---|
+| Settings: the text’s size, light or dark, and the file |  |  | `settings.show` |
+
 ### Tabs
 
 | Command | Apple keyboard | Other keyboard | Name |
