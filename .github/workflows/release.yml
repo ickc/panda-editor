@@ -117,7 +117,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Linux on Ubuntu 22.04, so that the programs need glibc 2.35 at most
+  # Linux on Ubuntu 22.04, so that the programs need glibc 2.35 at most; on
+  # ARM 24.04, whose libstdc++ is the oldest libpandoc's takes
   server:
     name: panda (${{ matrix.platform }})
     strategy:
@@ -125,7 +126,7 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-22.04, platform: linux-x86_64 }
-          - { os: ubuntu-22.04-arm, platform: linux-aarch64 }
+          - { os: ubuntu-24.04-arm, platform: linux-aarch64 }
           - { os: macos-15, platform: macos-arm64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -199,7 +200,7 @@ jobs:
           | File | For |
           | --- | --- |
           | \`Panda-macos-arm64.zip\` | **the Mac application**, for Apple silicon |
-          | \`panda-linux-x86_64.tar.gz\`, \`panda-linux-aarch64.tar.gz\` | \`panda\`, used in a browser, on Linux (glibc 2.35 or newer, OpenSSL 3) |
+          | \`panda-linux-x86_64.tar.gz\`, \`panda-linux-aarch64.tar.gz\` | \`panda\`, used in a browser, on Linux (glibc 2.35 or newer, on ARM 2.39; OpenSSL 3) |
           | \`panda-macos-arm64.tar.gz\` | the same on a Mac |
           | \`Panda-store-macos-arm64.zip\` | the Mac application as built for the App Store, in the App Sandbox: for trying that build |
 

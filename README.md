@@ -193,7 +193,7 @@ The pre-release [`continuous`](https://github.com/ickc/panda-editor/releases/tag
 holds the newest build for each platform: `Panda.app` for Apple silicon
 (signed ad hoc and not notarized, so the first opening needs "Open Anyway"
 in System Settings > Privacy & Security), and `panda` with the page and the
-Site view for Linux (x86-64 and ARM; glibc 2.35 or newer) and macOS:
+Site view for Linux (x86-64, glibc 2.35 or newer; ARM, 2.39) and macOS:
 
 ```sh
 curl -fsSL https://github.com/ickc/panda-editor/releases/download/continuous/panda-linux-x86_64.tar.gz | tar -xz
