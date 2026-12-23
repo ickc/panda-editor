@@ -50,6 +50,9 @@ menu = [
 [[nav]]
 href = "settings.md"
 text = "Settings"
+[[nav]]
+href = "panda-command.md"
+text = "In a web browser"
 
 # the notebook shown with its code, as Panda shows it
 [read.ipynb]

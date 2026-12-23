@@ -1,0 +1,46 @@
+---
+title: In a web browser
+---
+
+On Linux, and on a Mac if you like, Panda is a program called `panda`: it shows a folder in your web browser.
+Everything stays on your computer: only programs on it can reach the page.
+
+## Open a folder
+
+`panda open FOLDER` prints an address to open in your browser, and runs until you press Ctrl-C.
+`panda open NOTE.md` opens that note, in the library it belongs to, or in its own folder.
+`panda try` makes a copy of this manual, in a folder called `Panda manual`, for you to change as you like.
+
+The first time a folder is opened, Panda makes `.panda` in it.
+If the folder is a git repository, commit the `library.toml` in there: it holds the library's name to Panda, by which its history is found again.
+
+## Leave it running
+
+`panda serve FOLDER` is the same at an address that stays, <http://127.0.0.1:7263/>.
+`--port N` takes another port.
+
+## From your other devices
+
+With [Tailscale](https://tailscale.com), `panda open --tailnet 443 FOLDER` also shows the folder at `https://MACHINE.TAILNET/`, to your own login on your own devices only.
+It is taken back when Panda stops.
+
+## Where Panda keeps things
+
+The history of your notes is in `~/.local/share/panda` on Linux and `~/Library/Application Support/panda` on a Mac, never in your folder.
+`--data FOLDER` keeps it somewhere else.
+Your settings are in [a file of their own](settings.md).
+
+## The history as a git repository
+
+`panda export-git` writes every version Panda kept of every file, oldest first, for git to read:
+
+```sh
+git init history
+panda export-git FOLDER | git -C history -c core.ignorecase=false fast-import
+git -C history checkout main
+```
+
+Each version is one commit, with the time it was saved.
+It only reads your library, which can stay open meanwhile.
+
+`panda --help` lists every option.
