@@ -163,7 +163,7 @@ test("a note's changes discarded: asked first, and back from its History", async
   await fromMenu(page, "History");
   const pane = page.locator("#history-pane");
   const versions = pane.locator("li:not(.commit) button");
-  await expect(versions.first()).toContainText("restored", { timeout: 5_000 });
+  await expect(versions.first()).toContainText("Restored", { timeout: 5_000 });
   await versions.nth(1).click();
   await expect(pane.locator("pre")).toContainText("Precious.");
   page.once("dialog", (d) => void d.accept());

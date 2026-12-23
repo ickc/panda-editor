@@ -28,13 +28,13 @@ import { lineDiff } from "./linediff";
 import { type CommitInfo, type GitCursor, ProtocolError, type Removal, type RenameInfo, type VersionInfo } from "./protocol";
 
 const ORIGINS: Record<VersionInfo["origin"], string> = {
-  opened: "as first opened",
-  saved: "saved",
-  disk: "changed by another program",
-  merged: "merged with a change on disk",
-  restored: "restored",
-  removed: "removed (moved to the trash)",
-  renamed: "renamed",
+  opened: "As first opened",
+  saved: "Saved",
+  disk: "Changed by another program",
+  merged: "Merged with a change on disk",
+  restored: "Restored",
+  removed: "Removed (moved to the trash)",
+  renamed: "Renamed",
 };
 
 function size(bytes: number): string {
@@ -49,6 +49,20 @@ function when(ms: number): string {
   const time = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   if (d.toDateString() === new Date().toDateString()) return time;
   return `${d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })} ${time}`;
+}
+
+/** What a row says: its first words, and the rest small under them. */
+function row(first: string, rest: readonly string[]): HTMLElement {
+  const words = document.createElement("span");
+  words.className = "words";
+  const main = document.createElement("span");
+  main.textContent = first;
+  const detail = document.createElement("span");
+  detail.className = "detail";
+  detail.textContent = rest.join(" · ");
+  // (the space keeps the two apart where they are read as one name)
+  words.append(main, " ", detail);
+  return words;
 }
 
 export class History {
@@ -100,11 +114,20 @@ export class History {
     }
   }
 
+  /** The heading: in the dialog, the file's name with it; the panel's note
+   * is the one shown, whose name the bar has, so only its accessible name
+   * says it. */
+  private title(path: string): void {
+    const whole = path === "" ? "History" : `History of ${path}`;
+    this.part("h2").textContent = this.dialog === null ? "History" : whole;
+    if (this.dialog === null) this.root.setAttribute("aria-label", whole);
+  }
+
   /** The panel with no note open. */
   empty(): void {
     this.path = "";
     this.chosen = null;
-    this.part("h2").textContent = "History";
+    this.title("");
     this.part("ul").replaceChildren();
     this.part(".summary").textContent = "Open a note to see its versions.";
     this.part("pre").textContent = "";
@@ -117,7 +140,7 @@ export class History {
   async show(path: string, focus = true): Promise<void> {
     this.path = path;
     this.chosen = null;
-    this.part("h2").textContent = `History of ${path}`;
+    this.title(path);
     const list = this.part("ul");
     const summary = this.part(".summary");
     list.replaceChildren();
@@ -178,8 +201,8 @@ export class History {
     b.type = "button";
     b.dataset["n"] = String(v.n);
     b.setAttribute("aria-pressed", "false");
-    const named = v.path !== undefined && v.path !== path ? `, as ${v.path}` : "";
-    b.textContent = `${when(v.time)}, ${ORIGINS[v.origin] ?? v.origin}, ${size(v.size)}${named}`;
+    const named = v.path !== undefined && v.path !== path ? [`as ${v.path}`] : [];
+    b.append(row(when(v.time), [ORIGINS[v.origin] ?? v.origin, size(v.size), ...named]));
     b.addEventListener("click", () => void this.choose(v, b));
     li.append(b);
     return li;
@@ -195,10 +218,8 @@ export class History {
     b.type = "button";
     b.dataset["commit"] = c.id;
     b.setAttribute("aria-pressed", "false");
-    const words = document.createElement("span");
-    const named = c.path !== this.path ? `, as ${c.path}` : "";
-    words.textContent = `${c.summary === "" ? "(no message)" : c.summary} — ${c.author}, ${when(c.time)}, commit ${c.id.slice(0, 8)}${named}`;
-    b.append(icon("git-commit"), words);
+    const named = c.path !== this.path ? [`as ${c.path}`] : [];
+    b.append(icon("git-commit"), row(c.summary === "" ? "(no message)" : c.summary, [c.author, when(c.time), `commit ${c.id.slice(0, 8)}`, ...named]));
     b.addEventListener("click", () => void this.chooseCommit(c, b));
     li.append(b);
     return li;
@@ -292,14 +313,14 @@ export class History {
     for (const r of removals) {
       const b = document.createElement("button");
       b.type = "button";
-      b.textContent = `${r.path}, removed ${when(r.time)}, ${size(r.size)}`;
+      b.append(row(r.path, [`removed ${when(r.time)}`, size(r.size)]));
       b.addEventListener("click", () => void this.show(r.path));
       items.push({ time: r.time, button: b });
     }
     for (const r of renames) {
       const b = document.createElement("button");
       b.type = "button";
-      b.textContent = `${r.from} renamed to ${r.to} ${when(r.time)}, ${r.links} link${r.links === 1 ? "" : "s"} in ${r.notes} note${r.notes === 1 ? "" : "s"} changed`;
+      b.append(row(`${r.from} renamed to ${r.to}`, [when(r.time), `${r.links} link${r.links === 1 ? "" : "s"} in ${r.notes} note${r.notes === 1 ? "" : "s"} changed`]));
       b.addEventListener("click", () => void this.undoRename(r));
       items.push({ time: r.time, button: b });
     }

@@ -28,8 +28,8 @@ test("versions listed, shown and restored", async ({ page }, info) => {
   await expect(page.locator("#preview-pane")).toBeVisible();
   const versions = dialog.getByRole("list", { name: "Versions" }).getByRole("button");
   await expect(versions).toHaveCount(3);
-  await expect(versions.nth(0)).toContainText("saved, 18 bytes");
-  await expect(versions.nth(2)).toContainText("as first opened, 6 bytes");
+  await expect(versions.nth(0)).toContainText("Saved · 18 bytes");
+  await expect(versions.nth(2)).toContainText("As first opened · 6 bytes");
   // a click on the switch leaves the focus in the text (focus.ts); asked
   // for from the menu (or a key), the first version is focused; by
   // keyboard down to the oldest (the menu's History chosen while it shows
@@ -58,7 +58,7 @@ test("versions listed, shown and restored", async ({ page }, info) => {
   // the restore is a version too, and the text it replaced is kept: the
   // panel stays, its list again
   await expect(versions).toHaveCount(4);
-  await expect(versions.nth(0)).toContainText("restored, 6 bytes");
+  await expect(versions.nth(0)).toContainText("Restored · 6 bytes");
   await versions.nth(1).click();
   await expect(dialog.locator("pre")).toHaveText("First\nsecond third");
   page.once("dialog", (d) => void d.accept());

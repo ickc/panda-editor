@@ -479,7 +479,7 @@ function pandaMenu(): MenuItems {
       })),
     // (chosen again when it is closed, it opens the sidebar with its last
     // panel)
-    ...(narrow ? [] : [{ label: "Right sidebar closed", keys: "", checked: open === "closed", run: () => rightSidebar.toggle() }]),
+    ...(narrow ? [] : [{ label: "Right sidebar", keys: "", checked: open !== "closed", toggle: true, run: () => rightSidebar.toggle() }]),
     null,
     { label: "Hide markup", keys: keyOf("view.hide_markup"), checked: hidesMarkup, toggle: true, disabled: off("view.hide_markup"), run: switchMarkup },
     { label: "Reading follows writing", keys: keyOf("view.follow"), checked: following.isOn, toggle: true, disabled: off("view.follow"), run: () => following.switch() },
