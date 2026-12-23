@@ -195,7 +195,7 @@ test("a note's changes beside its text, and its commits in History", async ({ pa
   await expect(commits.first()).toContainText("Alpha: three changes", { timeout: 5_000 });
   await expect(commits).toHaveCount(4);
   await expect(commits.nth(1)).toContainText("Alpha: a fourth line");
-  await expect(commits.nth(2)).toContainText("Alpha: the second line — Made Up");
+  await expect(commits.nth(2)).toContainText("Alpha: the second line Made Up");
   await expect(commits.nth(3)).toContainText("The first notes");
   await expect(pane.locator("li:not(.commit) button").first()).toBeVisible();
   // a commit chosen: what it changed

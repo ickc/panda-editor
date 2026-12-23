@@ -156,12 +156,12 @@ test("what a device remembered of the one right side maps over", async ({ page }
   }
 });
 
-test("Panda's menu: Right sidebar closed, chosen again, opens the sidebar", async ({ page }, info) => {
+test("Panda's menu: Right sidebar opens it, and chosen again closes it", async ({ page }, info) => {
   await open(page, docName(info, "sides-closed-twice"), "# Note\n");
   await expect(page.locator("body")).toHaveAttribute("data-right", "closed");
-  await fromMenu(page, "Right sidebar closed");
+  await fromMenu(page, "Right sidebar");
   await expect(page.locator("body")).toHaveAttribute("data-right", "contents");
-  await fromMenu(page, "Right sidebar closed");
+  await fromMenu(page, "Right sidebar");
   await expect(page.locator("body")).toHaveAttribute("data-right", "closed");
   // the preview, a switch whose words say what it does (the Mac's View
   // menu's: DESIGN, "Menus that say their state"): hidden, and shown again
@@ -183,7 +183,7 @@ test("Panda's menu: the preview, the right sidebar's panels and the view's switc
   // closes it
   await expect(menuItem(page, "Hide preview")).toBeFocused();
   await expect(menuItem(page, "Hide preview")).toHaveAttribute("role", "menuitem");
-  await expect(menuItem(page, "Right sidebar closed")).toHaveAttribute("aria-checked", "true");
+  await expect(menuItem(page, "Right sidebar")).toHaveAttribute("aria-checked", "false");
   await expect(menuItem(page, "Hide markup")).toHaveAttribute("role", "menuitemcheckbox");
   await mark.click();
   await expect(menu).toHaveCount(0);

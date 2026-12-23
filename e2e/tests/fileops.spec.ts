@@ -340,7 +340,7 @@ test("a removed note goes to the trash, the other page is told, and it is restor
   await fileAction(a, "removed").click();
   const dialog = a.locator("#history");
   await expect(dialog.locator("h2")).toHaveText("Removed and renamed");
-  await dialog.getByRole("button", { name: new RegExp(`^${dir}/gone\\.md, removed`) }).click();
+  await dialog.getByRole("button", { name: new RegExp(`^${dir}/gone\\.md removed `) }).click();
   await expect(dialog.locator("h2")).toHaveText(`History of ${dir}/gone.md`);
   await dialog.locator("ul button").first().click();
   await expect(dialog.locator("pre")).toHaveText("# Gone\nlast words");
