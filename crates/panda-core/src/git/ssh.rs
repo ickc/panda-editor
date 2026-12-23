@@ -60,7 +60,7 @@ pub const WORDS_SHOWN: usize = 400;
 pub fn not_an_address(url: &str) -> String {
     format!(
         "Panda syncs over ssh only, with an address of the form host:path, user@host:path or \
-         ssh://[user@]host[:port]/path; this remote's is {}. Sync it with git.",
+         ssh://[user@]host[:port]/path; this remote’s is {}. Sync it with git.",
         clean(url, 200)
     )
 }
@@ -952,7 +952,7 @@ impl SmartSubtransport for Sub {
     ) -> Result<Box<dyn SmartSubtransportStream>, git2::Error> {
         if url != URL {
             return Err(git2::Error::from_str(
-                "Panda's ssh transport was handed another address than the library's remote",
+                "Panda’s ssh transport was handed another address than the library’s remote",
             ));
         }
         let service = match action {

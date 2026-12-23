@@ -98,7 +98,7 @@ fn path_of(u: &NSURL) -> PathBuf {
 /// The system's refusal, in words.
 fn refused(e: &NSError) -> io::Error {
     io::Error::other(format!(
-        "the system's file coordination refused ({} {}: {})",
+        "the system’s file coordination refused ({} {}: {})",
         e.domain(),
         e.code(),
         e.localizedDescription()

@@ -60,7 +60,7 @@ impl std::fmt::Display for StartError {
             StartError::Folder(e) => write!(f, "{e}"),
             StartError::Server(e) => write!(
                 f,
-                "the server inside Panda could not start on this computer's loopback \
+                "the server inside Panda could not start on this computer’s loopback \
                  address: {e}"
             ),
         }
@@ -1232,7 +1232,7 @@ pub fn install_text(line: &str) -> String {
          another Panda there is replaced; anything else there (another \
          program named panda) is named first and replaced only if you \
          answer y. If ~/.local/bin is not on your PATH, \
-         add it in your shell's startup file (export \
+         add it in your shell’s startup file (export \
          PATH=\"$HOME/.local/bin:$PATH\")."
     )
 }
@@ -1630,9 +1630,9 @@ fn carry(
         }
     }
     let text = format!(
-        "Carried over from the sandboxed Panda's container {} (copied; left there as it \
+        "Carried over from the sandboxed Panda’s container {} (copied; left there as it \
          was): {}.\nNot carried: the manual (made again), caches, temporary files, the \
-         system's preferences of the application.\n",
+         system’s preferences of the application.\n",
         container.display(),
         done.join("; ")
     );

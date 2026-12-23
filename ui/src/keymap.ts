@@ -306,13 +306,13 @@ export function resolve(blocks: readonly Block[], apple: boolean, app: AppComman
   const keys: Keys = { editor: new Map(), page: new Map(), problems: [] };
   for (const block of blocks) {
     if (block.context !== undefined && block.context !== "editor") {
-      keys.problems.push(`The keymap's context "${block.context}" is not known (there is "editor", or none): its keys are not used.`);
+      keys.problems.push(`The keymap’s context "${block.context}" is not known (there is "editor", or none): its keys are not used.`);
       continue;
     }
     for (const [text, command] of Object.entries(block.bindings)) {
       const strokes = parseKeys(text, apple);
       if (typeof strokes === "string") {
-        keys.problems.push(`The keymap's key ${strokes}.`);
+        keys.problems.push(`The keymap’s key ${strokes}.`);
         continue;
       }
       if (command !== null && !(command in ALL_EDITOR_COMMANDS) && !(command in app)) {
@@ -329,7 +329,7 @@ export function resolve(blocks: readonly Block[], apple: boolean, app: AppComman
         keys.editor.set(key, under === undefined ? { strokes, command } : { strokes, command, under });
       }
       else if (strokes.length > 1) {
-        keys.problems.push(`The keymap's ${text} is a sequence of keys, which only the context "editor" takes yet.`);
+        keys.problems.push(`The keymap’s ${text} is a sequence of keys, which only the context "editor" takes yet.`);
       } else keys.page.set(canonical(strokes[0]!), command);
     }
   }
@@ -342,7 +342,7 @@ export function resolve(blocks: readonly Block[], apple: boolean, app: AppComman
       if (alone === undefined) continue;
       keys.editor.delete(prefix);
       if (alone.command !== null) {
-        keys.problems.push(`The keymap's ${prefix} begins ${canonicalKeys(strokes)}, so by itself it is ${alone.command} no more.`);
+        keys.problems.push(`The keymap’s ${prefix} begins ${canonicalKeys(strokes)}, so by itself it is ${alone.command} no more.`);
       }
     }
   }

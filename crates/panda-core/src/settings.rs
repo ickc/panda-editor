@@ -111,17 +111,17 @@ pub fn lone(file: &Path) -> Settings {
 }
 
 const NEW_FILE: &str = "\
-# Panda's settings for this library.
+# Panda’s settings for this library.
 #
 # id ties the library to its history, which each device keeps in its own
 # data folder, never in the library. Keep it when the library is copied or
 # synced; a new id starts a new history.
 #
-# format is how Markdown is read: pandadown's pfm, with extensions added
+# format is how Markdown is read: pandadown’s pfm, with extensions added
 # (+name) or removed (-name), for example pfm+wikilinks_title_after_pipe.
 #
 # format_on_save = \"on\" makes Save (Cmd-S) format a note of this library,
-# whatever the person's own setting; \"off\" keeps it from doing so.
+# whatever the person’s own setting; \"off\" keeps it from doing so.
 ";
 
 /// Reads the library's settings, making the file if there is none. Never
@@ -153,7 +153,7 @@ fn read(root: &Path, make: bool, c: Option<&Coordinated>) -> Settings {
     let mut notes = Vec::new();
     let fallback = |notes: &mut Vec<String>, why: String| {
         notes.push(format!(
-            "{why}; the library's history is tied to its path on this device"
+            "{why}; the library’s history is tied to its path on this device"
         ));
         path_id(root)
     };
@@ -168,7 +168,7 @@ fn read(root: &Path, make: bool, c: Option<&Coordinated>) -> Settings {
                     Some(v) => {
                         notes.push(format!(
                             "{name}: format_on_save is {v}; it takes \"on\" or \"off\", so the \
-                             person's own setting is followed"
+                             person’s own setting is followed"
                         ));
                         None
                     }
@@ -394,7 +394,7 @@ fn refuse_nesting(data: &Path, library: &Path) -> Result<(), String> {
     }
     if library.starts_with(data) {
         return Err(format!(
-            "the library {} is inside the data folder {}: the data folder is the application's \
+            "the library {} is inside the data folder {}: the data folder is the application’s \
              own, and a library inside it would mix documents with databases. Give a data folder \
              outside the library with --data.",
             library.display(),

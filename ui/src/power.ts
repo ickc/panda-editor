@@ -253,7 +253,7 @@ export class Power {
     }
     this.indicator.dataset["state"] = k.state;
     const cells = [(k.running ?? 0) > 0 ? `${k.running} running` : "", (k.queued ?? 0) > 0 ? `${k.queued} queued` : ""].filter((x) => x !== "");
-    this.indicator.title = `The notebook's kernel, ${k.display || k.name}, on ${k.address}: ${k.state}${cells.length > 0 ? ` (${cells.join(", ")})` : ""}.`;
+    this.indicator.title = `The notebook’s kernel, ${k.display || k.name}, on ${k.address}: ${k.state}${cells.length > 0 ? ` (${cells.join(", ")})` : ""}.`;
   }
 
   // ---- running ----

@@ -396,12 +396,12 @@ impl Run<'_> {
 
 /// The words when the library is not the repository's own folder.
 pub const ABOVE: &str = "This library is a folder inside a repository whose root is above it: \
-     Panda syncs a library that is the repository's own folder only, so that it writes nothing \
+     Panda syncs a library that is the repository’s own folder only, so that it writes nothing \
      outside it. Sync it with git.";
 
 /// The words for no `ssh` here.
 pub const NO_SSH: &str = "Panda finds no ssh program here (on the PATH it was started with, or \
-     in /usr/bin): it syncs through the system's ssh.";
+     in /usr/bin): it syncs through the system’s ssh.";
 
 fn no_upstream(branch: &str) -> String {
     format!(
@@ -491,7 +491,7 @@ fn flatten(
         }
         let Ok(name) = e.name() else {
             bad = Some(
-                "A file of the remote's has a name that is not UTF-8: sync with git.".to_string(),
+                "A file of the remote’s has a name that is not UTF-8: sync with git.".to_string(),
             );
             return git2::TreeWalkResult::Abort;
         };
@@ -804,14 +804,14 @@ impl Repo {
         };
         if !good_remote_name(&remote) {
             return Err(format!(
-                "The branch {short}'s upstream is not a remote Panda syncs with ({}): Panda syncs \
-                 with a remote of the repository's (git remote). Sync with git.",
+                "The branch {short}’s upstream is not a remote Panda syncs with ({}): Panda syncs \
+                 with a remote of the repository’s (git remote). Sync with git.",
                 ssh::clean(&remote, 80)
             ));
         }
         if !merge.starts_with("refs/heads/") || !git2::Reference::is_valid_name(&merge) {
             return Err(format!(
-                "The branch {short}'s upstream branch is not one Panda takes ({}). Sync with git.",
+                "The branch {short}’s upstream branch is not one Panda takes ({}). Sync with git.",
                 ssh::clean(&merge, 80)
             ));
         }
@@ -873,7 +873,7 @@ impl Repo {
         if get("core.sshcommand").is_some() {
             return Err(
                 "git is told to run another program than ssh (core.sshCommand): Panda runs \
-                        the system's ssh only. Put what that command does in ~/.ssh/config, then \
+                        the system’s ssh only. Put what that command does in ~/.ssh/config, then \
                         sync again."
                     .to_string(),
             );
@@ -886,7 +886,7 @@ impl Repo {
                     && url.starts_with(v)
                 {
                     return Err(format!(
-                        "git rewrites this remote's address (url.….insteadOf): Panda syncs only \
+                        "git rewrites this remote’s address (url.….insteadOf): Panda syncs only \
                          with the address as written. Sync with git, or remove the rewriting for \
                          {}.",
                         ssh::clean(v, 80)
@@ -1187,7 +1187,7 @@ impl Repo {
         });
         let Some(ran) = ran else {
             return Err(SyncError::refused(
-                "Panda's ssh transport could not be set up (libgit2 refused it).",
+                "Panda’s ssh transport could not be set up (libgit2 refused it).",
             ));
         };
         if let Err(e) = ran {
@@ -1218,7 +1218,7 @@ impl Repo {
         }
         self.repo.find_commit(theirs).map_err(|_| {
             SyncError::refused(format!(
-                "{host}'s branch is not a commit Panda can read (left out of what was sent): \
+                "{host}’s branch is not a commit Panda can read (left out of what was sent): \
                  nothing was brought in."
             ))
         })?;
@@ -1524,7 +1524,7 @@ impl Repo {
                 if root_len + 1 + w.path.len() >= limits.path_max {
                     return Err(SyncError::refused(format!(
                         "{rel} is longer than this system takes for a path ({} bytes with the \
-                         library's folder), in what came from {host}: nothing was brought in. \
+                         library’s folder), in what came from {host}: nothing was brought in. \
                          Rename it on the device that made it, then sync again.",
                         limits.path_max
                     )));
@@ -1662,7 +1662,7 @@ impl Repo {
                     "Panda may not write in {} (the system refuses it), where what came from \
                      {host} goes: nothing was brought in.",
                     if shown.is_empty() {
-                        "the library's folder".to_string()
+                        "the library’s folder".to_string()
                     } else {
                         ssh::clean(&shown, 120)
                     }
@@ -1784,7 +1784,7 @@ impl Repo {
             let sig = |p: &(String, String)| {
                 git2::Signature::now(&p.0, &p.1).map_err(|e| {
                     format!(
-                        "Git's name or email address for your commits cannot be put in a commit ({}).",
+                        "Git’s name or email address for your commits cannot be put in a commit ({}).",
                         words(&e)
                     )
                 })
@@ -2121,7 +2121,7 @@ impl Repo {
         }
         run.at(SyncStep::Moved)?;
         fs::remove_file(run.journal)
-            .map_err(|e| format!("Panda's journal could not be removed: {e}."))?;
+            .map_err(|e| format!("Panda’s journal could not be removed: {e}."))?;
         flush_folder_of(run.journal);
         Ok(out)
     }
@@ -2359,7 +2359,7 @@ impl Repo {
         });
         let Some(ran) = ran else {
             return Err(SyncError::refused(
-                "Panda's ssh transport could not be set up (libgit2 refused it).",
+                "Panda’s ssh transport could not be set up (libgit2 refused it).",
             ));
         };
         if moved {
@@ -2383,14 +2383,14 @@ impl Repo {
 
 /// The words when the remote's branch moved between the fetch and the
 /// push (then Panda fetches and brings in again, once).
-pub const MOVED_THERE: &str = "The remote's branch moved while Panda was syncing (another device \
+pub const MOVED_THERE: &str = "The remote’s branch moved while Panda was syncing (another device \
      sent changes meanwhile): sync again.";
 
 /// The words when the branch moved here while a sync brought changes in.
 pub const MOVED_HERE: &str = "The branch moved while Panda was bringing changes in (another git \
      committed): what came is written in the notes but not committed; sync again.";
 
-const REWRITTEN: &str = "the remote's address was rewritten by the repository's configuration";
+const REWRITTEN: &str = "the remote’s address was rewritten by the repository’s configuration";
 
 /// A sync stopped by the person: while it was writing what came (then
 /// the next Sync now finishes it), or before (nothing of it believed).
@@ -2433,12 +2433,12 @@ fn write_journal(at: &Path, j: &Journal) -> Result<()> {
         .write(true)
         .create_new(true)
         .open(&tmp)
-        .map_err(|e| format!("Panda's journal could not be written: {e}."))?;
+        .map_err(|e| format!("Panda’s journal could not be written: {e}."))?;
     f.write_all(&bytes)
         .and_then(|()| f.sync_all())
-        .map_err(|e| format!("Panda's journal could not be written: {e}."))?;
+        .map_err(|e| format!("Panda’s journal could not be written: {e}."))?;
     drop(f);
-    fs::rename(&tmp, at).map_err(|e| format!("Panda's journal could not be written: {e}."))?;
+    fs::rename(&tmp, at).map_err(|e| format!("Panda’s journal could not be written: {e}."))?;
     flush_folder_of(at);
     Ok(())
 }
@@ -2470,7 +2470,7 @@ fn read_journal(at: &Path) -> Result<Journal> {
                 || w.after.as_deref().is_some_and(|a| !oid(a))
         })
     {
-        return Err("its form is not Panda's".to_string());
+        return Err("its form is not Panda’s".to_string());
     }
     Ok(j)
 }
@@ -2488,13 +2488,13 @@ fn set_aside(at: &Path, why: &str) -> SyncError {
     let why = ssh::clean(why, 300);
     SyncError::refused(if moved {
         format!(
-            "Panda's record of a sync stopped half way, in its data folder, cannot be read \
+            "Panda’s record of a sync stopped half way, in its data folder, cannot be read \
              ({why}): it did nothing of it, and set it aside ({}). Sync again.",
             aside.display()
         )
     } else {
         format!(
-            "Panda's record of a sync stopped half way, in its data folder, cannot be read \
+            "Panda’s record of a sync stopped half way, in its data folder, cannot be read \
              ({why}), and could not be set aside: remove {}, then sync again.",
             at.display()
         )
@@ -2613,7 +2613,7 @@ fn network_error(host: &str, o: &ssh::Outcome, e: &git2::Error) -> SyncError {
     if !o.started {
         if e.message() == REWRITTEN {
             return SyncError::refused(
-                "The repository's configuration rewrites the remote's address for libgit2: \
+                "The repository’s configuration rewrites the remote’s address for libgit2: \
                  Panda does not sync it. Sync with git.",
             );
         }
@@ -2650,7 +2650,7 @@ fn network_error(host: &str, o: &ssh::Outcome, e: &git2::Error) -> SyncError {
     }
     if has(&["Host key verification failed", "IDENTIFICATION HAS CHANGED"]) {
         return SyncError::refused(format!(
-            "{host}'s key is not known to ssh here, or it changed: connect once with ssh {host} \
+            "{host}’s key is not known to ssh here, or it changed: connect once with ssh {host} \
              in a terminal to check it, then sync again.{said}"
         ));
     }
@@ -2692,8 +2692,8 @@ pub(crate) fn own_error(host: &str, o: &ssh::Outcome, f: &Failure) -> SyncError 
         Failure::NewHost(k) => SyncError {
             kind: Failed::NewHost,
             message: format!(
-                "Panda has not connected to {host} before. Its key's fingerprint is {} ({}): \
-                 trust it only if it is the one {host}'s owner publishes, then sync again.",
+                "Panda has not connected to {host} before. Its key’s fingerprint is {} ({}): \
+                 trust it only if it is the one {host}’s owner publishes, then sync again.",
                 k.fingerprint, k.kind
             ),
             host: Some(Box::new(k.clone())),
@@ -2705,7 +2705,7 @@ pub(crate) fn own_error(host: &str, o: &ssh::Outcome, f: &Failure) -> SyncError 
         } => SyncError {
             kind: Failed::Refused,
             message: format!(
-                "{host}'s key is not one of the keys Panda knows for it (it sent {}; Panda knows \
+                "{host}’s key is not one of the keys Panda knows for it (it sent {}; Panda knows \
                  {}). Someone may be between this device and {host}: nothing was sent. If GitHub \
                  has replaced its keys (it announces it, and lists them at {}), a newer Panda \
                  knows the new ones.",
@@ -2718,11 +2718,11 @@ pub(crate) fn own_error(host: &str, o: &ssh::Outcome, f: &Failure) -> SyncError 
         Failure::Changed { seen, known, .. } => SyncError {
             kind: Failed::Refused,
             message: format!(
-                "{host}'s key has changed: it sent {}, and Panda knows {}. Someone may be \
-                 between this device and {host}, or {host}'s owner replaced its key. Nothing \
-                 was sent. Ask {host}'s owner which key is its own before anything else; if \
-                 they replaced it, forget {host} in Panda's SSH key (the command list's \"Git: \
-                 Panda's SSH key\"), then sync again.",
+                "{host}’s key has changed: it sent {}, and Panda knows {}. Someone may be \
+                 between this device and {host}, or {host}’s owner replaced its key. Nothing \
+                 was sent. Ask {host}’s owner which key is its own before anything else; if \
+                 they replaced it, forget {host} in Panda’s SSH key (the command list’s \"Git: \
+                 Panda’s SSH key\"), then sync again.",
                 seen.fingerprint,
                 known.join(", ")
             ),
@@ -2730,15 +2730,15 @@ pub(crate) fn own_error(host: &str, o: &ssh::Outcome, f: &Failure) -> SyncError 
         },
         Failure::Weak { what, theirs } => SyncError::refused(format!(
             "{host} offers no {what} that Panda accepts (it offers: {theirs}): Panda accepts \
-             only today's ways of securing a connection, and does not sync with it. Its owner \
+             only today’s ways of securing a connection, and does not sync with it. Its owner \
              can update its SSH server; or sync this library with git."
         )),
         Failure::AuthRefused { user } => SyncError::refused(format!(
-            "{host} refused Panda's key (as {user}). Add Panda's key to your account on \
-             {host}: the command list's \"Git: Panda's SSH key\" shows it, with Copy and the \
+            "{host} refused Panda’s key (as {user}). Add Panda’s key to your account on \
+             {host}: the command list’s “Git: Panda’s SSH key” shows it, with Copy and the \
              way to add it; then sync again.{said}"
         )),
-        Failure::Key(why) => SyncError::refused(format!("Panda's key could not be used: {why}")),
+        Failure::Key(why) => SyncError::refused(format!("Panda’s key could not be used: {why}")),
         Failure::ExecRefused => SyncError::refused(format!(
             "{host} refused to run git for this repository: it may not be there, or your \
              account may not reach it.{said}"

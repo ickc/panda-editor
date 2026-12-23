@@ -169,7 +169,7 @@ pub struct Watcher {
 pub fn watch(file: Arc<UserFile>, docs: Arc<Docs>) -> Result<Watcher, String> {
     let path = file.path().ok_or("no settings file")?;
     let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err(format!("{} is not a file's path", path.display()));
+        return Err(format!("{} is not a file’s path", path.display()));
     };
     let name = name.to_owned();
     let (tx, rx) = mpsc::unbounded_channel();

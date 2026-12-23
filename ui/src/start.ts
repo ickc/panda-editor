@@ -8,6 +8,7 @@
 // are remembered with the library (memory.ts, `recent`); only those still
 // in its list show.
 
+import { keyHints } from "./hints";
 import { icon, type IconName } from "./icons";
 import { recall, remember } from "./memory";
 
@@ -116,7 +117,7 @@ function line(id: string, image: IconName | null, words: string, key: string, ru
     b.title = words;
   } else label.textContent = words;
   b.append(label);
-  if (key !== "") {
+  if (key !== "" && keyHints()) {
     const k = document.createElement("span");
     k.className = "keys";
     k.textContent = key;

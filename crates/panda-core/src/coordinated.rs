@@ -173,7 +173,7 @@ impl Inside {
     fn enter() -> io::Result<Inside> {
         if INSIDE.with(|i| i.replace(true)) {
             return Err(io::Error::other(
-                "a coordinated operation was asked for inside another one (a fault of Panda's): \
+                "a coordinated operation was asked for inside another one (a fault of Panda’s): \
                  nothing was done",
             ));
         }
@@ -224,7 +224,7 @@ fn moved(asked: &Path) -> io::Error {
 
 /// The error when the coordinator said yes and did not run the accessor.
 fn not_run() -> io::Error {
-    io::Error::other("the system's file coordination did not let Panda at the file")
+    io::Error::other("the system’s file coordination did not let Panda at the file")
 }
 
 impl Coordinated {

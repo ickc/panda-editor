@@ -262,7 +262,7 @@ export class Git {
     const doing = h.doing === undefined ? "" : ` (${DOING[h.doing]})`;
     const where = v.above ? " The repository’s root is a folder above this library: only this library’s notes are shown." : "";
     const count = tooMany
-      ? "Too many changes to mark: more files changed since the last commit than the files' list marks (100,000, or 8 MB of their names), so none is marked."
+      ? "Too many changes to mark: more files changed since the last commit than the files’ list marks (100,000, or 8 MB of their names), so none is marked."
       : changed === 0
         ? "Nothing changed since the last commit."
         : `${changed} ${changed === 1 ? "file" : "files"} changed since the last commit.`;

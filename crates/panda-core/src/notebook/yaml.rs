@@ -838,7 +838,7 @@ impl Loader {
                     .ok_or_else(|| "its YAML names an anchor it does not have".to_string())?;
                 let w = weight(&v);
                 if w > self.budget {
-                    return Err("its YAML's aliases copy too much".into());
+                    return Err("its YAML’s aliases copy too much".into());
                 }
                 self.budget -= w;
                 Ok(v)

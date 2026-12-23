@@ -1136,7 +1136,7 @@ fn a_table_above_the_bound_is_refused_in_words() {
             panic!("{o:?} was done");
         };
         assert!(
-            e.0.contains("too large for the table's commands"),
+            e.0.contains("too large for the table’s commands"),
             "{o:?}: {}",
             e.0
         );

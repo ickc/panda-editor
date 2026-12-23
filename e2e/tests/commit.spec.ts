@@ -236,7 +236,7 @@ test("Commit…: a name from Panda's settings where git names none", async ({ pa
     await open(page, url, "Beta.md", "A note that does not change.");
     await page.locator("#git").click();
     const dialog = page.locator("#commit");
-    await expect(dialog.locator(".author")).toHaveText("Committed by Ada Lovelace <ada@example.com>, from Panda's settings. No hook runs.", { timeout: 5_000 });
+    await expect(dialog.locator(".author")).toHaveText("Committed by Ada Lovelace <ada@example.com>, from Panda’s settings. No hook runs.", { timeout: 5_000 });
     await page.keyboard.press("Escape");
     // the address taken away: none, and the words say where to put them
     fs.writeFileSync(settings, JSON.stringify({ git: { name: "Ada Lovelace" } }));
@@ -252,7 +252,7 @@ test("Commit…: a name from Panda's settings where git names none", async ({ pa
         },
         { timeout: 10_000 },
       )
-      .toContain("Panda's settings");
+      .toContain("Panda’s settings");
   } finally {
     git(library, "config", "user.name", "Made Up");
     git(library, "config", "user.email", "made-up@example.invalid");

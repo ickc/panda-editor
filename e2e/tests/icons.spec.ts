@@ -135,7 +135,7 @@ test("every button of the main views has an accessible name", async ({ page }, i
   const s = (await page.locator("html").getAttribute("data-keyboard")) === "apple" ? "Meta" : "Control";
   // Panda's menu, the tree's menu
   await page.locator("#mark").click();
-  n += await named(page, "Panda's menu");
+  n += await named(page, "Panda’s menu");
   await page.keyboard.press("Escape");
   await page.locator("#file-more").click();
   n += await named(page, "the tree's menu");
@@ -153,7 +153,7 @@ test("every button of the main views has an accessible name", async ({ page }, i
   await expect(page.locator(".pd-table-open")).toBeVisible();
   await page.keyboard.press(`${s}+Alt+Enter`);
   await expect(page.locator("#table-editor")).toBeVisible();
-  for (const [command, words] of [["close", "Close the table editor (Escape)"], ["edit.undo", "Undo"], ["edit.redo", "Redo"], ["more", "More of the table's commands"]]) {
+  for (const [command, words] of [["close", "Close the table editor (Escape)"], ["edit.undo", "Undo"], ["edit.redo", "Redo"], ["more", "More of the table’s commands"]]) {
     await expect(page.locator(`#table-editor [data-command="${command}"]`)).toHaveAccessibleName(words!);
   }
   n += await named(page, "the table editor");

@@ -588,9 +588,9 @@ fn authentication_refused_names_the_key_s_place_and_what_to_do() {
     let e = case("authentication refused", || w.sync().unwrap_err());
     assert_eq!(e.kind, Failed::Refused);
     for words in [
-        "refused Panda's key",
+        "refused Panda’s key",
         "as panda",
-        "Git: Panda's SSH key",
+        "Git: Panda’s SSH key",
         "Copy",
     ] {
         assert!(e.message.contains(words), "{words}: {}", e.message);

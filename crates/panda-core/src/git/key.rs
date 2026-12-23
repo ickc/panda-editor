@@ -71,7 +71,7 @@ impl Key {
             None => {
                 let mut s = Seed::new([0; 32]);
                 getrandom::fill(&mut s[..]).map_err(|e| {
-                    format!("This device's random source could not make Panda's key: {e}.")
+                    format!("This device’s random source could not make Panda’s key: {e}.")
                 })?;
                 match self.store.add(&s)? {
                     None => s,
@@ -133,7 +133,7 @@ impl FileStore {
 
     fn words(&self, what: &str) -> String {
         format!(
-            "Panda's key file ({}) {what}: Panda does not use it. Remove it, and Panda makes a new \
+            "Panda’s key file ({}) {what}: Panda does not use it. Remove it, and Panda makes a new \
              key at the next sync (then add the new public key where the old one was).",
             self.file.display()
         )
@@ -154,7 +154,7 @@ pub(crate) fn private_folder(d: &Path) -> std::io::Result<()> {
         let m = fs::symlink_metadata(d)?;
         if !m.is_dir() || m.uid() != rustix::process::geteuid().as_raw() || m.mode() & 0o022 != 0 {
             return Err(std::io::Error::other(
-                "a folder that is not Panda's own (a link, another's, or writable by others)",
+                "a folder that is not Panda’s own (a link, another’s, or writable by others)",
             ));
         }
         Ok(())
@@ -167,7 +167,7 @@ pub(crate) fn private_folder(d: &Path) -> std::io::Result<()> {
 
 impl KeyStore for FileStore {
     fn place(&self) -> String {
-        format!("in a file of Panda's data folder ({})", self.file.display())
+        format!("in a file of Panda’s data folder ({})", self.file.display())
     }
 
     #[cfg(unix)]
@@ -217,7 +217,7 @@ impl KeyStore for FileStore {
 
     #[cfg(not(unix))]
     fn load(&self) -> Result<Option<Seed>, String> {
-        Err("Panda's key is kept in a file only on macOS, iOS and Linux.".to_string())
+        Err("Panda’s key is kept in a file only on macOS, iOS and Linux.".to_string())
     }
 
     #[cfg(unix)]
@@ -266,7 +266,7 @@ impl KeyStore for FileStore {
 
     #[cfg(not(unix))]
     fn add(&self, _seed: &Seed) -> Result<Option<Seed>, String> {
-        Err("Panda's key is kept in a file only on macOS, iOS and Linux.".to_string())
+        Err("Panda’s key is kept in a file only on macOS, iOS and Linux.".to_string())
     }
 }
 
@@ -333,7 +333,7 @@ impl FirstOrFile {
         let _ = self.chosen.set(Chosen::File(why.clone()));
         match self.chosen.get() {
             Some(Chosen::File(_)) => Ok(&self.file),
-            _ => Err(format!("Panda's key cannot be used now: {why}.")),
+            _ => Err(format!("Panda’s key cannot be used now: {why}.")),
         }
     }
 
@@ -652,7 +652,7 @@ mod tests {
             assert_eq!(
                 again.place(),
                 format!(
-                    "in a file of Panda's data folder ({}), since {WHY}",
+                    "in a file of Panda’s data folder ({}), since {WHY}",
                     file.display()
                 )
             );
@@ -752,7 +752,7 @@ mod tests {
         assert!(store.load().unwrap().is_some());
         assert_eq!(
             store.add(&Seed::new([8; 32])).unwrap_err(),
-            format!("Panda's key cannot be used now: {WHY}.")
+            format!("Panda’s key cannot be used now: {WHY}.")
         );
         assert_eq!(store.place(), "in the fake Keychain");
         assert!(!folder.exists());
@@ -770,7 +770,7 @@ mod tests {
             (
                 Fake::not_in_this_build(),
                 format!(
-                    "in a file of Panda's data folder ({}), since {WHY}",
+                    "in a file of Panda’s data folder ({}), since {WHY}",
                     file.display()
                 ),
             ),
@@ -782,7 +782,7 @@ mod tests {
             assert_eq!(
                 k.place(),
                 format!(
-                    "in the fake Keychain, or else in a file of Panda's data folder ({})",
+                    "in the fake Keychain, or else in a file of Panda’s data folder ({})",
                     file.display()
                 )
             );

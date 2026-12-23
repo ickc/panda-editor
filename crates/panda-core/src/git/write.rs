@@ -81,20 +81,20 @@ pub fn no_identity(f: &Fallback) -> String {
     let opener = f
         .settings_menu
         .as_deref()
-        .unwrap_or("Panda's menu says where the file is");
+        .unwrap_or("settings.json: the manual’s page Settings says where it is");
     if f.application {
         format!(
-            "Git has no name and email address for your commits here, and Panda's application \
-             cannot read git's global configuration. Put them in Panda's settings ({opener}): \
+            "Git has no name and email address for your commits here, and Panda’s application \
+             cannot read git’s global configuration. Put them in Panda’s settings ({opener}): \
              {KEYS}. Or set them for this repository only, in a terminal in its folder: git \
              config user.name \"Your Name\", then git config user.email you@example.com."
         )
     } else {
         format!(
-            "Git has no name and email address for your commits here: Panda uses git's \
+            "Git has no name and email address for your commits here: Panda uses git’s \
              (user.name and user.email) and makes none up. Set them in a terminal: git config \
              --global user.name \"Your Name\", then git config --global user.email \
-             you@example.com. Or put them in Panda's settings ({opener}): {KEYS}."
+             you@example.com. Or put them in Panda’s settings ({opener}): {KEYS}."
         )
     }
 }
@@ -133,7 +133,7 @@ pub fn branch_locked(branch: &str) -> String {
          is running, one was stopped half way: remove .git/refs/heads/{branch}.lock."
     )
 }
-pub const STAGED: &str = "has changes staged with git that are not the last commit's: Panda does \
+pub const STAGED: &str = "has changes staged with git that are not the last commit’s: Panda does \
      not change what git staged. Discard them with git (git restore --staged --worktree).";
 
 /// The words for another git's operation under way.
@@ -661,7 +661,7 @@ impl Repo {
         let tree = self.repo.find_tree(tree_id).map_err(|e| words(&e))?;
         let bad_name = |e: git2::Error| {
             format!(
-                "Git's name or email address for your commits cannot be put in a commit ({}).",
+                "Git’s name or email address for your commits cannot be put in a commit ({}).",
                 words(&e)
             )
         };
@@ -952,7 +952,7 @@ impl Repo {
             )
         };
         if set(&attr("filter")?) {
-            return Err(git_s("a filter, as Git LFS's"));
+            return Err(git_s("a filter, as Git LFS’s"));
         }
         if set(&attr("working-tree-encoding")?) {
             return Err(git_s("working-tree-encoding"));
@@ -1022,7 +1022,7 @@ impl Repo {
                 .contains(git2::IndexEntryExtendedFlag::SKIP_WORKTREE)
         }) {
             return Err(format!(
-                "{rel} is not checked out here (git's sparse checkout leaves it out): Panda does not \
+                "{rel} is not checked out here (git’s sparse checkout leaves it out): Panda does not \
                  bring it back. Use git sparse-checkout."
             ));
         }
@@ -1138,7 +1138,7 @@ fn check_attributes(
             )
         };
         if set(&attr("filter")?) {
-            return Err(git_s("a filter, as Git LFS's"));
+            return Err(git_s("a filter, as Git LFS’s"));
         }
         if set(&attr("working-tree-encoding")?) {
             return Err(git_s("working-tree-encoding"));

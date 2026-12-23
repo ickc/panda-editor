@@ -179,7 +179,7 @@ pub const STUCK: &str = "Git is not answering for this library: reading its repo
      on without git here; quit Panda and open it again to try again.";
 
 /// The words for a request refused because too many wait.
-pub const BUSY: &str = "Git is busy with this library's other requests: try again.";
+pub const BUSY: &str = "Git is busy with this library’s other requests: try again.";
 
 /// How this server syncs, chosen by the build that starts it (never by a
 /// library or a page): the system's `ssh` (`panda serve --git`; `None`:
@@ -266,7 +266,7 @@ struct Memory {
 pub const JOURNAL_FILE: &str = "git-sync.json";
 
 /// Why a server without a data folder does not sync.
-pub const NO_JOURNAL: &str = "Panda's data folder cannot be used (said when Panda started), and \
+pub const NO_JOURNAL: &str = "Panda’s data folder cannot be used (said when Panda started), and \
      a sync keeps its record of what it is writing there, so that one stopped half way is \
      finished: Panda does not sync without it. Sync with git, or start Panda again once the data \
      folder can be used.";
@@ -280,7 +280,7 @@ pub const NO_SYNC: &str = "This Panda does not sync: Sync now is in the Mac appl
 
 /// The words for the key's place where Panda does not sync with its own
 /// SSH.
-pub const NO_OWN_KEY: &str = "Panda's own SSH key is not used for this library: only the Mac application syncs with it, in a trusted git repository not opened read only.";
+pub const NO_OWN_KEY: &str = "Panda’s own SSH key is not used for this library: only the Mac application syncs with it, in a trusted git repository not opened read only.";
 
 /// The most notices kept (the oldest let go).
 pub const NOTICES_MAX: usize = 200;
@@ -1013,7 +1013,7 @@ pub const FOLLOW: bool = true;
 fn for_request(snapshot: &Snapshot, path: &str) -> Result<git::Repo, Refusal> {
     let not = |m: &str| (ErrorCode::Git, m.to_string());
     if !git::plain_path(path) {
-        return Err((ErrorCode::OutsideLibrary, "Not a note's name.".to_string()));
+        return Err((ErrorCode::OutsideLibrary, "Not a note’s name.".to_string()));
     }
     if snapshot.lone {
         return Err(not("A file opened alone is not read in git."));
@@ -1042,7 +1042,7 @@ pub fn base(path: String) -> Work {
         let head = repo.head().map_err(|e| (ErrorCode::Git, e))?;
         let committed = repo.committed(&path).map_err(|e| (ErrorCode::Git, e))?;
         let text = committed
-            .map(|b| text(b, "The note's text in the last commit"))
+            .map(|b| text(b, "The note’s text in the last commit"))
             .transpose()?;
         Ok(Answer::GitBase {
             commit: head.commit.unwrap_or_default(),
@@ -1057,7 +1057,7 @@ pub fn log(path: String, from: Option<git::Cursor>) -> Work {
         if let Some(c) = &from
             && !git::plain_path(&c.path)
         {
-            return Err((ErrorCode::OutsideLibrary, "Not a note's name.".to_string()));
+            return Err((ErrorCode::OutsideLibrary, "Not a note’s name.".to_string()));
         }
         let repo = for_request(snapshot, &path)?;
         let l = repo
@@ -1078,10 +1078,10 @@ pub fn show(path: String, commit: String) -> Work {
         Ok(Answer::GitShow {
             shown: true,
             text: after
-                .map(|b| text(b, "The note's text in that commit"))
+                .map(|b| text(b, "The note’s text in that commit"))
                 .transpose()?,
             before: before
-                .map(|b| text(b, "The note's text before that commit"))
+                .map(|b| text(b, "The note’s text before that commit"))
                 .transpose()?,
         })
     })
@@ -1192,7 +1192,7 @@ pub fn sync(who: git::Fallback, stop: Arc<AtomicBool>) -> Work {
 #[cfg(feature = "own-ssh")]
 fn russh_key(line: &str) -> Result<git::own::PublicKey, String> {
     git::own::PublicKey::from_openssh(line)
-        .map_err(|e| format!("The host's key cannot be read: {e}."))
+        .map_err(|e| format!("The host’s key cannot be read: {e}."))
 }
 
 /// `git-key`: Panda's own key (made on its first use), its place, the line

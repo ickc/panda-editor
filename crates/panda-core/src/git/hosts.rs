@@ -201,12 +201,12 @@ impl KnownHosts {
             Verdict::Known => return Ok(()),
             Verdict::Changed { built_in: true, .. } => {
                 return Err(format!(
-                    "{host}'s keys are built into Panda: they are not changed here."
+                    "{host}’s keys are built into Panda: they are not changed here."
                 ));
             }
             Verdict::Changed { .. } => {
                 return Err(format!(
-                    "Panda knows another key for {host}: forget it first, in Panda's SSH key."
+                    "Panda knows another key for {host}: forget it first, in Panda’s SSH key."
                 ));
             }
             Verdict::New => {}
@@ -273,7 +273,7 @@ impl KnownHosts {
     fn write(&self, text: &str) -> Result<(), String> {
         let words = |e: std::io::Error| {
             format!(
-                "Panda's list of known hosts could not be written ({}): {e}.",
+                "Panda’s list of known hosts could not be written ({}): {e}.",
                 self.file.display()
             )
         };

@@ -46,7 +46,7 @@ pub struct Library {
 
 /// Why a write is refused in a read-only library ([`Library::read_only`]),
 /// in words for the person.
-pub const READ_ONLY: &str = "This library is read only: Panda's manual, which comes with the \
+pub const READ_ONLY: &str = "This library is read only: Panda’s manual, which comes with the \
      application and is laid out again from it. Nothing in it can be changed here.";
 
 /// Why a path was refused.
@@ -362,7 +362,7 @@ impl Library {
         if !self.own.is_empty() || self.read_only {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "a library with the person's own files, or a read-only one, is not coordinated",
+                "a library with the person’s own files, or a read-only one, is not coordinated",
             ));
         }
         self.coordinated = Some(c);
@@ -378,7 +378,7 @@ impl Library {
         if self.lone.is_some() || !self.own.is_empty() || self.coordinated.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "a file opened alone, a library with the person's own files or a coordinated one \
+                "a file opened alone, a library with the person’s own files or a coordinated one \
                  is not read only",
             ));
         }
@@ -654,7 +654,7 @@ impl Library {
             // (the person's own file: itself, in its folder as it was)
             return own_still(file).map_err(|e| match e {
                 PathError::Io(e) => e,
-                e => io::Error::other(format!("the person's own file: {e}")),
+                e => io::Error::other(format!("the person’s own file: {e}")),
             });
         }
         let outside = || {
@@ -880,7 +880,7 @@ impl Library {
                 Ok(None) if !root => {}
                 Ok(None) => {
                     failed = Some(io::Error::other(
-                        "the library's folder is no longer where it was (a symbolic link put in \
+                        "the library’s folder is no longer where it was (a symbolic link put in \
                          its place?): nothing is listed",
                     ));
                 }

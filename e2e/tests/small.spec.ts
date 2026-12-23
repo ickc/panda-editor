@@ -438,6 +438,13 @@ test("no keys beside the commands where the pointer is a finger, until a keyboar
     await expect(page.getByRole("dialog", { name: "Run a command" })).toBeHidden();
   };
   await look(!finger);
+  // (nor the settings file's path, which a finger's device cannot go to)
+  await page.locator("#mark").click();
+  await menuItem(page, "Settings…").click();
+  const settings = page.getByRole("menu", { name: "Settings" });
+  await expect(settings.getByRole("menuitem", { name: "Larger text" })).toBeVisible();
+  await expect(settings.getByRole("menuitem", { name: /settings file/ })).toHaveCount(finger ? 0 : 1);
+  await page.keyboard.press("Escape");
   // a key with Cmd or Ctrl (an iPad's keyboard): keys from then on; a
   // screen's keyboard sends none, nor did Escape above
   await page.keyboard.press("Control");
@@ -468,6 +475,9 @@ test("a first launch on a phone, no note named: an empty library shows New note,
   await expect(page.locator("#file")).toHaveText("");
   expect(await page.locator("#file").evaluate((e) => getComputedStyle(e, "::before").content)).toBe('"Open a note…"');
   await expect(page.locator("#files-toggle")).toBeFocused();
+  // (the start screen names no keys to a finger)
+  await expect(page.locator("#start button")).not.toHaveCount(0);
+  await expect(page.locator("#start .keys")).toHaveCount(0);
   // one note: the list shows it, to be picked; nothing opens by itself
   writeFileSync(`${library}/one.md`, "# One\n\nThe only note.\n");
   const again = await page.context().newPage();

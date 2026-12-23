@@ -58,7 +58,7 @@ const followChanges = EditorView.updateListener.of((u) => {
   for (const p of inFlight.get(u.view) ?? []) p.since = p.since.compose(u.changes);
 });
 
-const OFFLINE = "The outline's commands need the server, which is not reachable.";
+const OFFLINE = "The outline’s commands need the server, which is not reachable.";
 
 /** Asks the core for an operation on the selection and applies its
  * edits: one step of undo (`userEvent` its event). Others' typing that

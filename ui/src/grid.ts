@@ -283,7 +283,7 @@ export class TableEditor {
     // always needed; the rest in context, in the menu and in the command
     // list). After a button (done or refused) the focus is the active
     // cell's: macOS's WebKit gives a clicked button none.
-    this.tools = el("div", { className: "te-tools" }, { role: "toolbar", "aria-label": "The table's commands" });
+    this.tools = el("div", { className: "te-tools" }, { role: "toolbar", "aria-label": "The table’s commands" });
     const button = (name: string, text: string, label: string, run: () => void, className = "") => {
       const b = el("button", { type: "button", textContent: text, className }, { "aria-label": label, "data-command": name });
       // Close, Undo and Redo are icons alone (DESIGN, "Icons"), their
@@ -319,7 +319,7 @@ export class TableEditor {
     button("line", "Line", "A new line in the cell being edited (Option-Enter, Alt-Enter)", () => this.newLine(), "te-touch");
     // every table command, in the menu that is also the cell's own
     const more = el("button", { type: "button", className: "te-more" }, { "aria-haspopup": "menu", "aria-expanded": "false", "data-command": "more" });
-    iconButton(more, "dots", "More of the table's commands");
+    iconButton(more, "dots", "More of the table’s commands");
     more.addEventListener("click", () => {
       if (menuOpen()) closeMenu();
       else this.openMenu(more);
@@ -328,7 +328,7 @@ export class TableEditor {
     this.tools.append(more);
     // the caption, part of the table: under the grid, where the preview
     // shows it, edited in place
-    this.captionField = el("input", { type: "text", className: "te-caption", placeholder: "Add caption", spellcheck: true }, { "aria-label": "The table's caption" });
+    this.captionField = el("input", { type: "text", className: "te-caption", placeholder: "Add caption", spellcheck: true }, { "aria-label": "The table’s caption" });
     this.captionField.addEventListener("input", () => {
       this.endEdit();
       this.typed(this.captionTyping(), this.captionField.value);
@@ -341,7 +341,7 @@ export class TableEditor {
         this.focusActive();
       }
     });
-    this.table = el("table", {}, { role: "grid", "aria-label": "The table's cells", "aria-multiselectable": "true" });
+    this.table = el("table", {}, { role: "grid", "aria-label": "The table’s cells", "aria-multiselectable": "true" });
     // (the table's own focus: a windowed grid's active cell may not be
     // drawn, and the keys are heard here meanwhile)
     this.table.tabIndex = -1;
@@ -500,7 +500,7 @@ export class TableEditor {
       this.buttons.get(name)?.setAttribute("title", k === "" ? wordsOf(name) : `${wordsOf(name)} (${k})`);
     }
     const k = this.host.keys("table.menu");
-    this.buttons.get("more")?.setAttribute("title", k === "" ? "More of the table's commands" : `More of the table's commands (${k})`);
+    this.buttons.get("more")?.setAttribute("title", k === "" ? "More of the table’s commands" : `More of the table’s commands (${k})`);
     // (a CSV file's undo is the whole text's: its text is the table)
     this.undoBase = csv ? 0 : undoDepth(view.state);
     this.redoBase = csv ? 0 : redoDepth(view.state);
@@ -1445,7 +1445,7 @@ export class TableEditor {
     const more = this.buttons.get("more");
     const fromMore = place === more;
     if (fromMore) more?.setAttribute("aria-expanded", "true");
-    showMenu(items, place, "The table's commands", {
+    showMenu(items, place, "The table’s commands", {
       opener: fromMore ? more : undefined,
       closed: (chosen) => {
         more?.setAttribute("aria-expanded", "false");

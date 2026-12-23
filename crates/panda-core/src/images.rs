@@ -86,7 +86,7 @@ pub fn sniff(bytes: &[u8]) -> Result<Kind, OpError> {
         .any(|b| brand == *b)
         {
             return Err(refused(
-                "a HEIC photo (an iPhone's format) is not taken: most browsers cannot show it. \
+                "a HEIC photo (an iPhone’s format) is not taken: most browsers cannot show it. \
                  Copy it as JPEG (on an iPhone: Settings, Camera, Formats, Most Compatible), \
                  or send a screenshot",
             ));

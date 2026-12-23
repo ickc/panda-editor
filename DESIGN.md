@@ -574,6 +574,8 @@ A person's choices that they would edit are in their settings file instead.
 - **Writing and reading each take a ground** from the person's settings: `"auto"` (writing on ink and reading on paper where both show; the system's light or dark where one does), `"system"`, `"ink"`, `"paper"`.
 - **Under 720 px there is one bar and one pane**, with a switch Write / Read, and the files are a drawer.
 - **No font is fetched**: the system's fixed-width font for writing, its serif for reading, its sans for the interface.
+- **The interface's words are set, not typed**: ’ “ ” … and never ' " or three dots (`ui/tests/typography.test.mjs`, on the interface's sources); what is code (a setting's key, a command to type) keeps the typewriter's.
+  The command list finds a title by either apostrophe.
 - **Nothing in the text has an opaque ground.**
   CodeMirror draws the selection in a layer behind the text, so an opaque ground hides it: a code block's ground is a see-through tint.
 
@@ -630,7 +632,7 @@ Strict JSON, every key optional; there is no settings screen.
 - The server changes those keys where they stand, or puts them in, and keeps every other byte (`user::with_look`); a file that is not JSON is left alone, and the page says so.
 - The request names a step or a ground (`look`), never a key or a value: nothing else in the file is ever a page's word.
 - A file that is a link is written where it leads, and the link stays; a file that is not there is made with Panda's own values.
-- The rest is the file's: the menu opens it in the application, and gives its path in a browser.
+- The rest is the file's: the menu opens it in the application, and gives its path in a browser, but not where the pointer is a finger: a phone cannot go to a path.
 
 ```json
 {

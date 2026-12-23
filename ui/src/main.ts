@@ -511,6 +511,7 @@ function showSettings(again?: "larger" | "smaller"): boolean {
     ["paper", "Light"],
     ["ink", "Dark"],
   ];
+  // (a path is of no use on a phone or a tablet, which cannot go to it)
   const file: MenuItem = opensSettings
     ? { label: "Open the settings file", keys: "", run: () => void conn.request({ t: "settings-file" }).catch((e: unknown) => status.say(e instanceof Error ? e.message : String(e))) }
     : {
@@ -523,6 +524,7 @@ function showSettings(again?: "larger" | "smaller"): boolean {
             () => status.say(`The settings file is ${settingsPath}.`),
           ),
       };
+  const reached = opensSettings || !matchMedia("(pointer: coarse)").matches;
   if (settingsPath === "") {
     status.say("No settings file is known here: start Panda with --settings FILE.");
     return true;
@@ -533,8 +535,7 @@ function showSettings(again?: "larger" | "smaller"): boolean {
       smaller,
       null,
       ...grounds.map(([ground, label]) => ({ label, keys: "", checked: write.ground === ground && read.ground === ground, run: choose({ ground }) })),
-      null,
-      file,
+      ...(reached ? [null, file] : []),
     ],
     mark,
     "Settings",
@@ -981,7 +982,7 @@ const app: AppCommands = {
     remember("record", recording() ? "on" : "off");
     status.say(
       recording()
-        ? "The event record is on, in this page's memory only (no note's text): do again what went wrong, then “Save a report”."
+        ? "The event record is on, in this page’s memory only (no note’s text): do again what went wrong, then “Save a report”."
         : "The event record is off, and what it held is forgotten.",
     );
     return true;
@@ -1555,7 +1556,7 @@ function sendKeptElsewhere(): void {
           status.event(
             `${k.path} changed while this page could not reach the server, and some of your typing changed the same lines: your text is kept whole in ${keptIn(a.copy, a.folder)}.`,
           );
-        } else if (!a.clean) status.event(`${k.path}: some of your typing could not be merged or kept beside it; the server's log says why.`);
+        } else if (!a.clean) status.event(`${k.path}: some of your typing could not be merged or kept beside it; the server’s log says why.`);
       })
       .catch((e) => {
         if (e instanceof ConnectionLost) {
@@ -2945,7 +2946,7 @@ onMathLoading((state) => {
 // The same for the code of a language (code.ts), told only when it stays
 // failed after its quick tries: the code shows uncoloured meanwhile.
 const CODE_MISSING =
-  "Code cannot be coloured yet: a language's code did not arrive (the network?). Panda tries again by itself; reloading the page works too.";
+  "Code cannot be coloured yet: a language’s code did not arrive (the network?). Panda tries again by itself; reloading the page works too.";
 onCodeLoading((state) => {
   if (state === "failed") status.raise("code", CODE_MISSING);
   else if (state === "arrived") status.clear("code");
@@ -3066,7 +3067,7 @@ conn.onEvent((e) => {
       break;
     case "conflict":
       status.event(
-        `${e.path} changed on disk while you were editing it, and some lines changed on both sides: your text is kept here, and the file's text is kept whole in ${keptIn(e.copy, e.folder)}.`,
+        `${e.path} changed on disk while you were editing it, and some lines changed on both sides: your text is kept here, and the file’s text is kept whole in ${keptIn(e.copy, e.folder)}.`,
       );
       break;
     case "updates":

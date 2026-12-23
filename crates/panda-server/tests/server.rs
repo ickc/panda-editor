@@ -1313,7 +1313,7 @@ async fn a_tables_edit_is_of_the_version_asked() {
         .request(json!({"t": "table", "path": "t.md", "version": 1, "at": 10, "op": {"do": "delete-row"}}))
         .await;
     assert_eq!(a["code"], "table");
-    assert_eq!(a["message"], "The table's last row cannot be deleted.");
+    assert_eq!(a["message"], "The table’s last row cannot be deleted.");
     let a = c
         .request(
             json!({"t": "table", "path": "t.md", "version": 1, "at": 10, "op": {"do": "read"}}),

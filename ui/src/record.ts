@@ -91,7 +91,7 @@ export interface Place {
 /** The report: plain text, a line an event. */
 export function report(place: Place, now = Date.now()): string {
   const out = [
-    "Panda: a report of the page's events",
+    "Panda: a report of the page’s events",
     `made: ${new Date(now).toISOString()}`,
     `browser: ${place.agent}`,
     `window: ${place.width}×${place.height}${place.narrow ? ", one pane at a time" : ""}`,
@@ -104,7 +104,7 @@ export function report(place: Place, now = Date.now()): string {
   }
   out.push(
     `record: on since ${new Date(since).toISOString()}; ${entries.length} events${dropped > 0 ? `, the ${dropped} oldest left out` : ""}`,
-    "No note's text and no message's text is in this report; notes are named note 1, note 2… in the order the record met them.",
+    "No note’s text and no message’s text is in this report; notes are named note 1, note 2… in the order the record met them.",
     "",
   );
   for (const e of entries) {

@@ -82,7 +82,7 @@ test("Panda's own SSH: the key's place, a new host asked about, then trusted and
   await expect(key.locator("code.public")).toHaveText(/^ssh-ed25519 AAAA\S+ Panda$/);
   const pub = (await key.locator("code.public").textContent()) ?? "";
   await expect(key.locator("code.authorized")).toHaveText(`restrict,command="git-shell -c \\"$SSH_ORIGINAL_COMMAND\\"" ${pub}`);
-  await expect(key.locator(".place")).toContainText("Panda's data folder");
+  await expect(key.locator(".place")).toContainText("Panda’s data folder");
   await expect(key.locator(".fingerprint")).toHaveText(/^SHA256:/);
   await expect(key.getByRole("button", { name: "Copy the public key" })).toBeFocused();
   await expect(key.getByRole("button", { name: "Add on GitHub" })).toBeVisible();

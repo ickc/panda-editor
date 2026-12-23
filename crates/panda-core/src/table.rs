@@ -512,7 +512,7 @@ pub fn apply_with(
     if rows > MAX_ROWS || cells > MAX_CELLS {
         return plain().ok_or_else(|| {
             Refused::too_large(format!(
-                "This table is too large for the table's commands ({rows} rows, {cells} cells; they work on up to {MAX_ROWS} rows and {MAX_CELLS} cells): it is edited as text."
+                "This table is too large for the table’s commands ({rows} rows, {cells} cells; they work on up to {MAX_ROWS} rows and {MAX_CELLS} cells): it is edited as text."
             ))
         });
     }
@@ -548,7 +548,7 @@ pub fn apply_with(
     };
     if t.kind == TableKind::Pipe && !to_grid && !flags.keep_pipe {
         return refuse(
-            "This is a pipe table: the table's commands work in grid tables (convert it first).",
+            "This is a pipe table: the table’s commands work in grid tables (convert it first).",
         );
     }
     if t.kind == TableKind::Grid && to_grid {
@@ -594,7 +594,7 @@ pub fn apply_with(
     let (new, target, offset): (Table, (usize, usize), Option<usize>) = match op {
         ByteOp::Replace(from, to, insert) => {
             let Some(l) = &layout else {
-                return refuse("This table's lines cannot be followed.");
+                return refuse("This table’s lines cannot be followed.");
             };
             let (cell_text, a, b) = l.replacing(&t, text, (*from, *to, at), place.cell)?;
             let insert = typed_text(insert);
@@ -794,7 +794,7 @@ pub fn apply_with(
                 (n, (r0, c0), Some(place.offset))
             }
             Op::DeleteRows { .. } => {
-                return refuse("A note's table deletes one row at a time.");
+                return refuse("A note’s table deletes one row at a time.");
             }
         },
     };
@@ -874,8 +874,8 @@ fn why(e: &TableError, what: &str) -> String {
         TableError::Crosses => format!(
             "A merged cell spans this {what} and the one beside it: they move together or not at all."
         ),
-        TableError::Parts => format!("The {what} cannot leave the table's head, body or foot."),
-        TableError::Empty => format!("The table's last {what} cannot be deleted."),
+        TableError::Parts => format!("The {what} cannot leave the table’s head, body or foot."),
+        TableError::Empty => format!("The table’s last {what} cannot be deleted."),
         TableError::OutOfRange => format!("There is no {what} there."),
         _ => format!("The table cannot be changed so at this {what}."),
     }
@@ -1305,7 +1305,7 @@ fn write(
             != c
     {
         return refuse(
-            "The caption would not be read as the table's caption: nothing was changed.",
+            "The caption would not be read as the table’s caption: nothing was changed.",
         );
     }
     let target = want.target;

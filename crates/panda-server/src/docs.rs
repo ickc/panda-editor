@@ -456,7 +456,7 @@ impl Shared {
             // the person's own file: through Panda's own folder for saving,
             // nothing made beside it; never made where it is not
             let temporary = self.own_temporary.as_ref().ok_or_else(|| {
-                io::Error::other("no folder of Panda's own for saving the person's file")
+                io::Error::other("no folder of Panda’s own for saving the person’s file")
             })?;
             std::fs::create_dir_all(temporary)?;
             return if new {
@@ -750,7 +750,7 @@ fn walk(shared: &Shared, walking: &Walking, told: &Mutex<Option<Told>>) {
                     }
                 })
         }))
-        .unwrap_or_else(|_| Err(io::Error::other("the listing stopped (a fault of Panda's)")));
+        .unwrap_or_else(|_| Err(io::Error::other("the listing stopped (a fault of Panda’s)")));
         if let Some(walk) = lock(&walking.walk).as_mut() {
             walk.done = Some(whole);
         }
@@ -3734,7 +3734,7 @@ impl Doc {
                         ErrorCode::Io,
                         format!(
                             "{path} changed on disk and the change could not be merged or kept \
-                             beside it; it is in the file's history"
+                             beside it; it is in the file’s history"
                         ),
                     )
                 });

@@ -211,7 +211,7 @@ test("the table's commands with keys, each one step of undo", async ({ page }, i
   // a head row cannot move into the body: the status line says why
   await cursorAt(page, "a");
   await page.keyboard.press("Alt+ArrowDown");
-  await expect(page.locator("#notice")).toContainText("cannot leave the table's head, body or foot");
+  await expect(page.locator("#notice")).toContainText("cannot leave the table’s head, body or foot");
 });
 
 test("a table in a list item: typing and a command keep it the item's", async ({ page }, info) => {

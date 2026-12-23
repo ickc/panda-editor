@@ -108,7 +108,7 @@ impl fmt::Display for NotebookError {
             }
             NotebookError::Version(v) => write!(
                 f,
-                "This notebook is in nbformat {v}; Panda opens nbformat 4 only (Jupyter's `jupyter nbconvert --to notebook --inplace` converts it)."
+                "This notebook is in nbformat {v}; Panda opens nbformat 4 only (Jupyter’s `jupyter nbconvert --to notebook --inplace` converts it)."
             ),
             NotebookError::Request(why) => write!(f, "{why}."),
             NotebookError::Internal(why) => {
@@ -139,12 +139,12 @@ impl fmt::Display for NotebookError {
                 let them = if a == b { "it" } else { "them" };
                 write!(
                     f,
-                    "Panda reads {which}, because cell {a} (\u{201c}{line}\u{201d}) leaves open something its own text does not close (a `'''` string, a code fence) or holds a stray marker of Jupytext's format. An edit {place} cannot be put back cell by cell without losing or changing cells, so the notebook on disk is unchanged. To edit {them} here, first make cell {a} read as itself (close what it opens, or take the stray marker away), in Jupyter or here: an edit that does only that is saved."
+                    "Panda reads {which}, because cell {a} (\u{201c}{line}\u{201d}) leaves open something its own text does not close (a `'''` string, a code fence) or holds a stray marker of Jupytext’s format. An edit {place} cannot be put back cell by cell without losing or changing cells, so the notebook on disk is unchanged. To edit {them} here, first make cell {a} read as itself (close what it opens, or take the stray marker away), in Jupyter or here: an edit that does only that is saved."
                 )
             }
             NotebookError::ReadsBack { cell, line } => write!(
                 f,
-                "Panda would read its cell {} (\u{201c}{line}\u{201d}) back, once written, otherwise than this text shows it, so the notebook on disk is unchanged. Unless the cell holds a stray marker of Jupytext's format (`<!-- #endregion -->`, `<!-- #endraw -->`), this is a fault of Panda's, to report.",
+                "Panda would read its cell {} (\u{201c}{line}\u{201d}) back, once written, otherwise than this text shows it, so the notebook on disk is unchanged. Unless the cell holds a stray marker of Jupytext’s format (`<!-- #endregion -->`, `<!-- #endraw -->`), this is a fault of Panda’s, to report.",
                 cell + 1
             ),
             NotebookError::Joined { cell, line } => write!(
@@ -350,7 +350,7 @@ impl Notebook {
                 })?
                 .into_owned();
             let metadata = match c.get("metadata") {
-                Some(m) if m.members().is_some() => map_of(&bytes, m, "a cell's metadata")?,
+                Some(m) if m.members().is_some() => map_of(&bytes, m, "a cell’s metadata")?,
                 _ => return Err(not_notebook(format!("its cell {n} has no metadata object"))),
             };
             let id = c
@@ -496,7 +496,7 @@ impl Notebook {
         let own = self.put_back(&self.written.text);
         if !own.is_ok_and(|s| !s.changed) {
             return Err(NotebookError::Internal(
-                "Panda reads this notebook's own text back as other cells than the file holds, so a save could lose cells; a fault of Panda's, to report".into(),
+                "Panda reads this notebook’s own text back as other cells than the file holds, so a save could lose cells; a fault of Panda’s, to report".into(),
             ));
         }
         self.put_back(text)
@@ -511,7 +511,7 @@ impl Notebook {
             None
         } else if let Some(e) = &plan.reading.header_error {
             notes.push(format!(
-                "The header could not be read ({e}); the notebook's metadata is left as it was."
+                "The header could not be read ({e}); the notebook’s metadata is left as it was."
             ));
             None
         } else {
@@ -596,7 +596,7 @@ impl Notebook {
             .collect();
         if expected != got {
             return Err(NotebookError::Internal(
-                "the cells written are not the text's".into(),
+                "the cells written are not the text’s".into(),
             ));
         }
         // Every cell the save writes, shown in the

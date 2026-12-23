@@ -14,8 +14,9 @@ The file opens in a tab of the Drafts window, as a file of text.
 If you have none yet, Panda first writes one with its own values in it.
 It is saved as you type, like any note.
 
-When you use Panda in a web browser, Settings… in Panda's menu says where the file is, and copies its path.
+When you use Panda in a web browser on a computer, Settings… in Panda's menu says where the file is, and copies its path.
 Edit it with any editor.
+On a phone or a tablet the menu has the text's size and light or dark only: the file is on the computer that runs Panda.
 It is in your own configuration folder:
 
 | System | Where |

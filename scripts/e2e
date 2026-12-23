@@ -676,7 +676,24 @@ if [ -n "$panda_site" ]; then
 fi
 
 status=0
+# (the container's own default for every generic family is a Chinese font,
+# whose ellipsis stands at the middle of the line and whose punctuation is
+# its own: the Latin ones it has instead)
+cat >"$work/fonts.conf" <<'CONF'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <include>/etc/fonts/fonts.conf</include>
+  <match target="pattern"><test name="family"><string>system-ui</string></test><edit name="family" mode="prepend" binding="same"><string>Liberation Sans</string></edit></match>
+  <match target="pattern"><test name="family"><string>sans-serif</string></test><edit name="family" mode="prepend" binding="same"><string>Liberation Sans</string></edit></match>
+  <match target="pattern"><test name="family"><string>ui-serif</string></test><edit name="family" mode="prepend" binding="same"><string>Liberation Serif</string></edit></match>
+  <match target="pattern"><test name="family"><string>serif</string></test><edit name="family" mode="prepend" binding="same"><string>Liberation Serif</string></edit></match>
+  <match target="pattern"><test name="family"><string>ui-monospace</string></test><edit name="family" mode="prepend" binding="same"><string>Liberation Mono</string></edit></match>
+  <match target="pattern"><test name="family"><string>monospace</string></test><edit name="family" mode="prepend" binding="same"><string>Liberation Mono</string></edit></match>
+</fontconfig>
+CONF
 podman run --rm --network=host --security-opt label=disable --shm-size=1g \
+    -v "$work/fonts.conf:/fonts.conf:ro" -e FONTCONFIG_FILE=/fonts.conf \
     -v "$repo:/work" -v "$work/library:$work/library" -w /work/e2e \
     -v "$work/restart:$work/restart" -v "$work/soak:$work/soak" -v "$work/config:$work/config" \
     -v "$work/secret/library:$work/secret/library" -e PANDA_SECRET_URL="$surl" -e PANDA_SECRET_LIBRARY="$work/secret/library" \

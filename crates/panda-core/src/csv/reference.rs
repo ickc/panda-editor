@@ -118,7 +118,7 @@ pub fn operate(
         }
         Op::DeleteRow => {
             if nrows <= 1 {
-                return refuse("The table's only row cannot be deleted.");
+                return refuse("The table’s only row cannot be deleted.");
             }
             rows.remove(r);
             [r.min(rows.len() - 1), c]
@@ -148,7 +148,7 @@ pub fn operate(
         }
         Op::DeleteColumn => {
             if ncols <= 1 {
-                return refuse("The table's only column cannot be deleted.");
+                return refuse("The table’s only column cannot be deleted.");
             }
             for row in &mut rows {
                 if row.len() > c {
@@ -190,7 +190,7 @@ pub fn operate(
         Op::Caption { .. } => return refuse("A CSV file has no caption."),
         Op::Part { .. } => {
             return refuse(
-                "A CSV file's first row is its head, as pandoc reads it: the parts cannot be chosen.",
+                "A CSV file’s first row is its head, as pandoc reads it: the parts cannot be chosen.",
             );
         }
         _ => return refuse("That is not done in a CSV file."),

@@ -873,9 +873,9 @@ test("a change from elsewhere leaves a tab temporary; a command that edits and t
   await run(page, "table.open_editor");
   await expect(page.locator("#table-editor")).toBeVisible();
   expect(await strip(page)).toEqual([a, `${table} (temporary)`, b]);
-  await page.locator("#table-editor").getByRole("button", { name: "More of the table's commands", exact: true }).click();
+  await page.locator("#table-editor").getByRole("button", { name: "More of the table’s commands", exact: true }).click();
   await page
-    .getByRole("menu", { name: "The table's commands" })
+    .getByRole("menu", { name: "The table’s commands" })
     .locator("[role^=menuitem]")
     .filter({ has: page.locator(".label").getByText("Insert a row above", { exact: true }) })
     .click();

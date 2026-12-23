@@ -25,14 +25,14 @@ async function secondary(page: Page): Promise<string> {
 const panel = (page: Page) => page.locator("#table-editor");
 const cell = (page: Page, r: number, c: number) => page.locator(`#table-editor [data-row="${r}"][data-col="${c}"]`);
 const tool = (page: Page, name: string) => panel(page).getByRole("button", { name, exact: true });
-const menu = (page: Page) => page.getByRole("menu", { name: "The table's commands" });
+const menu = (page: Page) => page.getByRole("menu", { name: "The table’s commands" });
 const item = (page: Page, label: string) => menu(page).locator("[role^=menuitem]").filter({ has: page.locator(".label").getByText(label, { exact: true }) });
 const shown = (page: Page) => panel(page).locator("[data-row]").allTextContents();
 const answer = (page: Page) => page.locator('#notice [data-kind="answer"]');
 
 /** A command chosen in the line's "⋯" menu, on the active cell. */
 async function fromMenu(page: Page, label: string): Promise<void> {
-  await tool(page, "More of the table's commands").click();
+  await tool(page, "More of the table’s commands").click();
   await expect(menu(page)).toBeVisible();
   await item(page, label).click();
   await expect(menu(page)).toBeHidden();
@@ -94,7 +94,7 @@ test("rows and columns added, removed and moved change those rows' and cells' te
   expect(await shown(page)).toEqual(["h1", "h2", "h3", "a", "b", "c", "d", "e", ""]);
   // the menu: rows and columns only
   await cell(page, 1, 0).click();
-  await tool(page, "More of the table's commands").click();
+  await tool(page, "More of the table’s commands").click();
   await expect(menu(page)).toBeVisible();
   const labels = await menu(page).locator(".label").allTextContents();
   expect(labels).toContain("Insert a row below");
@@ -274,7 +274,7 @@ test("a selection of a hundred rows is kept while scrolled away and deleted at o
   await expect(cell(page, 1, 0)).toHaveAttribute("aria-selected", "true");
   await expect(cell(page, 1, 1)).toHaveAttribute("aria-selected", "false");
   // the menu deletes the hundred rows, one step
-  await tool(page, "More of the table's commands").click();
+  await tool(page, "More of the table’s commands").click();
   await item(page, "Delete the 100 rows selected").click();
   const rest = text.split("\n");
   const deleted = [rest[0], ...rest.slice(101)].join("\n");

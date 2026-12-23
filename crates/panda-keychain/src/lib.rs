@@ -61,7 +61,7 @@ pub const NOT_A_SEED: i32 = 1;
 pub fn words(status: i32) -> String {
     match status {
         MISSING_ENTITLEMENT => "This build of Panda may not use the Keychain (it is not signed \
-                                with the Keychain's entitlement), so it has no key there."
+                                with the Keychain’s entitlement), so it has no key there."
             .to_string(),
         INTERACTION_NOT_ALLOWED => "The Keychain cannot be read until this device has been \
                                     unlocked once since it started: unlock it, then sync again."
@@ -70,10 +70,10 @@ pub fn words(status: i32) -> String {
         USER_CANCELED | AUTH_FAILED => {
             "The Keychain did not give Panda its key: sync again to be asked again.".to_string()
         }
-        NOT_A_SEED => "The Keychain's item for Panda's key is not a key Panda made, so Panda does \
+        NOT_A_SEED => "The Keychain’s item for Panda’s key is not a key Panda made, so Panda does \
                        not use it, and does not sync with its own SSH on this device."
             .to_string(),
-        s => format!("The Keychain refused to give or keep Panda's key (OSStatus {s})."),
+        s => format!("The Keychain refused to give or keep Panda’s key (OSStatus {s})."),
     }
 }
 

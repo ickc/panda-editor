@@ -88,7 +88,7 @@ pub async fn fetch(cache: &Path, p: Package) -> Result<PathBuf, String> {
     }
     let index = get(&format!("{}repodata.json", p.channel), INDEX_MAX).await?;
     let index: serde_json::Value =
-        serde_json::from_slice(&index).map_err(|e| format!("the channel's index: {e}"))?;
+        serde_json::from_slice(&index).map_err(|e| format!("the channel’s index: {e}"))?;
     let (file, sha) = choose(&index, &p)
         .ok_or_else(|| format!("{} has no {} {}", p.channel, p.name, p.version))?;
     let package = get(&format!("{}{file}", p.channel), PACKAGE_MAX).await?;
@@ -191,7 +191,7 @@ async fn get(url: &str, max: usize) -> Result<Vec<u8>, String> {
             let tls = native_tls::TlsConnector::builder()
                 .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
                 .build()
-                .map_err(|e| format!("this system's TLS: {e}"))?;
+                .map_err(|e| format!("this system’s TLS: {e}"))?;
             let tls = tokio_native_tls::TlsConnector::from(tls)
                 .connect(&host, tcp)
                 .await

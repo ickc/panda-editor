@@ -195,7 +195,7 @@ export class Commit {
     if (c.too_many) this.error.textContent = "More files changed than are listed here: commit them with git.";
     // (where the name comes from: git's configuration, or the person's
     // settings where git names no one)
-    const from = c.from_settings === true ? "from Panda's settings" : "as git says";
+    const from = c.from_settings === true ? "from Panda’s settings" : "as git says";
     this.author.textContent = c.refused ?? (c.author === undefined ? "" : `Committed by ${c.author}, ${from}. No hook runs.`);
     this.author.classList.toggle("refused", c.refused !== undefined);
     this.showScope();
@@ -304,16 +304,16 @@ export class Commit {
   private async discard(path: string, mark: GitChange["mark"]): Promise<void> {
     const question =
       mark === "U"
-        ? `Are you sure you want to DELETE the following untracked file: '${path}'?\n\nIt is moved to the library's trash (.panda/trash); "Removed, renamed…" lists it, and its versions stay in the history.`
+        ? `Are you sure you want to DELETE the following untracked file: “${path}”?\n\nIt is moved to the library’s trash (.panda/trash); “Removed, renamed…” lists it, and its versions stay in the history.`
         : mark === "D"
           ? `Bring back '${path}' as it is in the last commit?`
-          : `Are you sure you want to discard changes in '${path}'?\n\nIts text becomes the last commit's. What it holds now stays in its History, from where it can be restored.`;
+          : `Are you sure you want to discard changes in “${path}”?\n\nIts text becomes the last commit’s. What it holds now stays in its History, from where it can be restored.`;
     if (!window.confirm(question)) return;
     try {
       await this.host.conn.request({ t: "git-discard", path });
-      this.host.say(mark === "U" ? `${path} was removed to the library's trash.` : mark === "D" ? `${path} is back, as in the last commit.` : `${path}'s changes were discarded: what it held is in its History.`);
+      this.host.say(mark === "U" ? `${path} was removed to the library’s trash.` : mark === "D" ? `${path} is back, as in the last commit.` : `${path}’s changes were discarded: what it held is in its History.`);
     } catch (e) {
-      const text = `${path}'s changes were not discarded: ${why(e)}`;
+      const text = `${path}’s changes were not discarded: ${why(e)}`;
       if (this.dialog.open) this.error.textContent = text;
       else this.host.say(text);
     }

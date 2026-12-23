@@ -941,7 +941,7 @@ export class Session {
             "event",
           );
         } else if (!a.clean) {
-          this.notice(`${this.path}: some of your typing could not be merged or kept beside it; the server's log says why.`, "event");
+          this.notice(`${this.path}: some of your typing could not be merged or kept beside it; the server’s log says why.`, "event");
         }
         this.sendUnmerged();
       })

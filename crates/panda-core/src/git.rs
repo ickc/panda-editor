@@ -60,26 +60,26 @@ pub enum Found {
 
 /// The words when libgit2's ownership check refuses a repository.
 pub const OWNER: &str = "This repository belongs to another user of this computer: Panda does not \
-     read it, as git itself refuses it (git's `safe.directory`). If you trust it, `git config \
+     read it, as git itself refuses it (git’s `safe.directory`). If you trust it, `git config \
      --global --add safe.directory PATH` allows it for git and for Panda.";
 
 /// The words when the configuration names another working tree.
-pub const WORKTREE: &str = "This repository's configuration names a working tree elsewhere \
+pub const WORKTREE: &str = "This repository’s configuration names a working tree elsewhere \
      (`core.worktree`): Panda does not read it.";
 
 /// The words when the library's `.git` is not its own:
 /// a `.git` file, or a link, naming a git folder
 /// that does not name this working tree back.
-pub const ELSEWHERE: &str = "This folder's .git points to, or shares, the git folder of a \
+pub const ELSEWHERE: &str = "This folder’s .git points to, or shares, the git folder of a \
      repository elsewhere, which does not name this folder back (it is not a linked worktree or a \
      submodule of it): Panda neither reads nor changes that repository here. Open the \
-     repository's own folder, or use git.";
+     repository’s own folder, or use git.";
 
 /// The words for a git folder with a link (or a second name) where a
 /// commit writes.
 fn linked(what: &Path) -> String {
     format!(
-        "This repository's git folder has a link where a commit writes ({}): a commit would \
+        "This repository’s git folder has a link where a commit writes ({}): a commit would \
          write through it, outside this repository. Panda neither reads nor changes it here; use \
          git.",
         what.display()
@@ -93,8 +93,8 @@ pub(crate) fn linked_words(what: &str) -> String {
 
 /// The words for an index git wrote in a form libgit2 does not read (a
 /// split index, a sparse index).
-pub const INDEX_FORM: &str = "This repository's index is split or sparse (git's split-index or \
-     sparse-index), which Panda's git does not read: Panda neither reads nor changes it. Use \
+pub const INDEX_FORM: &str = "This repository’s index is split or sparse (git’s split-index or \
+     sparse-index), which Panda’s git does not read: Panda neither reads nor changes it. Use \
      git, or turn them off (git update-index --no-split-index; git sparse-checkout init \
      --no-sparse-index).";
 
@@ -175,7 +175,7 @@ pub fn find(root: &Path) -> Found {
     let parts: Option<Vec<&str>> = rel.components().map(|c| c.as_os_str().to_str()).collect();
     let Some(parts) = parts else {
         return Found::Refused(
-            "The library's folder has a name that is not UTF-8 in this repository.".to_string(),
+            "The library’s folder has a name that is not UTF-8 in this repository.".to_string(),
         );
     };
     let prefix = if parts.is_empty() {
@@ -532,7 +532,7 @@ pub const HEAD_MAX: u64 = 8 << 10;
 
 /// The words for `HEAD`, the index or an object that is not a file git
 /// writes.
-pub const NOT_FILES: &str = "This repository's HEAD or index is not a file git writes (a named \
+pub const NOT_FILES: &str = "This repository’s HEAD or index is not a file git writes (a named \
      pipe, a link, or far too large): Panda does not read it.";
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -898,9 +898,9 @@ impl Repo {
         let (mut path, mut skipping) = match from {
             Some(c) => {
                 let oid = git2::Oid::from_str(&c.after)
-                    .map_err(|_| "This note's history changed meanwhile.".to_string())?;
+                    .map_err(|_| "This note’s history changed meanwhile.".to_string())?;
                 walk.push(oid)
-                    .map_err(|_| "This note's history changed meanwhile.".to_string())?;
+                    .map_err(|_| "This note’s history changed meanwhile.".to_string())?;
                 (self.in_repo(&c.path), Some(c.after.as_str()))
             }
             None => {
@@ -976,7 +976,7 @@ impl Repo {
         // (the cursor's commit was not found: the history changed under
         // it, a rebase; the page asks again from the top)
         if skipping.is_some() {
-            return Err("This note's history changed meanwhile.".to_string());
+            return Err("This note’s history changed meanwhile.".to_string());
         }
         Ok(out)
     }

@@ -61,6 +61,7 @@ ui_() {
     # outlinetext.ts's and fileicons.ts's own tests: Node reads the
     # TypeScript files as they are
     node --experimental-strip-types --test ui/tests/siunitx.test.mjs >/dev/null
+    node --experimental-strip-types --test ui/tests/typography.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/rendering.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/spans.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/keys.test.mjs >/dev/null

@@ -288,7 +288,7 @@ export class Sync {
   async show(c: SyncCopy): Promise<void> {
     const d = this.compare;
     const part = (s: string) => d.querySelector<HTMLElement>(s)!;
-    part("h3.mine").textContent = `${c.copy} (this device's)`;
+    part("h3.mine").textContent = `${c.copy} (this device’s)`;
     part("h3.theirs").textContent = `${c.path} (as it came)`;
     part("pre.mine").replaceChildren();
     part("pre.theirs").replaceChildren();
