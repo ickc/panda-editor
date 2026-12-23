@@ -27,7 +27,7 @@
   font: inherit;
   color: inherit;
   background: transparent;
-  border: 1px solid var(--line);
+  border: 1px solid var(--edge);
   border-radius: 6px;
   padding: 0.4rem;
   resize: vertical;

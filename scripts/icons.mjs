@@ -19,14 +19,27 @@ import { fileURLToPath } from "node:url";
 export const NAMES = [
   // controls
   "arrow-back-up",
+  // the find panel (findpanel.ts), as VS Code's find box
+  "arrow-down",
+  "arrow-up",
+  "letter-case",
+  "letter-w",
+  "regex",
+  "select-all",
   "arrow-forward-up",
   "check",
   "chevron-right",
   // a note iCloud Drive has not downloaded (DESIGN, "Coordinated reads and
   // saves")
   "cloud-download",
+  // the status line: typing on the disk, on its way there (status.ts)
+  "circle-check",
+  "circle-dashed",
   "dots",
   "eye",
+  // the right sidebar's History; a phone's Write
+  "history",
+  "pencil",
   "world-www",
   "file-plus",
   "filter",

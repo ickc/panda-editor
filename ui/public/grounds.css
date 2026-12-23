@@ -8,6 +8,9 @@
    - ground: what the text sits on
    - raised: a region above it (the files, code), and a hover
    - line: hairlines and borders
+   - edge: the edge of what is typed in or ticked (a field, a task's box),
+     which nothing but its edge shows: at least 3:1 on both grounds (WCAG
+     1.4.11), where a hairline is not
    - muted: what is not content (markers, a path's folders, "Saved")
    - text: the text, the focus ring; and "the other ground": selected,
      pressed, highlighted are drawn as `text` on which `ground` is written
@@ -57,6 +60,7 @@
   --raised: #272727;
   --raised-tint: rgb(49 49 49 / 0.51);
   --line: #3a3a3a;
+  --edge: #777777;
   --muted: #989898;
   --text: #d2d2d2;
   --seal: #e85f4a;
@@ -77,6 +81,7 @@
   --raised: #f4f4f4;
   --raised-tint: rgb(240 240 240 / 0.73);
   --line: #dcdcdc;
+  --edge: #878787;
   --muted: #5e5e5e;
   --text: #111111;
   --seal: #b3261e;

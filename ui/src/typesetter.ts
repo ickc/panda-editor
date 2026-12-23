@@ -269,12 +269,19 @@ export class Typesetter {
     f.span.classList.remove("math-pending");
     if (t.ok) {
       f.span.replaceChildren(t.node);
+      // (the drawing is paths: its TeX is what can be read aloud, as in
+      // the editor)
+      t.node.setAttribute("aria-hidden", "true");
+      f.span.setAttribute("role", "img");
+      f.span.setAttribute("aria-label", f.tex.trim());
       // a formula of definitions only draws nothing: no room for it
       f.span.classList.toggle("math-defs", t.node.querySelector("use, rect, text, line") === null);
       f.span.classList.remove("math-error");
       f.span.removeAttribute("title");
     } else {
       f.span.replaceChildren(f.span.ownerDocument.createTextNode(f.source));
+      f.span.removeAttribute("role");
+      f.span.removeAttribute("aria-label");
       f.span.classList.remove("math-defs");
       f.span.classList.add("math-error");
       f.span.title = `TeX error: ${t.message}`;

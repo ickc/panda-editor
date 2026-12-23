@@ -53,10 +53,16 @@ const GIT = ["git-added", "git-modified", "git-untracked"];
 /** Beside the text: VS Code's gutter marks. */
 const GUTTER = ["git-gutter-added", "git-gutter-changed"];
 
-test("ink and paper, each with its six tokens, code's five colours and git's five", () => {
+test("ink and paper, each with its seven tokens, code's five colours and git's five", () => {
   assert.deepEqual(Object.keys(all).sort(), ["ink", "paper"]);
   for (const g of Object.values(all)) {
-    assert.deepEqual(Object.keys(g).sort(), [...CODE, ...GIT, ...GUTTER, "ground", "line", "muted", "raised", "seal", "text"].sort());
+    assert.deepEqual(Object.keys(g).sort(), [...CODE, ...GIT, ...GUTTER, "edge", "ground", "line", "muted", "raised", "seal", "text"].sort());
+  }
+});
+
+test("a field's edge at least 3 on both grounds", () => {
+  for (const [name, g] of Object.entries(all)) {
+    for (const on of ["ground", "raised"]) assert.ok(ratio(g.edge, g[on]) >= 3, `${name}, edge on ${on}: ${ratio(g.edge, g[on]).toFixed(2)}`);
   }
 });
 

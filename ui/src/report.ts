@@ -4,6 +4,7 @@
 // macOS application a download is not taken yet (DESIGN, "The event
 // record", what the application needs): Copy works there.
 
+import { iconButton } from "./icons";
 import { reportName } from "./record";
 
 export class ReportDialog {
@@ -15,7 +16,9 @@ export class ReportDialog {
   ) {
     this.part("button.save").addEventListener("click", () => this.save());
     this.part("button.copy").addEventListener("click", () => void this.copy());
-    this.part("button.close").addEventListener("click", () => dialog.close());
+    const close = this.part("button.close");
+    iconButton(close, "x", "Close");
+    close.addEventListener("click", () => dialog.close());
   }
 
   show(text: string): void {

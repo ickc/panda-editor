@@ -565,8 +565,8 @@ A person's choices that they would edit are in their settings file instead.
 ## The look: ink and paper
 
 - **Two grounds, no hue.**
-  Every colour is one of six tokens (ground, raised, line, muted, text, seal) of two sets, ink and paper, in `ui/public/grounds.css`, which the page and the preview's frame both load.
-  `ui/tests/grounds.test.mjs` holds their contrast: text on ground at least 7 to 1, muted and the seal at least 4.5.
+  Every colour is one of seven tokens (ground, raised, line, edge, muted, text, seal) of two sets, ink and paper, in `ui/public/grounds.css`, which the page and the preview's frame both load.
+  `ui/tests/grounds.test.mjs` holds their contrast: text on ground at least 7 to 1, muted and the seal at least 4.5, and the edge of what is typed in or ticked at least 3 (a hairline, `line`, is less, and says nothing by itself).
 - **Things are told apart by weight, slant, an underline, fixed width with a raised ground, and the other ground** (selected, pressed, highlighted).
   The one colour, **the seal**, is for trouble only, and always with words.
 - **Ink is softer than paper on purpose**: near-white on near-black is harsh, and the two grounds are tuned apart.
@@ -582,10 +582,31 @@ An icon replaces words only where almost everyone reads it at once (close, undo,
 **A control drawn as an icon alone keeps its words as its accessible name and its tooltip.**
 Menus keep their words, with no icons.
 
+- **What is every day's is an icon; what asks something of the person is words**: the status line draws "Saved" and "Saving…" and says "Offline" and "Not saved".
+- **A switch between panels is icons, the one shown with its words** (the right sidebar): the words are there to read, once.
+- **A switch that is on has a rule under it**, the current tab's sign, and no box around it.
+- **The find panel is CodeMirror's, drawn as VS Code's** (`findpanel.ts`); Replace and Replace all keep their words, since no icon tells one from the other.
+- **Rows are denser than controls** under a pointer (28 px against 36), and both a finger's size (44) under a finger.
+
 The set is Tabler Icons (MIT), drawn in the text's own colour, one stroke; a file's type is told by its drawing, never by a colour.
 Only the icons used ship, as data: `scripts/icons.mjs` holds the names and writes `ui/src/icondata.ts`; to add one, put its name there, run it, use it.
 They are painted as masks, not inline `<svg>`, which made a folder of 5,000 files two to three times slower to open.
 The files' icons are one table, `ui/src/fileicons.ts`.
+
+## Accessibility
+
+The page and the preview meet WCAG 2.2, A and AA, on both grounds.
+`e2e/tests/a11y.spec.ts` holds them to it as `para`'s own test does its themes: axe-core over every view (the sides, the menus, the lists, the find panel, the table editor, an outline, code, CSV, every dialog, a phone's), and two things axe does not measure:
+
+- **an icon and a field's edge are at least 3 to 1** on what they are drawn on;
+- **each stop of the Tab key has an outline.**
+
+It runs with the other end-to-end tests, in Chromium alone, since the rules read the tree and the colours.
+
+- **A formula is read aloud as its TeX**, in the text and in the preview: the drawing is paths.
+- **What scrolls sideways in the preview is a stop of the Tab key**, and what fits is not.
+  It is measured as the keyboard arrives there, never while typing, since it asks for a layout; the frame's own events are not heard in WebKit, so the page listens for the key on its way in.
+- **The preview's frame runs no script, so axe cannot run in it**: the test checks a copy of its document.
 
 ## The person's settings file
 

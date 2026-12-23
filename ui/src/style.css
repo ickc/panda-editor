@@ -23,6 +23,9 @@
   --head: calc(52px + env(safe-area-inset-top));
   --mark-col: 3.5rem;
   --target: 2.25rem;
+  /* a row of a list (the files, the headings): denser than a control
+     under a pointer, a finger's size under a finger */
+  --row: 1.75rem;
   --ui-font: system-ui, -apple-system, "Segoe UI", sans-serif;
   /* Panda's own fixed-width list: the writing's when its font is not set;
      what is code (--mono) takes the person's code font first */
@@ -36,6 +39,7 @@
 @media (pointer: coarse) {
   :root {
     --target: 2.75rem;
+    --row: 2.75rem;
   }
 }
 
@@ -106,8 +110,8 @@ input {
   color: var(--text);
   min-height: var(--target);
   padding: 0 0.7rem;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
   background: var(--ground);
   box-sizing: border-box;
   width: 100%;
@@ -118,6 +122,16 @@ input::placeholder {
 }
 [hidden] {
   display: none !important;
+}
+/* words for a screen reader, where an icon says them to the eye */
+.visually-hidden,
+#right-head button:not([aria-pressed="true"]) .words {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 /* ---- icons (icons.ts; DESIGN, "Icons") ----
@@ -164,12 +178,6 @@ button.icon-only {
 button.icon-only .icon {
   width: 20px;
   height: 20px;
-}
-button.icon-words {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.35rem;
 }
 
 /* ---- the mark: the menu's button ---- */
@@ -230,16 +238,32 @@ body[data-sidebar="hidden"] #bar {
   padding-left: var(--mark-col);
 }
 /* the sides shown or hidden: Files at the left; the preview and the right
-   sidebar at the right; pressed while shown */
+   sidebar at the right. Quiet, with no edge; while shown, in the text's
+   colour with a rule under it, the sign of the current tab too. */
 .side-toggle {
   flex: none;
+  position: relative;
   padding: 0 0.6rem;
+  border: 0;
   color: var(--muted);
+}
+.side-toggle:hover {
+  color: var(--text);
 }
 .side-toggle[aria-expanded="true"],
 .side-toggle[aria-pressed="true"] {
   color: var(--text);
-  border-color: var(--text);
+}
+.side-toggle[aria-expanded="true"]::after,
+.side-toggle[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  left: 25%;
+  right: 25%;
+  bottom: 3px;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
 }
 #bar .doc {
   display: flex;
@@ -285,6 +309,27 @@ body[data-sidebar="hidden"] #bar {
 }
 #status:empty {
   display: none;
+}
+/* saved, or on its way: an icon, its words for a screen reader and in the
+   tooltip (status.ts); on a phone, words under the note's name */
+#status .icon {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
+@media (min-width: 720px) {
+  #status.drawn .words {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@media (max-width: 719.98px) {
+  #status .icon {
+    display: none;
+  }
 }
 /* power mode: the notebook's kernel, quiet; a dead one in the seal's
    colour (power.ts) */
@@ -364,6 +409,17 @@ body[data-sidebar="hidden"] #bar {
 #git-sync[hidden] {
   display: none;
 }
+/* a dialog's head: its title, and its × at the end */
+dialog > .head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+dialog > .head .close {
+  flex: none;
+  border: 0;
+}
 /* Compare (sync.ts): a conflict copy beside the note as it came */
 #compare {
   width: min(64rem, calc(100vw - 2rem));
@@ -408,10 +464,6 @@ body[data-sidebar="hidden"] #bar {
   display: block;
   background: var(--raised);
   box-shadow: inset 3px 0 var(--text);
-}
-#compare .choices {
-  display: flex;
-  justify-content: flex-end;
 }
 /* a note's changes since the last commit, beside the text
    (gitgutter.ts), as VS Code draws them: a bar beside a line added or
@@ -808,10 +860,32 @@ body[data-sidebar="hidden"] #sidebar {
 #library-switch[aria-expanded="true"] {
   background: var(--line);
 }
-#filter {
+/* the filter, and beside it New note and "⋯" (fileops.ts), which act on
+   the tree and go while the filter's list takes its place */
+.files-row {
   flex: none;
-  margin: 0 0.75rem 0.5rem;
-  width: calc(100% - 1.5rem);
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0 0.5rem 0.5rem 0.75rem;
+}
+#filter {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+#file-actions {
+  flex: none;
+  display: flex;
+}
+#file-actions button {
+  border: 0;
+}
+#file-actions button:hover,
+#file-actions button[aria-expanded="true"] {
+  background: var(--line);
+}
+#sidebar:has(#tree[hidden]) #file-actions {
+  display: none;
 }
 .summary {
   margin: 0 0.75rem;
@@ -839,7 +913,7 @@ body[data-sidebar="hidden"] #sidebar {
 #tree .row {
   display: flex;
   align-items: center;
-  min-height: var(--target);
+  min-height: var(--row);
   padding: 0 0.6rem 0 0.4rem;
   color: inherit;
   text-decoration: none;
@@ -945,31 +1019,6 @@ body[data-sidebar="hidden"] #sidebar {
   outline-color: var(--ground);
   outline-offset: -4px;
 }
-/* The actions on notes and folders, under the tree; hidden while the
-   filter's list takes the tree's place. */
-#file-actions {
-  flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.3rem;
-  padding: 0.6rem 0.75rem;
-  border-top: 1px solid var(--line);
-}
-#file-actions button {
-  padding: 0 0.6rem;
-}
-#file-actions .prominent {
-  flex: 1 0 auto;
-  border-color: var(--text);
-  color: var(--ground);
-  background: var(--text);
-  font-weight: 650;
-}
-#file-actions .prominent:focus-visible {
-  outline-color: var(--ground);
-  outline-offset: -4px;
-}
-#tree[hidden] ~ #file-actions,
 #tree[hidden] ~ #file-error {
   display: none;
 }
@@ -988,10 +1037,7 @@ body[data-sidebar="hidden"] #sidebar {
 }
 /* a name typed in place, in the tree */
 #tree form.edit {
-  padding: 0.15rem 0.5rem 0.15rem 1.4rem;
-}
-#tree [data-kind="folder"] > form.edit {
-  padding-left: 0.5rem;
+  padding: 0.15rem 0.5rem 0.15rem 1.6rem;
 }
 #tree form.edit input[aria-invalid="true"] {
   border-color: var(--seal);
@@ -1231,7 +1277,7 @@ body[data-kind="text"] #editor {
   min-height: 2rem;
   margin: 0.15rem 0.35rem 0.15rem 0;
   padding: 0 0.5rem;
-  border: 1px solid var(--line);
+  border: 1px solid var(--edge);
   border-radius: 6px;
   font-size: 16px;
   color: var(--text);
@@ -1251,6 +1297,65 @@ body[data-kind="text"] #editor {
 #editor .cm-search .cm-button:hover,
 #editor .cm-dialog .cm-button:hover {
   background: var(--raised);
+}
+/* its icons (findpanel.ts): next, previous and every match; a way to
+   match, a check box drawn as a button that stays pressed */
+#editor .cm-search .cm-button.icon-only {
+  min-width: 2rem;
+  padding: 0;
+  border-color: transparent;
+  vertical-align: middle;
+  background: transparent;
+}
+#editor .cm-search .cm-button.icon-only:hover {
+  background: var(--line);
+}
+#editor .cm-search .icon {
+  width: 18px;
+  height: 18px;
+  /* (the check box under it takes the click) */
+  pointer-events: none;
+}
+#editor .cm-search label.find-switch {
+  position: relative;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 2rem;
+  height: 2rem;
+  margin: 0.15rem 0.1rem 0.15rem 0;
+  border-radius: 6px;
+  vertical-align: middle;
+  cursor: pointer;
+}
+#editor .cm-search label.find-switch:hover {
+  background: var(--line);
+}
+#editor .cm-search label.find-switch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+#editor .cm-search label.find-switch:has(:checked) {
+  color: var(--ground);
+  background: var(--text);
+}
+#editor .cm-search label.find-switch:has(:focus-visible) {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+/* (a phone: a row to find, a row to replace; every match selected at once
+   is for several cursors, which need a keyboard: its key stays) */
+@media (max-width: 719.98px) {
+  #editor .cm-search .cm-textfield {
+    width: 8rem;
+  }
+  #editor .cm-search button[name="select"] {
+    display: none;
+  }
 }
 #editor .cm-search label,
 #editor .cm-dialog label {
@@ -1512,7 +1617,7 @@ body[data-kind="text"] #editor {
   min-width: 0;
   min-height: 2rem;
   padding: 0 0.5rem;
-  border: 1px solid var(--line);
+  border: 1px solid var(--edge);
   border-radius: 6px;
   font-size: 16px;
   color: var(--text);
@@ -1526,6 +1631,15 @@ body[data-kind="text"] #editor {
   font-size: 14px;
   color: var(--text);
   background: var(--ground);
+}
+#editor .tp-filter button.icon-only {
+  min-width: 2rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+#editor .tp-filter button.icon-only:hover {
+  background: var(--line);
 }
 #editor .tp-filter-count {
   font-size: 13px;
@@ -1602,15 +1716,27 @@ body[data-right="closed"] #right-sidebar {
   overflow: hidden;
 }
 #right-head button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-width: var(--target);
   border: 0;
-  padding: 0 0.6rem;
+  padding: 0 0.5rem;
   color: var(--muted);
+}
+#right-head button .icon {
+  width: 20px;
+  height: 20px;
+}
+#right-head button:hover {
+  color: var(--text);
+  background: var(--line);
 }
 #right-head button[aria-pressed="true"] {
   color: var(--text);
   font-weight: 650;
-  text-decoration: underline;
-  text-underline-offset: 0.35em;
 }
 .side-panel {
   flex: 1 1 auto;
@@ -1640,7 +1766,9 @@ body[data-right="closed"] #right-sidebar {
   display: flex;
   align-items: center;
   gap: 0.2rem;
-  padding: 0.3rem 0.6rem 0.3rem calc(0.2rem + var(--depth, 0) * 0.9rem);
+  box-sizing: border-box;
+  min-height: var(--row);
+  padding: 0.2rem 0.6rem 0.2rem calc(0.2rem + var(--depth, 0) * 0.9rem);
   border-radius: 8px;
   line-height: 1.35;
   white-space: nowrap;
@@ -1675,7 +1803,6 @@ body[data-right="closed"] #right-sidebar {
 #right-head .fold-all {
   margin-left: auto;
   color: var(--muted);
-  text-decoration: none;
 }
 #contents-pane [role="treeitem"][aria-level="1"] {
   font-weight: 650;
@@ -2100,14 +2227,6 @@ body[data-right="closed"] #right-sidebar {
   position: relative;
   padding-right: 1.6rem;
 }
-.pd-menu .visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
 /* the item that is its library, chosen: bold, as the tree's open note */
 .pd-menu.libraries button[aria-checked="true"] .label {
   font-weight: 650;
@@ -2323,12 +2442,6 @@ dialog::backdrop {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
-}
-#history .head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
 }
 #history h2 {
   margin: 0;
@@ -2612,12 +2725,11 @@ dialog::backdrop {
     overflow: hidden;
   }
   #panes button {
-    width: 58px;
+    width: 44px;
     min-height: 0;
     padding: 0;
     border: 0;
     border-radius: 0;
-    font-size: 14px;
   }
   #panes button + button {
     border-left: 1px solid var(--line);

@@ -17,7 +17,7 @@
 //   kept beside, a removal, line endings changed): stays until it is
 //   acknowledged, and stacks; nothing overwrites or clears it.
 
-import { iconButton } from "./icons";
+import { icon, iconButton, type IconName } from "./icons";
 import { record } from "./record";
 
 export type State = "connecting" | "idle" | "saved" | "saving" | "reconnecting" | "offline" | "failed" | "readonly" | "listing";
@@ -37,6 +37,11 @@ const WORDS: Record<State, string> = {
   // (with its count: "Reading folders: 120 so far…")
   listing: "Reading folders:",
 };
+
+/** The states drawn as an icon alone on a wide screen: those of every
+ * day, where nothing is asked of the person. The rest, and all of them
+ * under the name on a phone, keep their words. */
+const ICONS: Partial<Record<State, IconName>> = { saved: "circle-check", saving: "circle-dashed" };
 
 const TITLES: Record<State, string> = {
   connecting: "Connecting to the server",
@@ -113,7 +118,14 @@ export class StatusLine {
     this.current = state;
     this.line.dataset["state"] = state;
     this.line.dataset["detail"] = detail;
-    this.line.textContent = detail ? `${WORDS[state]} ${detail}` : WORDS[state];
+    const drawn = detail === "" ? ICONS[state] : undefined;
+    const said = detail ? `${WORDS[state]} ${detail}` : WORDS[state];
+    const words = document.createElement("span");
+    words.className = "words";
+    words.textContent = said;
+    // (a state with no words leaves the line empty: it is then not drawn)
+    this.line.replaceChildren(...(drawn === undefined ? [] : [icon(drawn)]), ...(said === "" ? [] : [words]));
+    this.line.classList.toggle("drawn", drawn !== undefined);
     this.line.title = tip;
   }
 

@@ -27,7 +27,7 @@ import {
 import { Decoration, type DecorationSet, EditorView, type Panel, showPanel, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 
 import { outlineBox } from "./drawing";
-import { icon } from "./icons";
+import { icon, iconButton } from "./icons";
 import { type OutlineAnswer, type OutlineOp, ProtocolError, type QueryAnswer } from "./protocol";
 import { spansIn } from "./spans";
 import { syntaxOf } from "./styling";
@@ -375,7 +375,7 @@ function filterPanel(view: EditorView): Panel {
   count.setAttribute("aria-live", "polite");
   const close = document.createElement("button");
   close.type = "button";
-  close.textContent = "Show all";
+  iconButton(close, "x", "Show all", "Show all (Escape)");
   close.addEventListener("click", () => closeFilter(view));
   row.append(label, count, close);
   const error = document.createElement("p");
