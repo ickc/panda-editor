@@ -9,6 +9,9 @@ Panda also keeps the earlier versions of every note, so you can go back to one e
 
 In the Mac application, Help > Panda Help opens this manual in Panda itself, as a library of its own: you can read it, search it and copy from it, but not change it.
 
+**To learn by doing**, open a copy of it that is yours to change: Help > Try Panda on a Copy, or `panda try` in a terminal.
+It opens on [a tour](tour.md), a page with one of everything.
+
 ## A library is a folder you open
 
 Your notes are ordinary files in a folder on your disk.
@@ -158,6 +161,8 @@ On an iPhone or iPad, a library in iCloud Drive is left alone, and Panda says wh
 
 ## Where things are
 
+![Panda in a wide window: the files, the editor and the preview.](pictures/panda.png)
+
 On a wide window there are four parts, from left to right:
 
 - **The files**, on the left: the library's name, a filter with "New note" and "⋯" beside it, then the folders and notes; "⋯" has the rest (a new folder, rename, move, remove, and what was removed).
@@ -176,6 +181,8 @@ When two or more notes are open, their tabs show in a row above the editor.
 
 On a phone you see one part at a time.
 Write and Read switch between the editor and the preview, and the files and the right sidebar slide in from the sides.
+
+![Reading a note on a phone.](pictures/phone.png){width=45%}
 
 ## Every command in one list
 

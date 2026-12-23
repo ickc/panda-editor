@@ -116,6 +116,9 @@ struct Shell {
     /// container beside the data folder (which refuses a library inside
     /// it), never a library of the person's.
     manual: PathBuf,
+    /// The copy of the manual that is the person's, to try Panda on
+    /// (Help > Try Panda on a Copy): an ordinary library, beside Drafts.
+    to_try: PathBuf,
     /// Where a file opened alone has its save's temporary file made: a
     /// folder of the container, on the same disk as the person's files.
     temporary: PathBuf,
@@ -210,6 +213,7 @@ struct Places {
     settings: Option<PathBuf>,
     drafts: PathBuf,
     manual: PathBuf,
+    to_try: PathBuf,
     temporary: PathBuf,
 }
 
@@ -223,6 +227,7 @@ fn places(home: &Path) -> Option<Places> {
         // (its own Documents folder, not the person's)
         drafts: home.join("Documents/Drafts"),
         manual: home.join("Library/Application Support/Panda Manual"),
+        to_try: home.join("Documents/Try Panda"),
         temporary: home.join("tmp/panda-saves"),
     })
 }
@@ -244,6 +249,7 @@ fn places(home: &Path) -> Option<Places> {
         data,
         drafts: own.join("Drafts"),
         manual: own.join("Panda Manual"),
+        to_try: own.join("Try Panda"),
         temporary: own.join("tmp/panda-saves"),
     })
 }
@@ -373,6 +379,7 @@ fn main() {
         settings: places.settings,
         drafts: places.drafts,
         manual: places.manual,
+        to_try: places.to_try,
         temporary: places.temporary,
         servers: Mutex::new(HashMap::new()),
         windows: Mutex::new(HashMap::new()),
@@ -953,6 +960,23 @@ fn open_manual(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Help > Try Panda on a Copy: the manual as a library the person may
+/// change (DESIGN, "The manual"), made the first time and theirs since, its
+/// window on the tour. Why not, in a sentence. On the main thread.
+fn open_to_try(app: &AppHandle) -> Result<(), String> {
+    let folder = app.state::<Shell>().to_try.clone();
+    panda_server::manual::copy_to_try(&folder).map_err(|e| {
+        format!(
+            "A copy of Panda’s manual could not be made in {}: {e}.",
+            folder.display()
+        )
+    })?;
+    let (root, _) =
+        server_for(app, &folder, Kind::Folder).map_err(|e| start_failure(&folder, &e))?;
+    show(app, &root, Some(panda_server::manual::TOUR));
+    Ok(())
+}
+
 /// File > New Note (Cmd-N): `Untitled.md` (numbered when taken) in the
 /// Drafts folder, a tab of the Drafts window (a new window when there is
 /// none) with the cursor in it. A file from its first character: saved,
@@ -1508,6 +1532,11 @@ fn app_action(app: &AppHandle, name: &str) {
         }
         "help" => {
             if let Err(why) = open_manual(app) {
+                tell(app, why);
+            }
+        }
+        "try" => {
+            if let Err(why) = open_to_try(app) {
                 tell(app, why);
             }
         }

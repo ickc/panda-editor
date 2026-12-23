@@ -267,7 +267,7 @@ test.describe("the Site view", () => {
       else await expect(site(page).locator("body")).toContainText("Intro text.", { timeout: 60_000 });
       const notice = page.locator("#notice .states");
       if (kind === "restricted") {
-        await expect(notice).toContainText("Restricted library: the Site view loads nothing from other hosts");
+        await expect(notice).toContainText("Restricted library: the page is shown without files from other hosts");
         // the way to trust is the shield's, one step away
         await expect(page.locator("#trust")).toBeVisible();
         continue;

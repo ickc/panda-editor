@@ -78,6 +78,8 @@ Characters of no width (a zero-width space, a word joiner, a byte-order mark) ar
 : Not a view but a panel over one table inside a note: its cells in a grid, as in a spreadsheet.
   Option-Cmd-Enter (Ctrl-Alt-Enter elsewhere) opens it when the cursor is in a table.
 
+![The table editor open over a note.](pictures/table.png)
+
 ## Tabs
 
 **Tab**
@@ -102,6 +104,9 @@ Characters of no width (a zero-width space, a word joiner, a byte-order mark) ar
 
 A folder with a `parasite.toml` in it is a **para site**: para builds a website from its notes, with the site's own theme, filters and links.
 For a note inside such a folder, Panda can show its page as para builds it, in the preview's place: the **Site view**.
+This manual is such a site, so you can try it here.
+
+![The Site view: a page of this manual beside its text.](pictures/site.png)
 
 - **Turning it on.** The globe beside the preview's eye, at the top, or "Site view" in Panda's menu.
   On a phone, choose it in Panda's menu; it then takes Read's place.

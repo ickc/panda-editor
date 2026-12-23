@@ -94,12 +94,6 @@ pub const SITE_PREPARE_TIME: Duration = Duration::from_secs(180);
 /// finds it open; one left alone gives its memory back.
 pub const SITE_IDLE: Duration = Duration::from_secs(60);
 
-/// Told with a restricted library's warnings (DESIGN, "The Site view",
-/// "Scripts in a restricted library").
-pub const RESTRICTED_SCRIPTS: &str = "This library is restricted: of the site’s scripts only \
-     para’s built-in theme’s run; the site’s own (its theme folder’s, a note’s) wait until the \
-     library is trusted.";
-
 /// The most a page sent to a page may be, as for the preview.
 pub const SITE_MAX: usize = RENDERED_MAX;
 
@@ -468,7 +462,7 @@ impl Opener for WorkerOpener {
             .get("site")
             .and_then(serde_json::Value::as_u64)
             .ok_or("The site’s worker answered nothing.")?;
-        let mut warnings: Vec<String> = answer
+        let warnings: Vec<String> = answer
             .head
             .get("warnings")
             .and_then(|w| w.as_array())
@@ -478,9 +472,6 @@ impl Opener for WorkerOpener {
                     .collect()
             })
             .unwrap_or_default();
-        if !trusted {
-            warnings.push(RESTRICTED_SCRIPTS.to_string());
-        }
         Ok(Arc::new(WorkerPages {
             worker,
             site,

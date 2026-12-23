@@ -816,7 +816,14 @@ The library's name at the top of the files opens the list of the person's librar
 ## The manual
 
 `manual/` is a folder of Markdown pages for a person who uses Panda: only what works, in plain words, and only Markdown that every reader takes.
-It is a site made by `para`, and the macOS application's Help: the pages travel inside the program (`panda_server::manual`) and are laid out beside the data folder, as a read-only library.
+One page, the tour, is the exception: it has one of everything, and `manual/examples/` the kinds of file that are not notes.
+It is a site made by `para`, and all of it travels inside the program (`panda_server::manual`), its `parasite.toml` too, so that the Site view shows it.
+It is had in two ways:
+
+- **To read**: the macOS application's Help, laid out beside the data folder as a read-only library, put back as the program has it at each opening.
+- **To try Panda on**: a copy that is an ordinary library of the person's, made once and never written again by Panda, opened on the tour.
+  `panda try [FOLDER]` makes it in the folder named, and refuses one that holds something else; in the application, Help > Try Panda on a Copy makes it beside Drafts.
+
 The page of keys is made from the keymap by `scripts/manual-keys.mjs`, checked in `scripts/ci-local`.
 In a read-only library every write is refused by the core (`read-only`), not only by the page.
 

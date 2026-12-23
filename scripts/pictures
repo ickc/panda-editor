@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Takes the pictures of README.md and the manual again (manual/pictures/),
+# after a change of the look: a copy of the manual served with the Site
+# view, looked at by the Playwright container's Chromium (podman), as
+# scripts/e2e does.
+#
+#     scripts/pictures
+#
+# The fonts are this machine's, by the names below, since the container has
+# none that a person would choose: Red Hat Text, JetBrains Mono and Noto
+# Serif, which it must have; no other font of its is seen.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+repo=$(pwd)
+image=mcr.microsoft.com/playwright:v1.65.1-noble
+
+. scripts/libpandoc.sh
+cargo build --release --quiet -p panda-server --features site
+(cd ui && npm run --silent build >/dev/null)
+work=$(mktemp -d "${TMPDIR:-/tmp}/panda-pictures.XXXXXX")
+server=
+cleanup() {
+    [ -z "$server" ] || kill "$server" 2>/dev/null || true
+    case "$work" in */panda-pictures.*) rm -rf -- "$work" ;; esac
+}
+trap cleanup EXIT
+mkdir "$work/out" "$work/fonts"
+for family in "Red Hat Text" "JetBrains Mono" "Noto Serif"; do
+    found=$(fc-list "$family" file | cut -d: -f1)
+    [ -n "$found" ] || { echo "pictures: this machine has no $family" >&2; exit 1; }
+    while read -r f; do cp "$f" "$work/fonts/"; done <<<"$found"
+done
+cat >"$work/fonts.conf" <<'CONF'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <dir>/usr/share/fonts</dir><dir>/fonts</dir><cachedir>/tmp/fontconfig</cachedir>
+  <alias binding="same"><family>ui-monospace</family><prefer><family>JetBrains Mono</family></prefer></alias>
+</fontconfig>
+CONF
+echo '{ "read": { "font": "Noto Serif" }, "write": { "font": "JetBrains Mono" } }' >"$work/settings.json"
+"${CARGO_TARGET_DIR:-target}/release/panda" try "$work/Panda manual" --data "$work/data" --ui ui/dist \
+    --settings "$work/settings.json" >"$work/log" 2>&1 &
+server=$!
+url=
+for _ in $(seq 100); do
+    url=$(grep -o 'http://127\.0\.0\.1:[0-9]*' "$work/log" | head -n 1 || true)
+    [ -z "$url" ] || break
+    sleep 0.1
+done
+[ -n "$url" ] || { cat "$work/log" >&2; exit 1; }
+podman run --rm --network=host --security-opt label=disable --shm-size=1g \
+    -v "$repo:/work:ro" -v "$work/out:/out" -v "$work/fonts:/fonts:ro" -v "$work/fonts.conf:/fonts.conf:ro" \
+    -e FONTCONFIG_FILE=/fonts.conf -e PANDA_URL="$url" -e PANDA_PICTURES=/out -w /work/e2e \
+    "$image" node pictures.mjs
+mkdir -p manual/pictures
+# (two grounds and no hue: 64 greys are enough, a fifth of the bytes)
+for f in "$work"/out/*.png; do
+    magick "$f" -strip -colors 64 -define png:compression-level=9 "PNG8:manual/pictures/$(basename "$f")"
+done
+ls -l manual/pictures

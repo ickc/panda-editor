@@ -153,12 +153,13 @@ async fn the_page_and_its_frame_in_a_restricted_library() {
     assert_eq!(p["path"], "blog/posts/note.md");
     let html = p["html"].as_str().unwrap_or_else(|| panic!("{p}"));
     assert!(html.contains("A note"), "{html}");
-    // (para's warnings, and what a restricted library does not run)
+    // (para's warnings alone: what a restricted library does not run is
+    // the page's to say)
     let warnings = p["warnings"].as_array().unwrap();
     assert!(
-        warnings
+        !warnings
             .iter()
-            .any(|w| w == panda_server::site::RESTRICTED_SCRIPTS),
+            .any(|w| w.as_str().unwrap().contains("restricted")),
         "{p}"
     );
     let frame = p["frame"].as_str().unwrap();

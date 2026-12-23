@@ -1,4 +1,5 @@
 //! `panda open PATH [--tailnet PORT] [--data DIR] [--port N] [--ui DIR] [--settings FILE] [--git]`
+//! `panda try [FOLDER]`, and `open`'s options
 //! `panda serve FOLDER [--data DIR] [--port 7263] [--ui DIR] [--allow-login NAME --tailnet-name HOST]
 //!     [--secret-file FILE] [--settings FILE] [--no-memory] [--trusted] [--read-only] [--git]`
 //! `panda export-git FOLDER [--data DIR] [-o FILE] [--author "Name <address>"]`
@@ -12,11 +13,12 @@ use std::process::ExitCode;
 
 use panda_core::history::History;
 use panda_core::{Library, git_export, settings, user};
-use panda_server::{AppState, Config, DEBOUNCE, open, stopped};
+use panda_server::{AppState, Config, DEBOUNCE, manual, open, stopped};
 
 const USAGE: &str =
     "usage: panda open PATH [--tailnet PORT] [--data DIR] [--port N] [--ui DIR] [--settings FILE]
                   [--git]
+       panda try [FOLDER]    (and open's options)
        panda serve FOLDER [--data DIR] [--port 7263] [--ui DIR]
                    [--allow-login NAME --tailnet-name HOST] [--secret-file FILE]
                    [--settings FILE] [--no-memory] [--trusted] [--read-only] [--git]
@@ -31,6 +33,10 @@ With --tailnet PORT it asks Tailscale to publish it at
 https://THIS-MACHINE.TAILNET:PORT/ for the machines of your tailnet only
 (`tailscale serve`, never `funnel`), accepts your own Tailscale login only,
 and takes the port back when it stops.
+
+try: Panda's manual, copied into FOLDER (default: \"Panda manual\" here) and
+opened as `open` does, on a page with one of everything to change. A copy
+made before is opened as you left it.
 
 serve: serves the Markdown files of FOLDER for editing in a browser, on
 the loopback address only (127.0.0.1). --data is where the library's history
@@ -93,6 +99,8 @@ struct ServeArgs {
 }
 
 struct OpenArgs {
+    /// `panda try`: `path` is the copy's folder, made first.
+    to_try: bool,
     path: PathBuf,
     /// The tailnet's HTTPS port to publish at, if asked.
     tailnet: Option<u16>,
@@ -130,12 +138,12 @@ fn default_ui() -> PathBuf {
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let command = args.next();
     let command = match command.as_deref() {
-        Some(c @ ("open" | "serve" | "export-git")) => c.to_string(),
+        Some(c @ ("open" | "try" | "serve" | "export-git")) => c.to_string(),
         Some("-h" | "--help") => return Err(String::new()),
-        _ => return Err("the commands are `open`, `serve` and `export-git`".into()),
+        _ => return Err("the commands are `open`, `try`, `serve` and `export-git`".into()),
     };
     let (open, serve, export) = (
-        command == "open",
+        command == "open" || command == "try",
         command == "serve",
         command == "export-git",
     );
@@ -195,6 +203,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
                 .into(),
         );
     }
+    if command == "try" && library.is_none() {
+        library = Some(PathBuf::from("Panda manual"));
+    }
     let library = library.ok_or(if open {
         "which folder, or which note?"
     } else {
@@ -210,6 +221,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     } else if open {
         Args::Open(OpenArgs {
             path: library,
+            to_try: command == "try",
             tailnet,
             data,
             port,
@@ -338,7 +350,16 @@ async fn serve(args: ServeArgs) -> std::io::Result<()> {
 
 /// `panda open` (DESIGN, "Opening a folder: `panda open`").
 async fn open_path(args: OpenArgs) -> std::io::Result<()> {
-    let (library, note) = open::library_and_note(&args.path)?;
+    let mut path = args.path;
+    if args.to_try {
+        manual::copy_to_try(&path)?;
+        // (its tour; or the folder, if the person removed that)
+        let tour = path.join(manual::TOUR);
+        if tour.is_file() {
+            path = tour;
+        }
+    }
+    let (library, note) = open::library_and_note(&path)?;
     let data = data_folder(args.data)?;
     // Before anything is opened: is Tailscale there, and the port free?
     let tailnet = match args.tailnet {

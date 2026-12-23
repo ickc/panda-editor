@@ -14,6 +14,8 @@ footer = "<p>© 2026 Kolen Cheung · GPL-2.0-or-later</p>"
 
 [[collections]]
 dir = ""
+# (the notebook the tour links to, a page as the notes are)
+ext = [".md", ".ipynb"]
 
 [profiles.html]
 email-obfuscation = "javascript"
@@ -26,6 +28,9 @@ file = "{stem}.html"
 [[nav]]
 href = "index.md"
 text = "Start here"
+[[nav]]
+href = "tour.md"
+text = "A tour"
 [[nav]]
 href = "words.md"
 text = "The words"
@@ -45,6 +50,10 @@ menu = [
 [[nav]]
 href = "settings.md"
 text = "Settings"
+
+# the notebook shown with its code, as Panda shows it
+[read.ipynb]
+keep-inputs = true
 
 [search]
 
