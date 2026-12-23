@@ -36,7 +36,7 @@ env:
 
 jobs:
   # Intel's on macos-15-intel: an older Xcode and SDK than macos-26's; the
-  # bundle's settings (icon, entitlements, macOS 13 or newer) are the same
+  # bundle's settings (icon, entitlements, macOS 15 or newer) are the same
   app:
     name: Panda.app (${{ matrix.flavour }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.os }}

@@ -34,7 +34,7 @@ say() {
 unset CDPATH
 
 # This script's own place, through every link to it: `readlink` one step
-# at a time, as macOS 13 has no `readlink -f` nor `realpath`. A name
+# at a time, as not every macOS has `readlink -f` or `realpath`. A name
 # without a slash came from the PATH's search; the shell gives the found
 # path as $0 then, but `sh panda` gives the bare name.
 self=$0

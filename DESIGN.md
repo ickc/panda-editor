@@ -1117,7 +1117,7 @@ A shield beside the note's name opens the choice; what is held back says so in i
 **It does not touch** reading, writing, history, search, outputs shown as they are in the file, or figures drawn as pictures by Panda's own library.
 
 **The gate is one place**, `panda_server::trust::Gate`: it reads the list again each time it is asked, so a list changed since, or another folder put at the library's path under a running server, is seen at once.
-Restricting ends what runs.
+Restricting refuses whatever is asked next, and ends the Site view's page and worker and a notebook's connection.
 The page's side is `ui/src/trust.ts`, a courtesy: a request made by hand gets the same refusal (`restricted`).
 
 **Where the decision is kept, and by what.**
@@ -1144,6 +1144,8 @@ A file opened alone is never trusted.
 
 **Threat model.** An untrusted document or folder is held by restricted mode, the sealed frames and the bounds.
 Trusting a library says its code may run as the person's own; what a kernel or a site's filter does then is theirs.
+**Restricting again is not a rescue**: code that was trusted has already had its chance, so how fast trust is taken back defends nothing.
+Known limits, not faults to fix: a cell already running goes on in its Jupyter server, a reconnection to a kernel looks at trust when it ends, and a git sync under way finishes.
 
 ## Power mode: a Jupyter server
 

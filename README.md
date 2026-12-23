@@ -37,7 +37,8 @@ works, and on which platforms.
 | **Mac, in a browser** (Intel) | [panda-macos-x86_64.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-macos-x86_64.tar.gz) |
 
 Which Mac you have is in Apple menu > About This Mac: "Chip: Apple …"
-is Apple silicon, "Processor: … Intel …" is Intel.
+is Apple silicon, "Processor: … Intel …" is Intel. Panda needs macOS 15 or
+later.
 
 **The Mac application** is not signed by Apple's programme yet, so macOS
 stops it the first time: open it once, then choose "Open Anyway" in System

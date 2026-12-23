@@ -8,11 +8,11 @@ Names of commands, keys, settings and the protocol between the page and the core
 
 | Platform | State |
 | --- | --- |
-| macOS, the application | works on Apple silicon; built and opened once on GitHub for Intel, not otherwise tried there; ad hoc signed and not notarized, so its first opening is allowed by hand |
+| macOS 15 or later, the application | works on Apple silicon; built and opened once on GitHub for Intel, not otherwise tried there; ad hoc signed and not notarized, so its first opening is allowed by hand |
 | macOS, the App Store's build | builds and runs in the App Sandbox; not submitted |
 | iOS and iPadOS, the application | works on a phone and in the simulator; built from source only; little tested on an iPad |
 | Linux (x86-64 and ARM), `panda` in a browser | works; the platform most tests run on |
-| macOS (Apple silicon and Intel), `panda` in a browser | works |
+| macOS 15 or later (Apple silicon and Intel), `panda` in a browser | works |
 | Windows | not built and not tested |
 | Android, and an application on Linux | not made |
 
