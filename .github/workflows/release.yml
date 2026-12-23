@@ -1,0 +1,214 @@
+# The releases (DESIGN, "Releases"), on GitHub's own machines, for every
+# platform Panda is made for but iOS:
+#
+# - `app`: Panda.app for Apple silicon, both builds (DESIGN, "Two builds"),
+#   opened there once (scripts/mac-smoke);
+# - `server`: `panda`, which serves a library to a browser, for Linux and
+#   macOS, packed and tried by scripts/pack;
+# - `publish`, from main only: the pre-release `continuous`, its files
+#   replaced by these once all of them are built.
+#
+# The sibling repositories are taken at their main, as README's instructions
+# do; actions are pinned by commit. No build cache: a release is built from
+# the commits alone.
+name: release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: [README.md, STATUS.md, DESIGN.md, LICENSE.md, e2e/**, .github/workflows/manual.yml]
+  pull_request:
+    paths: [crates/panda-app/**, scripts/mac-smoke, scripts/pack, scripts/notices, scripts/libpandoc.sh, .github/workflows/release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# a pull request's older run is cancelled; main's run in order, the waiting
+# ones but the newest dropped
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TAURI_CLI: 2.12.6
+
+jobs:
+  app:
+    name: Panda.app (${{ matrix.flavour }})
+    runs-on: macos-26
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        flavour: [github, store]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FLAVOUR: ${{ matrix.flavour }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    defaults:
+      run:
+        working-directory: panda-editor
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: panda-editor, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/pandadown, path: pandadown, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/pandablack, path: pandablack, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/parasite, path: parasite, persist-credentials: false }
+      # cargo-about, for the licences (scripts/notices)
+      - uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
+        with: { manifest-path: panda-editor/pixi.toml, locked: true }
+      - name: Tools
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version; node --version; xcodebuild -version
+          sysctl -n hw.memsize hw.ncpu; df -h /
+      - name: The page
+        run: cd ui && npm ci && npm run build
+      - name: What the bundle carries
+        run: bash crates/panda-app/site.sh "$([ "$FLAVOUR" = github ] && echo stage || echo stage-store)"
+      # several gigabytes of memory, more than the runner has: without it, Panda
+      # compiles the module when it is first needed
+      - name: libpandoc.wasm compiled ahead
+        id: module
+        if: matrix.flavour == 'github'
+        continue-on-error: true
+        timeout-minutes: 15
+        run: /usr/bin/time -l bash crates/panda-app/site.sh module
+      - name: Panda.app
+        run: |
+          cd crates/panda-app
+          if [ "$FLAVOUR" = github ]; then
+            # (libpandoc-sys's build asks for the library, as in the staging)
+            pushd ../.. > /dev/null; . scripts/libpandoc.sh; popd > /dev/null
+            export LIBPANDOC_RPATH='@executable_path/../Frameworks'
+            args=(--features github --config tauri.site.conf.json --config tauri.github.conf.json)
+            if [ "${{ steps.module.outcome }}" = success ]; then args+=(--config tauri.module.conf.json); fi
+          else
+            args=(--features site-store --config tauri.store.conf.json)
+          fi
+          npx --yes "@tauri-apps/cli@$TAURI_CLI" build --bundles app "${args[@]}"
+          app=$CARGO_TARGET_DIR/release/bundle/macos/Panda.app
+          if [ "$FLAVOUR" = github ]; then bash site.sh sign "$app"; fi
+          du -sh "$app"; df -h /
+          mkdir "$RUNNER_TEMP/out"
+          case "$FLAVOUR" in github) zip=Panda-macos-arm64.zip ;; store) zip=Panda-store-macos-arm64.zip ;; esac
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/out/$zip"
+          cd "$RUNNER_TEMP/out" && shasum -a 256 "$zip" | tee "$zip.sha256"
+      - name: Opened once
+        run: scripts/mac-smoke "$CARGO_TARGET_DIR/release/bundle/macos/Panda.app" "$RUNNER_TEMP/smoke"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: smoke-${{ matrix.flavour }}
+          path: |
+            ${{ runner.temp }}/smoke/*.png
+            ${{ runner.temp }}/smoke/*.txt
+            ${{ runner.temp }}/smoke/*.log
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-app-${{ matrix.flavour }}
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # Linux on Ubuntu 22.04, so that the programs need glibc 2.35 at most; on
+  # ARM 24.04, whose libstdc++ is the oldest libpandoc's takes
+  server:
+    name: panda (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, platform: linux-x86_64 }
+          - { os: ubuntu-24.04-arm, platform: linux-aarch64 }
+          - { os: macos-15, platform: macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        working-directory: panda-editor
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: panda-editor, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/pandadown, path: pandadown, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/pandablack, path: pandablack, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/parasite, path: parasite, persist-credentials: false }
+      # cargo-about, for the licences (scripts/notices)
+      - uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
+        with: { manifest-path: panda-editor/pixi.toml, locked: true }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - run: scripts/pack "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.platform }}
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # The only job with write access, and it runs no code of the repository's
+  # (no checkout): the files, with the checksums made where they were built,
+  # and an attestation of where that was.
+  publish:
+    needs: [app, server]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write # the release and its tag
+      id-token: write # the attestation's signing certificate (Sigstore)
+      attestations: write # the attestation, stored with the repository
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: release-*, merge-multiple: true }
+      - name: Checksums
+        run: |
+          cat -- *.sha256 > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 5
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            *.tar.gz
+            *.zip
+            SHA256SUMS
+      # SHA256SUMS last: while the files are being replaced, a download
+      # checked against it fails rather than passes
+      - name: The release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cat > notes.md <<EOF
+          The newest builds of Panda, an alpha, replaced as the code changes. This one is from $GITHUB_SHA. How to install each is in the [README](https://github.com/$GH_REPO#install).
+
+          | File | For |
+          | --- | --- |
+          | \`Panda-macos-arm64.zip\` | **the Mac application**, for Apple silicon |
+          | \`panda-linux-x86_64.tar.gz\`, \`panda-linux-aarch64.tar.gz\` | \`panda\`, used in a browser, on Linux (glibc 2.35 or newer, on ARM 2.39; OpenSSL 3) |
+          | \`panda-macos-arm64.tar.gz\` | the same on a Mac |
+          | \`Panda-store-macos-arm64.zip\` | the Mac application as built for the App Store, in the App Sandbox: for trying that build |
+
+          The Mac applications are not notarized: the first opening is allowed in System Settings > Privacy & Security. To check a download: \`gh attestation verify FILE -R $GH_REPO\`, or \`SHA256SUMS\`.
+          EOF
+          gh release view continuous > /dev/null 2>&1 ||
+            gh release create continuous --prerelease --title "Panda, the newest build" --target "$GITHUB_SHA" --notes-file notes.md
+          gh release upload continuous -- *.tar.gz *.zip --clobber
+          gh release upload continuous SHA256SUMS --clobber
+          gh api -X PATCH "repos/$GH_REPO/git/refs/tags/continuous" -f sha="$GITHUB_SHA" -F force=true > /dev/null
+          gh release edit continuous --title "Panda, the newest build" --notes-file notes.md

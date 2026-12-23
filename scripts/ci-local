@@ -49,7 +49,7 @@ licences_() {
     pixi run deny
     # and what a release says of them can be made (scripts/notices)
     mkdir -p target
-    for w in linux mac; do scripts/notices "$w" "target/notices-$w.txt"; done
+    for w in server mac; do scripts/notices "$w" "target/notices-$w.txt"; done
     [ -f ui/dist/shipped.json ] || ui_
     node scripts/check-js-licences.mjs
 }

@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# `panda`, which serves a library to a browser, packed for the platform this
+# runs on (DESIGN, "Releases"):
+#
+#     scripts/pack OUT        # OUT/panda-PLATFORM.tar.gz and its .sha256
+#
+# PLATFORM is linux-x86_64, linux-aarch64 or macos-arm64. Built from this
+# checkout and the sibling folders as they are, so a release is made from
+# clean ones (.github/workflows/release.yml). One folder, which runs from
+# wherever it is unpacked:
+#
+#     panda               the program
+#     ui/                 the page
+#     panda-site          the Site view's worker, and what it alone loads:
+#     lib/                  libpandoc
+#     libpandoc.wasm        pandoc for a restricted library
+#     licences/           LICENSE.md and everybody else's
+#     BUILDINFO           the commits and the tools
+#
+# Then the tarball is unpacked elsewhere and tried: the server answers with
+# its page, and the worker finds its libraries.
+#
+# libpandoc is found or fetched by scripts/libpandoc.sh. CARGO_TARGET_DIR is
+# honoured.
+set -euo pipefail
+[ $# -eq 1 ] || { echo "usage: scripts/pack OUT" >&2; exit 2; }
+mkdir -p "$1"
+out=$(cd "$1" && pwd)
+cd "$(dirname "$0")/.."
+case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) platform=linux-x86_64 ;;
+    Linux-aarch64) platform=linux-aarch64 ;;
+    Darwin-arm64) platform=macos-arm64 ;;
+    *) echo "pack: no release for $(uname -sm)" >&2; exit 1 ;;
+esac
+if ! command -v sha256sum >/dev/null; then sha256sum() { shasum -a 256 "$@"; }; fi
+
+# shellcheck source=SCRIPTDIR/libpandoc.sh
+. scripts/libpandoc.sh
+# (relative to the worker, wherever the folder is unpacked)
+if [ "$(uname -s)" = Darwin ]; then rpath='@executable_path/lib'; else rpath="\$ORIGIN/lib"; fi
+LIBPANDOC_RPATH="$rpath" cargo build --release --locked -p panda-server --features site
+(cd ui && npm ci --no-audit --no-fund && npm run build)
+target=${CARGO_TARGET_DIR:-target}
+
+name=panda-$platform
+work=$(mktemp -d "${TMPDIR:-/tmp}/panda-pack.XXXXXX")
+server=
+cleanup() {
+    [ -z "$server" ] || kill "$server" 2>/dev/null || true
+    case "$work" in */panda-pack.*) rm -rf -- "$work" ;; esac
+}
+trap cleanup EXIT
+pack=$work/$name
+mkdir -p "$pack/licences/libpandoc"
+cp "$target/release/panda" "$target/release/panda-site" "$pack/"
+cp -R ui/dist "$pack/ui"
+cp -R "$LIBPANDOC_PREFIX/lib" "$pack/lib"
+rm -rf "$pack/lib/pkgconfig"
+cp "$LIBPANDOC_WASM" "$pack/libpandoc.wasm"
+chmod -R u+w "$pack"
+cp LICENSE.md "$pack/licences/"
+# libgit2's, which the program holds (DESIGN, decision 9)
+cp crates/panda-core/licences/libgit2-COPYING.txt "$pack/licences/"
+scripts/notices server "$pack/licences/third-party-licences.txt"
+cp "$LIBPANDOC_PREFIX/COPYING.md" "$LIBPANDOC_PREFIX/THIRD-PARTY-NOTICES" "$pack/licences/libpandoc/"
+cp "$(dirname "$LIBPANDOC_WASM")/libpandoc-wasm-THIRD-PARTY-NOTICES.txt" "$pack/licences/libpandoc/THIRD-PARTY-NOTICES-wasm.txt"
+[ -f "$pack/ui/third-party-licences.txt" ] || { echo "pack: the page's licence texts are missing" >&2; exit 1; }
+rev() { git -C "$1" rev-parse HEAD; }
+{
+    echo "panda for $platform"
+    echo "panda-editor $(rev .)"
+    for r in pandadown pandablack parasite; do echo "$r $(rev "../$r")"; done
+    echo "libpandoc $libpandoc_release"
+    rustc --version
+    echo "node $(node --version)"
+    if [ "$(uname -s)" = Linux ]; then
+        # the newest glibc a program here asks for: older systems refuse it
+        echo "glibc $(objdump -T "$pack/panda" "$pack/panda-site" "$pack"/lib/libpandoc.so.1 | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1) or newer"
+    fi
+} >"$pack/BUILDINFO"
+cat "$pack/BUILDINFO"
+tar -C "$work" -czf "$out/$name.tar.gz" "$name"
+(cd "$out" && sha256sum "$name.tar.gz" >"$name.tar.gz.sha256" && cat "$name.tar.gz.sha256" && ls -l "$name.tar.gz")
+
+# Tried where it was not built, with nothing of the person's environment
+try=$work/try
+mkdir -p "$try/home" "$try/notes"
+tar -C "$try" -xzf "$out/$name.tar.gz"
+printf '# A note\n' >"$try/notes/a.md"
+clean() { env -i HOME="$try/home" PATH=/usr/bin:/bin "$@"; }
+if [ "$(uname -s)" = Linux ]; then
+    for f in panda panda-site; do
+        if clean ldd "$try/$name/$f" | grep "not found"; then echo "pack: $f lacks a library" >&2; exit 1; fi
+    done
+fi
+# (its usage, once its libraries are loaded)
+{ clean "$try/$name/panda-site" 2>&1 || true; } | grep -q "^usage: panda-site" ||
+    { echo "pack: panda-site does not start" >&2; exit 1; }
+clean "$try/$name/panda" serve "$try/notes" --port 7293 --data "$try/data" >"$try/log" 2>&1 &
+server=$!
+for _ in $(seq 40); do
+    if curl -fs http://127.0.0.1:7293/ -o "$try/page.html"; then break; fi
+    sleep 0.25
+done
+grep -q "<title>" "$try/page.html" || { cat "$try/log" >&2; echo "pack: no page" >&2; exit 1; }
+echo "== packed and tried: $out/$name.tar.gz"

@@ -32,7 +32,7 @@ The page is tested in WebKit, Chromium and Firefox.
 | Outlines | TaskPaper files, with an outliner's keys, `@done` and TaskPaper 3's queries |
 | Finding | files by name, words in every note, the headings of the note |
 | Git | what changed, Commit…, a note's changes discarded, and Sync now over SSH |
-| Site view | a note as [para](https://github.com/ickc/parasite) builds its page, in the macOS application or in a server built with the `site` feature |
+| Site view | a note as [para](https://github.com/ickc/parasite) builds its page, in the macOS application and in the releases of `panda` |
 
 ## What does not
 
@@ -42,7 +42,7 @@ The page is tested in WebKit, Chromium and Firefox.
 - **Settings are files**, `settings.json` and `keymap.json`: there is no screen for them.
 - **The trash is not emptied by Panda.**
 - **The App Store's build runs no program**: no filter that is a program, and no `git` or `ssh` of the system's.
-- **The Site view** is not in the Linux release, nor on iOS.
+- **The Site view** is not on iOS.
 
 ## Checks
 

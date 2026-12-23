@@ -189,19 +189,18 @@ do, and `crates/panda-app/site.sh` stages the Site view's parts.
 
 ### Builds on GitHub Releases
 
-The pre-release `continuous` holds the newest build made for each platform:
-`panda` with its `ui/` for Linux x86-64 (glibc 2.39 or newer), and
-`Panda.app` for Apple-silicon Macs, signed ad hoc and not notarized, so the
-first opening needs "Open Anyway" in System Settings > Privacy & Security.
+The pre-release [`continuous`](https://github.com/ickc/panda-editor/releases/tag/continuous)
+holds the newest build for each platform: `Panda.app` for Apple silicon
+(signed ad hoc and not notarized, so the first opening needs "Open Anyway"
+in System Settings > Privacy & Security), and `panda` with the page and the
+Site view for Linux (x86-64, glibc 2.35 or newer; ARM, 2.39) and macOS:
 
 ```sh
-gh release download continuous -R ickc/panda-editor -p 'panda-*' -p SHA256SUMS
-sha256sum -c --ignore-missing SHA256SUMS
-tar -xzf panda-*-linux-x86_64.tar.gz
-panda-*-linux-x86_64/panda open path/to/folder
+curl -fsSL https://github.com/ickc/panda-editor/releases/download/continuous/panda-linux-x86_64.tar.gz | tar -xz
+panda-linux-x86_64/panda open path/to/folder
 ```
 
-`scripts/release` makes them; DESIGN.md, "Releases", says how.
+GitHub makes them at each change of the code; DESIGN.md, "Releases", says how.
 
 ## The repository
 
