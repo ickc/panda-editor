@@ -27,6 +27,7 @@ import { closePairs, htmlPaste, killBuffer, linkOnPaste, noteComments, plainPast
 import type { Connection } from "./connection";
 import { imageBase } from "./drawing";
 import { editsNow } from "./formatdoc";
+import { findPanelLook } from "./findpanel";
 import { isApple } from "./keymap";
 import { cursorGap, keptGap } from "./margin";
 import { type GitBase, gitBaseEffects, gitGutter } from "./gitgutter";
@@ -342,6 +343,7 @@ export class Session {
         severalCursors,
         sayFacet.of((text) => this.notice(text, "answer")),
         search({ top: true }),
+        findPanelLook,
         kindOwn,
         this.whitespace.of(this.spacesShown()),
         closePairs,

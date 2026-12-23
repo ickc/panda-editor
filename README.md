@@ -151,9 +151,9 @@ written and what is not.
 
 ### Notes and folders
 
-Under the files, New note and "⋯" (the tree's menu, also a right click
-or a long press on an item) act on the tree's item with the focus: New
-note, New folder, Rename (F2), Move (the whole path), Remove (Delete),
+Beside the filter over the files, New note and "⋯" (the tree's menu, also
+a right click or a long press on an item) act on the tree's item with the
+focus: New note, New folder, Rename (F2), Move (the whole path), Remove (Delete),
 and Removed, renamed… (the notes removed, to see or restore one, and
 the renames that changed links, to undo one). Each file in the tree and
 the quick open has an icon of its type (DESIGN.md, "Icons"). A name is typed

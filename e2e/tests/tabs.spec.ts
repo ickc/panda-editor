@@ -322,7 +322,7 @@ test("closing: the one on the right shows (else the left), unconfirmed typing re
   await run(page, "tab.close");
   await expect(page).toHaveTitle("Panda");
   await expect(page.locator(".cm-content")).toHaveCount(0);
-  await expect(page.locator("#file")).toHaveAttribute("aria-label", "Open a file by name");
+  await expect(page.locator("#file")).toHaveAttribute("aria-label", "Open a note…");
   // with none, the command says so
   await run(page, "tab.close");
   await expect(page.locator('#notice [data-kind="answer"]')).toContainText("There is no tab");
@@ -979,7 +979,7 @@ test("the last tab closed: the library as just opened; every command acts or say
   await expect(page).toHaveTitle("Panda");
   await expect(page.locator(".cm-content")).toHaveCount(0);
   await expect(page.locator("#file")).toHaveText("");
-  await expect(page.locator("#file")).toHaveAttribute("aria-label", "Open a file by name");
+  await expect(page.locator("#file")).toHaveAttribute("aria-label", "Open a note…");
   await expect.poll(() => page.evaluate(() => location.hash)).toBe("");
   await expect(page.locator("#history-pane")).toContainText("Open a note to see its versions.");
   await expect(page.locator('#tree [aria-selected="true"]')).toHaveCount(0);

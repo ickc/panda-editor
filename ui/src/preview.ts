@@ -159,6 +159,13 @@ export class Preview {
     // so the frame is also looked at after each pause until its page is
     // there.
     frame.addEventListener("load", () => this.loaded());
+    // (the keyboard on its way into the frame: the Tab key in this page,
+    // or the focus gone there by a click; the frame's own events are not
+    // heard in WebKit)
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Tab" && !e.defaultPrevented) this.reachScrollers();
+    });
+    window.addEventListener("blur", () => this.reachScrollers());
     this.watch();
   }
 
@@ -268,6 +275,19 @@ export class Preview {
       this.early = null;
       if (performance.now() < e.until) this.scrollTo(e.id);
     });
+  }
+
+  /** What scrolls sideways (code, a wide table, a wide formula) is a stop
+   * of the Tab key, so that the arrow keys scroll it (WCAG 2.1.1); what
+   * fits is not. Measured only as the keyboard comes, never while typing:
+   * it asks for a layout. */
+  private reachScrollers(): void {
+    const doc = this.shown();
+    if (doc === null) return;
+    for (const e of doc.querySelectorAll<HTMLElement>("pre, div.panda-scroll, span.math.display")) {
+      if (e.scrollWidth > e.clientWidth) e.tabIndex = 0;
+      else e.removeAttribute("tabindex");
+    }
   }
 
   /** Empties the preview (another file is being opened). */

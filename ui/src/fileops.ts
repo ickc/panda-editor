@@ -9,7 +9,7 @@
 // the field where the name was typed.
 
 import type { Connection } from "./connection";
-import { icon, iconBefore } from "./icons";
+import { icon, iconButton } from "./icons";
 import { closeMenu, showMenu } from "./menu";
 import { baseName, dirOf } from "./paths";
 import type { LinkCount } from "./protocol";
@@ -79,10 +79,9 @@ export class FileActions {
       const b = (e.target as Element).closest<HTMLButtonElement>("button[data-action]");
       if (b !== null) this.run(b.dataset["action"] ?? "");
     });
-    // (New note: an icon before its words; "⋯" an icon alone, named by
-    // setTarget)
+    // (both icons alone, named by setTarget)
     const note = bar.querySelector<HTMLElement>('button[data-action="note"]');
-    if (note !== null) iconBefore(note, "file-plus");
+    if (note !== null) iconButton(note, "file-plus", "New note");
     more.replaceChildren(icon("dots"));
     more.classList.add("icon-only");
     more.setAttribute("aria-expanded", "false");

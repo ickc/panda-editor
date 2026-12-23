@@ -26,7 +26,7 @@
            screen), shown or hidden. -->
       <button id="files-toggle" type="button" class="side-toggle" aria-controls="sidebar" aria-expanded="false" title="Show or hide the files">Files</button>
       <div class="doc">
-        <button id="file" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+P Meta+P" aria-label="Open a file by name" title="Open a file by name (Ctrl-P or Cmd-P)"></button>
+        <button id="file" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+P Meta+P" aria-label="Open a note…" title="Open a file by name (Ctrl-P or Cmd-P)"></button>
         <span id="status" role="status" data-state="connecting">Connecting…</span>
         <!-- Git (git.ts): the branch, quietly, or why git is not read;
              nothing in a library that is not in a repository. Not read
@@ -84,17 +84,22 @@
         <strong id="library">Panda</strong>
         <button id="library-switch" type="button" hidden></button>
       </div>
-      <input id="filter" type="search" placeholder="Filter by path" aria-label="Filter files by path" />
+      <!-- The filter, and beside it the actions on notes and folders: they
+           act on the tree's item with the focus (fileops.ts); their names
+           say which. The rest is in the tree's menu (menu.ts): a right
+           click, a long press, the menu key, or "⋯". -->
+      <div class="files-row">
+        <input id="filter" type="search" placeholder="Filter by path" aria-label="Filter files by path" />
+        <div id="file-actions" role="group" aria-label="Notes and folders">
+          <button type="button" data-action="note">New note</button>
+          <button type="button" id="file-more" aria-haspopup="menu" aria-controls="tree-menu" aria-expanded="false">⋯</button>
+        </div>
+      </div>
       <p id="filter-summary" class="summary" aria-live="polite"></p>
       <ul id="matches" class="matches" aria-label="Matching files"></ul>
-      <ul id="tree" aria-label="Files of the library"></ul>
-      <!-- They act on the tree's item with the focus (fileops.ts); their
-           names say which. The rest is in the tree's menu (menu.ts): a
-           right click, a long press, the menu key, or "⋯". -->
-      <div id="file-actions" role="group" aria-label="Notes and folders">
-        <button type="button" data-action="note" class="prominent">New note</button>
-        <button type="button" id="file-more" aria-haspopup="menu" aria-controls="tree-menu" aria-expanded="false">⋯</button>
-      </div>
+      <!-- (not itself a stop of the Tab key, which Firefox makes of what
+           scrolls: its items are) -->
+      <ul id="tree" aria-label="Files of the library" tabindex="-1"></ul>
       <p id="file-error" role="alert" hidden></p>
     </nav>
     <div id="scrim" hidden></div>
@@ -135,7 +140,7 @@
         <h2 id="history-pane-title">History</h2>
         <p class="summary" aria-live="polite"></p>
         <ul aria-label="Versions"></ul>
-        <pre aria-label="The chosen version's text"></pre>
+        <pre role="group" tabindex="0" aria-label="The chosen version's text"></pre>
         <button type="button" class="restore" hidden>Restore</button>
       </section>
     </aside>
@@ -154,7 +159,7 @@
       </div>
       <p class="summary" aria-live="polite"></p>
       <ul aria-label="Versions"></ul>
-      <pre aria-label="The chosen version's text"></pre>
+      <pre role="group" tabindex="0" aria-label="The chosen version's text"></pre>
       <button type="button" class="restore" hidden>Restore</button>
     </dialog>
     <!-- A rename whose links would change asks first (fileops.ts). -->
@@ -173,13 +178,15 @@
     <!-- "Save a report" (report.ts): the report shown, then saved or
          copied. -->
     <dialog id="report" aria-labelledby="report-title" aria-describedby="report-summary">
-      <h2 id="report-title">A report for an issue</h2>
+      <div class="head">
+        <h2 id="report-title">A report for an issue</h2>
+        <button type="button" class="close">Close</button>
+      </div>
       <p id="report-summary" class="summary">The page's last events, as they will be saved: no note's text, notes by number.</p>
-      <pre aria-label="The report"></pre>
+      <pre role="group" tabindex="0" aria-label="The report"></pre>
       <div class="choices">
         <button type="button" class="save prominent">Save as a file</button>
         <button type="button" class="copy">Copy</button>
-        <button type="button" class="close">Close</button>
       </div>
     </dialog>
     <!-- Power mode (power.ts): a Jupyter server's address and token; the
@@ -239,18 +246,20 @@
     <!-- Git (sshkey.ts): Panda's own SSH key, where Panda
          syncs with it (the applications); its public half only. -->
     <dialog id="ssh-key" aria-labelledby="ssh-key-title" aria-describedby="ssh-key-place">
-      <h2 id="ssh-key-title">Panda's SSH key</h2>
+      <div class="head">
+        <h2 id="ssh-key-title">Panda's SSH key</h2>
+        <button type="button" class="close">Close</button>
+      </div>
       <p id="ssh-key-place" class="place summary"></p>
-      <div class="line"><code class="public" aria-label="Public key"></code><button type="button" class="copy public" title="Copy" aria-label="Copy the public key"></button></div>
+      <div class="line"><code class="public" role="group" aria-label="Public key"></code><button type="button" class="copy public" title="Copy" aria-label="Copy the public key"></button></div>
       <p class="fingerprint summary" aria-label="Fingerprint"></p>
       <div class="choices start"><button type="button" class="github" title="GitHub's page of your account's SSH keys: New SSH key, then paste">Add on GitHub</button></div>
       <h3>On a computer of your own</h3>
       <p class="summary">Add this line to <code>~/.ssh/authorized_keys</code> of your account there: this key may then run git's commands for your repositories, and nothing else (no shell, no forwarding).</p>
-      <div class="line"><code class="authorized" aria-label="The line for authorized_keys"></code><button type="button" class="copy authorized" title="Copy" aria-label="Copy the line"></button></div>
+      <div class="line"><code class="authorized" role="group" aria-label="The line for authorized_keys"></code><button type="button" class="copy authorized" title="Copy" aria-label="Copy the line"></button></div>
       <h3>Known hosts</h3>
       <ul class="hosts" aria-label="Known hosts"></ul>
       <p class="error" role="status"></p>
-      <div class="choices"><button type="button" class="close">Close</button></div>
     </dialog>
     <!-- A host met for the first time (sshkey.ts): asked after Sync now
          by hand; Cancel the default. -->
@@ -268,13 +277,15 @@
       </form>
     </dialog>
     <dialog id="compare" aria-labelledby="compare-title">
-      <h2 id="compare-title">Compare</h2>
+      <div class="head">
+        <h2 id="compare-title">Compare</h2>
+        <button type="button" class="close">Close</button>
+      </div>
       <div class="sides">
         <section><h3 class="mine"></h3><pre class="mine"></pre></section>
         <section><h3 class="theirs"></h3><pre class="theirs"></pre></section>
       </div>
       <p class="error" role="status"></p>
-      <div class="choices"><button type="button" class="close">Close</button></div>
     </dialog>
     <script type="module" src="./src/main.ts"></script>
   </body>

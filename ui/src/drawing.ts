@@ -180,6 +180,8 @@ function showLive(dom: HTMLElement, f: Formula): void {
     const box = document.createElement("div");
     box.className = "pd-drawing";
     box.append(shown.node);
+    // (its source is right above it, being typed)
+    box.setAttribute("aria-hidden", "true");
     if (drawing === null) dom.prepend(box);
     else drawing.replaceWith(box);
     why.textContent = "";
@@ -219,6 +221,7 @@ class MathWidget extends WidgetType {
     const shown = math.typeset(this.f.tex, this.f.display, this.f.defs);
     if (shown !== null && shown.ok) {
       dom.append(shown.node);
+      shown.node.setAttribute("aria-hidden", "true");
       // (the drawing is paths: its TeX is what can be read aloud)
       dom.setAttribute("role", "img");
       dom.setAttribute("aria-label", this.f.tex.trim());

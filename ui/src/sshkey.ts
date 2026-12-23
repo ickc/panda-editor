@@ -17,7 +17,7 @@
 
 import type { Connection } from "./connection";
 import type { Git, HostKey, SyncView } from "./git";
-import { icon } from "./icons";
+import { icon, iconButton } from "./icons";
 import { ProtocolError, type GitKey } from "./protocol";
 
 /** GitHub's page for an account's SSH keys ("New SSH key" there). */
@@ -51,6 +51,7 @@ export class SshKey {
     private readonly ask: HTMLDialogElement,
   ) {
     const close = dialog.querySelector<HTMLButtonElement>("button.close");
+    if (close !== null) iconButton(close, "x", "Close");
     close?.addEventListener("click", () => dialog.close());
     const github = dialog.querySelector<HTMLButtonElement>("button.github");
     if (github !== null) {

@@ -139,8 +139,11 @@ test("the note's name opens quick open", async ({ page }, info) => {
     { width: 390, height: 760 },
   ]) {
     await page.setViewportSize(size);
-    const button = page.getByRole("button", { name: /^Open a file by name/ });
+    const button = page.locator("#file");
     await expect(button).toHaveText(name);
+    // (named by the words it shows, and described by what it does)
+    await expect(button).toHaveAccessibleName(new RegExp(`${name.split("/").at(-1)!.replace(/\.md$/, "")}`));
+    await expect(button).toHaveAccessibleDescription(/^Open a file by name/);
     await button.click();
     await expect(page.getByRole("dialog", { name: "Open a file" })).toBeVisible();
     await page.keyboard.press("Escape");

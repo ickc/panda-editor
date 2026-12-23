@@ -50,17 +50,22 @@ test("an empty note opened by its address is for typing: the editor has the focu
 test("a new note and a new folder, by keyboard alone", async ({ browser }, info) => {
   const dir = `t/${info.project.name}-new-keys`;
   writeDoc(`${dir}/first.md`, "# First\n");
+  // (more than fit, so that the tree scrolls: Firefox then makes it a stop
+  // of the Tab key, unless told not to)
+  for (let i = 0; i < 60; i++) writeDoc(`${dir}/note ${i}.md`, "");
   const [ca, cb] = await Promise.all([newContext(browser), newContext(browser)]);
   const [a, b] = await Promise.all([ca.newPage(), cb.newPage()]);
   await open(a, `${dir}/first.md`, "# First\n");
   // (the other page has a note of that folder open, so that the folder is
   // open in its tree)
   await open(b, `${dir}/first.md`, "# First\n");
-  // from the open note's item, Tab reaches the buttons; their names say
-  // where a new note goes
+  // from the open note's item, Shift-Tab reaches the buttons over the
+  // files, "⋯" and then New note; their names say where a new note goes
   await focusItem(a, `${dir}/first.md`);
   await expect(button(a, "note")).toHaveAccessibleName(`New note in ${dir}`);
-  await a.keyboard.press("Tab");
+  await a.keyboard.press("Shift+Tab");
+  await expect(a.locator("#file-more")).toBeFocused();
+  await a.keyboard.press("Shift+Tab");
   await expect(button(a, "note")).toBeFocused();
   await a.keyboard.press("Enter");
   await expect(field(a)).toBeFocused();
@@ -90,7 +95,8 @@ test("a new note and a new folder, by keyboard alone", async ({ browser }, info)
   expect(fs.statSync(path.join(library, dir, "box")).isDirectory()).toBe(true);
   await expect(item(b, `${dir}/box`)).toBeAttached();
   // Escape leaves a new name untyped: nothing made
-  await a.keyboard.press("Tab");
+  await a.keyboard.press("Shift+Tab");
+  await a.keyboard.press("Shift+Tab");
   await a.keyboard.press("Enter");
   await expect(field(a)).toBeFocused();
   await a.keyboard.type("never");

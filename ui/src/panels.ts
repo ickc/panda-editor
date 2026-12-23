@@ -18,6 +18,7 @@
 // what it does there is not remembered: the wide window's state is.
 
 import { backIfLost } from "./focus";
+import { icon, type IconName } from "./icons";
 import { type Key, recall, remember, watch } from "./memory";
 
 export interface Panel {
@@ -25,6 +26,8 @@ export interface Panel {
   readonly name: string;
   /** Its name for people: the header's switch, the menus. */
   readonly title: string;
+  /** Its icon, in the header's switch. */
+  readonly icon: IconName;
   /** Its element, in the right sidebar. */
   readonly element: HTMLElement;
   /** It is shown (the person asked for it, or the page starts with it):
@@ -65,7 +68,13 @@ export class RightSidebar {
       const b = document.createElement("button");
       b.type = "button";
       b.dataset["panel"] = p.name;
-      b.textContent = p.title;
+      // (its icon; the one shown has its words beside it, the others keep
+      // theirs for a screen reader and as the tooltip: the style sheet)
+      const words = document.createElement("span");
+      words.className = "words";
+      words.textContent = p.title;
+      b.append(icon(p.icon), words);
+      b.title = p.title;
       // (chosen with the keys, the focus goes into the panel; with the
       // pointer it stays where the person was: focus.ts)
       b.addEventListener("click", (e) => this.show(p.name, e.detail === 0));

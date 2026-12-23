@@ -106,7 +106,9 @@ test("the right sidebar on a phone: a drawer from the right; a heading chosen sh
   await expect.poll(() => editorDoc(page)).toBe(text);
   const panes = page.getByRole("group", { name: "Write or read" });
   // Write / Read is the editor and the preview, as before
-  await expect(panes.getByRole("button")).toHaveText(["Write", "Read"]);
+  await expect(panes.getByRole("button")).toHaveCount(2);
+  await expect(panes.getByRole("button").nth(0)).toHaveAccessibleName("Write");
+  await expect(panes.getByRole("button").nth(1)).toHaveAccessibleName("Read");
   // Contents from Panda's menu: a drawer from the right, over a scrim
   await fromMenu(page, "Contents");
   const aside = page.locator("#right-sidebar");

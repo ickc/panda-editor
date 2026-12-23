@@ -132,6 +132,11 @@ details.panda-link > summary:focus-visible {
   outline-offset: 1px;
   border-radius: 2px;
 }
+/* what scrolls sideways, reached by the Tab key (preview.ts) */
+:is(pre, div.panda-scroll, span.math.display):focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
 /* what points into the library or the document: a dotted line */
 a.wikilink > details.panda-link > summary,
 a.footnote-ref > details.panda-link > summary,
@@ -252,14 +257,46 @@ dd {
   margin: 0 0 0.6em 1.5em;
 }
 
+/* a task's box, drawn as the editor draws it (drawn.css): the browser's
+   own, disabled since the preview changes nothing, was too faint to see
+   (under 3:1). The words that wrap begin under the words. */
 ul.task-list {
   list-style: none;
-  padding-left: 0.4em;
+  padding-left: 0.3em;
+}
+ul.task-list > li {
+  padding-left: 1.6em;
 }
 ul.task-list input[type="checkbox"] {
-  accent-color: var(--text);
-  margin: 0 0.5em 0 0;
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  box-sizing: border-box;
+  width: 0.95em;
+  height: 0.95em;
+  margin: 0 0.65em 0 -1.6em;
   vertical-align: -0.1em;
+  font-size: inherit;
+  border: 1.5px solid var(--muted);
+  border-radius: 0.22em;
+  opacity: 1;
+}
+ul.task-list input[type="checkbox"]:checked {
+  border-color: var(--text);
+  background: var(--text);
+}
+ul.task-list input[type="checkbox"]:checked::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0.26em;
+  height: 0.52em;
+  margin: -0.36em 0 0 -0.15em;
+  box-sizing: border-box;
+  border: solid var(--ground);
+  border-width: 0 0.13em 0.13em 0;
+  transform: rotate(45deg);
 }
 
 /* A TaskPaper outline (DESIGN, "TaskPaper"): its projects are sections

@@ -160,7 +160,7 @@ On an iPhone or iPad, a library in iCloud Drive is left alone, and Panda says wh
 
 On a wide window there are four parts, from left to right:
 
-- **The files**, on the left: the library's name, a filter, the folders and notes, then "New note" and "⋯" for the rest (a new folder, rename, move, remove, and what was removed).
+- **The files**, on the left: the library's name, a filter with "New note" and "⋯" beside it, then the folders and notes; "⋯" has the rest (a new folder, rename, move, remove, and what was removed).
   A right click on a note or a folder gives the same choices.
   The Files button at the top shows or hides this side.
 - **The editor**: the note as you write it.

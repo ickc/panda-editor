@@ -373,6 +373,7 @@ const contents = new Contents(
 const contentsPanel: Panel = {
   name: "contents",
   title: "Contents",
+  icon: "list-tree",
   element: element("contents-pane"),
   mount: (focus) => contents.mount(focus),
   unmount: () => contents.unmount(),
@@ -380,6 +381,7 @@ const contentsPanel: Panel = {
 const historyPanel: Panel = {
   name: "history",
   title: "History",
+  icon: "history",
   element: element("history-pane"),
   mount: (focus) => showNoteHistory(focus),
   unmount: () => {},
@@ -423,6 +425,9 @@ rightToggle.replaceChildren(icon("layout-sidebar-right"));
 rightToggle.classList.add("icon-only");
 rightToggle.addEventListener("click", () => rightSidebar.toggle());
 const panes = element("panes");
+for (const [pane, drawn, words] of [["editor", "pencil", "Write"], ["preview", "eye", "Read"]] as const) {
+  iconButton(panes.querySelector<HTMLElement>(`button[data-pane="${pane}"]`)!, drawn, words);
+}
 /** Panda's menu (the mark's, menu.ts): the preview, the right sidebar's
  * panels, the view's switches, every command, where the settings file
  * is. */
@@ -2150,7 +2155,11 @@ function showName(path: string, removed = false): void {
   if (removed) fileName.append(part("flag", " (removed on disk)"));
   if (removed) fileName.dataset["removed"] = "";
   else delete fileName.dataset["removed"];
-  fileName.setAttribute("aria-label", path === "" ? "Open a file by name" : `Open a file by name (${fileName.textContent})`);
+  // (its name is the words it shows, so that saying what one sees finds
+  // it; what it does is its tooltip, which a screen reader reads after.
+  // With no note open its words are the style sheet's.)
+  if (path === "") fileName.setAttribute("aria-label", "Open a note…");
+  else fileName.removeAttribute("aria-label");
 }
 
 /** Marks the file's name in the bar when its file was removed on disk,

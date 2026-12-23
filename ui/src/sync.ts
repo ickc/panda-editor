@@ -23,7 +23,7 @@
 
 import type { Connection } from "./connection";
 import type { Git, SyncView } from "./git";
-import { icon } from "./icons";
+import { icon, iconButton } from "./icons";
 import { lineDiff } from "./linediff";
 import { ProtocolError, type GitSynced, type SyncCopy, type SyncKept } from "./protocol";
 
@@ -142,7 +142,9 @@ export class Sync {
       e.preventDefault();
       void this.press();
     });
-    compare.querySelector("button.close")?.addEventListener("click", () => compare.close());
+    const close = compare.querySelector<HTMLButtonElement>("button.close");
+    if (close !== null) iconButton(close, "x", "Close");
+    close?.addEventListener("click", () => compare.close());
   }
 
   private get view(): SyncView | undefined {

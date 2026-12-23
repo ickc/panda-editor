@@ -79,10 +79,3 @@ export function iconButton(button: HTMLElement, name: IconName, words: string, t
   button.setAttribute("aria-label", words);
   button.title = tooltip;
 }
-
-/** Puts the icon `name` before `button`'s words. */
-export function iconBefore(button: HTMLElement, name: IconName): void {
-  button.querySelector(":scope > .icon")?.remove();
-  button.prepend(icon(name));
-  button.classList.add("icon-words");
-}
