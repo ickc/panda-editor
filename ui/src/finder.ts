@@ -346,6 +346,12 @@ class Combobox {
   }
 }
 
+/** `text` as it is looked for: no capitals, and an apostrophe as the
+ * keyboard types it (the titles have the typographic one). */
+function plain(text: string): string {
+  return text.toLowerCase().replaceAll("’", "'");
+}
+
 /** The sidebar's filter: while it holds text, the list of matches takes
  * the tree's place. */
 export class Filter {
@@ -584,8 +590,8 @@ export class QuickOpen {
     if (this.finding === "commands") {
       this.stopSearch();
       // every word typed in the name (or the command's own name)
-      const words = this.input.value.toLowerCase().split(/\s+/).filter((w) => w !== "");
-      const found = this.listed.filter((c) => words.every((w) => `${c.title} ${c.name}`.toLowerCase().includes(w)));
+      const words = plain(this.input.value).split(/\s+/).filter((w) => w !== "");
+      const found = this.listed.filter((c) => words.every((w) => plain(`${c.title} ${c.name}`).includes(w)));
       const q = words.join(" ");
       this.box.showChoices(
         found.map((c) => ({ path: c.name, command: { title: c.title, keys: c.keys } })),

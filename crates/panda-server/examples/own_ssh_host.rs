@@ -64,7 +64,7 @@ fn run() -> Result<(), String> {
     let beside = data.parent().ok_or("DATA has no folder")?.to_path_buf();
     let by = SyncBy::own_in_file(&data);
     let SyncBy::Own(own) = &by else {
-        return Err("not Panda's own SSH".into());
+        return Err("not Panda’s own SSH".into());
     };
     let public = own.key().public()?;
     let served = remote.parent().ok_or("REMOTE has no folder")?;

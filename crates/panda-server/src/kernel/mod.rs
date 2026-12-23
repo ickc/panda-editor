@@ -19,7 +19,7 @@ pub mod session;
 
 /// What a restricted build answers every kernel request with.
 pub const RESTRICTED: &str = "This build of Panda cannot run code: it was built without power mode \
-     (a Jupyter server's client). Notebooks are edited and their outputs shown, never run.";
+     (a Jupyter server’s client). Notebooks are edited and their outputs shown, never run.";
 
 /// Whether this build can run code (`hello`'s `power`).
 pub const POWER: bool = cfg!(feature = "jupyter");

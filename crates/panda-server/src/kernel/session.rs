@@ -588,7 +588,7 @@ impl Session {
                         c.dirty = true;
                         let note = cut_note();
                         self.tell(Some(format!(
-                            "A cell's output was cut: {}",
+                            "A cell’s output was cut: {}",
                             note.trim_start_matches("[Panda: ").trim_end_matches("]\n")
                         )));
                     }
@@ -635,13 +635,13 @@ impl Session {
                           not kept (it runs on in the kernel)."
                 .to_string(),
             Put::TooLarge => format!(
-                "With a cell's outputs the notebook would be larger than {} MB, which Panda \
+                "With a cell’s outputs the notebook would be larger than {} MB, which Panda \
                  could not open again: what the cell shows from now on is not kept.",
                 panda_core::library::NOTEBOOK_MAX >> 20
             ),
             Put::Failed(e) => {
                 eprintln!("panda: a cell's outputs could not be put into the notebook: {e}");
-                format!("A cell's outputs could not be put into the notebook ({e}).")
+                format!("A cell’s outputs could not be put into the notebook ({e}).")
             }
         };
         c.stopped = true;

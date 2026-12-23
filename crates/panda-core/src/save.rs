@@ -167,7 +167,7 @@ fn replace_via(path: &Path, bytes: &[u8], temporary: &Path, new: bool) -> io::Re
             io::Error::new(
                 e.kind(),
                 format!(
-                    "{} is on another disk than Panda's own folder for saving, so it cannot be \
+                    "{} is on another disk than Panda’s own folder for saving, so it cannot be \
                      replaced whole, and it is not written in place: open its folder (File > Open \
                      Folder…) to edit it",
                     name.to_string_lossy()

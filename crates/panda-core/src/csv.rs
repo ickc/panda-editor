@@ -549,7 +549,7 @@ fn operate(
         Op::Align { .. } | Op::Realign => refuse("A CSV file has no alignment."),
         Op::Caption { .. } => refuse("A CSV file has no caption."),
         Op::Part { .. } => refuse(
-            "A CSV file's first row is its head, as pandoc reads it: the parts cannot be chosen.",
+            "A CSV file’s first row is its head, as pandoc reads it: the parts cannot be chosen.",
         ),
         _ => refuse("That is not done in a CSV file."),
     }
@@ -625,7 +625,7 @@ fn operate_rows(
         }
         Op::DeleteRow => {
             if real <= 1 {
-                return refuse("The table's only row cannot be deleted.");
+                return refuse("The table’s only row cannot be deleted.");
             }
             rows.remove(lr);
             [r.min(real - 2), c]
@@ -635,7 +635,7 @@ fn operate_rows(
                 return refuse("Those rows are not all in the table.");
             }
             if n >= real {
-                return refuse("The table's rows cannot all be deleted: one is left.");
+                return refuse("The table’s rows cannot all be deleted: one is left.");
             }
             rows.drain(lr..lr + n);
             [r.min(real - n - 1), c]
@@ -652,7 +652,7 @@ fn operate_rows(
             rows.swap(lr, other - lo);
             [other, c]
         }
-        _ => unreachable!("not a row's operation"),
+        _ => unreachable!("not a row’s operation"),
     };
     // the rows' text replaced: from the first's start to the last's end,
     // with the text's last line break when the last is the text's last
@@ -712,7 +712,7 @@ fn operate_columns(
         }
         Op::DeleteColumn => {
             if ncols <= 1 {
-                return refuse("The table's only column cannot be deleted.");
+                return refuse("The table’s only column cannot be deleted.");
             }
             (
                 [r, c.min(ncols - 2)],
@@ -749,7 +749,7 @@ fn operate_columns(
                 }),
             )
         }
-        _ => unreachable!("not a column's operation"),
+        _ => unreachable!("not a column’s operation"),
     };
     let real = ix.rows();
     if real == 0 {

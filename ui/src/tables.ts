@@ -188,7 +188,7 @@ export function severalInGrid(state: EditorState): boolean {
 }
 
 /** What is said when several cursors reach a grid table. */
-export const SEVERAL_IN_GRID = "In a grid table, the table's keys and typing act at one cursor: Escape makes one.";
+export const SEVERAL_IN_GRID = "In a grid table, the table’s keys and typing act at one cursor: Escape makes one.";
 
 /** Says `text` after the transaction being filtered (no update during one). */
 function sayLater(state: EditorState, text: string): void {
@@ -321,7 +321,7 @@ export async function ask(view: EditorView, at: number, op: TableOp, o: AskOptio
         userEvent: typing ?? "input",
       });
       host.say("The table could not be aligned: the server is not reachable.");
-    } else host.say(o.offline ?? "The table's commands need the server, which is not reachable.");
+    } else host.say(o.offline ?? "The table’s commands need the server, which is not reachable.");
     record("refused", { mode: "table", why: "offline" });
     return "offline";
   } finally {

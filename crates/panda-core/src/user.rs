@@ -665,11 +665,11 @@ fn font(name: &str, v: &Value, last: &str, notes: &mut Vec<String>) -> String {
         Some(s) if s.chars().count() <= FONT_MAX && s.chars().all(allowed) => s.to_string(),
         _ => {
             notes.push(format!(
-                "\"{name}.font\" is refused: it takes a CSS font list (\"\" for Panda's own) of at \
+                "\"{name}.font\" is refused: it takes a CSS font list (\"\" for Panda’s own) of at \
                  most {FONT_MAX} letters, digits, spaces, commas, quotes, hyphens, underscores \
                  and periods, so it stays {}",
                 if last.is_empty() {
-                    "Panda's own".to_string()
+                    "Panda’s own".to_string()
                 } else {
                     format!("{last:?}")
                 }

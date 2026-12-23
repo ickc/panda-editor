@@ -260,7 +260,7 @@ test("a large commit's changes are shown in part", async ({ page }, info) => {
   await expect(commit).toBeVisible({ timeout: 5_000 });
   const t = Date.now();
   await commit.click();
-  await expect(pane.locator("pre .note").last()).toContainText("more lines of this commit's changes are not shown", { timeout: 10_000 });
+  await expect(pane.locator("pre .note").last()).toContainText("more lines of this commit’s changes are not shown", { timeout: 10_000 });
   const took = Date.now() - t;
   // (the lines shown: at most 20,000, GitHub's for a file; the rest
   // counted)

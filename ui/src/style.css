@@ -2775,6 +2775,10 @@ dialog::backdrop {
     font-size: 16px;
     line-height: 1.35;
   }
+  /* (no note, no status under it) */
+  #file:empty {
+    padding-block: 4px;
+  }
   #file .dir {
     display: none;
   }

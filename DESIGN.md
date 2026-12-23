@@ -574,6 +574,8 @@ A person's choices that they would edit are in their settings file instead.
 - **Writing and reading each take a ground** from the person's settings: `"auto"` (writing on ink and reading on paper where both show; the system's light or dark where one does), `"system"`, `"ink"`, `"paper"`.
 - **Under 720 px there is one bar and one pane**, with a switch Write / Read, and the files are a drawer.
 - **No font is fetched**: the system's fixed-width font for writing, its serif for reading, its sans for the interface.
+- **The interface's words are set, not typed**: ’ “ ” … and never ' " or three dots (`ui/tests/typography.test.mjs`, on the interface's sources); what is code (a setting's key, a command to type) keeps the typewriter's.
+  The command list finds a title by either apostrophe.
 - **Nothing in the text has an opaque ground.**
   CodeMirror draws the selection in a layer behind the text, so an opaque ground hides it: a code block's ground is a see-through tint.
 
@@ -630,7 +632,8 @@ Strict JSON, every key optional; there is no settings screen.
 - The server changes those keys where they stand, or puts them in, and keeps every other byte (`user::with_look`); a file that is not JSON is left alone, and the page says so.
 - The request names a step or a ground (`look`), never a key or a value: nothing else in the file is ever a page's word.
 - A file that is a link is written where it leads, and the link stays; a file that is not there is made with Panda's own values.
-- The rest is the file's: the menu opens it in the application, and gives its path in a browser.
+- Its folder is made at the first start, so that a file put there later is read without a restart.
+- The rest is the file's: the menu opens it in the application, and gives its path in a browser, but not where the pointer is a finger: a phone cannot go to a path.
 
 ```json
 {
@@ -1000,6 +1003,7 @@ pandadown's `taskpaper` is the one reading of it: the core styles, renders, edit
 
 - Its commands (done, cancelled, sorting, archiving, moving an item with what is under it) are asked of the core as edits (`taskpaper`), with the person's own date, since the core has no clock of theirs.
 - **The filter** takes TaskPaper 3's queries; the lines not shown are hidden in the editor, never removed, and a line typed in stays shown.
+  They are hidden as whole lines, blocks of no height, and the cursor steps over them: hidden from the end of the shown line before them, they made End and a click beside its text go past them all, and what was typed then went to the end of the file.
   A query's cost is bounded by pandadown.
 - "Save a copy as Markdown" makes a note beside it.
 

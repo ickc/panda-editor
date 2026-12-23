@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { entered, hiddenRuns, hiddenStretch, lineKindOf, localDate, localNow, markdownNames, reachesHidden } from "../src/outlinetext.ts";
+import { besideHidden, entered, hiddenRuns, hiddenStretch, lineKindOf, localDate, localNow, markdownNames, reachesHidden } from "../src/outlinetext.ts";
 
 test("a line read as the core reads it", () => {
   assert.equal(lineKindOf("- milk"), "task");
@@ -53,11 +53,11 @@ test("the filter's hidden runs, and what may be changed", () => {
   const starts = [0, 2, 5, 8, 10];
   // lines 2 and 3 hidden: from the end of line 1 to the end of line 3
   const mid = hiddenStretch(2, 3, starts, text.length);
-  assert.deepEqual(mid, [1, 7]);
-  // line 1 hidden: it and its line break
-  assert.deepEqual(hiddenStretch(1, 1, starts, text.length), [0, 2]);
+  assert.deepEqual(mid, [2, 7]);
+  // line 1 hidden
+  assert.deepEqual(hiddenStretch(1, 1, starts, text.length), [0, 1]);
   // the last lines hidden
-  assert.deepEqual(hiddenStretch(4, 5, starts, text.length), [7, 10]);
+  assert.deepEqual(hiddenStretch(4, 5, starts, text.length), [8, 10]);
   // typing at the end of line 1 and at the start of line 4: allowed
   assert.equal(reachesHidden(1, 1, mid, text.length), false);
   assert.equal(reachesHidden(8, 8, mid, text.length), false);
@@ -77,6 +77,16 @@ test("the filter's hidden runs, and what may be changed", () => {
   assert.equal(reachesHidden(1, 2, first, text.length), true);
   assert.equal(reachesHidden(2, 2, first, text.length), false);
   assert.equal(reachesHidden(2, 3, first, text.length), false);
+  // the last lines hidden: typing at the text's end is typing in them
+  const last = hiddenStretch(4, 5, starts, text.length);
+  assert.equal(reachesHidden(10, 10, last, text.length), true);
+  assert.equal(reachesHidden(7, 7, last, text.length), false);
+  // a cursor steps over a run the way it goes, and never past the text
+  assert.equal(besideHidden(2, true, mid, text.length), 8);
+  assert.equal(besideHidden(7, false, mid, text.length), 1);
+  assert.equal(besideHidden(8, true, last, text.length), 7);
+  assert.equal(besideHidden(1, false, first, text.length), 2);
+  assert.equal(besideHidden(1, true, mid, text.length), 1);
 });
 
 test("the person's date and time, and the copy's names", () => {

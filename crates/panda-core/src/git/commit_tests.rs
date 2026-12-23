@@ -327,14 +327,16 @@ fn the_words_for_no_name_fit_the_build() {
     let keys = r#""git": {"name": "Your Name", "email": "you@example.com"}"#;
     let server = no_identity(&Fallback::default());
     assert!(server.contains("git config --global user.name"), "{server}");
-    assert!(server.contains(keys) && server.contains("Panda's menu says where the file is"));
+    assert!(
+        server.contains(keys) && server.contains("the manual’s page Settings says where it is")
+    );
     let mac = no_identity(&Fallback {
         application: true,
         settings_menu: Some("Panda > Settings…".into()),
         ..Fallback::default()
     });
     assert!(
-        mac.contains("cannot read git's global configuration"),
+        mac.contains("cannot read git’s global configuration"),
         "{mac}"
     );
     assert!(
@@ -348,7 +350,7 @@ fn the_words_for_no_name_fit_the_build() {
         ..Fallback::default()
     });
     assert!(
-        ios.contains("(Panda's menu says where the file is)"),
+        ios.contains("(settings.json: the manual’s page Settings says where it is)"),
         "{ios}"
     );
 }

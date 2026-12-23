@@ -152,16 +152,16 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 | Cursor: a line down | Down, Ctrl-N | Down | `cursor.down` |
 | Cursor: a word left | Option-Left | Ctrl-Left | `cursor.word_left` |
 | Cursor: a word right | Option-Right | Ctrl-Right | `cursor.word_right` |
-| Cursor: to the line's start | Home | Home | `cursor.line_start` |
-| Cursor: to the line's end | End | End | `cursor.line_end` |
-| Cursor: to the line's left edge | Cmd-Left |  | `cursor.line_left` |
-| Cursor: to the line's right edge | Cmd-Right |  | `cursor.line_right` |
-| Cursor: to the paragraph line's start | Ctrl-A |  | `cursor.logical_line_start` |
-| Cursor: to the paragraph line's end | Ctrl-E |  | `cursor.logical_line_end` |
+| Cursor: to the line’s start | Home | Home | `cursor.line_start` |
+| Cursor: to the line’s end | End | End | `cursor.line_end` |
+| Cursor: to the line’s left edge | Cmd-Left |  | `cursor.line_left` |
+| Cursor: to the line’s right edge | Cmd-Right |  | `cursor.line_right` |
+| Cursor: to the paragraph line’s start | Ctrl-A |  | `cursor.logical_line_start` |
+| Cursor: to the paragraph line’s end | Ctrl-E |  | `cursor.logical_line_end` |
 | Cursor: a page up | Page Up, Ctrl-Up | Page Up | `cursor.page_up` |
 | Cursor: a page down | Page Down, Ctrl-Down, Ctrl-V | Page Down | `cursor.page_down` |
-| Cursor: to the note's start | Cmd-Home, Cmd-Up | Ctrl-Home | `cursor.document_start` |
-| Cursor: to the note's end | Cmd-End, Cmd-Down | Ctrl-End | `cursor.document_end` |
+| Cursor: to the note’s start | Cmd-Home, Cmd-Up | Ctrl-Home | `cursor.document_start` |
+| Cursor: to the note’s end | Cmd-End, Cmd-Down | Ctrl-End | `cursor.document_end` |
 | Cursors: add a cursor above | Option-Cmd-Up | Ctrl-Alt-Up | `cursor.add_above` |
 | Cursors: add a cursor below | Option-Cmd-Down | Ctrl-Alt-Down | `cursor.add_below` |
 | Cursors: a cursor at the end of each selected line | Option-Shift-I | Alt-Shift-I | `cursor.line_ends` |
@@ -176,16 +176,16 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 | Select: a line down | Shift-Down, Ctrl-Shift-N | Shift-Down | `select.down` |
 | Select: a word left | Option-Shift-Left | Ctrl-Shift-Left | `select.word_left` |
 | Select: a word right | Option-Shift-Right | Ctrl-Shift-Right | `select.word_right` |
-| Select: to the line's start | Shift-Home | Shift-Home | `select.line_start` |
-| Select: to the line's end | Shift-End | Shift-End | `select.line_end` |
-| Select: to the line's left edge | Shift-Cmd-Left |  | `select.line_left` |
-| Select: to the line's right edge | Shift-Cmd-Right |  | `select.line_right` |
-| Select: to the paragraph line's start | Ctrl-Shift-A |  | `select.logical_line_start` |
-| Select: to the paragraph line's end | Ctrl-Shift-E |  | `select.logical_line_end` |
+| Select: to the line’s start | Shift-Home | Shift-Home | `select.line_start` |
+| Select: to the line’s end | Shift-End | Shift-End | `select.line_end` |
+| Select: to the line’s left edge | Shift-Cmd-Left |  | `select.line_left` |
+| Select: to the line’s right edge | Shift-Cmd-Right |  | `select.line_right` |
+| Select: to the paragraph line’s start | Ctrl-Shift-A |  | `select.logical_line_start` |
+| Select: to the paragraph line’s end | Ctrl-Shift-E |  | `select.logical_line_end` |
 | Select: a page up | Shift-Page Up, Ctrl-Shift-Up | Shift-Page Up | `select.page_up` |
 | Select: a page down | Shift-Page Down, Ctrl-Shift-Down | Shift-Page Down | `select.page_down` |
-| Select: to the note's start | Shift-Cmd-Home, Shift-Cmd-Up | Ctrl-Shift-Home | `select.document_start` |
-| Select: to the note's end | Shift-Cmd-End, Shift-Cmd-Down | Ctrl-Shift-End | `select.document_end` |
+| Select: to the note’s start | Shift-Cmd-Home, Shift-Cmd-Up | Ctrl-Shift-Home | `select.document_start` |
+| Select: to the note’s end | Shift-Cmd-End, Shift-Cmd-Down | Ctrl-Shift-End | `select.document_end` |
 | Select: all | Cmd-A | Ctrl-A | `select.all` |
 | Select: the line (again: the next line too) | Cmd-L | Ctrl-L | `select.line` |
 | Cursors: select the word, or add the next occurrence | Cmd-D | Ctrl-D | `select.next_occurrence` |
@@ -199,9 +199,9 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 | Delete: the character after | Delete, Ctrl-D | Delete | `delete.right` |
 | Delete: the word before | Option-Backspace, Ctrl-Option-H | Ctrl-Backspace | `delete.word_left` |
 | Delete: the word after | Option-Delete | Ctrl-Delete | `delete.word_right` |
-| Delete: to the line's start | Cmd-Backspace |  | `delete.to_line_start` |
-| Delete: to the line's end | Cmd-Delete |  | `delete.to_line_end` |
-| Delete: to the paragraph line's end | Ctrl-K |  | `delete.to_logical_line_end` |
+| Delete: to the line’s start | Cmd-Backspace |  | `delete.to_line_start` |
+| Delete: to the line’s end | Cmd-Delete |  | `delete.to_line_end` |
+| Delete: to the paragraph line’s end | Ctrl-K |  | `delete.to_logical_line_end` |
 | Delete: the line (in a grid table, the row) | Shift-Cmd-K | Ctrl-Shift-K | `delete.line` |
 
 ### Editing
@@ -211,8 +211,8 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 | Undo | Cmd-Z | Ctrl-Z | `edit.undo` |
 | Redo | Shift-Cmd-Z | Ctrl-Y, Ctrl-Shift-Z | `edit.redo` |
 | Paste and Match Style | Option-Shift-Cmd-V | Ctrl-Alt-Shift-V | `edit.paste_plain` |
-| Undo the selection's change (the last cursor added) | Cmd-U | Ctrl-U | `edit.undo_selection` |
-| Redo the selection's change | Shift-Cmd-U | Alt-U | `edit.redo_selection` |
+| Undo the selection’s change (the last cursor added) | Cmd-U | Ctrl-U | `edit.undo_selection` |
+| Redo the selection’s change | Shift-Cmd-U | Alt-U | `edit.redo_selection` |
 | Split the line at the cursor | Ctrl-O |  | `edit.split_line` |
 | Swap the characters around the cursor | Ctrl-T |  | `edit.transpose` |
 | Put back what was deleted last | Ctrl-Y |  | `edit.yank` |
@@ -388,10 +388,10 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 | Command | Apple keyboard | Other keyboard | Name |
 |---|---|---|---|
 | Git: commit… |  |  | `git.commit` |
-| Git: discard this note's changes… |  |  | `git.discard` |
+| Git: discard this note’s changes… |  |  | `git.discard` |
 | Git: sync now |  |  | `git.sync` |
 | Git: stop syncing |  |  | `git.stop` |
-| Git: Panda's SSH key… |  |  | `git.key` |
+| Git: Panda’s SSH key… |  |  | `git.key` |
 
 ### Libraries
 

@@ -792,7 +792,7 @@ fn start_failure(path: &Path, e: &StartError) -> String {
     let why = match e {
         StartError::Folder(e) if SANDBOXED && e.kind() == std::io::ErrorKind::PermissionDenied => {
             " Panda may open only a folder or a file you chose: in File > Open… or Open Folder…, \
-             dropped on its icon, or opened with it in the Finder (macOS's sandbox)."
+             dropped on its icon, or opened with it in the Finder (macOS’s sandbox)."
         }
         _ => "",
     };
@@ -1604,7 +1604,7 @@ fn install_command(app: &AppHandle) {
         tell(
             app,
             format!(
-                "{}'s name cannot be written in a terminal's line.",
+                "{}’s name cannot be written in a terminal’s line.",
                 bundle.display()
             ),
         );

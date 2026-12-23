@@ -63,7 +63,7 @@ const SIDE_MAX = 4000;
 /** Why a figure was not drawn, as the frame may say it, and in words. */
 const REASONS: Readonly<Record<string, string>> = {
   tiles: "A plotly map on map tiles: not drawn (its tiles come from the network, which Panda does not open).",
-  outlines: "A plotly map with detailed outlines: not drawn (only plotly's coarse outlines come with Panda).",
+  outlines: "A plotly map with detailed outlines: not drawn (only plotly’s coarse outlines come with Panda).",
   unknown: "A plotly figure with a trace type this plotly.js does not know: not drawn.",
   invalid: "A plotly figure that is not a figure plotly.js can read: not drawn.",
   threw: "A plotly figure that plotly.js could not draw: not drawn.",

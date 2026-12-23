@@ -84,7 +84,7 @@ pub fn parse_address(typed: &str) -> Result<Address, String> {
     // (the address is not quoted: a token pasted into it would be)
     let bad = |why: &str| Err(format!("That is not an address Panda can use: {why}."));
     if typed.is_empty() {
-        return Err("Type the Jupyter server's address (http://127.0.0.1:8888, say).".into());
+        return Err("Type the Jupyter server’s address (http://127.0.0.1:8888, say).".into());
     }
     if typed.len() > 2048 {
         return Err("The address is too long.".into());
@@ -155,7 +155,7 @@ pub fn parse_address(typed: &str) -> Result<Address, String> {
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b"/-._~%!$&'()*+,;=:".contains(&b));
     if !ok_path || path.split('/').any(|seg| seg == "..") {
-        return bad("its path has characters an address's path cannot have");
+        return bad("its path has characters an address’s path cannot have");
     }
     let mut base = path.to_string();
     if !base.ends_with('/') {
@@ -286,7 +286,7 @@ impl Server {
         let connector = native_tls::TlsConnector::builder()
             .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
             .build()
-            .map_err(|e| format!("This system's TLS could not be used ({e})."))?;
+            .map_err(|e| format!("This system’s TLS could not be used ({e})."))?;
         let connector = tokio_native_tls::TlsConnector::from(connector);
         match timeout(CONNECT_TIME, connector.connect(&a.host, tcp)).await {
             Err(_) => Err(format!(
@@ -452,7 +452,7 @@ impl Server {
         );
         let mut req = url
             .into_client_request()
-            .map_err(|_| "The kernel's address could not be made.".to_string())?;
+            .map_err(|_| "The kernel’s address could not be made.".to_string())?;
         if !self.token.expose().is_empty() {
             let v = HeaderValue::from_str(&format!("token {}", self.token.expose()))
                 .map_err(|_| "The token cannot be sent.".to_string())?;
@@ -467,7 +467,7 @@ impl Server {
         let handshake = tokio_tungstenite::client_async_with_config(req, stream, Some(config));
         match timeout(ANSWER_TIME, handshake).await {
             Err(_) => Err(format!(
-                "The kernel's connection at {} took longer than {} s.",
+                "The kernel’s connection at {} took longer than {} s.",
                 self.where_(),
                 ANSWER_TIME.as_secs()
             )),
@@ -484,14 +484,14 @@ impl Server {
                     return Err(self.redirected(&to));
                 }
                 Err(self.words(
-                    self.refused(status, "the kernel's connection")
+                    self.refused(status, "the kernel’s connection")
                         .unwrap_or_else(|| {
-                            format!("{} refused the kernel's connection.", self.where_())
+                            format!("{} refused the kernel’s connection.", self.where_())
                         }),
                 ))
             }
             Ok(Err(e)) => Err(self.words(format!(
-                "The kernel's connection at {} could not be made ({e}).",
+                "The kernel’s connection at {} could not be made ({e}).",
                 self.where_()
             ))),
         }

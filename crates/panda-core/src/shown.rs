@@ -63,7 +63,7 @@ struct Cell {
 }
 
 /// What the preview shows of a cell's outputs beyond [`PREVIEW_BUDGET`].
-pub const NOT_SHOWN: &str = "<div class=\"nb-outputs\">\n<p class=\"nb-unshown\">Not shown: this notebook's outputs are more than the preview shows at once (8 MB).</p>\n</div>\n";
+pub const NOT_SHOWN: &str = "<div class=\"nb-outputs\">\n<p class=\"nb-unshown\">Not shown: this notebook’s outputs are more than the preview shows at once (8 MB).</p>\n</div>\n";
 
 /// A cell's outputs' HTML, made (`None`: it has none).
 type Made = Option<Arc<str>>;

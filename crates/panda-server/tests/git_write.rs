@@ -602,7 +602,7 @@ async fn the_settings_name_commits_where_git_has_none() {
     }
     let words = refused.as_str().unwrap_or_default();
     assert!(
-        words.contains("git config --global user.name") && words.contains("Panda's settings"),
+        words.contains("git config --global user.name") && words.contains("Panda’s settings"),
         "{refused}"
     );
     server.kill();

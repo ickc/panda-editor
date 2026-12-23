@@ -310,7 +310,7 @@ for (const ground of ["ink", "paper"] as const) {
     await page.locator("#right-toggle").click();
 
     await page.locator("#mark").click();
-    await views.check(page, "Panda's menu");
+    await views.check(page, "Panda’s menu");
     await page.keyboard.press("Escape");
     await page.locator(`#tree [data-path="${dir}/Other.md"] > .row`).click({ button: "right" });
     await views.check(page, "the tree's menu");
@@ -394,7 +394,7 @@ for (const ground of ["ink", "paper"] as const) {
     await views.check(page, "a phone, the files");
     await page.keyboard.press("Escape");
     await page.locator("#mark").click();
-    await views.check(page, "a phone, Panda's menu");
+    await views.check(page, "a phone, Panda’s menu");
     await menuItem(page, "Contents").click();
     await views.check(page, "a phone, Contents");
     await page.context().close();

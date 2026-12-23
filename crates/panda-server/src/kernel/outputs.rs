@@ -35,7 +35,7 @@ const ERROR_MAX: usize = 256 << 10;
 /// What a cut cell says, at the end of its outputs.
 pub fn cut_note() -> String {
     format!(
-        "[Panda: this cell's output was cut here: a cell keeps at most {} MB and {} outputs.]\n",
+        "[Panda: this cell’s output was cut here: a cell keeps at most {} MB and {} outputs.]\n",
         CELL_MAX >> 20,
         OUTPUTS_MAX
     )

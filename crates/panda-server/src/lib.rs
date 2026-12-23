@@ -299,7 +299,7 @@ impl AppState {
             // (refused with the person's own files)
             if config.own.is_some() {
                 return Err(std::io::Error::other(
-                    "a library with the person's own files is not coordinated",
+                    "a library with the person’s own files is not coordinated",
                 ));
             }
             if config.read_only {
@@ -325,7 +325,7 @@ impl AppState {
             // its path, as a file opened alone's)
             if lone.is_some() || config.own.is_some() {
                 return Err(std::io::Error::other(
-                    "a file opened alone, or a library with the person's own files, is not read \
+                    "a file opened alone, or a library with the person’s own files, is not read \
                      only",
                 ));
             }

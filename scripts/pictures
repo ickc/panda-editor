@@ -56,6 +56,6 @@ podman run --rm --network=host --security-opt label=disable --shm-size=1g \
 mkdir -p manual/pictures
 # (two grounds and no hue: 64 greys are enough, a fifth of the bytes)
 for f in "$work"/out/*.png; do
-    magick "$f" -strip -colors 64 -define png:compression-level=9 "PNG8:manual/pictures/$(basename "$f")"
+    magick "$f" -strip +dither -colors 64 -define png:compression-level=9 "PNG8:manual/pictures/$(basename "$f")"
 done
 ls -l manual/pictures

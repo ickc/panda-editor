@@ -74,15 +74,12 @@ export function hiddenRuns(lines: number, shown: ReadonlySet<number>): [number, 
   return out;
 }
 
-/** A run of hidden lines as a stretch of the text, `from`..`to`: from the
- * end of the line before it (its line break hidden with it) to the end of
- * its last line; a run from the first line takes the line break after
- * it instead. `starts[n]` is where line `n + 1` starts, `length` the
- * text's length. */
+/** A run of hidden lines as a stretch of the text: from the start of its
+ * first line to the end of its last, the line breaks around it left out,
+ * so that the shown line before it ends where its own text does.
+ * `starts[n]` is where line `n + 1` starts, `length` the text's length. */
 export function hiddenStretch(first: number, last: number, starts: readonly number[], length: number): [number, number] {
-  const endOf = (n: number) => (n < starts.length ? starts[n]! - 1 : length);
-  if (first > 1) return [endOf(first - 1), endOf(last)];
-  return [0, Math.min(length, endOf(last) + 1)];
+  return [starts[first - 1]!, last < starts.length ? starts[last]! - 1 : length];
 }
 
 /** Whether a change of `from`..`to` (a deletion when `to > from`, else an
@@ -94,11 +91,18 @@ export function hiddenStretch(first: number, last: number, starts: readonly numb
  * that no hidden text is lost or joined to a shown line. */
 export function reachesHidden(from: number, to: number, stretch: readonly [number, number], length: number): boolean {
   const [a, b] = stretch;
-  // the line break after the run (when it was hidden from the first line,
-  // it is inside the stretch already)
-  const end = a === 0 ? b : Math.min(length, b + 1);
-  if (to > from) return from < end && to > a;
-  return from > a && from < end;
+  if (to > from) return from < Math.min(length, b + 1) && to > Math.max(0, a - 1);
+  return from >= a && from <= b;
+}
+
+/** Where a cursor that would stand in a hidden run stands: over it, the way
+ * it was going (`forward`), or on the shown line before when none follows. */
+export function besideHidden(pos: number, forward: boolean, stretch: readonly [number, number], length: number): number {
+  const [a, b] = stretch;
+  if (pos < a || pos > b) return pos;
+  const before = a > 0 ? a - 1 : null;
+  const after = b < length ? b + 1 : null;
+  return (forward ? (after ?? before) : (before ?? after)) ?? pos;
 }
 
 /** Today's date where the person is, `YYYY-MM-DD`. */

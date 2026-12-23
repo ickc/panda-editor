@@ -81,7 +81,7 @@ export class SshKey {
   notOffered(): string {
     // (the server's words, `git::NO_OWN_KEY`: true in the server build and
     // in the application alike)
-    return "Panda's own SSH key is not used for this library: only the Mac application syncs with it, in a trusted git repository not opened read only.";
+    return "Panda’s own SSH key is not used for this library: only the Mac application syncs with it, in a trusted git repository not opened read only.";
   }
 
   commands(): Record<string, () => boolean> {
@@ -101,7 +101,7 @@ export class SshKey {
     try {
       k = (await this.host.conn.request({ t: "git-key" }))["git-key"];
     } catch (e) {
-      this.host.say(`Panda's key is not shown: ${why(e)}`);
+      this.host.say(`Panda’s key is not shown: ${why(e)}`);
       return;
     }
     this.fill(k);
@@ -130,7 +130,7 @@ export class SshKey {
           const b = document.createElement("span");
           b.className = "built-in";
           b.textContent = "built in";
-          b.title = "GitHub's published key, built into Panda: a newer Panda knows GitHub's new keys.";
+          b.title = "GitHub’s published key, built into Panda: a newer Panda knows GitHub’s new keys.";
           li.append(b);
         } else {
           const forget = document.createElement("button");
@@ -164,7 +164,7 @@ export class SshKey {
     if (code === null || code === undefined) return;
     try {
       await navigator.clipboard.writeText(code.textContent ?? "");
-      this.host.say(b.classList.contains("public") ? "Panda's public key was copied." : "The line for authorized_keys was copied.");
+      this.host.say(b.classList.contains("public") ? "Panda’s public key was copied." : "The line for authorized_keys was copied.");
     } catch {
       const range = document.createRange();
       range.selectNodeContents(code);

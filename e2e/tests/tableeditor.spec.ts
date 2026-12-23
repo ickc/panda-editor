@@ -51,16 +51,16 @@ function desktop(info: TestInfo): void {
 }
 
 const panel = (page: Page) => page.locator("#table-editor");
-const grid = (page: Page) => page.getByRole("grid", { name: "The table's cells" });
+const grid = (page: Page) => page.getByRole("grid", { name: "The table’s cells" });
 const cell = (page: Page, r: number, c: number) => page.locator(`#table-editor [data-row="${r}"][data-col="${c}"]`);
 const tool = (page: Page, name: string) => panel(page).getByRole("button", { name, exact: true });
-const menu = (page: Page) => page.getByRole("menu", { name: "The table's commands" });
+const menu = (page: Page) => page.getByRole("menu", { name: "The table’s commands" });
 /** An item of the open menu, by its words. */
 const item = (page: Page, label: string) => menu(page).locator("[role^=menuitem]").filter({ has: page.locator(".label").getByText(label, { exact: true }) });
 
 /** A command chosen in the line's "⋯" menu. */
 async function fromMenu(page: Page, label: string): Promise<void> {
-  await tool(page, "More of the table's commands").click();
+  await tool(page, "More of the table’s commands").click();
   await expect(menu(page)).toBeVisible();
   await item(page, label).click();
   await expect(menu(page)).toBeHidden();
@@ -267,7 +267,7 @@ test("arrows and Tab move; Tab in the last cell makes a row; rows and columns in
   await expectTable(page, name, (t) => expect(t.parts).toEqual([{ kind: "head", rows: 1 }, { kind: "body", rows: 2 }, { kind: "foot", rows: 1 }]));
   // the caption, under the grid: "Add caption", typed in place, written
   // as typed; taken away
-  const caption = panel(page).getByRole("textbox", { name: "The table's caption" });
+  const caption = panel(page).getByRole("textbox", { name: "The table’s caption" });
   await expect(caption).toHaveAttribute("placeholder", "Add caption");
   const [under, above] = [await caption.boundingBox(), await grid(page).boundingBox()];
   expect(under!.y).toBeGreaterThanOrEqual(above!.y + above!.height - 1);
@@ -279,7 +279,7 @@ test("arrows and Tab move; Tab in the last cell makes a row; rows and columns in
   // what would be refused is disabled in the menu; Split is not in the
   // line on a cell that is not merged, nor Merge with one cell selected
   await cell(page, 0, 0).click();
-  await tool(page, "More of the table's commands").click();
+  await tool(page, "More of the table’s commands").click();
   await expect(item(page, "Move the column left")).toHaveAttribute("aria-disabled", "true");
   await expect(item(page, "Split the merged cell")).toHaveAttribute("aria-disabled", "true");
   await page.keyboard.press("Escape");
@@ -324,7 +324,7 @@ test("the menu: by a right-click, the keyboard and the line's ⋯; each item a c
   await expect(panel(page)).toBeVisible();
   await expect(cell(page, 3, 1)).toBeFocused();
   // the line's ⋯: the same menu, said open to a screen reader
-  const more = tool(page, "More of the table's commands");
+  const more = tool(page, "More of the table’s commands");
   await expect(more).toHaveAttribute("aria-haspopup", "menu");
   await more.click();
   await expect(more).toHaveAttribute("aria-expanded", "true");
@@ -356,7 +356,7 @@ test("the menu: by a right-click, the keyboard and the line's ⋯; each item a c
   // down from the last row: the caption; up, back
   await cell(page, 3, 0).click();
   await page.keyboard.press("ArrowDown");
-  await expect(panel(page).getByRole("textbox", { name: "The table's caption" })).toBeFocused();
+  await expect(panel(page).getByRole("textbox", { name: "The table’s caption" })).toBeFocused();
   await page.keyboard.press("ArrowUp");
   await expect(cell(page, 3, 0)).toBeFocused();
   // Extend and Line are a phone's: not on a desktop
@@ -525,7 +525,7 @@ test("the grid's roles and names", async ({ page }, info) => {
   await cursorAt(page, "| c");
   await openByKey(page);
   await expect(page.getByRole("region", { name: "Table editor" })).toBeVisible();
-  await expect(page.getByRole("toolbar", { name: "The table's commands" })).toBeVisible();
+  await expect(page.getByRole("toolbar", { name: "The table’s commands" })).toBeVisible();
   await expect(grid(page)).toHaveAttribute("aria-multiselectable", "true");
   await expect(grid(page).getByRole("row")).toHaveCount(3);
   await expect(grid(page).getByRole("columnheader")).toHaveCount(2);
@@ -533,7 +533,7 @@ test("the grid's roles and names", async ({ page }, info) => {
   await expect(grid(page).getByRole("gridcell", { name: "c" })).toHaveAttribute("aria-selected", "true");
   // one cell is reached by Tab (the active one)
   await expect(panel(page).locator("[data-row][tabindex='0']")).toHaveCount(1);
-  for (const label of ["Close the table editor (Escape)", "Undo", "Redo", "More of the table's commands"]) {
+  for (const label of ["Close the table editor (Escape)", "Undo", "Redo", "More of the table’s commands"]) {
     await expect(tool(page, label)).toBeVisible();
   }
   await page.keyboard.press("F2");
@@ -743,7 +743,7 @@ test("Escape closes the editor wherever the focus is: after a button, a refusal,
   const actions: [string, () => Promise<unknown>][] = [
     ["a row below, by the menu", () => fromMenu(page, "Insert a row below")],
     ["the menu, closed by a click elsewhere", async () => {
-      await tool(page, "More of the table's commands").click();
+      await tool(page, "More of the table’s commands").click();
       await panel(page).locator(".te-scroll").click({ position: { x: 5, y: 5 } });
       await expect(menu(page)).toBeHidden();
     }],

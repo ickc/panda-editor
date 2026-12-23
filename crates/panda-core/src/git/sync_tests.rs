@@ -1900,7 +1900,7 @@ fn a_damaged_journal_is_set_aside_and_said() {
     for (what, text) in [
         ("not json", "{half a file".to_string()),
         (
-            "not Panda's form",
+            "not Panda’s form",
             r#"{"branch":"refs/heads/main","from":null,"to":"x","writes":[]}"#.to_string(),
         ),
     ] {

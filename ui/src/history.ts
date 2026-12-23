@@ -307,8 +307,8 @@ export class History {
     if (renames.length > 0) parts.push(`${renames.length} rename${renames.length === 1 ? "" : "s"} that changed links: choose one to undo it`);
     summary.textContent =
       parts.length === 0
-        ? "No note was removed, and no rename changed links. (Removed notes and folders are in the library's .panda/trash.)"
-        : `${parts.join("; ")}. Newest first. (Everything removed is also in the library's .panda/trash.)`;
+        ? "No note was removed, and no rename changed links. (Removed notes and folders are in the library’s .panda/trash.)"
+        : `${parts.join("; ")}. Newest first. (Everything removed is also in the library’s .panda/trash.)`;
     const items: { time: number; button: HTMLButtonElement }[] = [];
     for (const r of removals) {
       const b = document.createElement("button");
@@ -407,7 +407,7 @@ export const LINES_SHOWN = 20_000;
 
 /** What changed between two texts, by lines: each change with two lines
  * around it, `+` before a line added and `−` before a line removed (a
- * unified diff's marks), `⋯` between the parts; at most `most` lines, then
+ * unified diff's marks), `…` between the parts; at most `most` lines, then
  * how many more there are. */
 export function changesOf(before: string, after: string, most = LINES_SHOWN): HTMLElement[] {
   const split = (s: string) => Text.of(s.split(/\r\n?|\n/));
@@ -415,7 +415,7 @@ export function changesOf(before: string, after: string, most = LINES_SHOWN): HT
   const b = split(after);
   const chunks = Chunk.build(a, b, { override: lineDiff });
   const out: HTMLElement[] = [];
-  if (chunks.length === 0) return [line("note", "No change to this note's text.\n")];
+  if (chunks.length === 0) return [line("note", "No change to this note’s text.\n")];
   let more = 0;
   // (a line's element made only while there is room: its text read then)
   const put = (kind: Parameters<typeof line>[0], text: () => string) => {
@@ -432,7 +432,7 @@ export function changesOf(before: string, after: string, most = LINES_SHOWN): HT
     const lastA = c.fromA === c.toA ? firstA - 1 : a.lineAt(Math.min(c.endA, a.length)).number;
     const lastB = c.fromB === c.toB ? firstB - 1 : b.lineAt(Math.min(c.endB, b.length)).number;
     const from = Math.max(shownUpTo + 1, firstB - CONTEXT);
-    if (from > shownUpTo + 1 && out.length > 0) put("gap", () => "⋯\n");
+    if (from > shownUpTo + 1 && out.length > 0) put("gap", () => "…\n");
     for (let n = from; n < firstB; n++) put("same", () => `  ${b.line(n).text}\n`);
     if (out.length >= most) {
       more += Math.max(0, lastA - firstA + 1) + Math.max(0, lastB - firstB + 1);
@@ -445,6 +445,6 @@ export function changesOf(before: string, after: string, most = LINES_SHOWN): HT
     for (let n = shownUpTo + 1; n <= to; n++) put("same", () => `  ${b.line(n).text}\n`);
     shownUpTo = to;
   }
-  if (more > 0) out.push(line("note", `… ${more.toLocaleString("en")} more line${more === 1 ? "" : "s"} of this commit's changes are not shown (at most ${most.toLocaleString("en")}, as GitHub shows of a file).\n`));
+  if (more > 0) out.push(line("note", `… ${more.toLocaleString("en")} more line${more === 1 ? "" : "s"} of this commit’s changes are not shown (at most ${most.toLocaleString("en")}, as GitHub shows of a file).\n`));
   return out;
 }

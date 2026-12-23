@@ -356,7 +356,7 @@ fn serve(app: &AppHandle, key: &str) -> Result<(String, String), String> {
     let granted = ios::resolve(&entry.bookmark).map_err(|why| {
         // (iOS's own words go to the bench's log, not to the person: the
         // Mac's finding, that they mislead)
-        shell.log.say(&format!("{name}'s bookmark: {why}"));
+        shell.log.say(&format!("{name}’s bookmark: {why}"));
         unreachable(&name, shell::opens_alone(&name))
     })?;
     shell.log.say(&format!(

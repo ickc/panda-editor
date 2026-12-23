@@ -290,9 +290,9 @@ export class FileActions {
     const t = this.target;
     if (t === null) return this.say("Choose a note or a folder in the tree first.");
     const what = t.kind === "folder" ? `the folder ${t.path} and everything in it` : t.path;
-    const kept = t.kind === "folder" ? "its notes' versions stay" : "its versions stay";
+    const kept = t.kind === "folder" ? "its notes’ versions stay" : "its versions stay";
     const ok = window.confirm(
-      `Remove ${what}? It is moved to the library's trash (.panda/trash), and ${kept} in the history ("Removed, renamed…" lists removed notes).`,
+      `Remove ${what}? It is moved to the library’s trash (.panda/trash), and ${kept} in the history (“Removed, renamed…” lists removed notes).`,
     );
     if (!ok) return;
     this.removing(t.path, true);

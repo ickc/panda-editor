@@ -334,7 +334,7 @@ fn damaged(h: &[u8; 32], why: &str) -> Error {
     Error::SqliteFailure(
         rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
         Some(format!(
-            "the history's text {short}… cannot be read: {why} (the database is damaged; \
+            "the history’s text {short}… cannot be read: {why} (the database is damaged; \
              nothing was read from it)"
         )),
     )

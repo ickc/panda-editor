@@ -209,7 +209,7 @@ pub fn style(cx: &Context<'_>, rel: &str) -> Result<Style, String> {
             let inside = rel.strip_prefix(&dir).map(|r| r.trim_start_matches('/'));
             let inside = if dir.is_empty() { Some(rel) } else { inside };
             let Some(inside) = inside else {
-                return Err(format!("Not formatted: {config_rel} is not this note's."));
+                return Err(format!("Not formatted: {config_rel} is not this note’s."));
             };
             let profile = match config.profile_for(inside) {
                 Ok(Some(p)) => p.clone(),
@@ -330,7 +330,7 @@ fn read_text(library: &Library, rel: &str) -> io::Result<String> {
 /// path from that folder, which must stay in it (no `..`, not absolute,
 /// nothing that leads out by a link, every name as listed).
 fn read_defaults(library: &Library, dir: &str, path: &str) -> Result<String, String> {
-    let outside = || format!("{path}: a defaults file must be inside the config's folder");
+    let outside = || format!("{path}: a defaults file must be inside the config’s folder");
     if path.starts_with('/') || path.contains('\\') {
         return Err(outside());
     }
@@ -559,7 +559,7 @@ mod tests {
         ] {
             let why = with(bad).unwrap_err();
             assert!(why.starts_with("Not formatted:"), "{bad}: {why}");
-            assert!(why.contains("inside the config's folder"), "{bad}: {why}");
+            assert!(why.contains("inside the config’s folder"), "{bad}: {why}");
         }
     }
 

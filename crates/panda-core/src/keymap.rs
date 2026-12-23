@@ -156,7 +156,7 @@ fn block(n: usize, value: &Value, notes: &mut Vec<String>) -> Option<KeyBlock> {
                         Value::String(c) if fits(c) => Some(c.clone()),
                         _ => {
                             notes.push(format!(
-                                "block {n}: {stroke:?} must be bound to a command's name or to \
+                                "block {n}: {stroke:?} must be bound to a command’s name or to \
                                  null, so it was left out"
                             ));
                             continue;

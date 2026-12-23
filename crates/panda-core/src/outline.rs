@@ -224,7 +224,7 @@ fn date(today: Option<&str>) -> Result<Date, Refused> {
     today
         .and_then(Date::parse_prefix)
         .filter(|_| today.is_some_and(|t| t.len() == 10))
-        .ok_or_else(|| Refused("Today's date did not come with the request.".into()))
+        .ok_or_else(|| Refused("Today’s date did not come with the request.".into()))
 }
 
 /// The edit an operation makes on `text`.
