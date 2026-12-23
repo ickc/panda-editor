@@ -154,7 +154,7 @@ test("a note's changes discarded: asked first, and back from its History", async
   await page.getByRole("dialog", { name: "Run a command" }).getByRole("combobox").fill("Git: discard");
   await page.keyboard.press("Enter");
   await expect(line(page, "Precious.")).toHaveCount(0, { timeout: 5_000 });
-  expect(question).toContain("Are you sure you want to discard changes in 'Alpha.md'?");
+  expect(question).toContain("Are you sure you want to discard changes in “Alpha.md”?");
   expect(question).toContain("stays in its History");
   await expect.poll(() => fs.readFileSync(path.join(library, "Alpha.md"), "utf8")).not.toContain("Precious.");
   await expect(row(page, "Alpha.md")).not.toHaveAttribute("data-git", /./, { timeout: 5_000 });
@@ -188,7 +188,7 @@ test("a new note's changes discarded from Commit…: to the trash", async ({ pag
   });
   await scrap.locator("button.discard").click();
   await expect(scrap).toHaveCount(0, { timeout: 5_000 });
-  expect(question).toContain("Are you sure you want to DELETE the following untracked file: 'Scrap.md'?");
+  expect(question).toContain("Are you sure you want to DELETE the following untracked file: “Scrap.md”?");
   expect(fs.existsSync(path.join(library, "Scrap.md"))).toBe(false);
   await expect(row(page, "Scrap.md")).toHaveCount(0);
 });

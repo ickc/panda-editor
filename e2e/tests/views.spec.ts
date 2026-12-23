@@ -235,6 +235,11 @@ test("whitespace shown: every kind of space, each named; a single space between 
       return { height: box.height, rows, right: Math.max(...ends) };
     });
   const off = await size();
+  // (a fraction of a pixel is the engine's rounding of the pieces)
+  const moved = async () => {
+    const now = await size();
+    return now.rows !== off.rows || now.height !== off.height || Math.abs(now.right - off.right) > 0.5;
+  };
   expect(off.rows).toBeGreaterThan(1);
   await expect(page.locator(".cm-content .pd-space")).toHaveCount(0);
   await run(page, "view.whitespace");
@@ -260,8 +265,8 @@ test("whitespace shown: every kind of space, each named; a single space between 
   const box = await page.locator(".cm-content .pd-space").first().evaluate((e) => getComputedStyle(e).boxShadow);
   expect(box).not.toBe("none");
   // nothing moved: the same rows, the same height, the same end
-  expect(await size()).toEqual(off);
+  expect(await moved()).toBe(false);
   await run(page, "view.whitespace");
   await expect(page.locator(".cm-content .pd-space")).toHaveCount(0);
-  expect(await size()).toEqual(off);
+  expect(await moved()).toBe(false);
 });

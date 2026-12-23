@@ -31,7 +31,7 @@ import { icon, iconButton } from "./icons";
 import { type OutlineAnswer, type OutlineOp, ProtocolError, type QueryAnswer } from "./protocol";
 import { spansIn } from "./spans";
 import { syntaxOf } from "./styling";
-import { entered, hiddenRuns, hiddenStretch, type LineKind, lineKindOf, localDate, localNow, reachesHidden } from "./outlinetext";
+import { besideHidden, entered, hiddenRuns, hiddenStretch, type LineKind, lineKindOf, localDate, localNow, reachesHidden } from "./outlinetext";
 
 /** What the outline asks of the page (editor.ts gives it). */
 export interface OutlineHost {
@@ -236,7 +236,10 @@ const setQuery = StateEffect.define<{ query: string; open: boolean }>();
 const setShown = StateEffect.define<{ answer: QueryAnswer; query: string }>();
 const setError = StateEffect.define<{ error: string; query: string }>();
 
-const hide = Decoration.replace({});
+// (whole lines, as a block of no height: drawn within the shown line before
+// them, they made that line's end the hidden lines' end, where End, a click
+// beside the text and a deletion to the line's end then went)
+const hide = Decoration.replace({ block: true });
 const contextLine = Decoration.line({ class: "tp-context" });
 
 /** The decorations of what the core says is shown (`answer`, of this very
@@ -249,8 +252,7 @@ function shownOf(state: EditorState, answer: QueryAnswer, kept: readonly number[
   for (let n = 1; n <= doc.lines; n++) starts.push(doc.line(n).from);
   const hidden: Range<Decoration>[] = [];
   for (const [first, last] of hiddenRuns(doc.lines, shown)) {
-    const [a, b] = hiddenStretch(first, last, starts, doc.length);
-    if (b > a) hidden.push(hide.range(a, b));
+    hidden.push(hide.range(...hiddenStretch(first, last, starts, doc.length)));
   }
   const context: Range<Decoration>[] = answer.context
     .filter((n) => n >= 1 && n <= doc.lines)
@@ -496,6 +498,34 @@ const keepHidden = EditorState.transactionFilter.of((tr) => {
   return [];
 });
 
+/** The cursor steps over hidden lines, never into them (all selected stays
+ * all). */
+const stepOver = EditorState.transactionFilter.of((tr) => {
+  if (tr.docChanged || tr.selection === undefined || !tr.isUserEvent("select")) return tr;
+  const f = tr.startState.field(filterField, false);
+  if (f === undefined || f.hidden.size === 0) return tr;
+  const length = tr.startState.doc.length;
+  const was = tr.startState.selection.main.head;
+  let moved = false;
+  const ranges = tr.selection.ranges.map((r) => {
+    if (r.from === 0 && r.to === length) return r;
+    const out = (pos: number) => {
+      let at = pos;
+      f.hidden.between(pos, pos, (a, b) => {
+        at = besideHidden(pos, pos > was, [a, b], length);
+        return false;
+      });
+      return at;
+    };
+    const head = out(r.head);
+    const anchor = r.empty ? head : out(r.anchor);
+    if (head === r.head && anchor === r.anchor) return r;
+    moved = true;
+    return EditorSelection.range(anchor, head);
+  });
+  return moved ? [tr, { selection: EditorSelection.create(ranges, tr.selection.mainIndex) }] : tr;
+});
+
 /** A click on a task's box (drawing.ts): marks it done, or not. */
 function clickBox(view: EditorView, at: number): void {
   void askOutline(view, "done", "input", at);
@@ -528,6 +558,7 @@ export function outlineMode(host: OutlineHost, apple: boolean): Extension {
     filterField,
     filterRunner,
     keepHidden,
+    stepOver,
     outlineBox.of(clickBox),
     tagClicks(apple),
   ];

@@ -635,8 +635,8 @@ export class SiteView {
     const y = Math.min(height, Math.max(-section, this.heightOf(view, h.pos)));
     post({ id: h.id, y });
     // (CodeMirror knows the height of lines it has not drawn only roughly,
-    // and draws them once scrolled there: placed again two frames later,
-    // as follow.ts's `scrollEditorTo`)
+    // and draws them once scrolled there: placed again two frames later;
+    // follow.ts's `scrollEditorTo` too looks again)
     if (!again)
       requestAnimationFrame(() =>
         requestAnimationFrame(() => {

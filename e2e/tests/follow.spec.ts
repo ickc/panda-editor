@@ -83,17 +83,21 @@ async function editorTo(page: Page, heading: string, headings: Map<string, numbe
         // cursor's line, far away), and from it a guess at the target
         let step = (want - 1) * 25 - s.scrollTop;
         let nearest = Infinity;
+        let there = false;
         for (const l of document.querySelectorAll(".cm-line")) {
           const line = known.get(l.textContent ?? "");
           const top = l.getBoundingClientRect().top - s.getBoundingClientRect().top;
           if (line !== undefined && Math.abs(top) < nearest) {
             nearest = Math.abs(top);
             step = top + (want - line) * 25;
+            there = line === want;
           }
         }
         // (scroll positions are whole pixels in some engines)
-        if (Math.abs(step) < 1.5) return;
-        s.scrollTop += step;
+        if (there && Math.abs(step) < 1.5) return;
+        // (a wrapped line is more than 25 px: the guess can fall on the
+        // place it is made from)
+        s.scrollTop += Math.abs(step) < 1.5 ? 25 : step;
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       }
       throw new Error(`${target} not reached`);

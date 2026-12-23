@@ -1002,6 +1002,7 @@ pandadown's `taskpaper` is the one reading of it: the core styles, renders, edit
 
 - Its commands (done, cancelled, sorting, archiving, moving an item with what is under it) are asked of the core as edits (`taskpaper`), with the person's own date, since the core has no clock of theirs.
 - **The filter** takes TaskPaper 3's queries; the lines not shown are hidden in the editor, never removed, and a line typed in stays shown.
+  They are hidden as whole lines, blocks of no height, and the cursor steps over them: hidden from the end of the shown line before them, they made End and a click beside its text go past them all, and what was typed then went to the end of the file.
   A query's cost is bounded by pandadown.
 - "Save a copy as Markdown" makes a note beside it.
 

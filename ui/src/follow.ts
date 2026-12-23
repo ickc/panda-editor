@@ -60,23 +60,47 @@ export function editorTop(view: EditorView): number {
   return line + Math.min(1, Math.max(0, (s.scrollTop - pad - block.top) / Math.max(1, block.height)));
 }
 
-/** Scrolls the editor so that `line` (fractional) is at its top, and again
- * two frames later if `still()`: CodeMirror knows the height of lines it
- * has not drawn only roughly, and draws (measures) them once scrolled
- * there. */
-function scrollEditorTo(view: EditorView, line: number, still: () => boolean): void {
-  place(view, line);
-  requestAnimationFrame(() => requestAnimationFrame(() => still() && place(view, line)));
+/** How many frames an editor scrolled to a place is looked at again. */
+const LOOKS = 10;
+/** The last placing asked for: a newer one ends the looks of the older. */
+let placing = 0;
+
+/** Scrolls the editor so that `line` (fractional; null: the text's end) is
+ * at its top, and again in the frames after, until it stays there, while
+ * `still()`: CodeMirror knows the height of lines it has not drawn only
+ * roughly, and draws (measures) them once scrolled there, which moves the
+ * place, and the text's end, away. */
+function scrollEditorTo(view: EditorView, line: number | null, still: () => boolean): void {
+  const s = view.scrollDOM;
+  const mine = ++placing;
+  s.scrollTop = placeOf(view, line);
+  let looks = 0;
+  let stayed = 0;
+  const look = () => {
+    if (mine !== placing || !still()) return;
+    // (never past what it can scroll to; positions are whole pixels in
+    // some engines)
+    const want = Math.min(placeOf(view, line), s.scrollHeight - s.clientHeight);
+    if (Math.abs(s.scrollTop - want) > 1) {
+      s.scrollTop = want;
+      stayed = 0;
+    } else stayed++;
+    if (stayed < 2 && ++looks < LOOKS) requestAnimationFrame(look);
+  };
+  requestAnimationFrame(look);
 }
 
-function place(view: EditorView, line: number): void {
+/** Where the editor is scrolled to with `line` at its top (null: the
+ * text's end), as far as the heights are known. */
+function placeOf(view: EditorView, line: number | null): number {
   const s = view.scrollDOM;
+  if (line === null) return s.scrollHeight;
   const doc = view.state.doc;
   const pad = view.documentTop - s.getBoundingClientRect().top + s.scrollTop;
   const n = Math.min(doc.lines, Math.max(1, Math.floor(line)));
   const block = view.lineBlockAt(doc.line(n).from);
   const frac = Math.min(1, Math.max(0, line - n));
-  s.scrollTop = n === 1 ? frac * (pad + block.bottom) : pad + block.top + frac * block.height;
+  return n === 1 ? frac * (pad + block.bottom) : pad + block.top + frac * block.height;
 }
 
 /** The cursor's line and its top, from the top of the editor's visible
@@ -404,11 +428,8 @@ export class Follow {
     const view = this.view;
     const map = this.preview.map();
     if (!this.on || view === null || map === null || !visible(view.scrollDOM)) return;
-    if (atEnd(doc.documentElement)) {
-      view.scrollDOM.scrollTop = view.scrollDOM.scrollHeight;
-      return;
-    }
-    const line = map.lineAt(doc.defaultView?.scrollY ?? 0, view.state.doc.lines);
+    // the end of one is the end of the other
+    const line = atEnd(doc.documentElement) ? null : map.lineAt(doc.defaultView?.scrollY ?? 0, view.state.doc.lines);
     scrollEditorTo(view, line, () => this.leader === "preview" && this.view === view);
   }
 

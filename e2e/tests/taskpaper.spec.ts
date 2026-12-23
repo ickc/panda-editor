@@ -182,6 +182,51 @@ test("Enter, Tab with the subtree, moves among siblings, done by its key", async
   await expectOnDisk(name, await editorText(page));
 });
 
+test("filtered, the cursor stays on the shown lines: End, a click beside a line's text, the arrows", async ({ page }, info) => {
+  const name = `t/${info.project.name}-tp/beside.taskpaper`;
+  // (an empty line alone hidden, a run between two lines, and one to the end)
+  const text = "Inbox:\n\n\t- renew passport @due(2020-01-01)\n\t- call the plumber\n\ta note\n\t- old bill @due(2020-02-02)\nHome:\n\t- vacuum\n";
+  writeDoc(name, text);
+  await open(page, name, text);
+  const mod = await secondary(page);
+  await page.locator(".cm-content").click();
+  await page.keyboard.press(`${mod}+Alt+f`);
+  await page.getByRole("textbox", { name: "Filter the outline by a TaskPaper query" }).fill("@due <[d] today");
+  await expect(page.locator(".cm-content .cm-line")).toHaveCount(3);
+  const head = () =>
+    page.evaluate(() => {
+      type View = { state: { selection: { main: { head: number } } } };
+      return (document.querySelector(".cm-content") as unknown as { cmTile: { root: { view: View } } }).cmTile.root.view.state.selection.main.head;
+    });
+  const endOf = (words: string) => text.indexOf("\n", text.indexOf(words));
+  const ends = [endOf("Inbox:"), endOf("renew"), endOf("old bill")];
+  for (const [i, words] of ["Inbox:", "renew passport", "old bill"].entries()) {
+    const l = line(page, words);
+    const box = (await l.boundingBox())!;
+    await page.mouse.click(box.x + box.width - 5, box.y + box.height / 2);
+    await expect.poll(head).toBe(ends[i]);
+    await page.keyboard.press("End");
+    expect(await head()).toBe(ends[i]);
+    await page.keyboard.press("Home");
+    await page.keyboard.press("End");
+    expect(await head()).toBe(ends[i]);
+  }
+  // past the last shown line: nowhere; back over a run, and on over it
+  await page.keyboard.press("ArrowRight");
+  expect(await head()).toBe(ends[2]);
+  await line(page, "renew passport").click({ position: { x: 60, y: 8 } });
+  await page.keyboard.press("End");
+  await page.keyboard.press("ArrowRight");
+  expect(await head()).toBe(text.indexOf("\t- old bill"));
+  await page.keyboard.press("ArrowLeft");
+  expect(await head()).toBe(ends[1]);
+  // what is typed after a click beside the last one goes there
+  const last = (await line(page, "old bill").boundingBox())!;
+  await page.mouse.click(last.x + last.width - 5, last.y + last.height / 2);
+  await page.keyboard.type(" now");
+  await expectOnDisk(name, text.replace("2020-02-02)", "2020-02-02) now"));
+});
+
 test("a filter by a tag, by a date, a bad query, typing while filtered, Escape", async ({ page }, info) => {
   const name = `t/${info.project.name}-tp/filter.taskpaper`;
   writeDoc(name, OUTLINE);
