@@ -208,7 +208,7 @@ jobs:
           EOF
           gh release view continuous > /dev/null 2>&1 ||
             gh release create continuous --prerelease --title "Panda, the newest build" --target "$GITHUB_SHA" --notes-file notes.md
-          gh release upload continuous -- *.tar.gz *.zip --clobber
+          gh release upload continuous --clobber -- *.tar.gz *.zip
           gh release upload continuous SHA256SUMS --clobber
           gh api -X PATCH "repos/$GH_REPO/git/refs/tags/continuous" -f sha="$GITHUB_SHA" -F force=true > /dev/null
           gh release edit continuous --title "Panda, the newest build" --notes-file notes.md
