@@ -2535,7 +2535,10 @@ mod tests {
                 .unwrap()
                 .success()
         };
-        let first = dir.path().join("Apps/Pan'da $HOME `x` \"q\" é 日本.app");
+        // (the real path, which the line writes: a Mac's temporary folder is
+        // reached through a link)
+        let real = dir.path().canonicalize().unwrap();
+        let first = real.join("Apps/Pan'da $HOME `x` \"q\" é 日本.app");
         assert!(run(&first));
         assert_eq!(
             std::fs::read_link(&link).unwrap(),
@@ -2544,7 +2547,7 @@ mod tests {
         // again: the same link, said and kept
         assert!(run(&first));
         // a Panda moved: its link replaced
-        let moved = dir.path().join("Moved/-Panda.app");
+        let moved = real.join("Moved/-Panda.app");
         assert!(run(&moved));
         assert_eq!(
             std::fs::read_link(&link).unwrap(),

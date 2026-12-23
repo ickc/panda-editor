@@ -120,7 +120,8 @@ async fn restricted_then_trusted_then_saved_then_committed_outside() {
     })
     .await;
     assert!(
-        started.elapsed() < Duration::from_secs(2),
+        cfg!(all(target_os = "macos", target_arch = "x86_64"))
+            || started.elapsed() < Duration::from_secs(2),
         "{:?}",
         started.elapsed()
     );

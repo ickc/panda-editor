@@ -25,7 +25,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 /// `data` (nothing served: what the gate says is asked directly). Dropped,
 /// it lets go of the library.
 fn library(library: &Path, data: &Path) -> Arc<AppState> {
-    AppState::new(Config {
+    let config = || Config {
         library: library.to_path_buf(),
         data: data.to_path_buf(),
         ui: "/nonexistent".into(),
@@ -46,8 +46,19 @@ fn library(library: &Path, data: &Path) -> Arc<AppState> {
         git: false,
         application: false,
         sync: None,
-    })
-    .unwrap()
+    };
+    // (the lock of a state just dropped can be held a moment longer by a
+    // program another test is starting: its copy of the file lasts until
+    // that program runs)
+    for _ in 0..100 {
+        match AppState::new(config()) {
+            Err(e) if e.to_string().contains("another panda serves") => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            state => return state.unwrap(),
+        }
+    }
+    AppState::new(config()).unwrap()
 }
 
 fn trusted(state: &AppState) -> bool {

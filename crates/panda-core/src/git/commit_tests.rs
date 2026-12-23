@@ -1371,7 +1371,9 @@ fn a_commit_is_sized_before_it_reads() {
 /// takes for one file (two cases, two Unicode forms) are two entries to
 /// git. On Linux they are two files: a commit and a discard of one leave
 /// the other as it was, entry and file (DESIGN, "Commit and discard": what
-/// a Mac does with them is for the launch check).
+/// a Mac does with them is for the launch check). Not on a Mac, where the
+/// test cannot make its files: each pair is one there.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn names_a_mac_folds_together_are_kept_apart() {
     let t = tempfile::tempdir().unwrap();

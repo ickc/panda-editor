@@ -513,14 +513,13 @@ mod tests {
         // a named pipe does not hold the reading
         fs::create_dir_all(&folder).unwrap();
         let _ = fs::remove_file(&file);
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &file,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::from_raw_mode(0o600),
-            0,
-        )
-        .unwrap();
+        // (the program: rustix has no `mknodat` on Apple's systems)
+        let made = std::process::Command::new("mkfifo")
+            .args(["-m", "600"])
+            .arg(&file)
+            .status()
+            .unwrap();
+        assert!(made.success());
         assert!(store.load().unwrap_err().contains("not a file"));
         // a file of another size
         fs::remove_file(&file).unwrap();
