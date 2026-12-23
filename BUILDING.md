@@ -21,7 +21,11 @@ target/release/panda try                 # or: open path/to/folder-or-note.md
 `scripts/pack OUT` makes what a release holds: `panda` with the interface,
 the Site view and the licences, in one folder that runs anywhere. GitHub runs
 it at each change of the code and replaces the pre-release `continuous`;
-DESIGN.md, "Releases", says how.
+DESIGN.md, "Releases", says how. On Linux it builds OpenSSL into the programs
+(a plain `cargo build` uses the system's, and needs its headers), which takes
+`perl` with `IPC::Cmd` and `Time::Piece`, and `make`. A release's Linux
+programs are compiled by `scripts/build-release` in the containers of
+their C libraries, so one packed here asks for this system's.
 
 ## The applications
 
@@ -63,7 +67,7 @@ sends `/ws` and `/library` to a `panda serve` on port 7263.
 
 ## Test
 
-GitHub runs the Rust tests on Linux and macOS, and the lints, at each change
+GitHub runs the Rust tests on Linux (glibc and musl) and macOS, and the lints, at each change
 (`.github/workflows/ci.yml`); the browser tests and the licences are run
 here.
 

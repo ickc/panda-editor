@@ -9,6 +9,15 @@
 # here, and the files against that.
 libpandoc_release=v0.1.0
 libpandoc_sums=0cf10e980495099a682f304f364653815455487c5e7978ee0f81965189fa6e9e
+# "-musl" on musl's systems (Alpine), which take libpandoc's musl build.
+# LIBPANDOC_SUBDIR names another platform's (release.yml: the musl one,
+# fetched outside the container that builds against it). (musl's `ldd
+# --version` exits 1: no pipe, under `pipefail`.)
+libpandoc_libc=
+case "${LIBPANDOC_SUBDIR:-}" in
+    *-musl) libpandoc_libc=-musl ;;
+    "") case "$(ldd --version 2>&1 || :)" in *musl*) libpandoc_libc=-musl ;; esac ;;
+esac
 if [ -z "${LIBPANDOC_PREFIX:-}" ]; then
     case "$(uname -s)-$(uname -m)" in
         Linux-x86_64) libpandoc_subdir=linux-64 ;;
@@ -17,6 +26,7 @@ if [ -z "${LIBPANDOC_PREFIX:-}" ]; then
         Darwin-arm64) libpandoc_subdir=osx-arm64 ;;
         *) echo "libpandoc.sh: set LIBPANDOC_PREFIX" >&2; exit 1 ;;
     esac
+    libpandoc_subdir=${LIBPANDOC_SUBDIR:-$libpandoc_subdir$libpandoc_libc}
     if [ ! -d ".libpandoc/$libpandoc_release/$libpandoc_subdir" ]; then
         mkdir -p ".libpandoc/$libpandoc_release"
         (

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# The Rust tests on musl, inside a musllinux container (ci.yml, `test-musl`;
+# scripts/container-rust installs Rust there): the workspace's, then the Site
+# view's with libpandoc's musl build, which scripts/libpandoc.sh has fetched
+# outside. OpenSSL is built in, as in the releases.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+status=0
+cargo test --workspace --locked --no-fail-fast --features panda-server/own-ssh,panda-server/vendored-openssl || status=1
+# shellcheck source=SCRIPTDIR/libpandoc.sh
+. scripts/libpandoc.sh
+# (first, as ci.yml's `test` does: built for release, and libpandoc.wasm
+# compiled before a test times a page)
+cargo run -q --release --locked -p panda-server --features site,vendored-openssl --bin panda-site -- --prepare
+cargo test --release --locked --no-fail-fast -p panda-server --features site,vendored-openssl || status=1
+cargo test --release --locked -p panda-server --features site-store,vendored-openssl --lib site:: || status=1
+exit $status

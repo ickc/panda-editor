@@ -4,7 +4,8 @@
 #
 #     scripts/pack OUT        # OUT/panda-PLATFORM.tar.gz and its .sha256
 #
-# PLATFORM is linux-x86_64, linux-aarch64, macos-arm64 or macos-x86_64. Built from this
+# PLATFORM is linux-x86_64, linux-aarch64 (each with -musl after it on musl's
+# systems), macos-arm64 or macos-x86_64. Built from this
 # checkout and the sibling folders as they are, so a release is made from
 # clean ones (.github/workflows/release.yml). One folder, which runs from
 # wherever it is unpacked:
@@ -22,6 +23,11 @@
 #
 # libpandoc is found or fetched by scripts/libpandoc.sh. CARGO_TARGET_DIR is
 # honoured.
+#
+# The programs are compiled by scripts/build-release. Linux's releases are
+# compiled by it in old systems' containers, which have neither Node nor
+# pixi (release.yml): PANDA_BUILT=1 then packs outside what was compiled,
+# and leaves the trying to scripts/try-release, in plain containers.
 set -euo pipefail
 [ $# -eq 1 ] || { echo "usage: scripts/pack OUT" >&2; exit 2; }
 mkdir -p "$1"
@@ -38,9 +44,8 @@ if ! command -v sha256sum >/dev/null; then sha256sum() { shasum -a 256 "$@"; }; 
 
 # shellcheck source=SCRIPTDIR/libpandoc.sh
 . scripts/libpandoc.sh
-# (relative to the worker, wherever the folder is unpacked)
-if [ "$(uname -s)" = Darwin ]; then rpath='@executable_path/lib'; else rpath="\$ORIGIN/lib"; fi
-LIBPANDOC_RPATH="$rpath" cargo build --release --locked -p panda-server --features site
+platform=$platform$libpandoc_libc
+[ -n "${PANDA_BUILT:-}" ] || scripts/build-release
 (cd ui && npm ci --no-audit --no-fund && npm run build)
 target=${CARGO_TARGET_DIR:-target}
 
@@ -63,7 +68,9 @@ chmod -R u+w "$pack"
 cp LICENSE.md "$pack/licences/"
 # libgit2's, which the program holds (DESIGN, decision 9)
 cp crates/panda-core/licences/libgit2-COPYING.txt "$pack/licences/"
-scripts/notices server "$pack/licences/third-party-licences.txt"
+# (the crates of the C library built for, which on a musl release is not this one)
+NOTICES_TARGET=${libpandoc_libc:+$(uname -m)-unknown-linux-musl} \
+    scripts/notices server "$pack/licences/third-party-licences.txt"
 cp "$LIBPANDOC_PREFIX/COPYING.md" "$LIBPANDOC_PREFIX/THIRD-PARTY-NOTICES" "$pack/licences/libpandoc/"
 cp "$(dirname "$LIBPANDOC_WASM")/libpandoc-wasm-THIRD-PARTY-NOTICES.txt" "$pack/licences/libpandoc/THIRD-PARTY-NOTICES-wasm.txt"
 [ -f "$pack/ui/third-party-licences.txt" ] || { echo "pack: the page's licence texts are missing" >&2; exit 1; }
@@ -73,16 +80,26 @@ rev() { git -C "$1" rev-parse HEAD; }
     echo "panda-editor $(rev .)"
     for r in pandadown pandablack parasite; do echo "$r $(rev "../$r")"; done
     echo "libpandoc $libpandoc_release"
-    rustc --version
+    cat "$target/release/rustc.version"
     echo "node $(node --version)"
     if [ "$(uname -s)" = Linux ]; then
-        # the newest glibc a program here asks for: older systems refuse it
-        echo "glibc $(objdump -T "$pack/panda" "$pack/panda-site" "$pack"/lib/libpandoc.so.1 | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1) or newer"
+        echo "openssl $(sed -n '/^name = "openssl-src"$/{n;s/.*+\(.*\)"/\1/p;}' Cargo.lock), built in"
+        if [ -n "$libpandoc_libc" ]; then
+            echo "musl (Alpine and the like only), with its gmp and libstdc++"
+        else
+            # the newest glibc a program here asks for: older systems refuse it
+            echo "glibc $(objdump -T "$pack/panda" "$pack/panda-site" "$pack"/lib/*.so* | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1) or newer"
+        fi
     fi
 } >"$pack/BUILDINFO"
 cat "$pack/BUILDINFO"
 tar -C "$work" -czf "$out/$name.tar.gz" "$name"
 (cd "$out" && sha256sum "$name.tar.gz" >"$name.tar.gz.sha256" && cat "$name.tar.gz.sha256" && ls -l "$name.tar.gz")
+
+if [ -n "${PANDA_BUILT:-}" ]; then
+    echo "== packed: $out/$name.tar.gz"
+    exit 0
+fi
 
 # Tried where it was not built, with nothing of the person's environment
 try=$work/try

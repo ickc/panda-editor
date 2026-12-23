@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# A Linux release tried in plain containers of the systems it is for
+# (release.yml):
+#
+#   scripts/try-release OUT PLATFORM    # OUT/panda-PLATFORM.tar.gz
+#
+# For the glibc releases, first that no program or library in it asks for a
+# glibc newer than 2.28. Then, in each system's container: the programs find
+# their libraries, the server answers with its page, a Site view page is
+# rendered restricted (libpandoc.wasm) and trusted (libpandoc), and its TLS
+# accepts a public site and refuses a self-signed certificate
+# (scripts/try-release.mjs, run here: Node and openssl are needed outside
+# only). CONTAINER names docker's stand-in; CONTAINER_NAME the container; PORT
+# the server's port (the next one serves the self-signed certificate).
+set -euo pipefail
+[ $# -eq 2 ] || { echo "usage: scripts/try-release OUT PLATFORM" >&2; exit 2; }
+out=$(cd "$1" && pwd)
+platform=$2
+cd "$(dirname "$0")/.."
+scripts=$PWD/scripts
+container=${CONTAINER:-docker}
+name=${CONTAINER_NAME:-panda-try}
+port=${PORT:-7293}
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/panda-try.XXXXXX")
+tls=
+cleanup() {
+    "$container" rm -f "$name" >/dev/null 2>&1 || true
+    [ -z "$tls" ] || kill "$tls" 2>/dev/null || true
+    # (the containers' user's files may not be this user's to remove)
+    case "$work" in */panda-try.*) rm -rf -- "$work" 2>/dev/null || true ;; esac
+}
+trap cleanup EXIT
+
+case "$platform" in
+    *-musl) images=(alpine:3) ;;
+    *)
+        images=(almalinux:8 almalinux:9 debian:12 ubuntu:24.04)
+        mkdir "$work/floor"
+        tar -xzf "$out/panda-$platform.tar.gz" -C "$work/floor"
+        while IFS= read -r -d '' f; do
+            if [ "$(head -c 4 "$f" | tail -c 3)" = ELF ]; then objdump -T "$f"; fi
+        done < <(find "$work/floor" -type f -print0) >"$work/symbols"
+        highest=$(grep -o 'GLIBC_[0-9][0-9.]*' "$work/symbols" | sort -uV | tail -1)
+        echo "highest: $highest"
+        test "$(printf '%s\n' "$highest" GLIBC_2.28 | sort -V | tail -1)" = GLIBC_2.28
+        ;;
+esac
+
+# a certificate nothing trusts, served here
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
+    -addext subjectAltName=IP:127.0.0.1 -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
+openssl s_server -quiet -accept "127.0.0.1:$((port + 1))" -www -cert "$work/cert.pem" -key "$work/key.pem" \
+    </dev/null >/dev/null 2>&1 &
+tls=$!
+
+# one home for all, so that libpandoc.wasm is compiled once (minutes, and
+# several gigabytes of memory)
+mkdir "$work/home"
+for image in "${images[@]}"; do
+    echo "== $image"
+    notes=$work/notes-${image//[:.]/-}
+    mkdir -p "$notes/blog/posts"
+    printf '[site]\ntitle = "Made up"\ntheme = "para"\n\n[[collections]]\ndir = "posts"\n' >"$notes/blog/parasite.toml"
+    printf -- '---\ntitle: A note\n---\n\nThe words of the note.\n' >"$notes/blog/posts/note.md"
+    printf '{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}\n' >"$notes/n.ipynb"
+    "$container" run -d --name "$name" --network host -e PLATFORM="$platform" -e PORT="$port" \
+        -v "$scripts:/scripts:ro,z" -v "$out:/release:ro,z" -v "$work/home:/try/home:z" \
+        -v "$notes:/try/notes:z" "$image" sh /scripts/try-container >/dev/null
+    up=
+    for _ in $(seq 240); do
+        if curl -fs "http://127.0.0.1:$port/" -o "$work/page.html"; then up=1; break; fi
+        [ "$("$container" inspect -f '{{.State.Running}}' "$name")" = true ] || break
+        sleep 0.5
+    done
+    if [ -z "$up" ] || ! grep -q "<title>" "$work/page.html" ||
+        ! node scripts/try-release.mjs "127.0.0.1:$port" https://github.com "https://127.0.0.1:$((port + 1))"; then
+        "$container" logs "$name" >&2
+        echo "try-release: failed on $image" >&2
+        exit 1
+    fi
+    "$container" logs "$name"
+    "$container" rm -f "$name" >/dev/null
+done
+echo "== tried: panda-$platform.tar.gz on ${images[*]}"

@@ -1,0 +1,36 @@
+#!/bin/sh
+# Inside a manylinux or musllinux container (the Linux releases are built in
+# them, and the musl tests run there): install Rust, by a rustup checked
+# against its checksum here, then run the command given:
+#
+#   scripts/container-rust scripts/build-release
+#
+# It installs into the container, which is thrown away (--rm).
+set -eu
+
+rustup_version=1.29.4
+libc=gnu
+if ldd --version 2>&1 | grep -qi musl; then libc=musl; fi
+case "$(uname -m)-$libc" in
+    x86_64-gnu) sum=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13 ;;
+    aarch64-gnu) sum=62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125 ;;
+    x86_64-musl) sum=a397e77f0ad7c5238e11a33ac1b3dfe93afe226fe58eea5193b137046c9e1fce ;;
+    aarch64-musl) sum=d1a89ace81f633bc00a712e34a95fb4131609ac7f1f1719657742709b18116c7 ;;
+    *) echo "container-rust: no rustup for $(uname -m)" >&2; exit 1 ;;
+esac
+# what building OpenSSL from its sources needs (the vendored-openssl feature)
+# beyond what the image has: perl's IPC::Cmd and Time::Piece (manylinux), perl and the
+# kernel's headers (musllinux)
+if command -v apk > /dev/null; then
+    apk add -q linux-headers make perl
+elif ! perl -MIPC::Cmd -MTime::Piece -e 1 2> /dev/null; then
+    dnf install -q -y perl-IPC-Cmd perl-Time-Piece
+fi
+export CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup
+curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/rustup-init \
+    "https://static.rust-lang.org/rustup/archive/$rustup_version/$(uname -m)-unknown-linux-$libc/rustup-init"
+echo "$sum  /tmp/rustup-init" | sha256sum -c -
+chmod +x /tmp/rustup-init
+/tmp/rustup-init -y -q --no-modify-path --profile minimal --default-toolchain stable ${RUSTUP_COMPONENTS:+-c "$RUSTUP_COMPONENTS"}
+export PATH="$CARGO_HOME/bin:$PATH"
+exec "$@"

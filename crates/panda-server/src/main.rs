@@ -15,6 +15,11 @@ use panda_core::history::History;
 use panda_core::{Library, git_export, settings, user};
 use panda_server::{AppState, Config, DEBOUNCE, manual, open, stopped};
 
+/// musl's allocator makes threads wait for one another.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const USAGE: &str =
     "usage: panda open PATH [--tailnet PORT] [--data DIR] [--port N] [--ui DIR] [--settings FILE]
                   [--git]

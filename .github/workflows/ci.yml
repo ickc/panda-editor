@@ -1,6 +1,7 @@
 # The checks of scripts/ci-local that need no container, on GitHub's own
 # machines: the Rust tests on every platform they run on, the Site view's
-# among them; format, lints and the interface's build and tests on Linux;
+# among them (on musl too, in a musllinux container); format, lints and the
+# interface's build and tests on Linux;
 # clippy on a Mac, with the applications'. The browser tests (scripts/e2e)
 # and the licences stay local (DESIGN, "Testing and the loop").
 #
@@ -76,6 +77,36 @@ jobs:
           time cargo run -q --release --locked -p panda-server --features site --bin panda-site -- --prepare
           cargo test --release --locked --no-fail-fast -p panda-server --features site
           cargo test --release --locked -p panda-server --features site-store --lib site::
+
+  # the tests of `test` on musl (the -musl releases' C library), in the
+  # container those are compiled in, with what is shipped there: OpenSSL built
+  # in, mimalloc in the commands. No Jupyter server is to be had there, so
+  # power mode's tests that need one pass unrun.
+  test-musl:
+    name: test (linux-64-musl)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: panda-editor, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/pandadown, path: pandadown, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/pandablack, path: pandablack, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/parasite, path: parasite, persist-credentials: false }
+      # (fetched outside the container, which has no `gh`)
+      - name: libpandoc
+        working-directory: panda-editor
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIBPANDOC_SUBDIR: linux-64-musl
+        run: bash -c '. scripts/libpandoc.sh'
+      - name: The tests
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/work" -w /work/panda-editor \
+            quay.io/pypa/musllinux_1_2_x86_64:2026.11.14-1@sha256:c564755a06228cc28fe8383fc5fde4468f6cea91b9d35a38eaf853018bb3b320 \
+            sh -c 'apk add -q git openssh gmp libstdc++ && scripts/container-rust scripts/test-musl'
 
   lint:
     name: lint and interface (linux-64)

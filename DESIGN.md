@@ -1556,6 +1556,15 @@ Before a stable version there are no numbered releases.
 
 - **`scripts/pack`** makes `panda` for the platform it runs on: one folder with the program, the page, the Site view's worker and its libpandoc, and the licences, which runs from wherever it is unpacked.
   It then tries what it packed, unpacked elsewhere with an empty environment.
+- **Linux has two builds for each processor.**
+  `panda-linux-x86_64` and `-aarch64` are compiled in `manylinux_2_28`, so that they need glibc 2.28 at most (an old floor costs nothing: a program uses the system's glibc).
+  The `-musl` ones are compiled in `musllinux_1_2` and are dynamic programs, since the worker loads libpandoc, a shared library; they run on musl's systems only (Alpine and the like), with its `gmp` and `libstdc++`.
+  `panda` and `panda-site` have mimalloc as their allocator there, musl's own making threads wait for one another; the library crates choose none.
+  The containers have no Node and no pixi: `scripts/build-release` compiles in them, `scripts/pack` packs outside (`PANDA_BUILT=1`), and `scripts/try-release` tries each tarball in plain containers (AlmaLinux 8 and 9, Debian 12, Ubuntu 24.04; Alpine for musl): the glibc floor, the libraries found, a Site view page rendered restricted and trusted, and a certificate that nothing trusts refused.
+- **OpenSSL is built into Linux's programs** (`native-tls`'s `vendored` feature, on in `scripts/build-release` only): RHEL 8 has OpenSSL 1.1 and the others 3, and a program linked to one fails on the other.
+  The certificates trusted are the system's store, found at run time (`/etc/pki`, `/etc/ssl`; `SSL_CERT_FILE` and `SSL_CERT_DIR` override it).
+  Two costs: an update of the system's OpenSSL does not reach Panda, whose releases must follow OpenSSL's; and a system's own TLS policy (RHEL's crypto policies) does not apply, Panda asking for TLS 1.2 or newer itself.
+  rustls was not taken: `native-tls` stays the one interface, the system's own TLS on macOS, iOS and Windows.
 - **The Mac application**, both builds, is opened once on the machine that built it (`scripts/mac-smoke`).
   It is built for Apple silicon and, the GitHub build only, for Intel Macs, on an Intel runner: two applications, not one universal, each with one libpandoc.
   The store's build is Apple silicon's alone.

@@ -38,6 +38,11 @@ use std::sync::{Arc, Mutex, mpsc};
 
 use serde_json::{Value, json};
 
+/// musl's allocator makes threads wait for one another.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// A site opened, and its renders' queue (one at a time, in order, apart
 /// from the other answers and from the other sites').
 struct Open {

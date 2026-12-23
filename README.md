@@ -33,6 +33,8 @@ works, and on which platforms.
 | **Mac** with an Intel processor | [Panda.app](https://github.com/ickc/panda-editor/releases/download/continuous/Panda-macos-x86_64.zip) |
 | **Linux** (x86-64) | [panda-linux-x86_64.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-linux-x86_64.tar.gz) |
 | **Linux** (ARM) | [panda-linux-aarch64.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-linux-aarch64.tar.gz) |
+| **Alpine** and other musl systems (x86-64) | [panda-linux-x86_64-musl.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-linux-x86_64-musl.tar.gz) |
+| **Alpine** and other musl systems (ARM) | [panda-linux-aarch64-musl.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-linux-aarch64-musl.tar.gz) |
 | **Mac, in a browser** (Apple silicon) | [panda-macos-arm64.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-macos-arm64.tar.gz) |
 | **Mac, in a browser** (Intel) | [panda-macos-x86_64.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-macos-x86_64.tar.gz) |
 
@@ -53,8 +55,14 @@ curl -fsSL https://github.com/ickc/panda-editor/releases/download/continuous/pan
 panda-linux-x86_64/panda try
 ```
 
-and `panda open path/to/folder` opens a folder of yours. It needs glibc 2.35
-or newer (on ARM, 2.39) and OpenSSL 3, as Ubuntu 22.04 and 24.04 have them.
+and `panda open path/to/folder` opens a folder of yours. It needs glibc 2.28
+or newer: RHEL 8 and its kin, Debian 10, Ubuntu 20.04 or later. OpenSSL is
+built in; which certificates are trusted is still the system's to say (its
+`ca-certificates` package, which a container may lack).
+
+The `-musl` builds are for Alpine Linux and other systems whose C library is
+musl, and run nowhere else; they need two of the system's libraries
+(`apk add gmp libstdc++`). Everywhere else take the ones above.
 
 These are the newest builds, made by GitHub from each change
 ([all of them, with checksums](https://github.com/ickc/panda-editor/releases/tag/continuous)).

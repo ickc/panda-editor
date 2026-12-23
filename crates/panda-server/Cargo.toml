@@ -65,8 +65,18 @@ rustix = { version = "1", features = ["process", "stdio"], optional = true }
 # site/env.rs)
 toml = { workspace = true, optional = true }
 
+# musl's allocator makes threads wait for one another: mimalloc instead, in
+# the commands, never in the library (the applications are built for no musl)
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = "0.1"
+
 [features]
 default = ["jupyter"]
+# OpenSSL built from its sources into the programs (Linux's releases,
+# scripts/pack; DESIGN, "Releases"): RHEL 8 has OpenSSL 1.1 and the rest 3,
+# so that a binary linked to either fails on the other. The certificates
+# trusted are still the system's. Without it, the system's OpenSSL.
+vendored-openssl = ["native-tls?/vendored"]
 # Panda's own SSH (DESIGN, "Git in Panda", "Panda's own SSH"): the
 # applications' sync (shell.rs), chosen by the application's build
 # (panda-app's `features`). Not a default: `panda serve --git` syncs

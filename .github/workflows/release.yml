@@ -5,7 +5,10 @@
 #   and for Intel Macs the GitHub build, each opened once where it was
 #   built (scripts/mac-smoke);
 # - `server`: `panda`, which serves a library to a browser, for Linux and
-#   macOS, packed and tried by scripts/pack;
+#   macOS, packed by scripts/pack, which tries macOS's; Linux's are compiled in
+#   the containers of their C libraries (manylinux_2_28 and musllinux_1_2,
+#   pinned as libpandoc's CI pins them), packed outside them, and tried in
+#   plain containers (scripts/try-release);
 # - `publish`, from main only: the pre-release `continuous`, its files
 #   replaced by these once all of them are built.
 #
@@ -19,7 +22,7 @@ on:
     branches: [main]
     paths-ignore: [README.md, BUILDING.md, STATUS.md, DESIGN.md, LICENSE.md, e2e/**, .github/workflows/manual.yml, .github/workflows/ci.yml]
   pull_request:
-    paths: [crates/panda-app/**, scripts/mac-smoke, scripts/pack, scripts/notices, scripts/libpandoc.sh, .github/workflows/release.yml]
+    paths: [crates/panda-app/**, scripts/mac-smoke, scripts/pack, scripts/build-release, scripts/container-rust, scripts/try-release, scripts/try-release.mjs, scripts/try-container, scripts/notices, scripts/libpandoc.sh, .cargo/**, .github/workflows/release.yml]
   workflow_dispatch:
 
 permissions:
@@ -125,16 +128,30 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Linux on Ubuntu 22.04, so that the programs need glibc 2.35 at most; on
-  # ARM 24.04, whose libstdc++ is the oldest libpandoc's takes
+  # Linux's are compiled in containers: manylinux_2_28, so that they need glibc
+  # 2.28 at most (an old floor costs nothing: a program uses the system's
+  # glibc), and musllinux_1_2 for Alpine and the like. Neither has Node or
+  # pixi: the page and the licences are made on the runner.
   server:
     name: panda (${{ matrix.platform }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-22.04, platform: linux-x86_64 }
-          - { os: ubuntu-24.04-arm, platform: linux-aarch64 }
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+            image: quay.io/pypa/manylinux_2_28_x86_64:2026.11.14-1@sha256:d086f64cddcace250ef0f0073583c51b8298159303290a730c9f59bd91edfd2c
+          - os: ubuntu-24.04-arm
+            platform: linux-aarch64
+            image: quay.io/pypa/manylinux_2_28_aarch64:2026.11.14-1@sha256:34a5e614a4eb26f73f8bf44cbbf2acf8011620453d03ea35a58537bb3cde44de
+          - os: ubuntu-24.04
+            platform: linux-x86_64-musl
+            libpandoc: linux-64-musl
+            image: quay.io/pypa/musllinux_1_2_x86_64:2026.11.14-1@sha256:c564755a06228cc28fe8383fc5fde4468f6cea91b9d35a38eaf853018bb3b320
+          - os: ubuntu-24.04-arm
+            platform: linux-aarch64-musl
+            libpandoc: linux-aarch64-musl
+            image: quay.io/pypa/musllinux_1_2_aarch64:2026.11.14-1@sha256:202c3e7e9a872d4e8d712621d3f63f02e4760a9b958679506841c452ad91f959
           - { os: macos-15, platform: macos-arm64 }
           - { os: macos-15-intel, platform: macos-x86_64 }
     runs-on: ${{ matrix.os }}
@@ -162,7 +179,44 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-      - run: scripts/pack "$RUNNER_TEMP/out"
+      - name: Pack
+        if: ${{ !matrix.image }}
+        run: scripts/pack "$RUNNER_TEMP/out"
+      # (fetched outside the containers, which have no `gh`)
+      - name: libpandoc
+        if: matrix.image
+        env:
+          LIBPANDOC_SUBDIR: ${{ matrix.libpandoc }}
+        run: bash -c '. scripts/libpandoc.sh'
+      - name: Build in the container
+        if: matrix.image
+        env:
+          IMAGE: ${{ matrix.image }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          # linux-aarch64: libpandoc.so names a symbol of GCC 13's libstdc++
+          # that nothing calls or loads (no relocation: <iostream>'s mark),
+          # which the linker asks of the container's system libstdc++ all the
+          # same. (Given to no other platform: RUSTFLAGS, set even to nothing,
+          # replaces .cargo/config.toml's, musl's.)
+          flags=()
+          if [ "$PLATFORM" = linux-aarch64 ]; then
+            flags=(-e 'RUSTFLAGS=-C link-arg=-Wl,--allow-shlib-undefined')
+          fi
+          docker run --rm -v "$GITHUB_WORKSPACE:/work" -w /work/panda-editor \
+            "${flags[@]}" "$IMAGE" scripts/container-rust scripts/build-release
+          sudo chown -R "$(id -u):$(id -g)" target
+      - name: Pack what the container built
+        if: matrix.image
+        env:
+          LIBPANDOC_SUBDIR: ${{ matrix.libpandoc }}
+          PANDA_BUILT: "1"
+        run: scripts/pack "$RUNNER_TEMP/out"
+      - name: Tried in plain containers
+        if: matrix.image
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: scripts/try-release "$RUNNER_TEMP/out" "$PLATFORM"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ matrix.platform }}
@@ -189,7 +243,7 @@ jobs:
         run: |
           cat -- *.sha256 > SHA256SUMS
           sha256sum -c SHA256SUMS
-          test "$(wc -l < SHA256SUMS)" -eq 7
+          test "$(wc -l < SHA256SUMS)" -eq 9
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
@@ -210,7 +264,8 @@ jobs:
           | --- | --- |
           | \`Panda-macos-arm64.zip\` | **the Mac application**, for a Mac with Apple silicon |
           | \`Panda-macos-x86_64.zip\` | **the Mac application**, for a Mac with an Intel processor |
-          | \`panda-linux-x86_64.tar.gz\`, \`panda-linux-aarch64.tar.gz\` | \`panda\`, used in a browser, on Linux (glibc 2.35 or newer, on ARM 2.39; OpenSSL 3) |
+          | \`panda-linux-x86_64.tar.gz\`, \`panda-linux-aarch64.tar.gz\` | \`panda\`, used in a browser, on Linux (glibc 2.28 or newer: RHEL 8, Debian 10, Ubuntu 20.04 or later) |
+          | \`panda-linux-x86_64-musl.tar.gz\`, \`panda-linux-aarch64-musl.tar.gz\` | the same on Alpine and other systems with musl, and only there (\`apk add gmp libstdc++\`) |
           | \`panda-macos-arm64.tar.gz\`, \`panda-macos-x86_64.tar.gz\` | the same on a Mac: Apple silicon, Intel |
           | \`Panda-store-macos-arm64.zip\` | the Mac application as built for the App Store, in the App Sandbox: for trying that build (Apple silicon) |
 
