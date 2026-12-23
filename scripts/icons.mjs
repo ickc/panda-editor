@@ -41,6 +41,7 @@ export const NAMES = [
   "history",
   "pencil",
   "world-www",
+  "book",
   "file-plus",
   "filter",
   "fold",

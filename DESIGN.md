@@ -555,7 +555,7 @@ When the core's styling arrives within a second of a key and changes the height 
 
 ## What the page remembers
 
-What a person set by using the page (which panels show and how wide, the last note, markup hidden, whitespace shown) is kept **by the core, in the data folder's `memory.json`** (`memory.rs`), a part for each library, and not in the browser: `panda open` has another port, so another origin, each time.
+What a person set by using the page (which panels show and how wide, the last note, the files opened last, markup hidden, whitespace shown) is kept **by the core, in the data folder's `memory.json`** (`memory.rs`), a part for each library, and not in the browser: `panda open` has another port, so another origin, each time.
 `remember` writes one value; only the keys the core lists, each value checked and bounded.
 `--no-memory` keeps none.
 A person's choices that they would edit are in their settings file instead.
@@ -575,6 +575,17 @@ A person's choices that they would edit are in their settings file instead.
 - **No font is fetched**: the system's fixed-width font for writing, its serif for reading, its sans for the interface.
 - **Nothing in the text has an opaque ground.**
   CodeMirror draws the selection in a layer behind the text, so an opaque ground hides it: a code block's ground is a see-through tint.
+
+## The start screen
+
+With no note open (a library just opened, the last tab closed), the editor and the preview give their place to one screen (`start.ts`): the mark, three lines (New note, Open a file by name with its key, the manual), and the six files opened last.
+It is the one empty place that says something: it is the first thing a new person sees, and two blank halves told them nothing.
+
+- It shows only when there is nothing to open: while a note is on its way the page stays as it is, so it never flashes between two notes.
+- What acts on a note alone (the preview's eye, the globe, Write / Read) is not there with it.
+- On a phone the files' drawer opens over it, as before.
+- The manual is the application's own where there is one, and the one on the web in a browser.
+- The files opened last are the library's (`recent`, "What the page remembers"); one that is no longer in the library does not show.
 
 ## Icons
 
