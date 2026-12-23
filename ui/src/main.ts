@@ -59,6 +59,7 @@ import { closeMenu, type MenuItems, menuOpen, showMenu } from "./menu";
 import { canAct, menuState, type MenuState, sentence, type Situation, titleNow } from "./menustate";
 import { formatsOnSave } from "./formatdoc";
 import { type LinkClick, Preview } from "./preview";
+import { opened, StartScreen } from "./start";
 import { SiteView } from "./siteview";
 import {
   ConnectionLost,
@@ -1874,6 +1875,30 @@ conn.onStatus((s) => {
   if (s !== "open") showWanted();
 });
 
+/** The start screen (start.ts), while no note is open. */
+const start = new StartScreen(
+  {
+    key: keyOf,
+    writable: () => !readOnly,
+    has: (path) => fileSet.has(path),
+    newNote: () => {
+      // (its name is typed in the files)
+      if (layout.narrow && !layout.menuShown) layout.openMenu();
+      if (!layout.narrow && document.body.dataset["sidebar"] === "hidden") runCommand("view.files");
+      actions.run("note");
+    },
+    openByName: () => quickOpen.show("names"),
+    manual: () => {
+      if (switcher.offers("library.manual")) runCommand("library.manual");
+      else openTab(MANUAL);
+    },
+    open: (path) => go(path),
+  },
+  element("start"),
+);
+/** The manual on the web, where no application has it. */
+const MANUAL = "https://ickc.github.io/panda-editor/";
+
 /** Every tab closed by the person: the window as a library just opened,
  * with no note shown (the bar says "Open a note…"): the address names
  * none, no note is remembered as last (a reload and a relaunch find the
@@ -1885,6 +1910,7 @@ function leaveEmpty(inText: boolean): void {
   tree.setCurrent("");
   if (location.hash !== "") window.history.replaceState(null, "", location.pathname + location.search);
   if (recall("last") !== "") remember("last", "");
+  start.show();
   if (inText) focusBack(fileName);
 }
 
@@ -1930,6 +1956,7 @@ function setFiles(paths: string[]): void {
   tree.setFiles(files, [...folders], new Set(remoteFiles));
   filter.setFiles(files, !listWhole);
   quickOpen.setFiles(files, !listWhole);
+  start.changed();
 }
 
 async function refreshList(): Promise<void> {
@@ -2132,6 +2159,7 @@ function openNearest(): void {
     location.replace(hrefOf(next));
   } else {
     window.history.replaceState(null, "", location.pathname + location.search);
+    start.show();
     if (layout.narrow) layout.openMenu();
   }
 }
@@ -2204,6 +2232,8 @@ function label(tab: Tab | null): void {
     showNoteHistory();
     return;
   }
+  start.hide();
+  opened(tab.path);
   showName(tab.path, tab.notices.has("removed-on-disk"));
   showNoteHistory();
   document.title = `${tab.path} · Panda`;
@@ -2262,7 +2292,10 @@ async function openFromHash(again = false): Promise<void> {
   if (path === "") {
     const last = closedAll ? "" : recall("last");
     if (last) location.replace(hrefOf(last));
-    else if (layout.narrow) layout.openMenu();
+    else {
+      if (tabs.isEmpty) start.show();
+      if (layout.narrow) layout.openMenu();
+    }
     return;
   }
   // (a file chosen in the drawer: it closes)

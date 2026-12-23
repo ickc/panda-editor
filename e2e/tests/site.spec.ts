@@ -308,7 +308,7 @@ for (const kind of ["restricted", "trusted"] as const) {
       const answered: string[] = [];
       page.context().on("response", (r) => answered.push(r.url()));
       await page.goto(server.url);
-      await expect(page.locator("#editor")).toBeVisible();
+      await expect(page.locator("#start")).toBeVisible();
       const start = page.url();
       const shown = await showSite(page, notePath, note(c));
       const shownAt = Date.now();
@@ -377,7 +377,7 @@ for (const kind of ["restricted", "trusted"] as const) {
       await frame.evaluate((u) => void (location.href = u + "/self"), c.url).catch(() => {});
       await page.waitForTimeout(1000);
       expect(page.url()).toBe(start);
-      await expect(page.locator("#editor")).toBeVisible();
+      await expect(page.locator("#start")).toBeVisible();
       expect(await page.evaluate(() => (window as unknown as { pwned?: string }).pwned)).toBeUndefined();
       expect(page.context().pages()).toHaveLength(1);
 
@@ -431,7 +431,7 @@ test("a preconnect from a restricted page, per engine", async ({ page }, info) =
   try {
     const notePath = writeSite(server.library, `${engine}-pre`, c);
     await page.goto(server.url);
-    await expect(page.locator("#editor")).toBeVisible();
+    await expect(page.locator("#start")).toBeVisible();
     await showSite(page, notePath, `# Hostile\n\n<link rel="preconnect" href="${c.url}">\n\n<link rel="dns-prefetch" href="${c.url}">\n\nText.\n`);
     await expect(page.frameLocator("#site-test-frame").locator("body")).toContainText("Text.");
     await page.waitForTimeout(2000);

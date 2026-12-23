@@ -1,7 +1,8 @@
 // What the page remembers (DESIGN, "What the page remembers"): whether the
 // files show, whether the preview does, the right sidebar's panel or
 // closed, the view's switches (spelling's among them), the
-// event record's switch, the last note of the library, its open tabs (for a
+// event record's switch, the last note of the library, the files opened last
+// (the start screen's), its open tabs (for a
 // fresh page: a relaunch, a new window), whether its notes in a para site
 // show the Site view in place of the preview, and (power mode) the
 // address of the Jupyter server last connected to, never its token. The core keeps
@@ -22,13 +23,13 @@
 // copy is lost, nothing else.
 
 /** The values the page remembers; each module reads and watches its own. */
-export type Key = "left" | "preview" | "panel" | "markup" | "follow" | "whitespace" | "spelling" | "record" | "last" | "tabs" | "jupyter" | "site";
+export type Key = "left" | "preview" | "panel" | "markup" | "follow" | "whitespace" | "spelling" | "record" | "last" | "recent" | "tabs" | "jupyter" | "site";
 
-const KEYS: readonly Key[] = ["left", "preview", "panel", "markup", "follow", "whitespace", "spelling", "record", "last", "tabs", "jupyter", "site"];
+const KEYS: readonly Key[] = ["left", "preview", "panel", "markup", "follow", "whitespace", "spelling", "record", "last", "recent", "tabs", "jupyter", "site"];
 /** The keys whose values are the library's (the core keeps them in the
  * library's folder of its data folder; the browser's copy is named after the
  * library). */
-const OF_THE_LIBRARY: ReadonlySet<Key> = new Set(["last", "tabs", "site"]);
+const OF_THE_LIBRARY: ReadonlySet<Key> = new Set(["last", "recent", "tabs", "site"]);
 /** The keys with no copy in the browser's storage: the core's alone. The
  * open tabs are read at the first `hello` only, so a copy would draw nothing
  * sooner; and a server that keeps nothing (`--no-memory`) restores no tabs

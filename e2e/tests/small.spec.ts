@@ -43,11 +43,12 @@ test("one pane at a time, the menu a drawer, and a clear switch", async ({ page 
   const dir = `t/${info.project.name}-small`;
   writeDoc(`${dir}/note.md`, "# A note\n\nOn a phone.\n");
   await page.goto("/");
-  // nothing open: the menu, open
-  await expect.poll(() => visiblePanes(page)).toEqual(["files", "editor"]);
+  // nothing open: the menu, open, over the start screen
+  await expect.poll(() => visiblePanes(page)).toEqual(["files"]);
+  await expect(page.locator("#start")).toBeVisible();
   await expect(page.locator("#files-toggle")).toHaveAttribute("aria-expanded", "true");
   const panes = page.getByRole("group", { name: "Write or read" });
-  await expect(panes).toBeVisible();
+  await expect(panes).toBeHidden();
   expect(await noSideways(page)).toBe(true);
   // a file chosen: the drawer closes, the editor shows it
   await page.getByRole("combobox", { name: "Filter files by path" }).fill(`${info.project.name}-small note`);
@@ -55,6 +56,7 @@ test("one pane at a time, the menu a drawer, and a clear switch", async ({ page 
   await expect.poll(() => editorText(page)).toBe("# A note\n\nOn a phone.\n");
   await expect.poll(() => visiblePanes(page)).toEqual(["editor"]);
   await expect(page.locator("#files-toggle")).toHaveAttribute("aria-expanded", "false");
+  await expect(panes).toBeVisible();
   await expect(panes.getByRole("button", { name: "Write" })).toHaveAttribute("aria-pressed", "true");
   // the note's name in the bar, without its folders
   await expect(page.locator("#file .name")).toHaveText("note");

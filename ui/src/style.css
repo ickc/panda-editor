@@ -1150,6 +1150,58 @@ body[data-sidebar="hidden"] #work {
   color: var(--text);
   background: var(--ground);
 }
+/* the start screen (start.ts), in both panes' place while no note is open:
+   lines as a menu's, in the middle */
+#start {
+  grid-column: 1 / -1;
+  display: grid;
+  align-content: safe center;
+  justify-content: center;
+  grid-template-columns: minmax(0, 22rem);
+  padding: 1.5rem 1rem;
+  overflow: auto;
+}
+#start[hidden],
+body[data-start] :is(#editor, #preview-pane, #preview-toggle, #site-toggle, #panes) {
+  display: none !important;
+}
+#start img {
+  width: 56px;
+  height: 56px;
+  margin: 0 0 1.25rem 0.75rem;
+}
+#start h2 {
+  margin: 1.5rem 0 0.25rem 0.75rem;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+#start ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+#start button {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  border: 0;
+  text-align: left;
+}
+#start .label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#start :is(.dir, .keys) {
+  color: var(--muted);
+}
+#start .keys {
+  font-size: 0.85em;
+}
 #editor .cm-editor {
   height: 100%;
   font-size: var(--write-size, 16px);

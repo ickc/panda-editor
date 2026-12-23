@@ -66,7 +66,16 @@ enum Kind {
     /// of them, or empty), and nothing else; at most `TABS_BYTES` in all.
     /// An empty list is the person's: every tab was closed.
     Tabs,
+    /// A list of paths, a JSON array: each as in [`Kind::Tabs`], once, at
+    /// most `RECENT_MAX` of them, at most `RECENT_BYTES` in all.
+    Recent,
 }
+
+/// The most files opened last remembered (the start screen's).
+pub const RECENT_MAX: usize = 6;
+
+/// The longest list of them, in bytes of its JSON.
+const RECENT_BYTES: usize = 8 << 10;
 
 /// The most tabs remembered (DESIGN, "Tabs inside one page", the
 /// measurement: a fresh page restoring them, each opened behind the one
@@ -92,8 +101,6 @@ fn tabs_ok(value: &str) -> bool {
     let Ok(t) = serde_json::from_str::<Tabs>(value) else {
         return false;
     };
-    let path_ok =
-        |p: &str| !p.is_empty() && p.len() <= VALUE_MAX && !p.chars().any(char::is_control);
     let mut seen = std::collections::HashSet::new();
     t.paths.len() <= TABS_MAX
         && t.paths
@@ -102,6 +109,23 @@ fn tabs_ok(value: &str) -> bool {
         && [&t.current, &t.temporary]
             .iter()
             .all(|p| p.is_empty() || seen.contains(p.as_str()))
+}
+
+/// Whether `p` is a path a list may hold.
+fn path_ok(p: &str) -> bool {
+    !p.is_empty() && p.len() <= VALUE_MAX && !p.chars().any(char::is_control)
+}
+
+/// Whether `value` is a list of files opened last ([`Kind::Recent`]).
+fn recent_ok(value: &str) -> bool {
+    if value.len() > RECENT_BYTES {
+        return false;
+    }
+    let Ok(paths) = serde_json::from_str::<Vec<String>>(value) else {
+        return false;
+    };
+    let mut seen = std::collections::HashSet::new();
+    paths.len() <= RECENT_MAX && paths.iter().all(|p| path_ok(p) && seen.insert(p.as_str()))
 }
 
 /// The keys kept, whose each is, and what each value may be.
@@ -132,6 +156,8 @@ const KEYS: &[(&str, Scope, Kind)] = &[
     ("record", Scope::Device, Kind::OneOf(&["on", "off"])),
     // the note open last in this library
     ("last", Scope::Library, Kind::Path),
+    // the files opened last in this library (2026-12-23)
+    ("recent", Scope::Library, Kind::Recent),
     // this library's open tabs, for a fresh page (2026-12-01)
     ("tabs", Scope::Library, Kind::Tabs),
     // the Site view chosen in place of the preview, for this library's
@@ -164,6 +190,7 @@ pub fn check(key: &str, value: &str) -> Result<Scope, String> {
                     .all(|b| b.is_ascii_graphic() && !matches!(b, b'@' | b'?' | b'#'))
         }
         Kind::Tabs => tabs_ok(value),
+        Kind::Recent => recent_ok(value),
     };
     if ok {
         Ok(*scope)
@@ -401,6 +428,8 @@ mod tests {
         assert_eq!(check("panel", "closed"), Ok(Scope::Device));
         assert_eq!(check("last", "a/b.md"), Ok(Scope::Library));
         assert_eq!(check("last", ""), Ok(Scope::Library));
+        assert_eq!(check("recent", r#"["a/b.md","c.csv"]"#), Ok(Scope::Library));
+        assert_eq!(check("recent", "[]"), Ok(Scope::Library));
         assert_eq!(check("site", "on"), Ok(Scope::Library));
         assert!(check("site", "yes").is_err());
         assert_eq!(check("whitespace", "shown"), Ok(Scope::Device));
@@ -419,6 +448,11 @@ mod tests {
             ("markup", "on"),
             ("whitespace", "on"),
             ("last", "a\nb.md"),
+            ("recent", ""),
+            ("recent", r#"["a.md","a.md"]"#),
+            ("recent", r#"[""]"#),
+            ("recent", r#"["a\nb.md"]"#),
+            ("recent", r#"["1","2","3","4","5","6","7"]"#),
             ("last", &"a".repeat(VALUE_MAX + 1)),
             ("theme", "ink"),
             ("", ""),
@@ -565,6 +599,7 @@ mod tests {
                         // (no control character in it: `"` and `\\`
                         // escaped at worst)
                         Kind::Tabs => TABS_BYTES * 2,
+                        Kind::Recent => RECENT_BYTES * 2,
                     }
             })
             .sum::<usize>();
