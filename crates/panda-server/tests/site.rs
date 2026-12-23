@@ -102,12 +102,18 @@ async fn site_on(c: &mut Client, path: &str) -> Value {
     c.request(json!({"t": "site", "path": path})).await
 }
 
-/// The next `site-page` with a page or a failure (not "opening" or
-/// "preparing").
+/// The next `site-page` with a page or a failure: not "opening" or
+/// "preparing", nor the word that a render still running is slow (a first
+/// page on a busy machine can pass [`SITE_TIME`]). One that says the render
+/// was stopped is returned.
 async fn page(c: &mut Client) -> Value {
     loop {
         let m = c.event("site-page").await;
-        if m.get("opening").is_none() && m.get("preparing").is_none() {
+        let running = m["slow"] == true
+            && m["failed"]
+                .as_str()
+                .is_some_and(|f| f.contains("until it ends"));
+        if m.get("opening").is_none() && m.get("preparing").is_none() && !running {
             return m;
         }
     }
@@ -951,8 +957,8 @@ async fn a_change_of_trust_ends_the_capability() {
     let p = page(&mut c).await;
     let old = format!(
         "{}{}",
-        p["frame"].as_str().unwrap(),
-        p["url"].as_str().unwrap()
+        p["frame"].as_str().unwrap_or_else(|| panic!("{p}")),
+        p["url"].as_str().unwrap_or_else(|| panic!("{p}"))
     );
     let mut other = Client::connect(&s).await;
     other.trust().await;
