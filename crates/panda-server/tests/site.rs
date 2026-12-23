@@ -222,7 +222,9 @@ async fn the_page_and_its_frame_in_a_restricted_library() {
         assert_eq!(header(&h, "access-control-allow-origin"), Some("*"));
     }
     // another page of the site is no file of the frame's: a link opens it
-    let (status, _) = http_get(s.addr, &format!("{frame}other/"), &[]).await;
+    // (shown in the frame itself, it is the built one's: below)
+    let fetched = [("Sec-Fetch-Dest", "empty")];
+    let (status, _) = http_get(s.addr, &format!("{frame}other/"), &fetched).await;
     assert_eq!(status, 404);
     let l = c
         .request(json!({"t": "site-link", "url": "other/#x"}))
@@ -247,6 +249,156 @@ async fn the_page_and_its_frame_in_a_restricted_library() {
         .filter(|f| f.starts_with("blog"))
         .collect();
     assert_eq!(made.len(), 5, "{made:?}");
+}
+
+/// The next `site-built` that is not of a build's start.
+async fn built(c: &mut Client) -> Value {
+    loop {
+        let m = c.event("site-built").await;
+        if m.get("building").is_none() {
+            return m;
+        }
+    }
+}
+
+const LISTED: &str = r#"
+[site]
+title = "Made up"
+theme = "para"
+
+[[collections]]
+dir = "posts"
+listed = true
+
+[files]
+static = ""
+
+[search]
+"#;
+
+/// A post of the listed site, with a date and a tag.
+fn post(title: &str) -> String {
+    format!("---\ntitle: {title}\ndate: 2026-01-02\ntags: [made]\n---\n\nText of it.\n")
+}
+
+/// The whole site is built behind the note's page: a page only the build
+/// makes is a link the frame follows, served under the page's own policy;
+/// a note saved is in it after the next build; nothing of it is written in
+/// the library.
+#[tokio::test]
+async fn the_whole_site_is_built_behind_the_page() {
+    let s = server().await;
+    let site = s.library.path().join("blog");
+    std::fs::write(site.join("parasite.toml"), LISTED).unwrap();
+    std::fs::write(site.join("posts/note.md"), post("First")).unwrap();
+    std::fs::write(site.join("posts/other.md"), post("Second")).unwrap();
+    s.state
+        .sites
+        .set_build_limits(Duration::from_millis(100), Duration::from_secs(60));
+    let mut c = Client::connect(&s).await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    let p = page(&mut c).await;
+    let frame = p["frame"].as_str().unwrap().to_string();
+    // (asked for before the build ended: waited for)
+    let (status, _) = http_get(
+        s.addr,
+        &format!("{frame}pagefind/pagefind-entry.json"),
+        &[("Sec-Fetch-Dest", "empty")],
+    )
+    .await;
+    assert_eq!(status, 200);
+    let b = built(&mut c).await;
+    assert!(b.get("failed").is_none(), "{b}");
+    assert_eq!(b["changed"], true, "{b}");
+    // the front page: a list of the posts, no note's
+    let l = c.request(json!({"t": "site-link", "url": ""})).await;
+    assert_eq!((&l["note"], &l["page"]), (&json!(""), &json!(true)), "{l}");
+    let l = c.request(json!({"t": "site-link", "url": "no/"})).await;
+    assert!(l.get("page").is_none() && l["note"] == "", "{l}");
+    let dest = [("Sec-Fetch-Dest", "iframe")];
+    let (status, answer) = http_get(s.addr, &frame, &dest).await;
+    assert_eq!(status, 200, "{answer}");
+    let (h, body) = parts(&answer);
+    assert!(
+        body.contains("First") && body.contains("Second") && !body.contains("Third"),
+        "{body}"
+    );
+    let csp = header(&h, "content-security-policy").unwrap();
+    assert!(
+        csp.starts_with("sandbox allow-scripts; default-src 'none'") && !csp.contains("wasm"),
+        "{csp}"
+    );
+    assert!(body.contains("panda: \"ready\""), "Panda's script in it");
+    // search's scripts are files of the site's output: not run here
+    let script = [("Sec-Fetch-Dest", "script")];
+    for (u, want) in [("pagefind/pagefind.js", 404), ("assets/para.js", 200)] {
+        let (status, _) = http_get(s.addr, &format!("{frame}{u}"), &script).await;
+        assert_eq!(status, want, "{u}");
+    }
+    // a title changed: the list has it once the note is saved
+    let at = "---\ntitle: ".len();
+    c.request(
+        json!({"t": "push", "path": "blog/posts/note.md", "version": 0,
+        "updates": [{"client": "test", "changes": insert(post("First").len(), at, "Third ")}]}),
+    )
+    .await;
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let b = built(&mut c).await;
+        let (_, answer) = http_get(s.addr, &frame, &dest).await;
+        if answer.contains("Third First") {
+            assert_eq!(b["changed"], true, "{b}");
+            break;
+        }
+        assert!(Instant::now() < until, "{answer}");
+    }
+    assert!(!site.join("output").exists());
+    let made = files_under(s.library.path());
+    let made: Vec<_> = made.iter().filter(|f| f.starts_with("blog")).collect();
+    assert_eq!(made.len(), 5, "{made:?}");
+}
+
+/// In a trusted library the site's search runs: its scripts are given, and
+/// its wasm may be compiled.
+#[tokio::test]
+async fn a_trusted_sites_search_runs() {
+    let s = server().await;
+    let site = s.library.path().join("blog");
+    std::fs::write(site.join("parasite.toml"), LISTED).unwrap();
+    std::fs::write(site.join("posts/other.md"), post("Second")).unwrap();
+    let mut c = Client::connect(&s).await;
+    c.trust().await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    let frame = page(&mut c).await["frame"].as_str().unwrap().to_string();
+    let b = built(&mut c).await;
+    assert!(b.get("failed").is_none(), "{b}");
+    let script = [("Sec-Fetch-Dest", "script")];
+    let (status, answer) = http_get(s.addr, &format!("{frame}pagefind/pagefind.js"), &script).await;
+    assert_eq!(status, 200, "{answer}");
+    let (_, answer) = http_get(s.addr, &frame, &[("Sec-Fetch-Dest", "iframe")]).await;
+    assert!(answer.contains("'wasm-unsafe-eval'"), "{answer}");
+}
+
+/// One page that cannot be built stops no other, and is said.
+#[tokio::test]
+async fn a_page_that_fails_is_said_and_the_rest_built() {
+    let s = server().await;
+    let site = s.library.path().join("blog");
+    std::fs::write(site.join("parasite.toml"), LISTED).unwrap();
+    std::fs::write(
+        site.join("posts/bad.md"),
+        "---\ntitle: Bad\nbibliography: none.bib\n---\n\nSee @a.\n",
+    )
+    .unwrap();
+    std::fs::write(site.join("posts/other.md"), post("Second")).unwrap();
+    let mut c = Client::connect(&s).await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    let frame = page(&mut c).await["frame"].as_str().unwrap().to_string();
+    let b = built(&mut c).await;
+    assert!(b["failed"].as_str().unwrap().contains("bad"), "{b}");
+    let (status, answer) = http_get(s.addr, &frame, &[("Sec-Fetch-Dest", "iframe")]).await;
+    assert_eq!(status, 200);
+    assert!(answer.contains("Second"), "{answer}");
 }
 
 #[tokio::test]

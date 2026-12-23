@@ -71,3 +71,4 @@ Open each of these from the files at the left:
 
 These pages are also a web site, made by [para](https://github.com/ickc/parasite) from this folder and the few lines of `parasite.toml`.
 Click the globe at the top, or choose "Site view" in Panda's menu: the note you are writing shows as its page of the site, with the site's look and its links.
+Its links walk the site: each page opens with its text beside it.

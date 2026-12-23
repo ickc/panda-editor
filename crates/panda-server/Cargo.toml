@@ -39,9 +39,8 @@ tokio-native-tls = { workspace = true, optional = true }
 tokio-tungstenite = { workspace = true, optional = true }
 # the Site view (the `site` feature; DESIGN, "The Site view"): para.site's
 # library, a sibling folder as pandadown is (GPL-2.0-or-later),
-# with what starts a process (a trusted site's external filters) and
-# nothing else: no search, no OpenCC (whole-site steps a preview never
-# takes). Used by the worker (`panda-site`) only: `panda` never refers to
+# with what starts a process (a trusted site's external filters), search
+# and OpenCC (the whole site's). Used by the worker (`panda-site`) only: `panda` never refers to
 # it, so does not link libpandoc (found at build time as libpandoc-rs
 # finds it, `LIBPANDOC_PREFIX`).
 parasite = { path = "../../../parasite/parasite", default-features = false, optional = true }
@@ -93,7 +92,7 @@ jupyter = [
 # plain `cargo build` do not have. On for the dev server
 # (scripts/deploy-dev). Without it none of it is compiled, and `hello`
 # says nothing of it.
-site = ["site-view", "dep:parasite", "parasite/libpandoc", "parasite/subprocess", "dep:libpandoc-sys", "dep:libpandoc", "dep:toml"]
+site = ["site-view", "dep:parasite", "parasite/libpandoc", "parasite/subprocess", "parasite/search", "parasite/opencc", "dep:libpandoc-sys", "dep:libpandoc", "dep:toml"]
 # The Site view with no pandoc of Panda's own (DESIGN, "The Site view in the
 # App Store build"): para in the server's process, its pandoc
 # libpandoc.wasm run by a page (`engine/`) that the application shows in a
@@ -104,6 +103,8 @@ site-store = [
     "site-view",
     "dep:parasite",
     "parasite/webview",
+    "parasite/search",
+    "parasite/opencc",
     "dep:hyper",
     "dep:hyper-util",
     "dep:http-body-util",

@@ -76,10 +76,11 @@
     let url;
     try {
       // a link from the site's root (`/x`): from the frame's site root,
-      // which is not its origin's (DESIGN, "The frame")
+      // which is not its origin's (DESIGN, "The frame"); one a script made
+      // from the frame's address (Pagefind's results) has it already
       const root = /^\/site\/[0-9a-f]{32}\//.exec(location.pathname);
       url =
-        root !== null && raw.startsWith("/") && !raw.startsWith("//")
+        root !== null && raw.startsWith("/") && !raw.startsWith("//") && !raw.startsWith(root[0])
           ? new URL(raw.slice(1), location.origin + root[0])
           : new URL(raw, document.baseURI);
     } catch {
@@ -93,6 +94,25 @@
     e.stopImmediatePropagation();
     say({ panda: "link", href: url.href });
   };
+  // A search box (a form sent by GET): the sandbox sends no form, so its
+  // address is told as a link's. (After the site's own listeners, which may
+  // have taken it.)
+  const send = (e, form) => {
+    if (e.defaultPrevented || form === null || form.method !== "get") return;
+    e.preventDefault();
+    const url = new URL(form.action);
+    url.search = new URLSearchParams([...new FormData(form)].filter((f) => typeof f[1] === "string")).toString();
+    say({ panda: "link", href: url.href });
+  };
+  addEventListener("keydown", (e) => {
+    const t = e.target;
+    if (e.key === "Enter" && !e.isComposing && t instanceof HTMLInputElement) send(e, t.form);
+  });
+  addEventListener("click", (e) => {
+    const b = e.target instanceof Element ? e.target.closest("button, input[type=submit]") : null;
+    if (b !== null && b.type === "submit") send(e, b.form);
+  });
+
   addEventListener("click", follow, true);
   addEventListener("auxclick", follow, true);
 

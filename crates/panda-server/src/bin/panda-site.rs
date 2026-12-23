@@ -3,9 +3,10 @@
 //! beside its own program, at the first Site view of its library, and
 //! speaks to it in frames on its standard input and output
 //! (`site/wire.rs`): it opens the library's sites asked for with para
-//! (`parasite::Site::open`, the trust given, each site's cache a folder of
-//! CACHE and its output a folder of that which is never written) and
-//! answers `preview`, `resource`, `page_url` and `warnings`, nothing else.
+//! (`site/whole.rs`: the trust given, each site's cache a folder of CACHE
+//! and its output a folder of that, never the site's own) and answers
+//! `preview`, `resource`, `output`, `page_url`, `warnings` and `build`,
+//! nothing else.
 //! It is the only program of Panda's that links libpandoc: the server's
 //! process stays light, and a render can be stopped by ending this one.
 //! One per library: libpandoc compiles its wasm module once per process,
@@ -24,6 +25,8 @@
 
 #[path = "../site/env.rs"]
 mod env;
+#[path = "../site/whole.rs"]
+mod whole;
 #[path = "../site/wire.rs"]
 mod wire;
 
@@ -38,7 +41,7 @@ use serde_json::{Value, json};
 /// A site opened, and its renders' queue (one at a time, in order, apart
 /// from the other answers and from the other sites').
 struct Open {
-    site: Arc<parasite::Site>,
+    site: Arc<whole::Whole>,
     /// What the worker says of the site besides para (its environment).
     said: Vec<String>,
     renders: mpsc::Sender<(Value, PathBuf, String)>,
@@ -94,7 +97,7 @@ fn main() {
             ("open", _) => match open(&library, &cache, &text("root"), &text("cache"), trust) {
                 Ok((site, said)) => {
                     opened += 1;
-                    let warnings = [site.warnings(), &said[..]].concat();
+                    let warnings = [site.site().warnings(), &said[..]].concat();
                     sites.insert(opened, Open::new(site, said, out.clone()));
                     send(
                         &out,
@@ -111,7 +114,7 @@ fn main() {
             }
             (_, None) => send(&out, json!({"id": id, "error": "no such site"}), b""),
             ("warnings", Some(o)) => {
-                let warnings = [o.site.warnings(), &o.said[..]].concat();
+                let warnings = [o.site.site().warnings(), &o.said[..]].concat();
                 send(
                     &out,
                     json!({"id": id, "ok": true, "warnings": warnings}),
@@ -122,6 +125,26 @@ fn main() {
                 let body = String::from_utf8_lossy(&frame.body).into_owned();
                 let _ = o.renders.send((id, PathBuf::from(text("source")), body));
                 Ok(())
+            }
+            // (on a thread of its own: pages are made and answers given
+            // meanwhile)
+            ("build", Some(o)) => {
+                let (site, out) = (o.site.clone(), out.clone());
+                std::thread::spawn(move || {
+                    let head = match site.build() {
+                        Ok(b) => {
+                            json!({"id": id, "ok": true, "changed": b.changed, "failed": b.failed})
+                        }
+                        Err(e) => json!({"id": id, "error": e}),
+                    };
+                    let _ = send(&out, head, b"");
+                });
+                Ok(())
+            }
+            ("output", Some(o)) => {
+                let file = o.site.output(&text("url"));
+                let path = file.as_deref().map_or(Value::Null, path_text);
+                send(&out, json!({"id": id, "path": path}), b"")
             }
             ("resource", Some(o)) => match o.site.resource(&text("url")) {
                 Some(parasite::Resource::Bytes { bytes }) => {
@@ -142,7 +165,7 @@ fn main() {
             },
             ("page_url", Some(o)) => send(
                 &out,
-                json!({"id": id, "url": o.site.page_url(Path::new(&text("source")))}),
+                json!({"id": id, "url": o.site.site().page_url(Path::new(&text("source")))}),
                 b"",
             ),
             _ => send(&out, json!({"id": id, "error": "no such request"}), b""),
@@ -155,12 +178,12 @@ fn main() {
 }
 
 impl Open {
-    fn new(site: Arc<parasite::Site>, said: Vec<String>, out: Arc<Mutex<File>>) -> Open {
+    fn new(site: Arc<whole::Whole>, said: Vec<String>, out: Arc<Mutex<File>>) -> Open {
         let (renders, todo) = mpsc::channel::<(Value, PathBuf, String)>();
         let s = site.clone();
         std::thread::spawn(move || {
             for (id, source, text) in todo {
-                let _ = match s.preview(&source, &text) {
+                let _ = match s.site().preview(&source, &text) {
                     Ok(page) => send(&out, json!({"id": id, "ok": true}), &page),
                     Err(e) => send(&out, json!({"id": id, "error": e.to_string()}), b""),
                 };
@@ -201,7 +224,7 @@ fn open(
     root: &str,
     name: &str,
     trust: parasite::Trust,
-) -> Result<(Arc<parasite::Site>, Vec<String>), String> {
+) -> Result<(Arc<whole::Whole>, Vec<String>), String> {
     let within = |p: &Path| p.components().all(|c| matches!(c, Component::Normal(_)));
     let name = Path::new(name);
     if !within(Path::new(root)) || !within(name) || name.components().count() != 1 {
@@ -220,14 +243,10 @@ fn open(
         }
     }
     let options = parasite::Options {
-        output: Some(cache.join("output-never-written")),
-        cache: Some(cache.join("cache")),
         programs,
         ..parasite::Options::default()
     };
-    parasite::Site::open(library.join(root), trust, options)
-        .map(|s| (Arc::new(s), said))
-        .map_err(|e| e.to_string())
+    whole::Whole::open(library.join(root), trust, &cache, options).map(|s| (Arc::new(s), said))
 }
 
 /// The frames' output and input, on descriptors of their own

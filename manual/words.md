@@ -122,11 +122,14 @@ This manual is such a site, so you can try it here.
   Scrolling the Site view with the pointer in it moves the editor the same way.
   Clicking a heading in the Site view puts the cursor on that heading in the editor.
   A heading the page has no matching id for is skipped.
-- **Links.** A link to another note of the site opens that note; other links open in a new browser tab, as the preview's do.
-- **In a restricted library**, the page loads nothing from other hosts (a theme's web fonts or MathJax from a CDN do not load), runs none of the site's own scripts (its theme's do run), and of the site's filters only its wasm filters run; the status line says so once (its × puts the words away), and "Trust this library", under the shield, lifts it.
+- **The whole site.** Behind the note's page Panda builds the rest of the site, into a folder of its own and never into yours, and again two seconds after each save.
+  So the page has its sidebars and menus, and you can walk the site in the Site view: click its title for the front page, a tag for its posts.
+  A page that is no note of yours (a list of posts, a tag, the search) shows with a strip above it: the arrow goes back, and it follows what you save.
+  What could not be built is said in the status line; the rest is there.
+- **Links.** A link to another note of the site opens that note; links to other sites open in a new browser tab, as the preview's do.
+- **In a restricted library**, the page loads nothing from other hosts (a theme's web fonts or MathJax from a CDN do not load), runs none of the site's own scripts (its theme's do run), finds nothing in the site's search, and of the site's filters only its wasm filters run; the status line says so once (its × puts the words away), and "Trust this library", under the shield, lifts it.
 - **A site's programs, in a trusted library.** When the site's folder, or a folder above it in the library, has a pixi environment (a `pixi.toml`, or a `pyproject.toml` with a pixi table, and `pixi install` run there), the programs the site's build starts (filters such as `pandoc-crossref` or `pantable`, `pdf2svg`) are found in that environment first, as `pixi run` would find them.
   Panda never installs it: if the environment is not installed, the status line says so once, with the folder to run `pixi install` in.
   A restricted library never uses it.
-  The Mac application cannot run them: macOS's sandbox runs no program from a folder you opened.
-- **What it is not.** The Site view shows the one note's page: no listings, no search, no site sidebar or other pages are made.
-  To see the whole site, build it with para.
+  The App Store's build of the Mac application cannot run them: macOS's sandbox runs no program from a folder you opened.
+- **What it is not.** The site is not published, and your own output folder is not touched: for that, build it with para.

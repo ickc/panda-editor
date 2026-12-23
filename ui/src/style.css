@@ -2387,6 +2387,32 @@ body[data-site="on"] #site-frame {
   display: block;
   background: #fff;
 }
+/* A page the site makes shown in it (a list of posts, a tag's): which, and
+   the way back. */
+#preview-pane:has(> #site-walk:not([hidden])) {
+  display: flex;
+  flex-direction: column;
+}
+#site-walk:not([hidden]) {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.25rem 0.5rem;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  background: var(--ground);
+  font-size: 13px;
+}
+#site-address {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#site-walk ~ #site-frame {
+  flex: 1;
+  min-height: 0;
+}
 /* ---- the live panel (live.ts): over the preview, which stays as it is
    under it ---- */
 #preview-pane {

@@ -731,12 +731,14 @@ preview.trusted = () => library.trusted;
 const liveForEditor: LiveHooks = { open: (t) => live.show(t), trusted: () => library.trusted };
 /** The Site view (siteview.ts; DESIGN, "The Site view's page"): a note of
  * a para site as para builds it, in the preview's place, when chosen. */
-const siteView = new SiteView(element<HTMLIFrameElement>("site-frame"), {
+const siteBack = element<HTMLButtonElement>("site-back");
+iconButton(siteBack, "arrow-left", "Back", "Back to the page before");
+const siteView = new SiteView(element<HTMLIFrameElement>("site-frame"), { bar: element("site-walk"), back: siteBack, address: element("site-address") }, {
   start: async (path) => {
     await conn.request({ t: "site", path });
   },
   stop: (path) => void conn.request({ t: "site", path, on: false }).catch(() => {}),
-  link: async (url) => (await conn.request({ t: "site-link", url })).note,
+  link: (url) => conn.request({ t: "site-link", url }),
   // (a link between notes, as the preview's: the note it is in kept open)
   openNote: (path, fragment) => {
     keepTab(current());
@@ -3109,6 +3111,9 @@ conn.onEvent((e) => {
       break;
     case "site-page":
       siteView.event(e);
+      break;
+    case "site-built":
+      siteView.built(e);
       break;
     case "saved":
       status.fail("");

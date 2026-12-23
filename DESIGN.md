@@ -1368,17 +1368,46 @@ In a trusted library, still: the most it can do is keep **one thread stuck, unti
 
 ## The Site view
 
-A second view of a note that is in a **para site** (a folder with a `parasite.toml`): the page [parasite](https://github.com/ickc/parasite) makes of the note's text now, saved or not, with the site's theme, filters and links.
+A second view of a note that is in a **para site** (a folder with a `parasite.toml`): the page [parasite](https://github.com/ickc/parasite) makes of the note's text now, saved or not, with the site's theme, filters and links, and behind it the whole site as saved.
 The preview is not changed and stays the same for every note.
 
 **Finding and opening.**
 The site is the nearest folder at or above the note, within the library, that holds `parasite.toml`.
 It is opened at the first Site view of one of its notes, again when the editor saves a file of the site that is not a note, and when the library's trust changes.
-Its cache is in the data folder; its output folder is never written.
+Its cache is in the data folder, and so is what is built of it; its own output folder is never written.
 
 **Rendering.**
 500 ms after the last change; **one render at a time a site**, the newest text waiting and older ones dropped, so a slow page throttles itself.
 A render past 10 s is stopped and said, the last page staying; a worker's first page has 120 s.
+
+### The whole site
+
+`site/whole.rs`, `Slot::build` in `site.rs`.
+The note's page comes first and waits for nothing.
+Then the whole site is built behind it into the cache's `output` folder, and built again 2 s after the last save in the site (`SITE_BUILD_PAUSE`), at a new Site view of it, and when it is opened again.
+para writes only what changed.
+
+**Why a build and not pages made when asked for**: a list of posts, a tag's page, a sidebar and search need every page read, which is most of a build's work.
+First builds, on 32 threads trusted and 16 restricted:
+
+| site | trusted | restricted, pandoc compiled before | nothing changed since |
+|---|---|---|---|
+| 55 sources, 72 files of search | 2.4 s | 2.6 s | 0.1 s |
+| 90 sources, 261 images | 2.4 s | 3.5 s | 0.4 s |
+| 127 sources | 1.2 s | 1.7 s | 0.02 s |
+| Panda's manual, 11 sources | | 0.4 s | |
+
+- **A build opens the site anew and takes the old one's place when it ends**, so that no page of the note's waits for one, and the note's page then has the new build's lists and links.
+  It is made again only if the build wrote something, and sent only if it differs.
+- **What is served from it**: whatever para's `resource` does not name (a sidebar's file, the graph's data, search), and a page shown in the frame that is not the note's, under the same policy and with the same script as the note's.
+  Nothing left by an earlier run is served before the first build ends; a page's request for such a file waits for that, 10 s at most.
+- **A link to a page only the build makes** is followed in the frame (`site-link` answers `page`), with a strip above it: the way back and the address.
+  A link to a note opens the note.
+  Followed before the first build ended, it opens when that ends.
+- **A page that fails stops no other**: it is said, and the rest is there.
+- **A build past 10 minutes** (`SITE_BUILD_TIME`) is stopped with its worker, and none is started until `parasite.toml` is saved: it is for a filter that never ends.
+- **A restricted library's search finds nothing**: Pagefind's scripts are files of the output, where a site can put files too, so the rule of "Scripts in a restricted library" refuses them.
+- **Disk**: a copy of the site's output, with its static files, in the data folder.
 
 ### The worker
 
@@ -1416,7 +1445,7 @@ A file is made canonical and, in a restricted library, must be within the site o
 ### The policies
 
 - **Restricted**: every source is the capability's own path; no inline script, no other host, no frame, worker, object or form.
-- **Trusted**: inline scripts and `https:` hosts too, as the live site has; still no origin, worker, form or plugin.
+- **Trusted**: inline scripts, wasm (the site's search) and `https:` hosts too, as the live site has; still no origin, worker, form or plugin.
 
 ### Scripts in a restricted library
 
@@ -1461,7 +1490,11 @@ The build outside the sandbox has no such limit.
   The run of children that differ is replaced, MathJax asked for the new nodes only, and an event `panda:replaced` sent for a theme's scripts.
   Another head or address, or a live page that no longer matches the copy, loads the page again at the same scroll.
 - **Kept together by headings**: ids are explicit or by pandoc's `auto_identifiers` rule.
-- **Links**: a note of the site opens in Panda (`site-link` names it); other addresses open as the preview's do.
+- **One address at a time**: the frame is given its next address once the last has arrived (its `load`, its script's `ready`, or 3 s).
+  WebKit loses an address set while another is on its way, and the frame stays where it was, blank or on the old page, with nothing said: 20 of 4,233 tries, and none of 3,929 with the rule.
+  Chromium and Firefox lost none.
+- **Links**: a note of the site opens in Panda (`site-link` names it), a page only the site's build makes shows in the frame ("The whole site"); other addresses open as the preview's do.
+  The sandbox sends no form, so the frame's script tells a search box's address as a link's.
 
 ## The Site view in the App Store build
 

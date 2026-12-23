@@ -12,6 +12,8 @@ use panda_core::{memory, style};
 
 use crate::AppState;
 use crate::docs::{ConnId, Doc, Outbox, Refusal};
+#[cfg(feature = "site-view")]
+use crate::site::Link;
 
 /// What a build without the Site view answers its requests with.
 #[cfg(not(feature = "site-view"))]
@@ -240,8 +242,19 @@ impl Conn {
             return self.refuse(Some(id), ErrorCode::Site, "No Site view is on.");
         };
         let view = view.view();
-        let note = blocking(move || Ok(view.link(&url))).await;
-        self.answer(id, note, |note| Answer::SiteLink { note });
+        let link = blocking(move || Ok(view.link(&url))).await;
+        self.answer(id, link, |link| {
+            let (page, building) = (link == Link::Page, link == Link::Building);
+            let note = match link {
+                Link::Note(n) => n,
+                _ => String::new(),
+            };
+            Answer::SiteLink {
+                note,
+                page,
+                building,
+            }
+        });
     }
 
     #[cfg(not(feature = "site-view"))]

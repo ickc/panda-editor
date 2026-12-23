@@ -788,7 +788,7 @@ export interface Answers {
   menus: Record<string, never>;
   /** `site`: the site's folder ("" its root); with `on` false, nothing. */
   site: { site?: string };
-  "site-link": { note: string };
+  "site-link": { note: string; page?: boolean; building?: boolean };
 }
 
 export type LineEnding = "lf" | "crlf" | "cr";
@@ -901,6 +901,11 @@ export type ServerEvent =
       preparing?: boolean;
       warnings?: string[];
     }
+  /** The whole site of the Site view's note was built (added 2026-12-23),
+   * or (`building`) is being built for the first time since it was opened;
+   * `changed`: something of it was written; `failed`: what could not be
+   * built, the rest was. */
+  | { t: "site-built"; path: string; building?: boolean; changed?: boolean; failed?: string }
   /** An error that answers no request (a save that failed). */
   | { t: "error"; code: string; message: string };
 

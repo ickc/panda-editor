@@ -41,6 +41,10 @@ exceptions = [
     # that comes from the IJG's libjpeg its licence, permissive too, with a
     # notice to keep (parasite accepts it in its about.toml)
     { crate = "jpeg-encoder", allow = ["IJG"] },
+    # Pagefind's, the whole site's search ("The whole site"): the Blue Oak
+    # Model License, permissive (parasite accepts it in its about.toml)
+    { crate = "minicbor", allow = ["BlueOak-1.0.0"] },
+    { crate = "minicbor-derive", allow = ["BlueOak-1.0.0"] },
 ]
 
 # this workspace's own crates (GPL-2.0-or-later, not published)
