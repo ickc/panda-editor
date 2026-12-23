@@ -1650,7 +1650,8 @@ impl View {
     }
 
     /// Follows the note: a page now, then one after each pause in its
-    /// changes, and one when the library's trust changes.
+    /// changes, and one when the library's trust changes, at once whatever
+    /// is being typed.
     async fn follow(self: Arc<View>) {
         let Some(sites) = self.sites.upgrade() else {
             return;
@@ -1670,32 +1671,43 @@ impl View {
                     if r.is_err() {
                         return;
                     }
-                    // a pause: no change for SITE_PAUSE
-                    loop {
+                    // a pause: no change for SITE_PAUSE. (A change of
+                    // trust does not wait for one; the page asked for then
+                    // has the text as it is, with what was typed so far.)
+                    again = loop {
                         tokio::select! {
                             () = self.end.notified() => return,
-                            () = tokio::time::sleep(SITE_PAUSE) => break,
+                            () = tokio::time::sleep(SITE_PAUSE) => break false,
                             r = changes.changed() => if r.is_err() { return },
+                            r = trust.changed() => {
+                                if r.is_err() {
+                                    return;
+                                }
+                                self.trust_changed(&mut trust).await;
+                                break true;
+                            }
                         }
-                    }
-                    again = false;
+                    };
                 }
                 r = trust.changed() => {
                     if r.is_err() {
                         return;
                     }
-                    // the frame's capability ends at once (it was made
-                    // under the other policy); the page made again
-                    let trusted = *trust.borrow_and_update();
-                    self.rotate();
-                    // (the site's worker ends at once: it was opened with
-                    // the other trust)
-                    let slot = self.slot.clone();
-                    let _ = tokio::task::spawn_blocking(move || slot.kill_unless(trusted)).await;
+                    self.trust_changed(&mut trust).await;
                     again = true;
                 }
             }
         }
+    }
+
+    /// The library's trust changed: the frame's capability ends at once (it
+    /// was made under the other policy), and so does the site's worker (it
+    /// was opened with the other trust). The page is then to be made again.
+    async fn trust_changed(&self, trust: &mut tokio::sync::watch::Receiver<bool>) {
+        let trusted = *trust.borrow_and_update();
+        self.rotate();
+        let slot = self.slot.clone();
+        let _ = tokio::task::spawn_blocking(move || slot.kill_unless(trusted)).await;
     }
 
     /// Whether `version` may be made again (once).

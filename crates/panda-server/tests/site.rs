@@ -885,6 +885,64 @@ async fn a_page_made_before_trust_was_taken_back_is_not_shown() {
     assert!(!policy.contains("'unsafe-inline' https:;"), "{policy}");
 }
 
+/// Trust taken back while the person types, with never a pause long enough
+/// for a page: the old frame ends all the same, and the page made then is
+/// restricted. (On a slow machine the typing may pause, which only makes
+/// this pass.)
+#[tokio::test]
+async fn trust_taken_back_while_typing_ends_the_frame_at_once() {
+    let s = server().await;
+    s.state.sites.set_opener(Arc::new(Held::default()));
+    let mut c = Client::connect(&s).await;
+    c.trust().await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    let p = page(&mut c).await;
+    let old = format!(
+        "{}{}",
+        p["frame"].as_str().unwrap(),
+        p["url"].as_str().unwrap()
+    );
+    assert_eq!(http_get(s.addr, &old, &[]).await.0, 200);
+    let mut other = Client::connect(&s).await;
+    let mut len = NOTE.encode_utf16().count();
+    let mut version = p["version"].as_u64().unwrap();
+    let (mut pushes, mut start) = (0, Instant::now());
+    let (mut gone, mut restricted) = (false, None);
+    while !(gone && restricted.is_some()) {
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "while typing: old frame gone {gone}, new page {restricted:?}"
+        );
+        let a = c
+            .request(
+                json!({"t": "push", "path": "blog/posts/note.md", "version": version,
+                "updates": [{"client": "test", "changes": insert(len, len, "a")}]}),
+            )
+            .await;
+        assert_eq!(a["accepted"], true, "{a}");
+        (len, version, pushes) = (len + 1, version + 1, pushes + 1);
+        if pushes == 3 {
+            let a = other.request(json!({"t": "trust", "trusted": false})).await;
+            assert_eq!(a["t"], "ok", "{a}");
+            start = Instant::now();
+        }
+        if pushes >= 3 {
+            gone = http_get(s.addr, &old, &[]).await.0 == 404;
+            restricted = c
+                .pending
+                .iter()
+                .find(|m| {
+                    m["t"] == "site-page" && m["html"].is_string() && m["frame"] != p["frame"]
+                })
+                .cloned();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let m = restricted.unwrap();
+    let policy = served_policy(&s, &m).await.expect("the new page");
+    assert!(!policy.contains("'unsafe-inline' https:;"), "{policy}");
+}
+
 #[tokio::test]
 async fn a_change_of_trust_ends_the_capability() {
     let s = server().await;
