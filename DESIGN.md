@@ -632,6 +632,7 @@ Strict JSON, every key optional; there is no settings screen.
 - The server changes those keys where they stand, or puts them in, and keeps every other byte (`user::with_look`); a file that is not JSON is left alone, and the page says so.
 - The request names a step or a ground (`look`), never a key or a value: nothing else in the file is ever a page's word.
 - A file that is a link is written where it leads, and the link stays; a file that is not there is made with Panda's own values.
+- Its folder is made at the first start, so that a file put there later is read without a restart.
 - The rest is the file's: the menu opens it in the application, and gives its path in a browser, but not where the pointer is a finger: a phone cannot go to a path.
 
 ```json

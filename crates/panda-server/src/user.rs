@@ -163,9 +163,9 @@ pub struct Watcher {
     _inner: notify::RecommendedWatcher,
 }
 
-/// Watches the files' folder and tells every page when either changed. A
-/// folder that is not there is not watched (the files are read at the next
-/// start); why is returned.
+/// Watches the files' folder and tells every page when either changed. The
+/// folder is made when it is not there (a first start), so that a file put
+/// in it later is read; why it cannot be watched is returned.
 pub fn watch(file: Arc<UserFile>, docs: Arc<Docs>) -> Result<Watcher, String> {
     let path = file.path().ok_or("no settings file")?;
     let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
@@ -191,6 +191,7 @@ pub fn watch(file: Arc<UserFile>, docs: Arc<Docs>) -> Result<Watcher, String> {
             let _ = tx.send(());
         }
     };
+    std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let mut inner = notify::RecommendedWatcher::new(handler, notify::Config::default())
         .map_err(|e| e.to_string())?;
     inner

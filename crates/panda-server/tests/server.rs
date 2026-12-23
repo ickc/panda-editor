@@ -1030,6 +1030,21 @@ async fn a_look_chosen_is_written_in_the_persons_settings() {
     assert_eq!(a["t"], "error", "{a}");
 }
 
+/// A first start, the folder of the settings not there: it is made, and a
+/// file put in it later is read without a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_made_after_a_first_start_are_read() {
+    let config = tempfile::tempdir().unwrap();
+    let file = config.path().join("config/panda/settings.json");
+    let s = start_with_user_settings(file.clone()).await;
+    let mut p = Client::connect(&s).await;
+    p.request(json!({"t": "hello", "protocol": 0, "client": "c"}))
+        .await;
+    std::fs::write(&file, r#"{"write": {"size": 20}}"#).unwrap();
+    let e = p.wait(|m| m["t"] == "settings").await;
+    assert_eq!(e["settings"]["write"]["size"], 20, "{e}");
+}
+
 /// The person's settings file (`panda_core::user`): in `hello`, and a
 /// `settings` event to every page when it changes; bad JSON says so and
 /// keeps the values.
