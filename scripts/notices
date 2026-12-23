@@ -53,7 +53,7 @@ vendored() {
 }
 if [ "$1" = server ]; then
     case "$target" in
-    *-linux-*) vendored "OpenSSL (Apache-2.0), built into panda" openssl-src openssl/LICENSE.txt >>"$out" ;;
+    *-linux-*) vendored "OpenSSL (Apache-2.0), built into panda (not into panda-site)" openssl-src openssl/LICENSE.txt >>"$out" ;;
     esac
     case "$target" in
     *-musl) vendored "mimalloc (MIT), the memory allocator of the musl builds" libmimalloc-sys c_src/mimalloc/v3/LICENSE >>"$out" ;;

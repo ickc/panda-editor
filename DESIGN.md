@@ -1564,6 +1564,7 @@ Before a stable version there are no numbered releases.
 - **OpenSSL is built into Linux's programs** (`native-tls`'s `vendored` feature, on in `scripts/build-release` only): RHEL 8 has OpenSSL 1.1 and the others 3, and a program linked to one fails on the other.
   The certificates trusted are the system's store, found at run time (`/etc/pki`, `/etc/ssl`; `SSL_CERT_FILE` and `SSL_CERT_DIR` override it).
   Two costs: an update of the system's OpenSSL does not reach Panda, whose releases must follow OpenSSL's; and a system's own TLS policy (RHEL's crypto policies) does not apply, Panda asking for TLS 1.2 or newer itself.
+  It is in `panda` only, never in `panda-site` (`scripts/try-release` checks): the worker loads libpandoc, which holds GPL-2.0-only packages, and OpenSSL's Apache-2.0 does not combine with those.
   rustls was not taken: `native-tls` stays the one interface, the system's own TLS on macOS, iOS and Windows.
 - **The Mac application**, both builds, is opened once on the machine that built it (`scripts/mac-smoke`).
   It is built for Apple silicon and, the GitHub build only, for Intel Macs, on an Intel runner: two applications, not one universal, each with one libpandoc.
