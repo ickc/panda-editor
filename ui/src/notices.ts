@@ -27,7 +27,7 @@ export interface NoticeLine {
  * an empty preview and no colours say nothing of why. The Site view's warnings and its restricted library's line
  * too: the page shows what para made of them, the shield says the
  * library is restricted. */
-export const DISMISSABLE: ReadonlySet<string> = new Set(["removed-on-disk", "code-plain", "site-warnings", "site-restricted"]);
+export const DISMISSABLE: ReadonlySet<string> = new Set(["removed-on-disk", "code-plain", "site-warnings", "site-restricted", "site-build"]);
 
 export class Notices {
   /** Each notice's words, by its key, in the order raised. */

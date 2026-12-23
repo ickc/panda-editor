@@ -14,8 +14,11 @@
 //!   note. The worker is killed when the library's trust changes, when a
 //!   render passes the time limit, and [`SITE_IDLE`] after the last view
 //!   of the library's sites ended (a site is let go then too). Its cache is in
-//!   Panda's data folder; its output is a folder of that cache that is
-//!   never written: the worker ([`Pages`]) has no `build` and no `update`.
+//!   Panda's data folder; so is its output, never the site's own.
+//! - **The whole site** (`Slot::build`, `site/whole.rs`): built behind the
+//!   note's page once that is made, and again [`SITE_BUILD_PAUSE`] after a
+//!   save in the site, writing what changed; what only a build makes
+//!   (listings, tags, sidebars, search) is served from it.
 //! - **Rendering** ([`View`]): the open note's text now, on a blocking
 //!   thread, when the view starts and after each pause in typing
 //!   ([`SITE_PAUSE`]); one render at a time per site, the newest text of
@@ -58,6 +61,8 @@ pub mod env;
 pub mod fetch;
 #[cfg(feature = "site-store")]
 pub mod store;
+#[cfg(feature = "site-store")]
+pub mod whole;
 pub mod wire;
 
 /// How long typing must pause before the Site view's page is made again:
@@ -93,6 +98,17 @@ pub const SITE_PREPARE_TIME: Duration = Duration::from_secs(180);
 /// ended (and a site once its last view ended): 60 s: a note closed and opened again, or another note,
 /// finds it open; one left alone gives its memory back.
 pub const SITE_IDLE: Duration = Duration::from_secs(60);
+
+/// How long after a save in a site the whole of it is built again: 2 s, so
+/// that typing with autosave does not build at each pause. A build that
+/// writes one page takes 20 to 400 ms on the largest sites measured.
+pub const SITE_BUILD_PAUSE: Duration = Duration::from_secs(2);
+
+/// How long building a whole site may take before it is stopped (its
+/// worker killed) and the person told: 10 minutes. A first build of a site
+/// of 100 pages takes 1 to 4 s, restricted or not; this is for a filter
+/// that never ends, not for a large site.
+pub const SITE_BUILD_TIME: Duration = Duration::from_secs(600);
 
 /// The most a page sent to a page may be, as for the preview.
 pub const SITE_MAX: usize = RENDERED_MAX;
@@ -150,9 +166,18 @@ pub enum Resource {
     Page(PathBuf),
 }
 
-/// What the Site view may ask of an opened site. Never a build or an
-/// update: the editor writes nothing of a site's output (DESIGN, "The Site
-/// view").
+/// What a build of the whole site did.
+#[derive(Clone, Debug, Default)]
+pub struct Built {
+    /// Whether an output was written.
+    pub changed: bool,
+    /// What could not be built, in para's words; the rest was.
+    pub failed: Option<String>,
+}
+
+/// What the Site view may ask of an opened site. A build writes into
+/// Panda's own folder for the site, never its output (DESIGN, "The whole
+/// site").
 pub trait Pages: Send + Sync {
     /// The page of `source` (from the site's folder) made from `text`.
     fn preview(&self, source: &Path, text: &str) -> Result<Vec<u8>, String>;
@@ -162,6 +187,15 @@ pub trait Pages: Send + Sync {
     fn page_url(&self, source: &Path) -> Option<String>;
     /// What opening the site left out, and why.
     fn warnings(&self) -> Vec<String>;
+    /// Builds what is out of date of the whole site; the answers to the
+    /// others are the new build's once it ends, and none waits for it.
+    fn build(&self) -> Result<Built, String> {
+        Ok(Built::default())
+    }
+    /// The file the last build made at `url`; none before the first.
+    fn output(&self, _url: &str) -> Option<PathBuf> {
+        None
+    }
     /// Ends it at once (its worker killed, and with it the library's other
     /// sites): what runs fails.
     fn stop(&self) {}
@@ -643,6 +677,22 @@ impl Pages for WorkerPages {
         self.warnings.clone()
     }
 
+    fn build(&self) -> Result<Built, String> {
+        let head = serde_json::json!({"op": "build", "site": self.site});
+        let f = self.worker.call(head, b"", None)?;
+        let failed = f.head.get("failed").and_then(serde_json::Value::as_str);
+        Ok(Built {
+            changed: f.head.get("changed").and_then(serde_json::Value::as_bool) == Some(true),
+            failed: failed.map(String::from),
+        })
+    }
+
+    fn output(&self, url: &str) -> Option<PathBuf> {
+        let head = serde_json::json!({"op": "output", "site": self.site, "url": url});
+        let f = self.worker.call(head, b"", Some(SITE_TIME)).ok()?;
+        f.head.get("path")?.as_str().map(PathBuf::from)
+    }
+
     fn stop(&self) {
         self.worker.stop();
     }
@@ -684,6 +734,8 @@ pub struct Sites {
     limits: Mutex<(Duration, Duration, Duration)>,
     /// [`SITE_PREPARE_TIME`], but in the tests.
     prepare_limit: Mutex<Duration>,
+    /// [`SITE_BUILD_PAUSE`] and [`SITE_BUILD_TIME`], but in the tests.
+    build_limits: Mutex<(Duration, Duration)>,
     /// The opener of a build without pandoc (`site-store`): its engine
     /// page's routes reach it here.
     #[cfg(feature = "site-store")]
@@ -696,6 +748,9 @@ struct Slot {
     rel: String,
     root: PathBuf,
     state: Mutex<SlotState>,
+    /// The opening ([`Opened::open`]) whose first build of the whole site
+    /// ended, or was given up; 0: none.
+    built: tokio::sync::watch::Sender<u64>,
 }
 
 #[derive(Default)]
@@ -718,6 +773,14 @@ struct SlotState {
     /// The newest render each view waits for (one each: the newest text
     /// wins).
     waiting: Vec<Job>,
+    /// The whole site is being built, and is to be again after.
+    building: bool,
+    build_again: bool,
+    /// Its build passed the limit: none is started until its config is
+    /// saved.
+    build_stopped: bool,
+    /// Counts the saves, for the pause after the last.
+    saves: u64,
 }
 
 #[derive(Clone)]
@@ -764,6 +827,9 @@ pub struct View {
     told: AtomicU64,
     /// The last version made again as its worker ended under it.
     retried: AtomicU64,
+    /// The version of the page the connection has (`u64::MAX`: none, or
+    /// something else was said since).
+    has: AtomicU64,
 }
 
 struct Cap {
@@ -826,6 +892,7 @@ impl Sites {
             runtime: Mutex::new(None),
             limits: Mutex::new((SITE_TIME, SITE_OPEN_TIME, SITE_IDLE)),
             prepare_limit: Mutex::new(SITE_PREPARE_TIME),
+            build_limits: Mutex::new((SITE_BUILD_PAUSE, SITE_BUILD_TIME)),
             #[cfg(feature = "site-store")]
             store,
         })
@@ -879,6 +946,13 @@ impl Sites {
     #[doc(hidden)]
     pub fn set_prepare_limit(&self, limit: Duration) {
         *lock(&self.prepare_limit) = limit;
+    }
+
+    /// How long after a save the site is built, and how long that may take
+    /// (the tests': [`SITE_BUILD_PAUSE`], [`SITE_BUILD_TIME`]).
+    #[doc(hidden)]
+    pub fn set_build_limits(&self, pause: Duration, time: Duration) {
+        *lock(&self.build_limits) = (pause, time);
     }
 
     /// The process numbers of the workers running (the tests').
@@ -952,6 +1026,7 @@ impl Sites {
                         root: self.shared.library.root().join(&rel),
                         rel: rel.clone(),
                         state: Mutex::default(),
+                        built: tokio::sync::watch::Sender::new(0),
                     })
                 })
                 .clone()
@@ -973,19 +1048,23 @@ impl Sites {
             asked: AtomicU64::new(u64::MAX),
             told: AtomicU64::new(0),
             retried: AtomicU64::new(u64::MAX),
+            has: AtomicU64::new(u64::MAX),
         });
         lock(&self.caps).insert(token, view.clone());
         if let Some(h) = lock(&self.runtime).clone() {
             h.spawn(view.clone().follow());
         }
+        // (open already, for another view: what another program changed
+        // meanwhile)
+        view.slot.build(self);
         Ok((ViewHandle(view), rel))
     }
 
     /// A save of the editor's wrote `file`: a site whose config it is, or
     /// another file of whose (a theme's template, a sidebar's file, its
     /// metadata) that is not a note, is opened again, and its views' pages
-    /// made again. (Nothing on disk is watched: DESIGN, "The Site view".)
-    pub fn saved(&self, file: &Path) {
+    /// made again; a note's is built again. (Nothing on disk is watched: DESIGN, "The Site view".)
+    pub fn saved(self: &Arc<Sites>, file: &Path) {
         let note = file
             .extension()
             .and_then(|e| e.to_str())
@@ -994,19 +1073,28 @@ impl Sites {
         for slot in slots {
             let config =
                 file.file_name().is_some_and(|n| n == CONFIG) && file.parent() == Some(&slot.root);
-            if !(config || (!note && file.starts_with(&slot.root))) {
+            if !(config || file.starts_with(&slot.root)) {
+                continue;
+            }
+            if !config && note {
+                slot.build_later(self);
                 continue;
             }
             slot.close();
-            let views: Vec<Arc<View>> = lock(&self.caps)
-                .values()
-                .filter(|v| Arc::ptr_eq(&v.slot, &slot))
-                .cloned()
-                .collect();
-            for v in views {
+            lock(&slot.state).build_stopped = false;
+            for v in self.views_of(&slot) {
                 v.ask(true);
             }
         }
+    }
+
+    /// The live views of `slot`'s site.
+    fn views_of(&self, slot: &Arc<Slot>) -> Vec<Arc<View>> {
+        lock(&self.caps)
+            .values()
+            .filter(|v| Arc::ptr_eq(&v.slot, slot))
+            .cloned()
+            .collect()
     }
 
     fn cache_of(&self, slot: &Slot) -> PathBuf {
@@ -1100,6 +1188,7 @@ impl Slot {
         let (limit, open_limit, _) = *lock(&sites.limits);
         sites.spawn_blocking(move || {
             let made = slot.render(&sites2, opened, job);
+            slot.build_first(&sites2);
             // (overtaken: a newer text of the same view waits; seen before
             // the next render takes it)
             let mut s = lock(&slot.state);
@@ -1154,6 +1243,138 @@ impl Slot {
 
     fn preparing(&self) -> bool {
         lock(&self.state).preparing
+    }
+
+    /// Builds the whole site if it was not since it was opened: behind the
+    /// first page, which never waits for it.
+    fn build_first(self: &Arc<Slot>, sites: &Arc<Sites>) {
+        let new = {
+            let s = lock(&self.state);
+            let open = s.opened.as_ref().map(|o| o.open);
+            open.is_some_and(|o| o != *self.built.borrow()) && !s.building
+        };
+        if new {
+            self.build(sites);
+        }
+    }
+
+    /// Builds the whole site once no save followed for
+    /// [`SITE_BUILD_PAUSE`].
+    fn build_later(self: &Arc<Slot>, sites: &Arc<Sites>) {
+        let turn = {
+            let mut s = lock(&self.state);
+            s.saves += 1;
+            s.saves
+        };
+        let pause = lock(&sites.build_limits).0;
+        let (slot, sites2) = (self.clone(), sites.clone());
+        sites.spawn(async move {
+            tokio::time::sleep(pause).await;
+            if lock(&slot.state).saves == turn {
+                slot.build(&sites2);
+            }
+        });
+    }
+
+    /// Builds what is out of date of the whole site, if it is open: one
+    /// build at a time, another after it if asked for meanwhile. Its views
+    /// are told, and their pages made again if anything was written (what
+    /// they show of the other pages).
+    fn build(self: &Arc<Slot>, sites: &Arc<Sites>) {
+        let opened = {
+            let mut s = lock(&self.state);
+            if s.build_stopped {
+                return;
+            }
+            if s.building {
+                s.build_again = true;
+                return;
+            }
+            let Some(o) = s.opened.clone() else { return };
+            s.building = true;
+            o
+        };
+        let first = *self.built.borrow() != opened.open;
+        if first {
+            for v in sites.views_of(self) {
+                v.built(true, false, None);
+            }
+        }
+        let (done, result) = tokio::sync::oneshot::channel();
+        let pages = opened.pages.clone();
+        sites.spawn_blocking(move || {
+            let _ = done.send(pages.build());
+        });
+        let limit = lock(&sites.build_limits).1;
+        let (slot, sites2) = (self.clone(), sites.clone());
+        sites.spawn(async move {
+            let result = tokio::time::timeout(limit, result).await;
+            let sites = sites2;
+            let (now, again) = {
+                let mut s = lock(&slot.state);
+                s.building = false;
+                s.build_stopped = result.is_err();
+                // (closed or ended meanwhile: this build says nothing of
+                // the site as opened since)
+                let now = s.opened.as_ref().is_some_and(|o| o.open == opened.open);
+                (now, std::mem::take(&mut s.build_again))
+            };
+            let told = match result {
+                Err(_) => {
+                    slot.kill();
+                    if let Some(o) = sites.opener() {
+                        o.stop();
+                    }
+                    Some(Err(format!(
+                        "building the site took longer than {} s and was stopped (a filter of \
+                         it may be stuck); save its parasite.toml to try again",
+                        limit.as_secs()
+                    )))
+                }
+                Ok(Ok(r)) if now && opened.pages.alive() => Some(r),
+                // (its worker ended: the next page opens the site again)
+                Ok(_) => None,
+            };
+            if let Some(r) = told {
+                slot.built.send_replace(opened.open);
+                let (changed, failed) = match r {
+                    Ok(b) => (b.changed, b.failed),
+                    Err(e) => (false, Some(e)),
+                };
+                for v in sites.views_of(&slot) {
+                    v.built(false, changed, failed.as_deref());
+                    if changed {
+                        sites.spawn_blocking(move || v.ask_built());
+                    }
+                }
+            }
+            if again {
+                slot.build(&sites);
+            } else {
+                slot.build_first(&sites);
+            }
+        });
+    }
+
+    /// Whether what only a build makes is still to come: the site as
+    /// opened was not built yet.
+    fn unbuilt(&self) -> bool {
+        let s = lock(&self.state);
+        let open = s.opened.as_ref().map(|o| o.open);
+        !s.build_stopped && open.is_some_and(|o| o != *self.built.borrow())
+    }
+
+    /// Waits for the site's first build, [`SITE_TIME`] at most.
+    async fn first_build(&self) {
+        let mut built = self.built.subscribe();
+        let wait = async {
+            while self.unbuilt() {
+                if built.changed().await.is_err() {
+                    return;
+                }
+            }
+        };
+        let _ = tokio::time::timeout(SITE_TIME, wait).await;
     }
 
     fn shared_trust(&self, sites: &Sites) -> bool {
@@ -1339,6 +1560,7 @@ impl View {
     }
 
     fn send(&self, version: u64, f: impl FnOnce(&mut SitePage)) {
+        self.has.store(u64::MAX, Ordering::SeqCst);
         let Some(path) = self.path() else { return };
         let (frame, url) = {
             let c = lock(&self.cap);
@@ -1411,6 +1633,15 @@ impl View {
                 source,
             },
         );
+    }
+
+    /// The page again after a build, for what it shows of the others; not
+    /// while the note is being typed in, since the pause's page follows.
+    fn ask_built(self: &Arc<View>) {
+        let now = self.doc.text_now().map(|t| t.0);
+        if now == Some(self.asked.load(Ordering::SeqCst)) {
+            self.ask(true);
+        }
     }
 
     /// Follows the note: a page now, then one after each pause in its
@@ -1499,11 +1730,23 @@ impl View {
                 m.warnings = warnings;
             }),
             Ok(html) => {
-                lock(&self.cap).page = Some((made.url, Arc::new(html.clone())));
+                let page = Some((made.url, Arc::new(html.clone())));
+                // (made again after a build that changed nothing of it: the
+                // connection has it)
+                let same = {
+                    let mut c = lock(&self.cap);
+                    let same = c.page == page;
+                    c.page = page;
+                    same
+                };
+                if same && warnings.is_none() && self.has.load(Ordering::SeqCst) == version {
+                    return;
+                }
                 self.send(version, |m| {
                     m.html = Some(html);
                     m.warnings = warnings;
                 });
+                self.has.store(version, Ordering::SeqCst);
             }
             Err(why) => self.send(version, |m| {
                 m.failed = Some(why);
@@ -1519,6 +1762,31 @@ impl View {
         self.send(version, |m| {
             m.failed = Some(too_slow(stopped, limit));
             m.slow = true;
+        });
+    }
+
+    /// Tells the page of a build of the whole site.
+    fn built(&self, building: bool, changed: bool, failed: Option<&str>) {
+        if self.ended.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(path) = self.path() else { return };
+        // (para's words: a line a page; the first few)
+        let failed = failed.map(|f| {
+            let lines: Vec<&str> = f.lines().filter(|l| !l.trim().is_empty()).collect();
+            let some: Vec<String> = (lines.iter().take(3))
+                .map(|l| l.chars().take(300).collect())
+                .collect();
+            match lines.len() - some.len() {
+                0 => some.join("; "),
+                n => format!("{}; and {n} more", some.join("; ")),
+            }
+        });
+        self.tx.send(&Message::SiteBuilt {
+            path,
+            building,
+            changed,
+            failed,
         });
     }
 
@@ -1554,9 +1822,27 @@ impl View {
         self.end.notify_one();
     }
 
-    /// `site-link`: the note whose page `url` (from the frame's address)
-    /// is, from the library's root; `""` for anything else.
-    pub fn link(&self, url: &str) -> String {
+    /// `site-link`: where `url` (from the frame's address) leads.
+    pub fn link(&self, url: &str) -> Link {
+        let note = self.note_at(url);
+        if !note.is_empty() {
+            return Link::Note(note);
+        }
+        let trusted = lock(&self.cap).trusted;
+        let page = clean_url(url.split(['#', '?']).next().unwrap_or(""))
+            .zip(self.slot.pages(trusted))
+            .and_then(|(url, pages)| pages.output(&url))
+            .is_some_and(|f| is_html(&f));
+        match page {
+            true => Link::Page,
+            false if self.slot.unbuilt() => Link::Building,
+            false => Link::None,
+        }
+    }
+
+    /// The note whose page `url` is, from the library's root; `""` for
+    /// anything else.
+    fn note_at(&self, url: &str) -> String {
         let Some(url) = clean_url(url.split(['#', '?']).next().unwrap_or("")) else {
             return String::new();
         };
@@ -1590,6 +1876,23 @@ impl View {
             Err(_) => String::new(),
         }
     }
+}
+
+/// Where a link of the Site view's page leads.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Link {
+    /// The page of this note (its path in the library).
+    Note(String),
+    /// A page only the site's build makes.
+    Page,
+    /// Nothing yet: the site is being built.
+    Building,
+    None,
+}
+
+fn is_html(file: &Path) -> bool {
+    file.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("html"))
 }
 
 /// A `site-page` being made.
@@ -1682,9 +1985,11 @@ pub fn policy(own: &str, trusted: bool) -> String {
              webrtc 'block'"
         ),
         // as the live site would: the page's own scripts, inline too, and
-        // other hosts over https; still no origin of the editor's
+        // other hosts over https, and wasm (Pagefind's, the site's search);
+        // still no origin of the editor's
         true => format!(
-            "sandbox allow-scripts; default-src 'none'; script-src {own} 'unsafe-inline' https:; \
+            "sandbox allow-scripts; default-src 'none'; \
+             script-src {own} 'unsafe-inline' 'wasm-unsafe-eval' https:; \
              style-src {own} 'unsafe-inline' https:; img-src {own} data: https:; \
              font-src {own} data: https:; media-src {own} https:; connect-src {own} https:; \
              frame-src https:; worker-src 'none'; object-src 'none'; base-uri 'none'; \
@@ -1776,6 +2081,35 @@ pub async fn serve(
     serve_at(state, cap, url, headers).await
 }
 
+/// A page in the frame: Panda's script first in its head, the policy, and
+/// nothing kept by the browser.
+fn framed(html: &str, headers: &HeaderMap, cap: &str, trusted: bool) -> Response {
+    let Some(host) = host(headers) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let own = format!("http://{host}/site/{cap}/ https://{host}/site/{cap}/");
+    let mut res = with_script(html).into_response();
+    set(&mut res, header::CONTENT_TYPE, "text/html; charset=utf-8");
+    set(
+        &mut res,
+        header::CONTENT_SECURITY_POLICY,
+        &policy(&own, trusted),
+    );
+    set(
+        &mut res,
+        HeaderName::from_static("permissions-policy"),
+        PERMISSIONS,
+    );
+    set(&mut res, header::CACHE_CONTROL, "no-store");
+    // (no name looked up ahead of a link: Chromium's and Firefox's)
+    set(
+        &mut res,
+        HeaderName::from_static("x-dns-prefetch-control"),
+        "off",
+    );
+    res
+}
+
 /// The site's cache, where a preview puts its page's pictures.
 fn sites_cache(state: &AppState, view: &View) -> PathBuf {
     state.sites.cache_of(&view.slot)
@@ -1803,40 +2137,40 @@ async fn serve_at(state: Arc<AppState>, cap: String, url: String, headers: Heade
             || (at.ends_with('/') && format!("{at}index.html") == url)
             || (url.ends_with('/') && format!("{url}index.html") == at);
         if same {
-            let Some(host) = host(&headers) else {
-                return StatusCode::FORBIDDEN.into_response();
-            };
-            let own = format!("http://{host}/site/{cap}/ https://{host}/site/{cap}/");
-            let mut res = with_script(&html).into_response();
-            set(&mut res, header::CONTENT_TYPE, "text/html; charset=utf-8");
-            set(
-                &mut res,
-                header::CONTENT_SECURITY_POLICY,
-                &policy(&own, trusted),
-            );
-            set(
-                &mut res,
-                HeaderName::from_static("permissions-policy"),
-                PERMISSIONS,
-            );
-            set(&mut res, header::CACHE_CONTROL, "no-store");
-            // (no name looked up ahead of a link: Chromium's and Firefox's)
-            set(
-                &mut res,
-                HeaderName::from_static("x-dns-prefetch-control"),
-                "off",
-            );
-            return res;
+            return framed(&html, &headers, &cap, trusted);
         }
     }
-    let Some(pages) = view.slot.pages(trusted) else {
+    let Some(mut pages) = view.slot.pages(trusted) else {
         return not_found();
     };
+    let dest = headers.get("sec-fetch-dest").and_then(|v| v.to_str().ok());
+    // another page of the site, shown in the frame: as built
+    if dest.is_none_or(|d| matches!(d, "iframe" | "frame" | "document")) {
+        let (p, u) = (pages.clone(), url.clone());
+        let html = tokio::task::spawn_blocking(move || {
+            let file = p.output(&u).filter(|f| is_html(f))?;
+            let small = file.metadata().is_ok_and(|m| m.len() <= SITE_MAX as u64);
+            small.then(|| std::fs::read(file).ok()).flatten()
+        });
+        if let Some(html) = html.await.ok().flatten() {
+            return framed(&String::from_utf8_lossy(&html), &headers, &cap, trusted);
+        }
+    }
+    // what only a build makes (a sidebar's file, the graph's data), asked
+    // for by a page shown before the first build ended: waited for
+    if view.slot.unbuilt() {
+        let (p, u) = (pages.clone(), url.clone());
+        let there = tokio::task::spawn_blocking(move || p.resource(&u).is_some());
+        if !there.await.unwrap_or(false) {
+            view.slot.first_build().await;
+            match view.slot.pages(trusted) {
+                Some(p) => pages = p,
+                None => return not_found(),
+            }
+        }
+    }
     // (a restricted site's own files are never run: below)
-    let as_script = headers
-        .get("sec-fetch-dest")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(script_destination);
+    let as_script = dest.is_some_and(script_destination);
     let roots = [view.slot.root.clone(), sites_cache(&state, &view)];
     let looked = tokio::task::spawn_blocking(move || {
         let r = pages.resource(&url)?;

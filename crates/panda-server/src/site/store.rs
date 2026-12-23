@@ -27,7 +27,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use parasite::webview::{Broker, FileAnswer, FileOp, WebView};
 
-use super::{Opener, Pages, Resource, SITE_OPEN_TIME, SITE_TIME};
+use super::whole::Whole;
+use super::{Built, Opener, Pages, Resource, SITE_OPEN_TIME, SITE_TIME};
 use crate::AppState;
 use crate::host::Host;
 
@@ -251,8 +252,6 @@ impl Opener for StoreOpener {
         }
         self.take();
         let options = parasite::Options {
-            output: Some(cache.join("output-never-written")),
-            cache: Some(cache.join("cache")),
             engine: Some(WebView::maker(self.broker.clone())),
             ..parasite::Options::default()
         };
@@ -260,14 +259,14 @@ impl Opener for StoreOpener {
             true => parasite::Trust::Trusted,
             false => parasite::Trust::Untrusted,
         };
-        let site = match parasite::Site::open(root, trust, options) {
+        let site = match Whole::open(root.to_path_buf(), trust, cache, options) {
             Ok(site) => site,
             Err(e) => {
                 self.let_go();
-                return Err(e.to_string());
+                return Err(e);
             }
         };
-        let warnings = site.warnings().to_vec();
+        let warnings = site.site().warnings().to_vec();
         Ok(Arc::new(StorePages {
             site,
             warnings,
@@ -278,7 +277,7 @@ impl Opener for StoreOpener {
 }
 
 struct StorePages {
-    site: parasite::Site,
+    site: Whole,
     warnings: Vec<String>,
     opener: Arc<StoreOpener>,
     gone: AtomicBool,
@@ -300,7 +299,10 @@ impl Drop for StorePages {
 
 impl Pages for StorePages {
     fn preview(&self, source: &Path, text: &str) -> Result<Vec<u8>, String> {
-        self.site.preview(source, text).map_err(|e| e.to_string())
+        self.site
+            .site()
+            .preview(source, text)
+            .map_err(|e| e.to_string())
     }
 
     fn resource(&self, url: &str) -> Option<Resource> {
@@ -313,7 +315,19 @@ impl Pages for StorePages {
     }
 
     fn page_url(&self, source: &Path) -> Option<String> {
-        self.site.page_url(source)
+        self.site.site().page_url(source)
+    }
+
+    fn build(&self) -> Result<Built, String> {
+        let b = self.site.build()?;
+        Ok(Built {
+            changed: b.changed,
+            failed: b.failed,
+        })
+    }
+
+    fn output(&self, url: &str) -> Option<PathBuf> {
+        self.site.output(url)
     }
 
     fn warnings(&self) -> Vec<String> {

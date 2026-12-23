@@ -22,6 +22,7 @@ The page is tested in WebKit, Chromium and Firefox.
 
 | Part | What it does |
 | --- | --- |
+| Starting | a copy of the manual to try things on (`panda try`), and a start screen while no note is open |
 | Files | a folder as a library, or one file alone; new, rename, move and remove, with the links to a note kept right; a trash, never an unlink |
 | Safety | atomic saves; typing on the disk before it is acknowledged; a change made by another program followed or merged; every version kept in a history, restored from the page, and exported to Git |
 | Editing | the text styled by the reader that makes the preview; markup hidden and formulas, images, task boxes drawn in place; several cursors; images pasted or dropped; HTML pasted as Markdown; spelling, with the system's checker; keys that can be changed |
@@ -32,14 +33,14 @@ The page is tested in WebKit, Chromium and Firefox.
 | Outlines | TaskPaper files, with an outliner's keys, `@done` and TaskPaper 3's queries |
 | Finding | files by name, words in every note, the headings of the note |
 | Git | what changed, Commit…, a note's changes discarded, and Sync now over SSH |
-| Site view | a note as [para](https://github.com/ickc/parasite) builds its page, in the macOS application and in the releases of `panda` |
+| Site view | a note as [para](https://github.com/ickc/parasite) builds its page, with the whole site behind it: lists, tags, search; in the macOS application and in the releases of `panda` |
 
 ## What does not
 
 - **No collaboration.** Two pages of one server share a document; two people on two machines meet through Git or a synced folder, and what cannot be merged is kept beside.
 - **Git is small on purpose**: no branches, no staging, no history rewritten, no address over HTTPS.
 - **Limits.** A file over 16 MB (a notebook, 64 MB) is not opened, a note too large to colour is shown plain, and a CSV file of more than 5,000 rows or 10,000 cells opens as text.
-- **Settings are files**, `settings.json` and `keymap.json`: there is no screen for them.
+- **Settings are files**, `settings.json` and `keymap.json`: Panda's menu has the text's size and light or dark, the rest is typed.
 - **The trash is not emptied by Panda.**
 - **The App Store's build runs no program**: no filter that is a program, and no `git` or `ssh` of the system's.
 - **The Site view** is not on iOS.

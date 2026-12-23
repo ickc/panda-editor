@@ -16,6 +16,11 @@
 //   view prepared (once, a restricted library's), the site opening, a
 //   render slow or failed (the last page kept under), para's
 //   warnings, and what a restricted library leaves out.
+// - The whole site: a link to a page only the site's build makes (a list
+//   of posts, a tag's, search) is followed in the frame, a strip above it
+//   saying which and leading back; the note's new pages are kept for the
+//   way back meanwhile, and the page shown is loaded again when a build
+//   wrote anything.
 // - Kept together by headings: the editor's headings' ids (written, or
 //   pandoc's for their words) against those the frame reports. The rules
 //   are follow.ts's (who leads, typing never moves the editor, a pane
@@ -32,6 +37,14 @@ import { headingsIn } from "./spans";
 import { syntaxOf } from "./styling";
 
 export type SitePage = Extract<ServerEvent, { t: "site-page" }>;
+export type SiteBuilt = Extract<ServerEvent, { t: "site-built" }>;
+
+/** The strip over the frame while a page the site makes is shown. */
+export interface Walk {
+  bar: HTMLElement;
+  back: HTMLButtonElement;
+  address: HTMLElement;
+}
 
 /** What the Site view asks of the page (main.ts gives it). */
 export interface SiteHooks {
@@ -40,8 +53,9 @@ export interface SiteHooks {
   start(path: string): Promise<void>;
   /** Ends it (`site` with `on` false). */
   stop(path: string): void;
-  /** The note a page of the site is (`site-link`), or "". */
-  link(url: string): Promise<string>;
+  /** Where an address of the site leads (`site-link`): a note, or a page
+   * only its build makes, or not known until it is built. */
+  link(url: string): Promise<{ note: string; page?: boolean; building?: boolean }>;
   /** Opens a note of the library, at a place of it. */
   openNote(path: string, fragment: string): void;
   /** Opens an address as the preview's external links are. */
@@ -57,17 +71,21 @@ export interface SiteHooks {
 }
 
 /** The notices the Site view raises. */
-export const SITE_NOTICES = ["site", "site-warnings", "site-restricted"] as const;
+export const SITE_NOTICES = ["site", "site-warnings", "site-restricted", "site-build"] as const;
 
 /** What a restricted library's Site view leaves out (DESIGN, "The Site
  * view", the policies). */
 export const RESTRICTED =
-  "Restricted library: the page is shown without files from other hosts (web fonts, MathJax), the site’s own scripts and filters that are programs. Trust the library (the shield in the bar) to see it whole.";
+  "Restricted library: the page is shown without files from other hosts (web fonts, MathJax), the site’s own scripts, its search and filters that are programs. Trust the library (the shield in the bar) to see it whole.";
 
 /** Said while a restricted library's Site view is prepared (DESIGN, "The
  * Site view", "Preparing"): pandoc's wasm compiled for this computer, once,
  * 12 to 55 s as measured. */
 export const PREPARING = "Preparing the Site view for restricted libraries: pandoc is compiled for this computer, once (it can take a minute)…";
+
+/** How long an address of the frame's is waited for before the next one is
+ * set all the same, in ms (a page's own files may take longer). */
+const FRAME_WAIT = 3000;
 
 interface Loaded {
   frame: string;
@@ -90,8 +108,22 @@ function visible(e: Element): boolean {
 export class SiteView {
   /** The note whose view the server was asked for; null: off. */
   private path: string | null = null;
-  /** What the frame was loaded with, and whether it said it is ready. */
+  /** The note's page: what the frame was loaded with (or, on a walk,
+   * will be again). */
   private loaded: Loaded | null = null;
+  /** The pages of the site followed from the note's, the last one shown:
+   * their addresses from the site's root, each with where it was scrolled
+   * to when it was left. Empty: the note's page shows. */
+  private walked: Array<{ url: string; top: number }> = [];
+  /** Where the note's page was scrolled to when it was left. */
+  private noteTop = 0;
+  /** A link followed before the site was built: followed again then. */
+  private waiting: string | null = null;
+  /** The frame is on its way to an address (the timer that gives it up),
+   * and the newest one asked for meanwhile (`go`). */
+  private moving: number | null = null;
+  private next: string | null = null;
+  /** Whether the frame said it is ready. */
   private ready = false;
   /** The newest page not yet handed to the frame. */
   private latest: { version: number; html: string } | null = null;
@@ -123,8 +155,11 @@ export class SiteView {
 
   constructor(
     private readonly frame: HTMLIFrameElement,
+    private readonly walk: Walk,
     private readonly hooks: SiteHooks,
   ) {
+    walk.back.addEventListener("click", () => this.back());
+    frame.addEventListener("load", () => this.arrived());
     window.addEventListener("message", (e) => this.message(e));
     frame.addEventListener("pointerenter", () => this.lead("site"));
     window.addEventListener("blur", () =>
@@ -185,13 +220,39 @@ export class SiteView {
 
   /** The frame emptied: the site's scripts stop. */
   private blank(): void {
+    this.walked = [];
+    this.waiting = null;
+    this.strip();
     this.loaded = null;
     this.ready = false;
     this.latest = null;
     this.siteAt = new Map();
     this.top = 0;
     this.restoreTop = null;
-    if (this.frame.getAttribute("src") !== "about:blank") this.frame.src = "about:blank";
+    this.next = null;
+    if (this.frame.getAttribute("src") !== "about:blank") this.go("about:blank");
+  }
+
+  /** Takes the frame to `url`, after the address it is on its way to:
+   * WebKit loses one set before the last has arrived (DESIGN, "The Site
+   * view's page"), and the frame would stay where it was. */
+  private go(url: string): void {
+    if (this.moving !== null) {
+      this.next = url;
+      return;
+    }
+    this.moving = window.setTimeout(() => this.arrived(), FRAME_WAIT);
+    this.frame.src = url;
+  }
+
+  /** The frame's address arrived (its load, or its script's `ready`). */
+  private arrived(): void {
+    if (this.moving === null) return;
+    window.clearTimeout(this.moving);
+    this.moving = null;
+    const url = this.next;
+    this.next = null;
+    if (url !== null) this.go(url);
   }
 
   /** A `site-page` event: the note's page, or its state. */
@@ -221,6 +282,13 @@ export class SiteView {
     this.since = performance.now();
     const page: Loaded = { frame: e.frame, url: e.url ?? "", html: e.html, version: e.version };
     const l = this.loaded;
+    if (this.walked.length > 0) {
+      // another page of the site shows: kept for the way back (another
+      // address of the frame's: the one shown is over)
+      this.loaded = page;
+      if (l !== null && l.frame !== page.frame) this.reload();
+      return;
+    }
     // the same address and the same head: handed to the frame, which puts
     // in only the blocks that changed
     if (l !== null && l.frame === page.frame && l.url === page.url && headOf(l.html) !== null && headOf(l.html) === headOf(page.html)) {
@@ -241,7 +309,67 @@ export class SiteView {
     this.restoreTop = again ? this.top : null;
     // (set again to the same address, it is loaded again: the server
     // serves the newest page there)
-    this.frame.src = page.frame + page.url;
+    this.go(page.frame + page.url);
+  }
+
+  /** The whole site was built, or is being: its first build is said while
+   * it lasts, what failed stays said. */
+  built(e: SiteBuilt): void {
+    if (e.path !== this.path) return;
+    if (e.building === true) {
+      this.hooks.notice(e.path, "site-build", "Building the whole site, for its other pages…");
+      return;
+    }
+    this.hooks.notice(e.path, "site-build", e.failed === undefined ? "" : `Not all of the site could be built: ${e.failed}`);
+    if (this.waiting !== null) {
+      const url = this.waiting;
+      this.waiting = null;
+      this.follow(url);
+    } else if (e.changed === true && this.walked.length > 0) {
+      this.walked[this.walked.length - 1]!.top = this.top;
+      this.reload();
+    }
+  }
+
+  /** Shows the page at `url`, which the site's build makes. */
+  private visit(url: string): void {
+    const last = this.walked[this.walked.length - 1];
+    if (last === undefined) this.noteTop = this.top;
+    else last.top = this.top;
+    this.walked.push({ url, top: 0 });
+    this.reload();
+  }
+
+  /** Back to the page before: the site's, or the note's. */
+  private back(): void {
+    this.walked.pop();
+    if (this.walked.length > 0) return this.reload();
+    this.strip();
+    const l = this.loaded;
+    if (l === null) return;
+    this.top = this.noteTop;
+    this.load(l, true);
+  }
+
+  /** Loads the last page walked to, where it was scrolled to. */
+  private reload(): void {
+    const at = this.walked[this.walked.length - 1];
+    const l = this.loaded;
+    if (at === undefined || l === null) return;
+    this.ready = false;
+    this.latest = null;
+    this.siteAt = new Map();
+    this.restoreTop = at.top > 0 ? at.top : null;
+    this.top = at.top;
+    this.strip();
+    this.go(l.frame + at.url);
+  }
+
+  /** The strip over the frame: on a walk only. */
+  private strip(): void {
+    const at = this.walked[this.walked.length - 1];
+    this.walk.bar.hidden = at === undefined;
+    this.walk.address.textContent = at === undefined ? "" : `/${decoded(at.url)}`;
   }
 
   /** Hands the newest page to the frame. */
@@ -258,13 +386,22 @@ export class SiteView {
 
   private message(e: MessageEvent): void {
     const m = frameMessage(e, this.frame.contentWindow);
-    if (m === null || this.path === null) return;
+    if (m === null) return;
+    const old = this.next !== null;
+    if (m.panda === "ready") this.arrived();
+    // (what a page being left says is not the next one's)
+    if (old || this.path === null) return;
     switch (m.panda) {
       case "ready": {
         // (once a load: the site's scripts can post it too)
         const l = this.loaded;
         if (this.ready || l === null) return;
         this.ready = true;
+        if (this.walked.length > 0) {
+          if (this.restoreTop !== null) this.frame.contentWindow?.postMessage({ panda: "scroll", top: this.restoreTop }, "*");
+          this.restoreTop = null;
+          return;
+        }
         this.refreshed();
         // the page loaded, for the frame to compare the next ones with
         // (the server's newest at the load; one newer comes after it)
@@ -275,6 +412,7 @@ export class SiteView {
         break;
       }
       case "shown":
+        if (this.walked.length > 0) return;
         if (m.full) {
           // (the frame could not put it in by its blocks: loaded again)
           const l = this.loaded;
@@ -284,6 +422,8 @@ export class SiteView {
         this.refreshed();
         break;
       case "headings":
+        // (another page's headings are not the editor's)
+        if (this.walked.length > 0) return;
         this.siteAt = new Map();
         for (const [id, y] of m.at) if (!this.siteAt.has(id)) this.siteAt.set(id, y);
         // (the page's content changed: placed again from the editor)
@@ -291,7 +431,7 @@ export class SiteView {
         break;
       case "scrolled":
         this.top = m.y;
-        if (this.leader === "site" && this.hooks.following()) this.placeEditor();
+        if (this.leader === "site" && this.walked.length === 0 && this.hooks.following()) this.placeEditor();
         break;
       case "heading":
         this.toHeading(m.id, m.y);
@@ -326,12 +466,32 @@ export class SiteView {
       this.hooks.openTab(target.tab);
       return;
     }
-    const hash = target.site.indexOf("#");
-    const fragment = hash < 0 ? "" : decodeURIComponent(target.site.slice(hash + 1));
-    this.hooks.link(target.site).then(
-      (note) => {
-        if (note !== "") this.hooks.openNote(note, fragment);
-        else this.hooks.say("Not followed: that page of the site is no note of this library.");
+    this.follow(target.site);
+  }
+
+  /** Follows an address of the site: its note opens in Panda, a page only
+   * the build makes in the frame. */
+  private follow(url: string): void {
+    const path = this.path;
+    const hash = url.indexOf("#");
+    const fragment = hash < 0 ? "" : decoded(url.slice(hash + 1));
+    this.hooks.link(url).then(
+      (to) => {
+        // (another note shown meanwhile)
+        if (this.path !== path) return;
+        const here = this.loaded;
+        if (to.note !== "" && to.note === path && this.walked.length > 0 && here !== null) {
+          // (the open note's own page, from another page of the site)
+          this.walked = [];
+          this.strip();
+          this.top = 0;
+          this.load(here, false);
+        } else if (to.note !== "") this.hooks.openNote(to.note, fragment);
+        else if (to.page === true) this.visit(url);
+        else if (to.building === true) {
+          this.waiting = url;
+          this.hooks.say("The site is being built: the page opens when it is there.");
+        } else this.hooks.say("Not followed: the site has no page there.");
       },
       (e: unknown) => this.hooks.say(e instanceof Error ? e.message : String(e)),
     );
@@ -451,7 +611,7 @@ export class SiteView {
    * the editor. */
   private placeSite(how: "top" | "cursor", again = false): void {
     const view = this.view;
-    if (view === null || !this.ready || !this.hooks.following() || !visible(this.frame) || !visible(view.scrollDOM)) return;
+    if (view === null || !this.ready || this.walked.length > 0 || !this.hooks.following() || !visible(this.frame) || !visible(view.scrollDOM)) return;
     const post = (m: object) => this.frame.contentWindow?.postMessage({ panda: "scroll", ...m }, "*");
     const hs = this.found();
     let at: number;
@@ -560,6 +720,15 @@ export class SiteView {
         this.leader = "editor";
       });
     }
+  }
+}
+
+/** `text` percent-decoded, or as it is where it cannot be. */
+function decoded(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
   }
 }
 

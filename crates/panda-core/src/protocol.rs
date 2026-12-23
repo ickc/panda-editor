@@ -461,7 +461,10 @@ pub enum Request {
     },
     /// Where a link of the Site view's page leads (added 2026-12-10):
     /// `url` is relative to the view's `frame`; the answer's `note` is the
-    /// note whose page it is, or `""` (a file, an asset, nothing).
+    /// note whose page it is, or `""`; `page` (added 2026-12-23): it is a
+    /// page only the site's build makes, which the frame shows at that
+    /// address; `building`: not known until the site is built
+    /// (`site-built`); none of them: nothing to follow.
     #[serde(rename = "site-link")]
     SiteLink {
         id: u64,
@@ -825,6 +828,21 @@ pub enum Message {
         preparing: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         warnings: Option<Vec<String>>,
+    },
+    /// The whole site of the Site view's note was built (added 2026-12-23;
+    /// DESIGN, "The whole site"), or (`building`) is being built for the
+    /// first time since it was opened. `changed`: something of it was
+    /// written, so a page of it that is shown is out of date. `failed`:
+    /// what could not be built; the rest was.
+    #[serde(rename = "site-built")]
+    SiteBuilt {
+        path: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        building: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        changed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failed: Option<String>,
     },
 }
 
@@ -1225,9 +1243,14 @@ pub enum Answer {
     Site {
         site: String,
     },
-    /// `site-link`: the note whose page `url` is, or `""`.
+    /// `site-link`: the note whose page `url` is, or `""` and what it is
+    /// instead.
     SiteLink {
         note: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        page: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        building: bool,
     },
     /// `close`, `restore`: nothing more to say.
     Done {},

@@ -422,6 +422,68 @@ test.describe("the Site view", () => {
     await expect(site(page).locator("body")).toContainText("The other note", { timeout: 60_000 });
   });
 
+  for (const kind of ["restricted", "trusted"] as const) {
+    test(`the whole site: its list of posts followed in the frame, kept up with a save, and back; ${kind}`, async ({ page }, info) => {
+      test.setTimeout(150_000);
+      const server = own(kind);
+      const name = `whole-${info.project.name}`;
+      const post = (title: string, words: string) => `---\ntitle: ${title}\ndate: 2026-01-02\ntags: [made]\n---\n\n${words}\n`;
+      const notes = writeSite(server.library, name, {
+        a: post("First post", `Words of the first. ${filler(40)}`),
+        b: post("Second post", "Words of the second, about marmalade."),
+      });
+      fs.writeFileSync(path.join(server.library, name, "parasite.toml"), `${CONFIG.replace('dir = "posts"', 'dir = "posts"\nlisted = true')}\n[search]\n`);
+      await openAt(page, server.url, notes["a"]!);
+      if ((await page.locator("body").getAttribute("data-site")) !== "on") await chooseSite(page, "Words of the first.");
+      else await expect(site(page).locator("body")).toContainText("Words of the first.", { timeout: 60_000 });
+      const strip = page.getByRole("group", { name: "The page of the site shown" });
+      await expect(strip).toBeHidden();
+
+      // the front page, a list only the build makes: in the frame, the note
+      // still in the editor
+      await site(page).locator("a.brand").click();
+      await expect(strip).toContainText("/", { timeout: 30_000 });
+      const list = site(page).locator("main");
+      await expect(list).toContainText("Second post");
+      await expect(list).toContainText("First post");
+      expect(decodeURIComponent(new URL(page.url()).hash)).toBe(`#${notes["a"]}`);
+
+      // the note's title changed: the list follows the save
+      const at = "---\ntitle: ".length;
+      await page.evaluate((p) => {
+        type View = { dispatch: (t: object) => void };
+        const v = (document.querySelector(".cm-content") as unknown as { cmTile: { root: { view: View } } }).cmTile.root.view;
+        v.dispatch({ changes: { from: p, insert: "New " }, userEvent: "input.type" });
+      }, at);
+      await expect(list).toContainText("New First post", { timeout: 30_000 });
+      await expect(strip).toBeVisible();
+      await page.screenshot({ path: `test-results/look-shots/whole-${info.project.name}-${kind}.png` });
+
+      // back: the note's page, as it is now
+      await strip.getByRole("button", { name: "Back" }).click();
+      await expect(strip).toBeHidden();
+      await expect(site(page).locator("h1").first()).toHaveText("New First post");
+      await expect(site(page).locator("body")).toContainText("Words of the first.");
+
+      // search: only where the site's own scripts run
+      if (kind === "trusted") {
+        await site(page).locator('form[role="search"] input').first().fill("marmalade");
+        await site(page).locator('form[role="search"] input').first().press("Enter");
+        await expect(strip).toContainText("search", { timeout: 30_000 });
+        const found = site(page).locator("main a", { hasText: "Second post" });
+        await expect(found.first()).toBeVisible({ timeout: 30_000 });
+        await found.first().click();
+      } else {
+        await site(page).locator("a.brand").click();
+        await list.locator("a", { hasText: "Second post" }).first().click({ timeout: 30_000 });
+      }
+      // a post in it: opened in Panda, its page in the frame
+      await expect.poll(() => editorDoc(page), { timeout: 20_000 }).toContain("marmalade");
+      await expect(strip).toBeHidden();
+      await expect(site(page).locator("h1").first()).toHaveText("Second post", { timeout: 60_000 });
+    });
+  }
+
   test("a narrow screen: the Site view takes Read's place", async ({ page }, info) => {
     test.setTimeout(150_000);
     const engine = info.project.name;

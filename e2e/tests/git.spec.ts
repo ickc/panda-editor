@@ -169,10 +169,13 @@ test("a note's changes beside its text, and its commits in History", async ({ pa
   // shown as text: beside the line numbers, as VS Code's, the text after
   await run(page, "view.show_text");
   await expect(page.locator("#editor .cm-gutters")).toHaveCount(1);
-  const numbers = (await page.locator("#editor .cm-gutters").boundingBox())!;
-  const asText = (await gutter.locator(".cm-git-changed").boundingBox())!;
-  expect(asText.x).toBeGreaterThanOrEqual(numbers.x + numbers.width);
-  expect(asText.x + asText.width).toBeLessThan(await textLeft(page, "The first line."));
+  // (the marks are drawn again a frame after the numbers appear)
+  await expect(async () => {
+    const numbers = (await page.locator("#editor .cm-gutters").boundingBox())!;
+    const asText = (await gutter.locator(".cm-git-changed").boundingBox())!;
+    expect(asText.x).toBeGreaterThanOrEqual(numbers.x + numbers.width);
+    expect(asText.x + asText.width).toBeLessThan(await textLeft(page, "The first line."));
+  }).toPass({ timeout: 5000 });
   await run(page, "view.show_document");
   await expect(page.locator("#editor .cm-gutters")).toHaveCount(0);
   // a line removed

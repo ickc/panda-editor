@@ -15,6 +15,8 @@ accepted = [
     "CC0-1.0",
     # jpeg-encoder's (its part from the IJG's libjpeg: a notice to keep)
     "IJG",
+    # minicbor's (Pagefind's, the Site view's search)
+    "BlueOak-1.0.0",
     # the project's sibling crates: pandadown, pandablack, para, libpandoc-rs
     "GPL-2.0-or-later",
 ]
