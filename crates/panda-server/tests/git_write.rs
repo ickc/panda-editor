@@ -416,6 +416,12 @@ async fn the_flag_as_a_program() {
 /// As a program whose budgets are cut to 300 ms (`PANDA_GIT_BUDGET_MS`),
 /// so that 128 MB of incompressible bytes (about 2 s) are far past it.
 #[tokio::test]
+// (a test of time against the commit's allowance, which is for a release
+// build: a debug build on GitHub's Intel Macs takes longer)
+#[cfg_attr(
+    all(target_os = "macos", target_arch = "x86_64"),
+    ignore = "bounds a time: not on an Intel Mac"
+)]
 async fn a_large_honest_commit_never_turns_git_off() {
     let lib = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();

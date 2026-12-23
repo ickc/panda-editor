@@ -5,7 +5,7 @@
 #
 #   bash site.sh stage
 #       builds the worker, `panda-site`, against libpandoc (LIBPANDOC_PREFIX:
-#       an unpacked `libpandoc-osx-arm64` release; LIBPANDOC_WASM: its
+#       an unpacked `libpandoc-osx-arm64` or `-osx-64` release; LIBPANDOC_WASM: its
 #       libpandoc.wasm; unset, scripts/libpandoc.sh fetches them with `gh`),
 #       finding libpandoc at `@executable_path/../Frameworks`, and puts in
 #       site/ what tauri.site.conf.json bundles: the worker (Contents/MacOS),

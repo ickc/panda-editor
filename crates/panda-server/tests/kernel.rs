@@ -27,6 +27,10 @@ const TOKEN: &str = "fake-t0ken-4f9a2c";
 enum Script {
     /// prints, replies, goes idle
     Normal,
+    /// as `Normal`, but goes on after its first line only when told
+    /// ([`Fake::go_on`]): the page is sent the newest state, not every one,
+    /// so a run over sooner than its styling is made is never shown running
+    Held,
     /// prints, then closes the connection, and refuses it from then on
     CloseMidRun,
     /// prints, then says it is dead
@@ -58,6 +62,8 @@ struct Fake {
     addr: std::net::SocketAddr,
     /// Every request's head as received.
     heads: Arc<Mutex<Vec<String>>>,
+    /// Lets a run of [`Script::Held`] go on.
+    go_on: Arc<tokio::sync::Notify>,
 }
 
 /// Reads an HTTP request's head off the stream (byte by byte: what follows
@@ -107,6 +113,8 @@ async fn fake(script: Script, auth: &'static str) -> Fake {
     let addr = listener.local_addr().unwrap();
     let heads = Arc::new(Mutex::new(Vec::new()));
     let seen = heads.clone();
+    let go_on = Arc::new(tokio::sync::Notify::new());
+    let told = go_on.clone();
     let channels_made = Arc::new(Mutex::new(0usize));
     // until when the kernel's IOPub does not reach the connection
     let deaf_until: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
@@ -116,6 +124,7 @@ async fn fake(script: Script, auth: &'static str) -> Fake {
                 return;
             };
             let seen = seen.clone();
+            let told = told.clone();
             let made = channels_made.clone();
             let deaf_until = deaf_until.clone();
             tokio::spawn(async move {
@@ -242,6 +251,7 @@ async fn fake(script: Script, auth: &'static str) -> Fake {
                         let _ = ws.send(status(p, "busy")).await;
                         let _ = ws.send(out("first\n")).await;
                         match script {
+                            Script::Held => told.notified().await,
                             Script::CloseMidRun => {
                                 tokio::time::sleep(Duration::from_millis(600)).await;
                                 return;
@@ -303,7 +313,7 @@ async fn fake(script: Script, auth: &'static str) -> Fake {
             });
         }
     });
-    Fake { addr, heads }
+    Fake { addr, heads, go_on }
 }
 
 /// A notebook of two code cells and a Markdown one, no outputs.
@@ -397,7 +407,7 @@ fn token_nowhere(s: &Server) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cell_runs_and_its_outputs_are_shown_and_saved() {
-    let f = fake(Script::Normal, TOKEN).await;
+    let f = fake(Script::Held, TOKEN).await;
     let (s, mut c, text, version) = opened().await;
     let before = std::fs::read(s.file("n.ipynb")).unwrap();
     let addr = format!("http://{}", f.addr);
@@ -414,6 +424,7 @@ async fn a_cell_runs_and_its_outputs_are_shown_and_saved() {
         .await;
     let shown = c.event("outputs").await;
     assert!(shown.to_string().contains("first"), "{shown}");
+    f.go_on.notify_one();
     let cell = outputs_on_disk(&s, 0, |c| c["execution_count"] == 7).await;
     assert_eq!(text_of(&cell), "first\nlast\n");
     // nothing else of the file changed

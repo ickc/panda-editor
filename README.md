@@ -29,10 +29,15 @@ works, and on which platforms.
 
 | | |
 | --- | --- |
-| **Mac** (Apple silicon) | [Panda.app](https://github.com/ickc/panda-editor/releases/download/continuous/Panda-macos-arm64.zip) |
+| **Mac** with Apple silicon | [Panda.app](https://github.com/ickc/panda-editor/releases/download/continuous/Panda-macos-arm64.zip) |
+| **Mac** with an Intel processor | [Panda.app](https://github.com/ickc/panda-editor/releases/download/continuous/Panda-macos-x86_64.zip) |
 | **Linux** (x86-64) | [panda-linux-x86_64.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-linux-x86_64.tar.gz) |
 | **Linux** (ARM) | [panda-linux-aarch64.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-linux-aarch64.tar.gz) |
-| **Mac, in a browser** | [panda-macos-arm64.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-macos-arm64.tar.gz) |
+| **Mac, in a browser** (Apple silicon) | [panda-macos-arm64.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-macos-arm64.tar.gz) |
+| **Mac, in a browser** (Intel) | [panda-macos-x86_64.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-macos-x86_64.tar.gz) |
+
+Which Mac you have is in Apple menu > About This Mac: "Chip: Apple …"
+is Apple silicon, "Processor: … Intel …" is Intel.
 
 **The Mac application** is not signed by Apple's programme yet, so macOS
 stops it the first time: open it once, then choose "Open Anyway" in System

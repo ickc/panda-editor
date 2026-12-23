@@ -8,11 +8,11 @@ Names of commands, keys, settings and the protocol between the page and the core
 
 | Platform | State |
 | --- | --- |
-| macOS, the application | works, on Apple silicon; ad hoc signed and not notarized, so its first opening is allowed by hand |
+| macOS, the application | works on Apple silicon; built and opened once on GitHub for Intel, not otherwise tried there; ad hoc signed and not notarized, so its first opening is allowed by hand |
 | macOS, the App Store's build | builds and runs in the App Sandbox; not submitted |
 | iOS and iPadOS, the application | works on a phone and in the simulator; built from source only; little tested on an iPad |
-| Linux, `panda` in a browser | works; the platform most tests run on |
-| macOS, `panda` in a browser | works |
+| Linux (x86-64 and ARM), `panda` in a browser | works; the platform most tests run on |
+| macOS (Apple silicon and Intel), `panda` in a browser | works |
 | Windows | not built and not tested |
 | Android, and an application on Linux | not made |
 
@@ -48,3 +48,4 @@ The page is tested in WebKit, Chromium and Firefox.
 ## Checks
 
 `scripts/ci-local` runs them all: format and lints, the citations of DESIGN.md, the Rust and interface tests, the licences, and the end-to-end tests in the three engines.
+GitHub runs the Rust tests on Linux (x86-64 and ARM) and macOS (Apple silicon and Intel), and the lints (`.github/workflows/ci.yml`).

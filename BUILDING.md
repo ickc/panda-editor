@@ -63,6 +63,10 @@ sends `/ws` and `/library` to a `panda serve` on port 7263.
 
 ## Test
 
+GitHub runs the Rust tests on Linux and macOS, and the lints, at each change
+(`.github/workflows/ci.yml`); the browser tests and the licences are run
+here.
+
 The tests need `podman`, with the image
 `mcr.microsoft.com/playwright:v1.65.1-noble`, and
 [`pixi`](https://pixi.sh) (cargo-deny and a Jupyter server, from

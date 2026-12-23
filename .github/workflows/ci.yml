@@ -1,0 +1,153 @@
+# The checks of scripts/ci-local that need no container, on GitHub's own
+# machines: the Rust tests on every platform they run on, the Site view's
+# among them; format, lints and the interface's build and tests on Linux;
+# clippy on a Mac, with the applications'. The browser tests (scripts/e2e)
+# and the licences stay local (DESIGN, "Testing and the loop").
+#
+# The sibling repositories are taken at their main, as release.yml takes
+# them; actions are pinned by commit.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: test (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, platform: linux-64 }
+          - { os: ubuntu-24.04-arm, platform: linux-aarch64 }
+          - { os: macos-15-intel, platform: osx-64 }
+          - { os: macos-15, platform: osx-arm64 }
+    runs-on: ${{ matrix.os }}
+    # (an Intel Mac's runner takes over an hour, with nothing cached)
+    timeout-minutes: 150
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # power mode's tests fail, rather than pass unrun, without their server
+      PANDA_REQUIRE_JUPYTER: "1"
+    defaults:
+      run:
+        working-directory: panda-editor
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: panda-editor, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/pandadown, path: pandadown, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/pandablack, path: pandablack, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/parasite, path: parasite, persist-credentials: false }
+      # the Jupyter server of power mode's tests
+      - uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
+        with: { manifest-path: panda-editor/pixi.toml, locked: true, environments: jupyter }
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { workspaces: panda-editor, cache-on-failure: true }
+      - run: cargo test --workspace --locked --no-fail-fast --features panda-server/own-ssh
+      - name: The panda command (macOS's, with a made-up `open`)
+        if: ${{ !cancelled() }}
+        run: sh scripts/panda-command-test.sh
+      # the Site view, with libpandoc: as scripts/ci-local's `site`, without
+      # its lints, and built for release: a debug build's compiler takes
+      # very long over libpandoc.wasm on a machine that has not seen it
+      - name: The Site view
+        if: ${{ !cancelled() }}
+        timeout-minutes: 90
+        run: |
+          . scripts/libpandoc.sh
+          time cargo run -q --release --locked -p panda-server --features site --bin panda-site -- --prepare
+          cargo test --release --locked --no-fail-fast -p panda-server --features site
+          cargo test --release --locked -p panda-server --features site-store --lib site::
+
+  lint:
+    name: lint and interface (linux-64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: panda-editor
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: panda-editor, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/pandadown, path: pandadown, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/pandablack, path: pandablack, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/parasite, path: parasite, persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { workspaces: panda-editor }
+      - run: scripts/ci-local lint ui
+
+  # what only a Mac compiles: the code for macOS, and the applications,
+  # workspaces of their own
+  mac:
+    name: clippy (macOS, iOS)
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/panda-editor/target
+    defaults:
+      run:
+        working-directory: panda-editor
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: panda-editor, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/pandadown, path: pandadown, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/pandablack, path: pandablack, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/parasite, path: parasite, persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustup target add aarch64-apple-ios
+          rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { workspaces: panda-editor }
+      # (the bundle's resources must be there for Tauri's build script)
+      - name: The page
+        run: cd ui && npm ci --no-audit --no-fund && npm run build
+      - name: The workspace
+        run: cargo clippy --workspace --all-targets --locked --features panda-server/own-ssh -- -D warnings
+      - name: The Mac application
+        if: ${{ !cancelled() }}
+        run: |
+          . scripts/libpandoc.sh
+          cd crates/panda-app
+          for features in "" github site-store; do
+            cargo clippy --all-targets --locked --features "$features" -- -D warnings
+          done
+      - name: The iOS application
+        if: ${{ !cancelled() }}
+        run: cd crates/panda-ios && cargo check --locked --target aarch64-apple-ios

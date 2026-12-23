@@ -57,6 +57,16 @@ impl Alone {
         names
     }
 
+    /// Before another program removes the file: a Mac tells of nothing in
+    /// a folder that the user may not list, as mode 300 makes this one
+    /// (tried on GitHub's Mac), so there it is made listable first.
+    fn let_a_mac_see_it(&self) {
+        if cfg!(target_os = "macos") {
+            std::fs::set_permissions(self.folder(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+    }
+
     /// Nothing made beside the file: the folder holds what it held.
     fn nothing_beside(&self) {
         assert_eq!(self.names_in_folder(), ["note.md", "other.md"]);
@@ -356,6 +366,7 @@ async fn a_file_removed_by_another_program_is_written_again_at_the_next_edit() {
     let s = start_alone(Duration::from_millis(50), |_| {}).await;
     let mut c = Client::connect_to(s.addr).await;
     let v = open(&mut c).await;
+    s.let_a_mac_see_it();
     std::fs::remove_file(s.file()).unwrap();
     c.event("removed").await;
     let pushed = c
@@ -611,6 +622,7 @@ async fn a_file_alone_on_ios_refuses_the_rest_and_comes_back_when_removed() {
     assert_eq!(calls(&s, &rec), Vec::<String>::new());
     // removed by another program: made again at the next edit, through a
     // coordinated write, its folder neither looked at nor made
+    s.let_a_mac_see_it();
     std::fs::remove_file(s.file()).unwrap();
     c.event("removed").await;
     let pushed = c

@@ -251,6 +251,8 @@ async fn cells_run_on_a_real_jupyter_server() {
     let j = match Jupyter::start() {
         Ok(j) => j,
         Err(why) => {
+            // (CI names this: there the server must be)
+            assert!(std::env::var_os("PANDA_REQUIRE_JUPYTER").is_none(), "{why}");
             eprintln!("SKIPPED: no Jupyter server for power mode's tests: {why}");
             return;
         }
@@ -438,6 +440,8 @@ async fn a_kill_mid_run_loses_only_outputs_not_yet_saved() {
     let j = match Jupyter::start() {
         Ok(j) => j,
         Err(why) => {
+            // (CI names this: there the server must be)
+            assert!(std::env::var_os("PANDA_REQUIRE_JUPYTER").is_none(), "{why}");
             eprintln!("SKIPPED: no Jupyter server for power mode's tests: {why}");
             return;
         }

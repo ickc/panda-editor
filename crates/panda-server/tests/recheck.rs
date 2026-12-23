@@ -161,8 +161,11 @@ async fn a_reported_change_reaches_the_open_note_and_the_list() {
     c.request(json!({"t": "open", "path": "a.md"})).await;
     std::fs::write(s.file("a.md"), "changed by another program\n").unwrap();
     std::fs::write(s.file("b.md"), "made by another program\n").unwrap();
-    // as the iOS application's file presenter hears of them
-    let (state, paths) = (s.state.clone(), vec![s.file("a.md"), s.file("b.md")]);
+    // as the iOS application's file presenter hears of them, by the
+    // library's real path (`Running::changed` sees to that; a Mac's
+    // temporary folder is reached through a link)
+    let real = |name| s.file("").canonicalize().unwrap().join(name);
+    let (state, paths) = (s.state.clone(), vec![real("a.md"), real("b.md")]);
     tokio::task::spawn_blocking(move || state.report(paths))
         .await
         .unwrap();

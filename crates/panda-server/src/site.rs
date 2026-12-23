@@ -1560,8 +1560,6 @@ impl View {
     }
 
     fn send(&self, version: u64, f: impl FnOnce(&mut SitePage)) {
-        self.has.store(u64::MAX, Ordering::SeqCst);
-        let Some(path) = self.path() else { return };
         let (frame, url) = {
             let c = lock(&self.cap);
             (
@@ -1569,6 +1567,13 @@ impl View {
                 c.page.as_ref().map(|p| p.0.clone()).unwrap_or_default(),
             )
         };
+        self.say(version, frame, url, f);
+    }
+
+    /// [`View::send`], naming `frame` and `url`.
+    fn say(&self, version: u64, frame: String, url: String, f: impl FnOnce(&mut SitePage)) {
+        self.has.store(u64::MAX, Ordering::SeqCst);
+        let Some(path) = self.path() else { return };
         let mut m = SitePage {
             path,
             version,
@@ -1645,7 +1650,8 @@ impl View {
     }
 
     /// Follows the note: a page now, then one after each pause in its
-    /// changes, and one when the library's trust changes.
+    /// changes, and one when the library's trust changes, at once whatever
+    /// is being typed.
     async fn follow(self: Arc<View>) {
         let Some(sites) = self.sites.upgrade() else {
             return;
@@ -1665,34 +1671,43 @@ impl View {
                     if r.is_err() {
                         return;
                     }
-                    // a pause: no change for SITE_PAUSE
-                    loop {
+                    // a pause: no change for SITE_PAUSE. (A change of
+                    // trust does not wait for one; the page asked for then
+                    // has the text as it is, with what was typed so far.)
+                    again = loop {
                         tokio::select! {
                             () = self.end.notified() => return,
-                            () = tokio::time::sleep(SITE_PAUSE) => break,
+                            () = tokio::time::sleep(SITE_PAUSE) => break false,
                             r = changes.changed() => if r.is_err() { return },
+                            r = trust.changed() => {
+                                if r.is_err() {
+                                    return;
+                                }
+                                self.trust_changed(&mut trust).await;
+                                break true;
+                            }
                         }
-                    }
-                    again = false;
+                    };
                 }
                 r = trust.changed() => {
                     if r.is_err() {
                         return;
                     }
-                    // the frame's capability ends at once (it was made
-                    // under the other policy); the page made again
-                    let trusted = *trust.borrow_and_update();
-                    if lock(&self.cap).trusted != trusted {
-                        self.rotate(trusted);
-                    }
-                    // (the site's worker ends at once: it was opened with
-                    // the other trust)
-                    let slot = self.slot.clone();
-                    let _ = tokio::task::spawn_blocking(move || slot.kill_unless(trusted)).await;
+                    self.trust_changed(&mut trust).await;
                     again = true;
                 }
             }
         }
+    }
+
+    /// The library's trust changed: the frame's capability ends at once (it
+    /// was made under the other policy), and so does the site's worker (it
+    /// was opened with the other trust). The page is then to be made again.
+    async fn trust_changed(&self, trust: &mut tokio::sync::watch::Receiver<bool>) {
+        let trusted = *trust.borrow_and_update();
+        self.rotate();
+        let slot = self.slot.clone();
+        let _ = tokio::task::spawn_blocking(move || slot.kill_unless(trusted)).await;
     }
 
     /// Whether `version` may be made again (once).
@@ -1708,15 +1723,23 @@ impl View {
         self.send(version, |m| m.preparing = true);
     }
 
-    /// A render's result (not overtaken), unless the view ended.
+    /// A render's result (not overtaken), unless the view ended. One made
+    /// under another trust than the library's now is dropped: [`View::follow`]
+    /// hears of that change and asks again.
     fn deliver(self: &Arc<View>, made: Made) {
         if self.ended.load(Ordering::SeqCst) {
             return;
         }
+        let Some(sites) = self.sites.upgrade() else {
+            return;
+        };
+        // (the list read again: a change made elsewhere is told to `follow`)
+        sites.shared.trust_now();
         // (the library's trust changed: a new capability, so that the
         // frame is loaded again under the new policy)
+        self.rotate();
         if lock(&self.cap).trusted != made.trusted {
-            self.rotate(made.trusted);
+            return;
         }
         let version = made.version;
         let warnings = made.warnings;
@@ -1730,19 +1753,25 @@ impl View {
                 m.warnings = warnings;
             }),
             Ok(html) => {
-                let page = Some((made.url, Arc::new(html.clone())));
-                // (made again after a build that changed nothing of it: the
-                // connection has it)
-                let same = {
+                let url = made.url;
+                let page = Some((url.clone(), Arc::new(html.clone())));
+                // (the frame and address that the message names are those
+                // of the capability the page is stored in; made again after
+                // a build that changed nothing of it: the connection has it)
+                let (same, frame) = {
                     let mut c = lock(&self.cap);
+                    let now = *sites.shared.trust.watch().borrow();
+                    if c.trusted != made.trusted || now != made.trusted {
+                        return;
+                    }
                     let same = c.page == page;
                     c.page = page;
-                    same
+                    (same, View::frame(&c.token))
                 };
                 if same && warnings.is_none() && self.has.load(Ordering::SeqCst) == version {
                     return;
                 }
-                self.send(version, |m| {
+                self.say(version, frame, url, |m| {
                     m.html = Some(html);
                     m.warnings = warnings;
                 });
@@ -1790,14 +1819,22 @@ impl View {
         });
     }
 
-    /// A new capability for this view, the old one ended.
-    fn rotate(&self, trusted: bool) {
+    /// A new capability for this view, the old one ended and the last page
+    /// forgotten, when the one now was made with another trust than the
+    /// library's. Looked at and changed at once (a render's delivery and the
+    /// change of trust itself both ask), and never to a trust the library
+    /// does not have.
+    fn rotate(&self) {
         let Some(sites) = self.sites.upgrade() else {
             return;
         };
         let Some(new) = token() else { return };
         let mut caps = lock(&sites.caps);
         let mut c = lock(&self.cap);
+        let trusted = *sites.shared.trust.watch().borrow();
+        if c.trusted == trusted {
+            return;
+        }
         if let Some(me) = caps.remove(&c.token) {
             caps.insert(new.clone(), me);
         }

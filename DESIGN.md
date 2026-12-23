@@ -1529,6 +1529,8 @@ The folder's own file was `.panda/vault.toml` in early builds: it is read by tha
 ## Testing and the loop
 
 - **`scripts/ci-local [lint] [test] [ui] [licences]`** is what the checks are; it runs on Linux with no network but the package managers'.
+- **`.github/workflows/ci.yml`** runs on GitHub what needs no container: the Rust tests, the Site view's among them, on linux-64, linux-aarch64, osx-64 and osx-arm64; `lint` and `ui` on Linux; clippy on a Mac, with the applications'.
+  The browser tests and the licences stay local. No test there bounds a time on an Intel Mac, whose runners are slow.
 - **Rust**: unit tests beside the code, the server's over real sockets and files (`crates/panda-server/tests/`), with the crash tests killing a real process between the steps of a save, a commit and a sync.
 - **`ui/tests/`**: the page's modules that need no page, by Node.
 - **`e2e/`** (`scripts/e2e`): Playwright in a container, in WebKit, Chromium and Firefox, against the release build. **WebKit leads**: Safari and the applications are the first readers.
@@ -1553,6 +1555,8 @@ Before a stable version there are no numbered releases.
 - **`scripts/pack`** makes `panda` for the platform it runs on: one folder with the program, the page, the Site view's worker and its libpandoc, and the licences, which runs from wherever it is unpacked.
   It then tries what it packed, unpacked elsewhere with an empty environment.
 - **The Mac application**, both builds, is opened once on the machine that built it (`scripts/mac-smoke`).
+  It is built for Apple silicon and, the GitHub build only, for Intel Macs, on an Intel runner: two applications, not one universal, each with one libpandoc.
+  The store's build is Apple silicon's alone.
 - **The job that writes the release runs no code of the repository's.**
 - `scripts/notices` writes the licences of everything a build carries.
 

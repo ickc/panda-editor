@@ -55,6 +55,8 @@ fn a_stuck_git_thread_is_started_once() {
     let data = top.path().join("data");
     panda_core::trust::set(&data, &lib, true).unwrap();
     panda_server::git::set_budget(Duration::from_secs(1));
+    // (the visit is named where threads are counted, on Linux)
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     for n in 0..3 {
         let running = panda_server::shell::start(
             &lib,

@@ -4,7 +4,8 @@
 #
 #   scripts/notices server OUTPUT   `panda` and its worker, for the platform
 #                                   this runs on (scripts/pack)
-#   scripts/notices mac OUTPUT      the Mac application (and its worker)
+#   scripts/notices mac OUTPUT      the Mac application (and its worker),
+#                                   for Apple silicon and Intel alike
 #
 # By cargo-about, from pixi.toml: about.toml has the licences accepted (a
 # crate with another fails the run), about.hbs the text. It reads the
@@ -22,12 +23,14 @@ out=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 cd "$(dirname "$0")/.."
 case "$1" in
 server) what=(--target "$(rustc -vV | sed -n 's/^host: //p')" -m crates/panda-server/Cargo.toml --features site) ;;
-mac) what=(--target aarch64-apple-darwin -m crates/panda-app/Cargo.toml --all-features) ;;
+mac) what=(--target aarch64-apple-darwin --target x86_64-apple-darwin -m crates/panda-app/Cargo.toml --all-features) ;;
 *) echo "$usage" >&2; exit 2 ;;
 esac
 # (cargo's metadata names the crates of every platform; a build fetches its
 # own only)
-cargo fetch --locked --manifest-path "${what[3]}"
+for ((i = 0; i < ${#what[@]}; i++)); do
+    [ "${what[i]}" != -m ] || cargo fetch --locked --manifest-path "${what[i + 1]}"
+done
 pixi run cargo-about generate --locked --offline --fail "${what[@]}" -o "$out" about.hbs
 [ -s "$out" ] || { echo "scripts/notices: $out is empty" >&2; exit 1; }
 {
