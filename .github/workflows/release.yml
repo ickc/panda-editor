@@ -2,7 +2,8 @@
 # platform Panda is made for but iOS:
 #
 # - `app`: Panda.app for Apple silicon, both builds (DESIGN, "Two builds"),
-#   opened there once (scripts/mac-smoke);
+#   and for Intel Macs the GitHub build, each opened once where it was
+#   built (scripts/mac-smoke);
 # - `server`: `panda`, which serves a library to a browser, for Linux and
 #   macOS, packed and tried by scripts/pack;
 # - `publish`, from main only: the pre-release `continuous`, its files
@@ -16,7 +17,7 @@ name: release
 on:
   push:
     branches: [main]
-    paths-ignore: [README.md, BUILDING.md, STATUS.md, DESIGN.md, LICENSE.md, e2e/**, .github/workflows/manual.yml]
+    paths-ignore: [README.md, BUILDING.md, STATUS.md, DESIGN.md, LICENSE.md, e2e/**, .github/workflows/manual.yml, .github/workflows/ci.yml]
   pull_request:
     paths: [crates/panda-app/**, scripts/mac-smoke, scripts/pack, scripts/notices, scripts/libpandoc.sh, .github/workflows/release.yml]
   workflow_dispatch:
@@ -34,17 +35,23 @@ env:
   TAURI_CLI: 2.12.6
 
 jobs:
+  # Intel's on macos-15-intel: an older Xcode and SDK than macos-26's; the
+  # bundle's settings (icon, entitlements, macOS 13 or newer) are the same
   app:
-    name: Panda.app (${{ matrix.flavour }})
-    runs-on: macos-26
+    name: Panda.app (${{ matrix.flavour }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        flavour: [github, store]
+        include:
+          - { flavour: github, arch: arm64, os: macos-26 }
+          - { flavour: store, arch: arm64, os: macos-26 }
+          - { flavour: github, arch: x86_64, os: macos-15-intel }
     env:
       GH_TOKEN: ${{ github.token }}
       FLAVOUR: ${{ matrix.flavour }}
+      ARCH: ${{ matrix.arch }}
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     defaults:
       run:
@@ -96,7 +103,8 @@ jobs:
           if [ "$FLAVOUR" = github ]; then bash site.sh sign "$app"; fi
           du -sh "$app"; df -h /
           mkdir "$RUNNER_TEMP/out"
-          case "$FLAVOUR" in github) zip=Panda-macos-arm64.zip ;; store) zip=Panda-store-macos-arm64.zip ;; esac
+          test "$(lipo -archs "$app/Contents/MacOS/panda-app")" = "$ARCH"
+          case "$FLAVOUR" in github) zip=Panda-macos-$ARCH.zip ;; store) zip=Panda-store-macos-$ARCH.zip ;; esac
           ditto -c -k --keepParent "$app" "$RUNNER_TEMP/out/$zip"
           cd "$RUNNER_TEMP/out" && shasum -a 256 "$zip" | tee "$zip.sha256"
       - name: Opened once
@@ -104,7 +112,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: smoke-${{ matrix.flavour }}
+          name: smoke-${{ matrix.flavour }}-${{ matrix.arch }}
           path: |
             ${{ runner.temp }}/smoke/*.png
             ${{ runner.temp }}/smoke/*.txt
@@ -112,7 +120,7 @@ jobs:
           retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-app-${{ matrix.flavour }}
+          name: release-app-${{ matrix.flavour }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/out/*
           if-no-files-found: error
           retention-days: 7
@@ -128,6 +136,7 @@ jobs:
           - { os: ubuntu-22.04, platform: linux-x86_64 }
           - { os: ubuntu-24.04-arm, platform: linux-aarch64 }
           - { os: macos-15, platform: macos-arm64 }
+          - { os: macos-15-intel, platform: macos-x86_64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -180,7 +189,7 @@ jobs:
         run: |
           cat -- *.sha256 > SHA256SUMS
           sha256sum -c SHA256SUMS
-          test "$(wc -l < SHA256SUMS)" -eq 5
+          test "$(wc -l < SHA256SUMS)" -eq 7
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
@@ -199,10 +208,13 @@ jobs:
 
           | File | For |
           | --- | --- |
-          | \`Panda-macos-arm64.zip\` | **the Mac application**, for Apple silicon |
+          | \`Panda-macos-arm64.zip\` | **the Mac application**, for a Mac with Apple silicon |
+          | \`Panda-macos-x86_64.zip\` | **the Mac application**, for a Mac with an Intel processor |
           | \`panda-linux-x86_64.tar.gz\`, \`panda-linux-aarch64.tar.gz\` | \`panda\`, used in a browser, on Linux (glibc 2.35 or newer, on ARM 2.39; OpenSSL 3) |
-          | \`panda-macos-arm64.tar.gz\` | the same on a Mac |
-          | \`Panda-store-macos-arm64.zip\` | the Mac application as built for the App Store, in the App Sandbox: for trying that build |
+          | \`panda-macos-arm64.tar.gz\`, \`panda-macos-x86_64.tar.gz\` | the same on a Mac: Apple silicon, Intel |
+          | \`Panda-store-macos-arm64.zip\` | the Mac application as built for the App Store, in the App Sandbox: for trying that build (Apple silicon) |
+
+          Which Mac: Apple menu > About This Mac says "Chip: Apple …" (Apple silicon) or "Processor: … Intel …".
 
           The Mac applications are not notarized: the first opening is allowed in System Settings > Privacy & Security. To check a download: \`gh attestation verify FILE -R $GH_REPO\`, or \`SHA256SUMS\`.
           EOF
