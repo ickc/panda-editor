@@ -255,10 +255,22 @@ export class Preview {
     if (id === "" || !this.scrollTo(id)) return;
     this.pending = "";
     this.early = { doc, id, until: performance.now() + 1000 };
+    // (put back at its top before a frame was drawn, the page has not
+    // moved, and there is no `scroll` event: looked at in the frames after.
+    // WebKit, with the machine busy, 4 to 5 times in 100 of the test named
+    // below, 2026-12-23. The window's own frames: the preview's page is
+    // sandboxed without scripts, and WebKit calls none of its frames)
+    let looks = 0;
+    const look = () => {
+      if (this.early?.doc !== doc) return;
+      if (doc.defaultView?.scrollY === 0) this.scrollTo(id);
+      if (++looks < 10) requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
   }
 
-  /** Firefox can say the frame's page is complete (`readyState`) a moment
-   * before its load ends, and as it ends puts the page back at its top:
+  /** Firefox and WebKit can say the frame's page is complete
+   * (`readyState`) a moment before its load ends, and as it ends puts the page back at its top:
    * a place the address named, shown in between (the note's rendering
    * came first), was lost. So the page put back at its top within a
    * second of that place being shown is sent there again, once. Found by
