@@ -2,25 +2,26 @@
 # The licences of the Rust crates a release of Panda links, in one file to
 # ship beside it (MIT, BSD, the IJG's and the rest ask for their notice):
 #
-#   scripts/notices linux OUTPUT    `panda`, for Linux x86-64
+#   scripts/notices server OUTPUT   `panda` and its worker, for the platform
+#                                   this runs on (scripts/pack)
 #   scripts/notices mac OUTPUT      the Mac application (and its worker)
 #
 # By cargo-about, from pixi.toml: about.toml has the licences accepted (a
 # crate with another fails the run), about.hbs the text. It reads the
 # licence files in the crates cargo has fetched (--offline), so the same
 # lock gives the same file on any machine: the Mac's is made on Linux too.
-# The Mac's ends with the web assets compiled into para (the Site view), by
+# Each ends with the web assets compiled into para (the Site view), by
 # their licence files in the sibling folder `parasite`.
 # The page's JavaScript has its own (`ui/dist/third-party-licences.txt`), and
 # so have libgit2 (crates/panda-core/licences) and libpandoc (its release).
 set -euo pipefail
-usage="usage: scripts/notices linux|mac OUTPUT"
+usage="usage: scripts/notices server|mac OUTPUT"
 [ $# -eq 2 ] || { echo "$usage" >&2; exit 2; }
 mkdir -p "$(dirname "$2")"
 out=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 cd "$(dirname "$0")/.."
 case "$1" in
-linux) what=(--target x86_64-unknown-linux-gnu -m crates/panda-server/Cargo.toml) ;;
+server) what=(--target "$(rustc -vV | sed -n 's/^host: //p')" -m crates/panda-server/Cargo.toml --features site) ;;
 mac) what=(--target aarch64-apple-darwin -m crates/panda-app/Cargo.toml --all-features) ;;
 *) echo "$usage" >&2; exit 2 ;;
 esac
@@ -29,14 +30,12 @@ esac
 cargo fetch --locked --manifest-path "${what[3]}"
 pixi run cargo-about generate --locked --offline --fail "${what[@]}" -o "$out" about.hbs
 [ -s "$out" ] || { echo "scripts/notices: $out is empty" >&2; exit 1; }
-if [ "$1" = mac ]; then
-    {
-        printf '\n\nWeb assets compiled into para, the Site view'"'"'s generator\n'
-        printf '========================================================\n'
-        for asset in revealjs photoswipe paragraphic; do
-            printf '\n------------------------------------------------------------------------\n%s\n' "$asset"
-            printf -- '------------------------------------------------------------------------\n\n'
-            cat "../parasite/parasite/src/theme/$asset/LICENSE"
-        done
-    } >>"$out"
-fi
+{
+    printf '\n\nWeb assets compiled into para, the Site view'"'"'s generator\n'
+    printf '========================================================\n'
+    for asset in revealjs photoswipe paragraphic; do
+        printf '\n------------------------------------------------------------------------\n%s\n' "$asset"
+        printf -- '------------------------------------------------------------------------\n\n'
+        cat "../parasite/parasite/src/theme/$asset/LICENSE"
+    done
+} >>"$out"

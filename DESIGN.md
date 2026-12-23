@@ -1483,7 +1483,14 @@ The macOS and iOS applications cannot be built or driven on Linux: what can be p
 
 ## Releases
 
-`scripts/release` builds a commit for Linux from clean checkouts and puts it, with `SHA256SUMS`, on the GitHub pre-release `continuous`, which each release moves; `--app ZIP` does the same with an application built on a Mac.
+`.github/workflows/release.yml` builds every platform but iOS on GitHub's own machines at each change of the code on main, and puts the files, with `SHA256SUMS` and an attestation of the build, on the pre-release `continuous`, once all of them are built.
+Their names do not change, so an address to one of them keeps working.
 Before a stable version there are no numbered releases.
-`scripts/notices` writes the licences of everything a build carries: beside the program on Linux, in `Contents/Resources/licences` of the application, which `scripts/release` refuses without them.
+
+- **`scripts/pack`** makes `panda` for the platform it runs on: one folder with the program, the page, the Site view's worker and its libpandoc, and the licences, which runs from wherever it is unpacked.
+  It then tries what it packed, unpacked elsewhere with an empty environment.
+- **The Mac application**, both builds, is opened once on the machine that built it (`scripts/mac-smoke`).
+- **The job that writes the release runs no code of the repository's.**
+- `scripts/notices` writes the licences of everything a build carries.
+
 The applications are signed ad hoc until there is a Developer ID.

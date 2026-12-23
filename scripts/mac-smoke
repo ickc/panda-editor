@@ -8,7 +8,7 @@
 # loopback address only and answers nothing without its secret, the folder is
 # in the recent list, and it quits when asked to. OUT gets a picture of the
 # screen, the windows and the application's log. "ok" and "FAIL" lines; ends
-# with status 1 after any FAIL. For CI's Mac (.github/workflows/mac.yml), whose
+# with status 1 after any FAIL. For CI's Mac (.github/workflows/release.yml), whose
 # account has no Panda of its own: it opens one, and quits it.
 set -uo pipefail
 app=${1:?usage: scripts/mac-smoke APP OUT}
