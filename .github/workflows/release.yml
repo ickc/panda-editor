@@ -8,7 +8,7 @@
 # - `publish`, from main only: the pre-release `continuous`, its files
 #   replaced by these once all of them are built.
 #
-# The sibling repositories are taken at their main, as README's instructions
+# The sibling repositories are taken at their main, as BUILDING.md's instructions
 # do; actions are pinned by commit. No build cache: a release is built from
 # the commits alone.
 name: release
@@ -16,7 +16,7 @@ name: release
 on:
   push:
     branches: [main]
-    paths-ignore: [README.md, STATUS.md, DESIGN.md, LICENSE.md, e2e/**, .github/workflows/manual.yml]
+    paths-ignore: [README.md, BUILDING.md, STATUS.md, DESIGN.md, LICENSE.md, e2e/**, .github/workflows/manual.yml]
   pull_request:
     paths: [crates/panda-app/**, scripts/mac-smoke, scripts/pack, scripts/notices, scripts/libpandoc.sh, .github/workflows/release.yml]
   workflow_dispatch:
