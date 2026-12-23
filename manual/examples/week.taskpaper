@@ -1,0 +1,11 @@
+Garden:
+	- water the young bamboo @due(2027-01-08)
+	- cut the dead canes @done(2027-01-04)
+	- order mulch @today
+		Two bags are enough.
+Writing:
+	- finish the page on rainfall @today
+	- send it to a friend
+		- ask what is unclear
+Someday:
+	- see the pandas

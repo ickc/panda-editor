@@ -151,6 +151,7 @@
       "title": "Help",
       "items": [
         { "app": "help", "title": "Panda Help" },
+        { "app": "try", "title": "Try Panda on a Copy" },
         "-",
         { "command": "commands.show", "title": "Show Every Command", "key": "secondary-shift-p" }
       ]

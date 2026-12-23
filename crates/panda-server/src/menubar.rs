@@ -84,6 +84,7 @@ pub const APP: &[&str] = &[
     "zoom-out",
     "actual-size",
     "help",
+    "try",
     "install-command",
 ];
 
@@ -925,6 +926,7 @@ mod tests {
             "settings",
             "zoom-in",
             "help",
+            "try",
         ] {
             assert!(item(&now, &format!("app:{a}")).enabled, "{a}");
         }

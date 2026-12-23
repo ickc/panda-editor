@@ -62,7 +62,7 @@ export const SITE_NOTICES = ["site", "site-warnings", "site-restricted"] as cons
 /** What a restricted library's Site view leaves out (DESIGN, "The Site
  * view", the policies). */
 export const RESTRICTED =
-  "Restricted library: the Site view loads nothing from other hosts (web fonts, MathJax from a CDN), runs none of the site’s own scripts (the theme’s do run), and of its filters only the wasm ones. Trusting this library (the shield in the bar) shows the page as the site has it.";
+  "Restricted library: the page is shown without files from other hosts (web fonts, MathJax), the site’s own scripts and filters that are programs. Trust the library (the shield in the bar) to see it whole.";
 
 /** Said while a restricted library's Site view is prepared (DESIGN, "The
  * Site view", "Preparing"): pandoc's wasm compiled for this computer, once,
@@ -200,7 +200,7 @@ export class SiteView {
     const path = e.path;
     if (e.warnings !== undefined) {
       const w = e.warnings;
-      const some = w.slice(0, 3).join("; ");
+      const some = w.slice(0, 3).map((x) => x.replace(/\.$/, "")).join("; ");
       this.hooks.notice(path, "site-warnings", w.length === 0 ? "" : `Para’s warnings for this site (${w.length}): ${some}${w.length > 3 ? `; and ${w.length - 3} more` : ""}.`);
     }
     if (e.preparing === true) {

@@ -27,7 +27,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use parasite::webview::{Broker, FileAnswer, FileOp, WebView};
 
-use super::{Opener, Pages, RESTRICTED_SCRIPTS, Resource, SITE_OPEN_TIME, SITE_TIME};
+use super::{Opener, Pages, Resource, SITE_OPEN_TIME, SITE_TIME};
 use crate::AppState;
 use crate::host::Host;
 
@@ -267,10 +267,7 @@ impl Opener for StoreOpener {
                 return Err(e.to_string());
             }
         };
-        let mut warnings = site.warnings().to_vec();
-        if !trusted {
-            warnings.push(RESTRICTED_SCRIPTS.to_string());
-        }
+        let warnings = site.warnings().to_vec();
         Ok(Arc::new(StorePages {
             site,
             warnings,

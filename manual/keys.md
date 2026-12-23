@@ -137,6 +137,7 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 ### Help
 
 - Panda Help
+- Try Panda on a Copy
 - Show Every Command (Shift-Cmd-P)
 
 ## Every command

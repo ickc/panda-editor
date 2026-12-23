@@ -94,7 +94,8 @@ async fn every_write_is_refused_and_nothing_is_made() {
     assert_eq!(hello["read-only"], true, "{hello}");
     // (no notes about a settings file that could not be made)
     assert!(hello.get("notes").is_none(), "{hello}");
-    // reading: the list (the notes only), a note, its rendering
+    // reading: the list (what opens as text: no pictures), a note, its
+    // rendering
     let list = c.request(json!({"t": "list"})).await;
     let mut names: Vec<&str> = list["files"]
         .as_array()
@@ -103,7 +104,11 @@ async fn every_write_is_refused_and_nothing_is_made() {
         .map(|f| f["path"].as_str().unwrap())
         .collect();
     names.sort();
-    let mut want: Vec<&str> = manual::NOTES.iter().map(|(n, _)| *n).collect();
+    let mut want: Vec<&str> = manual::FILES
+        .iter()
+        .map(|(n, _)| *n)
+        .filter(|n| !n.ends_with(".svg") && !n.ends_with(".png"))
+        .collect();
     want.sort();
     assert_eq!(names, want);
     let opened = c.request(json!({"t": "open", "path": manual::FIRST})).await;
@@ -185,15 +190,12 @@ async fn laid_out_again_while_served() {
         .wait(|m| m["t"] == "updates" && m["path"] == "words.md")
         .await;
     assert!(again["updates"].is_array(), "{again}");
-    let text = manual::NOTES
+    let text = manual::FILES
         .iter()
         .find(|(n, _)| *n == "words.md")
         .unwrap()
         .1;
-    assert_eq!(
-        std::fs::read_to_string(s.folder.join("words.md")).unwrap(),
-        text
-    );
+    assert_eq!(std::fs::read(s.folder.join("words.md")).unwrap(), text);
     assert!(!s.folder.join(".panda").exists());
 }
 
