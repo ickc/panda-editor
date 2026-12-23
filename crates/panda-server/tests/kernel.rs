@@ -129,6 +129,14 @@ async fn fake(script: Script, auth: &'static str) -> Fake {
             let deaf_until = deaf_until.clone();
             tokio::spawn(async move {
                 let h = head(&mut s).await;
+                // (its body read too: Windows takes back an answer sent by
+                // one that closes with something unread)
+                let body = h.lines().find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse::<usize>().ok())?
+                });
+                let _ = s.read_exact(&mut vec![0; body.unwrap_or(0)]).await;
                 seen.lock().unwrap().push(h.clone());
                 let first = h.lines().next().unwrap_or_default().to_string();
                 if !h.contains(&format!("authorization: token {auth}"))

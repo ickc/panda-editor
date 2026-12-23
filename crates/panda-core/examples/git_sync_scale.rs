@@ -69,7 +69,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let root = Path::new(&args[0]);
     fs::create_dir(root).expect("FOLDER must not exist");
-    let root = root.canonicalize().unwrap();
+    let root = panda_core::paths::real(root).unwrap();
     let bin = root.join("bin");
     fs::create_dir(&bin).unwrap();
     fs::write(

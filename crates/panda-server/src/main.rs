@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use panda_core::history::History;
+use panda_core::paths::real;
 use panda_core::{Library, git_export, settings, user};
 use panda_server::{AppState, Config, DEBOUNCE, manual, open, stopped};
 
@@ -46,19 +47,21 @@ made before is opened as you left it.
 serve: serves the Markdown files of FOLDER for editing in a browser, on
 the loopback address only (127.0.0.1). --data is where the library's history
 is kept, in a folder named by the library's identifier (default: the
-platform's data folder, ~/.local/share/panda on Linux); never inside the
+platform's data folder, ~/.local/share/panda on Linux,
+%LOCALAPPDATA%\\panda on Windows); never inside the
 library. --port 0 takes a free port; the address is printed. --ui is the
 built interface (default: the folder ui beside the program, else ui/dist).
 --allow-login requires Tailscale's Tailscale-User-Login header to be NAME
 on every request (for `tailscale serve`), and the Host to be HOST (this
 machine's name in the tailnet, given with --tailnet-name) or a loopback
-name. --secret-file names a file (yours alone: mode 600) whose content,
+name. --secret-file names a file (yours alone: mode 600, or on Windows an
+access list that names nobody else) whose content,
 32 to 128 letters, digits, - or _, is a secret path: every request must
 begin with /SECRET, which is taken off, and nothing else is answered (for
 a proxy that adds it, as `tailscale serve ... http://127.0.0.1:PORT/SECRET`
 does). --settings is the person's
 settings file, JSON (default: the platform's configuration folder's
-settings.json, ~/.config/panda on Linux); read at start and watched, and
+settings.json, ~/.config/panda on Linux, %APPDATA%\\panda on Windows); read at start and watched, and
 written when the text's size or light and dark is chosen in the page. --no-memory: what the page remembers (the files shown, the preview,
 the right sidebar, the view's switches, the last note) is not kept in the data folder;
 each browser keeps its own where it can (for a server many test pages share
@@ -135,7 +138,7 @@ enum Args {
 fn default_ui() -> PathBuf {
     std::env::current_exe()
         .ok()
-        .and_then(|exe| Some(exe.canonicalize().ok()?.parent()?.join("ui")))
+        .and_then(|exe| Some(real(&exe).ok()?.parent()?.join("ui")))
         .filter(|ui| ui.is_dir())
         .unwrap_or_else(|| PathBuf::from("ui/dist"))
 }
@@ -272,6 +275,18 @@ fn main() -> ExitCode {
 }
 
 async fn run() -> ExitCode {
+    // (double-clicked on Windows: the window is Panda's own, and would go
+    // before a word of it is read)
+    #[cfg(windows)]
+    if std::env::args_os().len() == 1 && panda_windows::own_console() {
+        println!(
+            "Panda is a command: type it in a terminal (Windows Terminal, PowerShell), with \
+             the folder of your notes:\n\n    panda open FOLDER\n\nor, for a manual to try \
+             it on,\n\n    panda try\n\nPress Enter to close this window."
+        );
+        let _ = std::io::stdin().read_line(&mut String::new());
+        return ExitCode::from(2);
+    }
     let args = match parse(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {
@@ -451,7 +466,7 @@ fn export_git(args: ExportArgs) -> std::io::Result<()> {
     let found = settings::peek(library.root());
     let data = data_folder(args.data)?;
     // (the folder a server would use: a copy of a library has its own)
-    let data = data.canonicalize().unwrap_or(data);
+    let data = real(&data).unwrap_or(data);
     let (dir, _) = settings::history_folder(&data, library.root(), &found.id);
     let db = dir.join(settings::HISTORY_FILE);
     if !db.is_file() {

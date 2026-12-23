@@ -2494,6 +2494,7 @@ dependencies = [
  "git2",
  "libz-sys",
  "panda-gitmem",
+ "panda-windows",
  "pandablack",
  "pandadown",
  "ropey",
@@ -2546,11 +2547,20 @@ dependencies = [
  "native-tls",
  "notify",
  "panda-core",
+ "panda-windows",
  "serde_json",
  "tokio",
  "tokio-native-tls",
  "tokio-tungstenite",
  "tower",
+]
+
+[[package]]
+name = "panda-windows"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

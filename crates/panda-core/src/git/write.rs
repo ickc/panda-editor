@@ -35,6 +35,7 @@
 //! nothing is signed (a repository that asks for signed commits is
 //! refused); a commit is never amended and no other commit rewritten.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
@@ -45,7 +46,7 @@ use git2::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Mark, Repo, Result, bounded, words};
+use super::{Mark, Repo, Result, bounded, endings, words};
 use crate::library;
 
 /// The largest file a commit takes: the largest Panda reads whole (a
@@ -589,7 +590,9 @@ impl Repo {
         }) {
             return Err(KILLED.to_string());
         }
-        let filemode = config.get_bool("core.filemode").unwrap_or(cfg!(unix));
+        // (a repository copied to Windows may say that files have a mode:
+        // none has there, and the last commit's is kept)
+        let filemode = cfg!(unix) && config.get_bool("core.filemode").unwrap_or(true);
         // 1. the objects: each note's blob, then the tree and the commit
         let mut tree_index = git2::Index::new().map_err(|e| words(&e))?;
         if let Some(t) = &head_tree {
@@ -624,7 +627,8 @@ impl Repo {
                 }
                 Some(read) => {
                     self.check_filters(&path, rel, &read.bytes, &config)?;
-                    let id = self.repo.blob(&read.bytes).map_err(|e| words(&e))?;
+                    let bytes = self.as_stored(&path, &read.bytes, &config)?;
+                    let id = self.repo.blob(&bytes).map_err(|e| words(&e))?;
                     let exec = executable(&read.meta);
                     let mode = match (filemode, before) {
                         (true, _) => {
@@ -744,12 +748,10 @@ impl Repo {
             index.write().map_err(|e| words(&e))?;
         }
         if !existed {
-            fs::rename(&fresh, &lock_path).map_err(|e| e.to_string())?;
+            crate::save::rename(&fresh, &lock_path).map_err(|e| e.to_string())?;
             fresh_lock.armed = false;
         }
-        fs::File::open(&lock_path)
-            .and_then(|f| f.sync_all())
-            .map_err(|e| e.to_string())?;
+        crate::save::sync_file(&lock_path).map_err(|e| e.to_string())?;
         if kill(Step::Locked) {
             lock.armed = false;
             return Err(KILLED.to_string());
@@ -780,7 +782,7 @@ impl Repo {
             return Err(KILLED.to_string());
         }
         // 4. the index
-        fs::rename(&lock_path, &index_path)
+        crate::save::rename(&lock_path, &index_path)
             .map_err(|e| format!("The commit is made, but the index was not updated: {e}."))?;
         lock.armed = false;
         if let Ok(d) = fs::File::open(&self.gitdir) {
@@ -904,7 +906,15 @@ impl Repo {
         }
         let f = fs::File::open(&at).map_err(|e| format!("{rel} could not be read: {e}."))?;
         let meta = f.metadata().map_err(|e| e.to_string())?;
-        if !same_file(&looked, &meta) || !meta.is_file() {
+        #[cfg(unix)]
+        let same = same_file(&looked, &meta);
+        // (Windows gives a file's number only once it is open: the way to
+        // it is looked at again, now that it is, and leads to it; a link
+        // there has a number of its own)
+        #[cfg(windows)]
+        let same = self.look(path, rel)?.is_some()
+            && panda_windows::identity(&f).ok() == panda_windows::identity_at(&at).ok();
+        if !same || !meta.is_file() {
             return Err(format!(
                 "{rel} was replaced while Panda read it (by a link?): commit it again, or with git."
             ));
@@ -924,7 +934,8 @@ impl Repo {
     /// would have stored otherwise is git's to commit. A filter driver
     /// (Git LFS's), `ident`, a `working-tree-encoding`, or line endings git
     /// would convert (`text`, `eol`, `crlf`, `core.autocrlf`) in a file that
-    /// has a carriage return.
+    /// has a carriage return (not on Windows, where Panda converts them as
+    /// git does: [`endings`]).
     fn check_filters(
         &self,
         path: &str,
@@ -960,7 +971,7 @@ impl Repo {
         if set(&attr("ident")?) && bytes.windows(3).any(|w| w == b"$Id") {
             return Err(git_s("ident"));
         }
-        if bytes.contains(&b'\r') {
+        if !endings::CONVERTS && bytes.contains(&b'\r') {
             let text = attr("text")?;
             let explicit =
                 matches!(text, AttrValue::True) || set(&attr("eol")?) || set(&attr("crlf")?);
@@ -1053,7 +1064,7 @@ impl Repo {
                 &config,
                 "discard its changes with git (git restore)",
             )?;
-            Ok(bytes)
+            Ok(self.as_written(&path, &bytes, &config)?.into_owned())
         };
         match (on_disk, in_head) {
             (true, None) => Ok(Discard::Remove),
@@ -1069,7 +1080,8 @@ impl Repo {
     /// git's to bring back. A filter driver (Git LFS's: its pointer would
     /// be written as the note), `ident`, a `working-tree-encoding`, or line
     /// endings git would make CRLF (`eol=crlf`, `crlf`, `core.autocrlf`,
-    /// `core.eol=crlf`) in a text with a line feed.
+    /// `core.eol=crlf`) in a text with a line feed (not on Windows:
+    /// [`endings`]).
     pub(super) fn check_checkout(
         &self,
         path: &str,
@@ -1100,10 +1112,66 @@ impl Repo {
         config: &git2::Config,
         then: &str,
     ) -> Result<()> {
+        let mut ends = None;
         for (repo, flags) in sources {
             check_attributes(repo, *flags, path, rel, bytes, config, then)?;
+            if endings::CONVERTS {
+                let e = endings::endings_of(repo, *flags, path, config, true)?;
+                if ends.is_some_and(|other| other != e) {
+                    return Err(format!(
+                        "{rel}: what git does with its line endings changes too \
+                         (.gitattributes): {then}."
+                    ));
+                }
+                ends = Some(e);
+            }
         }
         Ok(())
+    }
+
+    /// The file's `bytes` as git stores them in a commit: as they are, but
+    /// for line endings on Windows ([`endings`]).
+    pub(super) fn as_stored<'a>(
+        &self,
+        path: &str,
+        bytes: &'a [u8],
+        config: &git2::Config,
+    ) -> Result<Cow<'a, [u8]>> {
+        if !endings::CONVERTS || !bytes.contains(&b'\r') {
+            return Ok(Cow::Borrowed(bytes));
+        }
+        let e = self.endings(path, config)?;
+        let blob = self
+            .repo
+            .index()
+            .ok()
+            .and_then(|i| i.get_path(Path::new(path), 0))
+            .and_then(|entry| self.repo.find_blob(entry.id).ok());
+        Ok(e.stored(bytes, blob.as_ref().map(git2::Blob::content)))
+    }
+
+    /// A commit's `bytes` as git writes them in the working tree: as they
+    /// are, but for line endings on Windows ([`endings`]).
+    pub(super) fn as_written<'a>(
+        &self,
+        path: &str,
+        bytes: &'a [u8],
+        config: &git2::Config,
+    ) -> Result<Cow<'a, [u8]>> {
+        if !endings::CONVERTS {
+            return Ok(Cow::Borrowed(bytes));
+        }
+        Ok(self.endings(path, config)?.written(bytes))
+    }
+
+    fn endings(&self, path: &str, config: &git2::Config) -> Result<endings::Endings> {
+        endings::endings_of(
+            &self.repo,
+            AttrCheckFlags::FILE_THEN_INDEX,
+            path,
+            config,
+            true,
+        )
     }
 }
 
@@ -1146,7 +1214,7 @@ fn check_attributes(
         if set(&attr("ident")?) && bytes.windows(3).any(|w| w == b"$Id") {
             return Err(git_s("ident"));
         }
-        if bytes.contains(&b'\n') && !bytes.contains(&0) {
+        if !endings::CONVERTS && bytes.contains(&b'\n') && !bytes.contains(&0) {
             let text = attr("text")?;
             if !matches!(text, AttrValue::False) {
                 let eol = attr("eol")?;
@@ -1204,11 +1272,6 @@ pub(super) fn executable(_: &fs::Metadata) -> bool {
 fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     a.dev() == b.dev() && a.ino() == b.ino()
-}
-
-#[cfg(not(unix))]
-fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    a.len() == b.len() && a.modified().ok() == b.modified().ok()
 }
 
 /// The index's entry for a file committed: its blob, its mode and what

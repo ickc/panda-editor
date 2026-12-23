@@ -48,6 +48,7 @@ use std::time::Duration;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use panda_core::processes::{self, Started};
 use panda_core::protocol::{ErrorCode, Message};
 use panda_core::{Kind, Library};
 use sha2::{Digest, Sha256};
@@ -236,7 +237,9 @@ pub trait Opener: Send + Sync {
 /// application's `Contents/MacOS`, the dev server's build folder).
 fn worker_beside() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let w = exe.parent()?.join("panda-site");
+    let w = exe
+        .parent()?
+        .join(format!("panda-site{}", std::env::consts::EXE_SUFFIX));
     w.is_file().then_some(w)
 }
 
@@ -338,19 +341,18 @@ impl WorkerOpener {
     /// called when it says it compiles.
     fn run_prepare(&self, limit: Duration, preparing: &dyn Fn()) -> Result<(), String> {
         use std::io::BufRead;
-        let mut child = self
-            .command()
-            .arg("--prepare")
+        let mut cmd = self.command();
+        cmd.arg("--prepare")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("{}: {e}", self.exe.display()))?;
-        if let Some(err) = child.stderr.take() {
+            .stderr(std::process::Stdio::piped());
+        let mut started =
+            processes::start(&mut cmd).map_err(|e| format!("{}: {e}", self.exe.display()))?;
+        if let Some(err) = started.child.stderr.take() {
             std::thread::spawn(move || relay(err));
         }
         let (said, says) = std::sync::mpsc::channel();
-        if let Some(out) = child.stdout.take() {
+        if let Some(out) = started.child.stdout.take() {
             std::thread::spawn(move || {
                 for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
                     if said.send(line).is_err() {
@@ -372,15 +374,15 @@ impl WorkerOpener {
                     std::thread::sleep(Duration::from_millis(20));
                 }
             }
-            if let Ok(Some(status)) = child.try_wait() {
+            if let Ok(Some(status)) = started.child.try_wait() {
                 return match status.success() {
                     true => Ok(()),
                     false => Err(format!("panda-site --prepare failed ({status})")),
                 };
             }
             if left.is_zero() {
-                let _ = child.kill();
-                let _ = child.wait();
+                started.kill();
+                let _ = started.child.wait();
                 return Err(format!(
                     "preparing took longer than {} s and was stopped",
                     limit.as_secs()
@@ -410,16 +412,13 @@ impl WorkerOpener {
         if trusted && let Some(path) = trusted_path() {
             cmd.env("PATH", path);
         }
-        // a process group of its own: its filters end with it
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("{}: {e}", self.exe.display()))?;
-        if let Some(err) = child.stderr.take() {
+        // (its filters end with it)
+        let mut started =
+            processes::start(&mut cmd).map_err(|e| format!("{}: {e}", self.exe.display()))?;
+        if let Some(err) = started.child.stderr.take() {
             std::thread::spawn(move || relay(err));
         }
-        let new = Worker::new(child, trusted);
+        let new = Worker::new(started, trusted);
         *w = Some(new.clone());
         Ok(new)
     }
@@ -516,9 +515,8 @@ impl Opener for WorkerOpener {
 
 /// A running worker: its input, and the answers awaited by number.
 struct Worker {
-    pid: u32,
     trusted: bool,
-    child: Arc<Mutex<Option<std::process::Child>>>,
+    started: Arc<Mutex<Option<Started>>>,
     input: Mutex<Option<std::process::ChildStdin>>,
     pending: Arc<Mutex<HashMap<u64, std::sync::mpsc::Sender<wire::Frame>>>>,
     ended: Arc<AtomicBool>,
@@ -526,16 +524,15 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(mut child: std::process::Child, trusted: bool) -> Arc<Worker> {
+    fn new(mut started: Started, trusted: bool) -> Arc<Worker> {
         let pending: Arc<Mutex<HashMap<u64, std::sync::mpsc::Sender<wire::Frame>>>> =
             Arc::default();
         let ended = Arc::new(AtomicBool::new(false));
-        let input = child.stdin.take();
-        let out = child.stdout.take();
-        let pid = child.id();
-        let child = Arc::new(Mutex::new(Some(child)));
+        let input = started.child.stdin.take();
+        let out = started.child.stdout.take();
+        let started = Arc::new(Mutex::new(Some(started)));
         if let Some(out) = out {
-            let (pending, ended, child) = (pending.clone(), ended.clone(), child.clone());
+            let (pending, ended, started) = (pending.clone(), ended.clone(), started.clone());
             std::thread::spawn(move || {
                 let mut out = std::io::BufReader::new(out);
                 while let Ok(Some(f)) = wire::read(&mut out) {
@@ -548,26 +545,17 @@ impl Worker {
                 lock(&pending).clear();
                 // ended by itself (or sent what is no frame): waited for
                 // here, so that no dead worker is left in the process table
-                if let Some(mut c) = lock(&child).take() {
-                    #[cfg(unix)]
-                    if let Some(pid) = i32::try_from(pid)
-                        .ok()
-                        .and_then(rustix::process::Pid::from_raw)
-                    {
-                        let _ =
-                            rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-                    }
-                    let _ = c.kill();
-                    let _ = c.wait();
+                if let Some(mut s) = lock(&started).take() {
+                    s.kill();
+                    let _ = s.child.wait();
                 }
             });
         } else {
             ended.store(true, Ordering::SeqCst);
         }
         Arc::new(Worker {
-            pid,
             trusted,
-            child,
+            started,
             input: Mutex::new(input),
             pending,
             ended,
@@ -610,22 +598,15 @@ impl Worker {
         Ok(f)
     }
 
-    /// Kills it and its process group (a trusted site's filters).
+    /// Kills it and what it started (a trusted site's filters).
     fn stop(&self) {
         self.ended.store(true, Ordering::SeqCst);
         lock(&self.input).take();
-        if let Some(mut c) = lock(&self.child).take() {
+        if let Some(mut s) = lock(&self.started).take() {
             // (before it is waited for: its number is still its own)
-            #[cfg(unix)]
-            if let Some(pid) = i32::try_from(self.pid)
-                .ok()
-                .and_then(rustix::process::Pid::from_raw)
-            {
-                let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-            }
-            let _ = c.kill();
+            s.kill();
             std::thread::spawn(move || {
-                let _ = c.wait();
+                let _ = s.child.wait();
             });
         }
         lock(&self.pending).clear();
@@ -707,7 +688,9 @@ impl Pages for WorkerPages {
     }
 
     fn pid(&self) -> Option<u32> {
-        (!self.worker.ended.load(Ordering::SeqCst)).then_some(self.worker.pid)
+        let ended = self.worker.ended.load(Ordering::SeqCst);
+        let started = lock(&self.worker.started);
+        started.as_ref().filter(|_| !ended).map(|s| s.child.id())
     }
 }
 
@@ -2218,10 +2201,10 @@ async fn serve_at(state: Arc<AppState>, cap: String, url: String, headers: Heade
                 // the site's cache, whatever para said (a link that leads
                 // out of the site is not followed); only in a trusted site
                 // may para have taken one from elsewhere
-                let real = p.canonicalize().ok()?;
+                let real = panda_core::paths::real(&p).ok()?;
                 let inside = roots
                     .iter()
-                    .any(|r| r.canonicalize().is_ok_and(|r| real.starts_with(r)));
+                    .any(|r| panda_core::paths::real(r).is_ok_and(|r| real.starts_with(r)));
                 if !trusted && !inside || !real.is_file() {
                     return None;
                 }

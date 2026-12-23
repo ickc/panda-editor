@@ -947,7 +947,7 @@ async fn the_history_holds_the_files_bytes_and_restores_them() {
 }
 
 fn data_history(data: &Path, library: &Path) -> std::path::PathBuf {
-    let id = panda_core::settings::peek(&library.canonicalize().unwrap()).id;
+    let id = panda_core::settings::peek(&panda_core::paths::real(library).unwrap()).id;
     data.join(id).join("history.sqlite")
 }
 

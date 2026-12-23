@@ -32,12 +32,14 @@ use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use git2::transport::{Service, SmartSubtransport, SmartSubtransportStream, Transport};
+
+use crate::processes::{self, Started};
 
 /// The scheme of Panda's transport's URLs (libgit2's "prefix", a
 /// scheme's name: `git_transport_register`'s header).
@@ -150,7 +152,13 @@ pub fn address(url: &str) -> Result<Address, String> {
         }
         _ => (hostport, None),
     };
-    if user.as_deref().is_some_and(|u| !good_user(u)) || !good_host(&host) || !good_path(&path) {
+    // (on Windows `C:/notes` is a path, to git too)
+    let drive = cfg!(windows) && !url.starts_with("ssh://") && host.len() == 1;
+    if drive
+        || user.as_deref().is_some_and(|u| !good_user(u))
+        || !good_host(&host)
+        || !good_path(&path)
+    {
         return Err(refused());
     }
     Ok(Address {
@@ -166,19 +174,29 @@ pub fn address(url: &str) -> Result<Address, String> {
 /// is the person's own `ssh`), absolute folders only (an empty part or
 /// `.` would be the folder Panda was started in); else the usual places.
 /// A library has no say in it: `PATH` is the process's, set by whoever
-/// starts Panda.
+/// starts Panda. On Windows it is `ssh.exe`, and the usual places are
+/// Windows' own OpenSSH and Git's.
 pub fn find_program(path: Option<&OsStr>) -> Option<PathBuf> {
     let listed = path
         .map(|p| std::env::split_paths(p).collect::<Vec<_>>())
         .unwrap_or_default();
+    #[cfg(not(windows))]
     let usual = ["/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin"]
         .into_iter()
         .map(PathBuf::from);
+    #[cfg(windows)]
+    let usual = [
+        ("SystemRoot", r"System32\OpenSSH"),
+        ("ProgramFiles", r"Git\usr\bin"),
+        ("LOCALAPPDATA", r"Programs\Git\usr\bin"),
+    ]
+    .into_iter()
+    .filter_map(|(base, at)| Some(PathBuf::from(std::env::var_os(base)?).join(at)));
     listed
         .into_iter()
         .filter(|d| d.is_absolute())
         .chain(usual)
-        .map(|d| d.join("ssh"))
+        .map(|d| d.join(if cfg!(windows) { "ssh.exe" } else { "ssh" }))
         .find(|p| executable(p))
 }
 
@@ -196,6 +214,7 @@ fn executable(p: &Path) -> bool {
 /// The environment `ssh` is started with: these of Panda's own, nothing
 /// else (no `GIT_*`, no `SSH_ASKPASS` or `DISPLAY`, so nothing can ask;
 /// no `LD_*`).
+#[cfg(not(windows))]
 pub const ENV_KEPT: &[&str] = &[
     "HOME",
     "USER",
@@ -208,6 +227,35 @@ pub const ENV_KEPT: &[&str] = &[
     "LC_MESSAGES",
     "TMPDIR",
 ];
+
+/// The same on Windows: where the person's folders, the system's programs
+/// and its services (`ssh`'s agent, the network) are found.
+#[cfg(windows)]
+pub const ENV_KEPT: &[&str] = &[
+    "HOME",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "USERPROFILE",
+    "USERNAME",
+    "USERDOMAIN",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "ProgramFiles",
+    "SystemRoot",
+    "SystemDrive",
+    "ComSpec",
+    "PATH",
+    "PATHEXT",
+    "SSH_AUTH_SOCK",
+    "LANG",
+    "LC_ALL",
+    "TEMP",
+    "TMP",
+];
+
+/// The variable that names the person's folder: `ssh` is started there.
+const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 
 /// The program and its environment, fixed when the server starts.
 #[derive(Clone, Debug)]
@@ -411,7 +459,7 @@ pub struct Session {
 
 #[derive(Default)]
 struct Inner {
-    child: Option<Child>,
+    child: Option<Started>,
     stdin: Option<ChildStdin>,
     started_at: Option<Instant>,
     last: Option<Instant>,
@@ -490,7 +538,7 @@ impl Session {
         let mut i = lock(&self.inner);
         if let Some(c) = i.child.as_mut() {
             for _ in 0..20 {
-                if let Ok(Some(s)) = c.try_wait() {
+                if let Ok(Some(s)) = c.child.try_wait() {
                     i.code = s.code();
                     i.stderr_done.store(true, Ordering::Relaxed);
                     break;
@@ -657,17 +705,15 @@ impl Session {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        // (a group of its own, so that a ProxyCommand it starts is ended
-        // with it, and the terminal's Ctrl-C is not its)
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-        if let Some(home) = ssh.env.iter().find(|(k, _)| k == "HOME") {
+        if let Some(home) = ssh.env.iter().find(|(k, _)| k == HOME) {
             cmd.current_dir(&home.1);
         }
-        let mut child = cmd.spawn()?;
-        let stdout = child.stdout.take();
-        let stdin = child.stdin.take();
-        let mut err = child.stderr.take();
+        // (so that a ProxyCommand it starts is ended with it, and the
+        // terminal's Ctrl-C is not its)
+        let mut child = processes::start(&mut cmd)?;
+        let stdout = child.child.stdout.take();
+        let stdin = child.child.stdin.take();
+        let mut err = child.child.stderr.take();
         let kept = Arc::new(Mutex::new(Vec::new()));
         let done = Arc::new(AtomicBool::new(false));
         let reader = {
@@ -719,7 +765,7 @@ impl Session {
         let Some(child) = i.child.as_mut() else {
             return false;
         };
-        if let Ok(Some(s)) = child.try_wait() {
+        if let Ok(Some(s)) = child.child.try_wait() {
             i.code = s.code();
             i.stderr_done.store(true, Ordering::Relaxed);
             return false;
@@ -733,7 +779,7 @@ impl Session {
         };
         i.ended = Some(w);
         if let Some(child) = i.child.as_mut() {
-            kill(child);
+            child.kill();
         }
         false
     }
@@ -777,7 +823,7 @@ impl Session {
         };
         let mut exited = false;
         for _ in 0..40 {
-            if let Ok(Some(s)) = child.try_wait() {
+            if let Ok(Some(s)) = child.child.try_wait() {
                 i.code = s.code();
                 exited = true;
                 break;
@@ -785,8 +831,8 @@ impl Session {
             std::thread::sleep(Duration::from_millis(25));
         }
         if !exited {
-            kill(child);
-            if let Ok(s) = child.wait() {
+            child.kill();
+            if let Ok(s) = child.child.wait() {
                 i.code = s.code();
             }
         }
@@ -819,7 +865,7 @@ impl Session {
         let mut i = lock(&self.inner);
         i.ended = Some(why);
         if let Some(c) = i.child.as_mut() {
-            kill(c);
+            c.kill();
         }
     }
 
@@ -852,8 +898,15 @@ fn read_errors(mut e: std::process::ChildStderr, kept: &Mutex<Vec<u8>>, done: &A
                 Err(_) => break,
             }
         };
-        #[cfg(not(unix))]
-        let ready = true;
+        #[cfg(windows)]
+        let ready = {
+            // (a pipe cannot be waited on with a time bound: looked at)
+            let there = panda_windows::readable(&e).unwrap_or(true);
+            if !there {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            there
+        };
         if ready {
             match e.read(&mut buf) {
                 Ok(0) | Err(_) => break,
@@ -880,20 +933,6 @@ fn read_errors(mut e: std::process::ChildStderr, kept: &Mutex<Vec<u8>>, done: &A
 /// what it wrote before it ended is in the pipe already and read at
 /// once; this only ends the wait for a process it left holding the pipe.
 pub const STDERR_AFTER: Duration = Duration::from_millis(200);
-
-/// `ssh` and its process group killed.
-fn kill(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        if let Some(pid) = i32::try_from(child.id())
-            .ok()
-            .and_then(rustix::process::Pid::from_raw)
-        {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-        }
-    }
-    let _ = child.kill();
-}
 
 /// The stream libgit2 reads and writes: `ssh`'s output and input.
 struct Pipe {
@@ -1069,23 +1108,17 @@ mod tests {
     /// that leaves such a process. `ssh`'s words are kept, and nothing
     /// waits for the process left behind: the reader ends soon after
     /// `ssh` (no thread left per sync).
-    #[cfg(unix)]
     #[test]
     fn a_process_ssh_leaves_holding_its_errors_is_not_waited_for() {
-        use std::fs;
-        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("ssh");
-        fs::write(
-            &p,
-            "#!/bin/bash\nsleep 4 </dev/null >/dev/null &\necho 'ssh: the words before it ends' >&2\nexit 255\n",
-        )
-        .unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        let p = crate::test_system::script(
+            &d.path().join("ssh"),
+            "sleep 4 </dev/null >/dev/null &\necho 'ssh: the words before it ends' >&2\nexit 255\n",
+        );
         let s = Session::new(
             Connect::System(Ssh {
                 program: p,
-                env: vec![("PATH".into(), std::env::var_os("PATH").unwrap_or_default())],
+                env: crate::test_system::environment(),
             }),
             address("ssh://test/x").unwrap(),
             Limits {
@@ -1173,6 +1206,8 @@ mod tests {
             "ssh://ho st/x",
             "a/b:c",
             "C:\\notes",
+            #[cfg(windows)]
+            "C:/notes",
             "ssh://host/x\u{0}y",
             "ho;st:x",
             "$(touch x):y",
@@ -1203,7 +1238,7 @@ mod tests {
     #[test]
     fn ssh_is_found_on_absolute_folders_only() {
         let d = tempfile::tempdir().unwrap();
-        let fake = d.path().join("ssh");
+        let fake = d.path().join(if cfg!(windows) { "ssh.exe" } else { "ssh" });
         std::fs::write(&fake, "#!/bin/sh\n").unwrap();
         #[cfg(unix)]
         {
@@ -1214,7 +1249,9 @@ mod tests {
         assert_eq!(find_program(Some(&path)), Some(fake.clone()));
         // a relative folder, or an empty part, is never looked in
         let rel = OsString::from(format!(".:{}:", "relative/bin"));
-        assert_ne!(find_program(Some(&rel)), Some(PathBuf::from("./ssh")));
+        assert!(find_program(Some(&rel)).is_none_or(|p| p.is_absolute()));
+        #[cfg(windows)]
+        assert!(find_program(None).unwrap().starts_with(r"C:\Windows"));
         // a file that is not executable is not taken
         #[cfg(unix)]
         {

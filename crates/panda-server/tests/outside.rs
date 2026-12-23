@@ -343,7 +343,6 @@ async fn where_watching_does_not_work_opening_checks_the_file() {
 /// note's folder swapped for a symbolic link to a folder outside the library
 /// after the note was opened. The next save writes nothing there and reads
 /// nothing from there; the page is told, and keeps its text.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_folder_swapped_for_a_link_out_of_the_library_is_not_written_through() {
     let s = start().await;
@@ -354,7 +353,7 @@ async fn a_folder_swapped_for_a_link_out_of_the_library_is_not_written_through()
     assert_eq!(open["text"], "b\n");
     // another program swaps `sub` for a link out
     std::fs::rename(s.file("sub"), s.file("sub-was")).unwrap();
-    std::os::unix::fs::symlink(outside.path(), s.file("sub")).unwrap();
+    test_system::symlink(outside.path(), s.file("sub"));
     let pushed = c
         .request(json!({"t": "push", "path": "sub/b.md", "version": 0,
             "updates": [{"client": "c", "changes": insert(2, 0, "typed ")}]}))

@@ -4,6 +4,9 @@
 //! document is searched by its text in the core, and the answer is
 //! bounded.
 
+#[path = "../src/test_system.rs"]
+mod test_system;
+
 use std::fs;
 use std::path::Path;
 
@@ -58,21 +61,20 @@ fn the_notes_the_list_shows_and_no_other() {
     assert!(found(&v, "  ").hits.is_empty());
 }
 
-#[cfg(unix)]
 #[test]
 fn links_out_of_the_library_are_not_followed() {
-    use std::os::unix::fs::symlink;
+    use test_system::symlink;
     let (d, v) = library();
     let outside = tempfile::tempdir().unwrap();
     fs::write(outside.path().join("secret.md"), "secret kalman\n").unwrap();
     fs::create_dir(outside.path().join("dir")).unwrap();
     fs::write(outside.path().join("dir/s.md"), "secret kalman\n").unwrap();
-    symlink(outside.path().join("secret.md"), d.path().join("out.md")).unwrap();
-    symlink(outside.path().join("dir"), d.path().join("outdir")).unwrap();
+    symlink(outside.path().join("secret.md"), d.path().join("out.md"));
+    symlink(outside.path().join("dir"), d.path().join("outdir"));
     // a link to a note inside: the note is searched once
-    symlink(d.path().join("a.md"), d.path().join("again.md")).unwrap();
+    symlink(d.path().join("a.md"), d.path().join("again.md"));
     // a note's name for a file of another kind: not listed
-    symlink(d.path().join("notes.txt"), d.path().join("txt.md")).unwrap();
+    symlink(d.path().join("notes.txt"), d.path().join("txt.md"));
     let f = found(&v, "kalman");
     assert!(f.hits.iter().all(|h| !h.text.contains("secret")));
     let paths: Vec<&str> = f.hits.iter().map(|h| h.path.as_str()).collect();
@@ -85,7 +87,7 @@ fn files_that_are_not_text_or_too_large_are_counted_and_left() {
     fs::write(d.path().join("latin1.md"), b"caf\xe9 kalman\n").unwrap();
     fs::write(d.path().join("binary.md"), [0xff, 0xfe, 0, 0, 1, 2, 3]).unwrap();
     // NUL bytes are UTF-8: searched as they are
-    fs::write(d.path().join("nul.md"), "a\0b kalman\0\n").unwrap();
+    fs::write(d.path().join("zero.md"), "a\0b kalman\0\n").unwrap();
     let big = fs::File::create(d.path().join("big.md")).unwrap();
     big.set_len(FILE_MAX + 1).unwrap();
     let f = found(&v, "kalman");
@@ -93,15 +95,15 @@ fn files_that_are_not_text_or_too_large_are_counted_and_left() {
     let paths: Vec<&str> = f.hits.iter().map(|h| h.path.as_str()).collect();
     assert_eq!(
         paths,
-        ["a.md", "notes.txt", "nul.md", "sub/b.md", "sub/old.md"]
+        ["a.md", "notes.txt", "sub/b.md", "sub/old.md", "zero.md"]
     );
-    assert_eq!(f.hits[2].text, "a\0b kalman\0");
+    assert_eq!(f.hits[4].text, "a\0b kalman\0");
 }
 
 #[test]
 fn an_open_document_is_searched_by_its_text() {
     let (d, v) = library();
-    let a = d.path().join("a.md").canonicalize().unwrap();
+    let a = panda_core::paths::real(&d.path().join("a.md")).unwrap();
     let f = search(&v, "kalman", false, |p: &Path| {
         (p == a).then(|| "typed, not saved:\nno filter\nKalman again\n".to_string())
     })
@@ -114,19 +116,18 @@ fn an_open_document_is_searched_by_its_text() {
 /// One folder that cannot be read (mode 000) is skipped: the rest of the
 /// library is listed and searched (it once
 /// emptied the tree and broke search). The root must be readable.
-#[cfg(unix)]
 #[test]
 fn an_unreadable_folder_is_skipped() {
-    use std::os::unix::fs::PermissionsExt;
+    use test_system::{Access, access};
     let (d, v) = library();
     let locked = d.path().join("locked");
     fs::create_dir(&locked).unwrap();
     fs::write(locked.join("l.md"), "kalman\n").unwrap();
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    access(&locked, Access::Closed);
     let readable_anyway = fs::read_dir(&locked).is_ok(); // run as root
     let listed = v.list();
     let f = search(&v, "kalman", false, |_| None);
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    access(&locked, Access::Mine);
     if readable_anyway {
         eprintln!("skipped: a folder of mode 000 is readable here (root?)");
         return;
@@ -138,9 +139,9 @@ fn an_unreadable_folder_is_skipped() {
     // the root itself still errs
     let root = tempfile::tempdir().unwrap();
     let rv = Library::open(root.path()).unwrap();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o000)).unwrap();
+    access(root.path(), Access::Closed);
     let r = rv.list();
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    access(root.path(), Access::Mine);
     assert!(r.is_err());
 }
 
@@ -250,7 +251,7 @@ fn a_notebook_is_searched_by_its_text_kept_while_its_file_is_the_same() {
     assert_eq!(places(&f), [("n.ipynb".into(), line)]);
     // one that is not a notebook is counted, not searched
     assert_eq!(f.skipped, 1);
-    let file = file.canonicalize().unwrap();
+    let file = panda_core::paths::real(&file).unwrap();
     assert!(panda_core::search::NotebookTexts::is_kept(&file));
     // changed (another size): read again
     fs::write(&file, notebook(&["# One", "The Wiener filter, now."])).unwrap();

@@ -25,6 +25,9 @@ pub mod merge;
 pub mod names;
 pub mod notebook;
 pub mod outline;
+pub mod paths;
+pub mod private;
+pub mod processes;
 pub mod protocol;
 pub mod render;
 pub mod save;
@@ -44,3 +47,6 @@ pub use protocol::{
     Answer, ErrorCode, FileEntry, LineEnding, Message, PROTOCOL, Removal, Request, Update,
     VersionInfo,
 };
+
+#[cfg(test)]
+mod test_system;

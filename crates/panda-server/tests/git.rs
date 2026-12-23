@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use common::{Client, insert, spawn_server_env, spawn_server_with, start};
+use common::{Client, insert, spawn_server_with, start};
 use git2::{IndexAddOption, Repository, Signature};
 use serde_json::{Value, json};
 
@@ -170,9 +170,11 @@ async fn a_repository_above_the_library() {
 /// A reading that never ends (a `.gitignore` that is a link to a named
 /// pipe: libgit2 waits on it for good) is said to the pages; the rest of
 /// the server goes on.
+/// (Not on Windows, whose folders hold no named pipe to wait on.)
 #[cfg(unix)]
 #[tokio::test]
 async fn a_reading_that_never_ends_is_said() {
+    use common::spawn_server_env;
     let top = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
     let lib = top.path().join("lib");
@@ -187,7 +189,7 @@ async fn a_reading_that_never_ends_is_said() {
             .unwrap()
             .success()
     );
-    std::os::unix::fs::symlink(&pipe, lib.join(".gitignore")).unwrap();
+    common::test_system::symlink(&pipe, lib.join(".gitignore"));
     // (its budget a second here, twenty in use)
     let (_server, addr) = spawn_server_env(
         &lib,

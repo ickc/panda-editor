@@ -49,17 +49,21 @@ async fn start(watch: bool) -> Coordinated {
 
 impl Coordinated {
     fn root(&self) -> PathBuf {
-        self.s.library.path().canonicalize().unwrap()
+        panda_core::paths::real(self.s.library.path()).unwrap()
     }
 
     /// The calls so far, paths relative to the library (`TMP` for Panda's
     /// own folder), and none kept.
     fn calls(&self) -> Vec<String> {
-        let root = format!("{}/", self.root().display());
+        let slashed = |c: &str| match cfg!(windows) {
+            true => c.replace('\\', "/"),
+            false => c.to_string(),
+        };
+        let root = slashed(&format!("{}/", self.root().display()));
         self.rec
             .take()
             .into_iter()
-            .map(|c| c.replace(&root, ""))
+            .map(|c| slashed(&c).replace(&root, ""))
             .collect()
     }
 
@@ -176,7 +180,8 @@ async fn opening_and_saving_are_coordinated_and_the_temporary_is_never_in_the_li
 /// The temporary folder on another disk than the library: the rename
 /// across disks is refused, so the save is, which proves the temporary is
 /// made there and not beside the note; the file is as it was, the text
-/// kept, the page told.
+/// kept, the page told. (Not on Windows, where no library is coordinated,
+/// and a second disk is not there to be tried.)
 #[cfg(unix)]
 #[tokio::test]
 async fn a_save_whose_rename_fails_leaves_the_file_as_it_was() {
@@ -347,11 +352,14 @@ async fn making_renaming_moving_and_removing_are_coordinated() {
         .await;
     assert_eq!(renamed["t"], "ok", "{renamed}");
     let calls = t.calls();
+    let moved = calls
+        .iter()
+        .position(|c| c == "move new/idea.md -> box/idea.md")
+        .unwrap_or_else(|| panic!("{calls:?}"));
+    assert_eq!(calls[moved + 1], "moved true", "{calls:?}");
+    // (nothing after, but the note may be read already where it is now)
     assert!(
-        calls.ends_with(&[
-            "move new/idea.md -> box/idea.md".to_string(),
-            "moved true".to_string()
-        ]),
+        calls[moved + 2..].iter().all(|c| c.starts_with("read ")),
         "{calls:?}"
     );
     assert_eq!(
@@ -467,6 +475,9 @@ async fn temporaries_left_by_a_stopped_save_are_looked_for_in_pandas_folder_only
 /// only about the files that came or changed since the last listing,
 /// and tells the pages of a note whose mark changed: one let go by
 /// the system while nothing watched is marked, one fetched is unmarked.
+/// (Not on Windows, where a file has no time of its change alone, and no
+/// library is coordinated.)
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rescan_asks_only_about_what_changed_and_tells_the_marks_that_changed() {
     let t = start(false).await;

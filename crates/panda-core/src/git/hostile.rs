@@ -20,7 +20,7 @@ fn write(path: &Path, bytes: &[u8]) {
 }
 
 fn found(root: &Path) -> Repo {
-    match find(&root.canonicalize().unwrap()) {
+    match find(&crate::paths::real(root).unwrap()) {
         Found::Repository(r) => r,
         _ => panic!("no repository at {}", root.display()),
     }
@@ -291,7 +291,9 @@ fn head_and_index_that_are_not_files_are_refused() {
     assert_eq!(r.head().unwrap_err(), NOT_FILES);
 }
 
-/// A branch name longer than [`NAME_MAX`] is cut for the status line.
+/// A branch name longer than [`NAME_MAX`] is cut for the status line. (Not
+/// on Windows, where libgit2 makes no file of a longer path in `.git`.)
+#[cfg(unix)]
 #[test]
 fn a_long_branch_name_is_cut() {
     let t = tempfile::tempdir().unwrap();

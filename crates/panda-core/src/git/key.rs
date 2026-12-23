@@ -110,7 +110,7 @@ pub fn authorized_line(public: &PublicKey) -> String {
 }
 
 /// The key's file in Panda's data folder: 32 bytes, the seed, mode 0600,
-/// in a folder of mode 0700.
+/// in a folder of mode 0700 (on Windows, access lists that say as much).
 pub struct FileStore {
     file: PathBuf,
 }
@@ -140,7 +140,8 @@ impl FileStore {
     }
 }
 
-/// A folder made, readable by its owner only (`0700`), and checked: not a
+/// A folder made, readable by its owner only (`0700`; on Windows its access
+/// list, which what is made in it inherits), and checked: not a
 /// link, its owner's, not writable by others.
 pub(crate) fn private_folder(d: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
@@ -159,9 +160,18 @@ pub(crate) fn private_folder(d: &Path) -> std::io::Result<()> {
         }
         Ok(())
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        fs::create_dir_all(d)
+        if fs::symlink_metadata(d).is_err() {
+            fs::create_dir_all(d)?;
+            crate::private::only_mine(d)?;
+        }
+        if !fs::symlink_metadata(d)?.is_dir() || crate::private::others(d)?.write {
+            return Err(std::io::Error::other(
+                "a folder that is not Panda’s own (a link, another’s, or writable by others)",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -215,14 +225,47 @@ impl KeyStore for FileStore {
         Ok(Some(seed))
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     fn load(&self) -> Result<Option<Seed>, String> {
-        Err("Panda’s key is kept in a file only on macOS, iOS and Linux.".to_string())
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        if let Some(d) = self.file.parent() {
+            if fs::symlink_metadata(d).is_err() {
+                return Ok(None);
+            }
+            private_folder(d)
+                .map_err(|e| self.words(&format!("is in a folder Panda refuses ({e})")))?;
+        }
+        let unread = |e: std::io::Error| self.words(&format!("cannot be read ({e})"));
+        // (a link itself, never what it leads to)
+        let mut f = match fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&self.file)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(unread(e)),
+        };
+        let m = f.metadata().map_err(unread)?;
+        if m.file_type().is_symlink() {
+            return Err(self.words("is a link"));
+        }
+        if !m.is_file() {
+            return Err(self.words("is not a file"));
+        }
+        if panda_windows::others_of_open(&f).map_err(unread)?.any() {
+            return Err(self.words("can be read by others than you"));
+        }
+        if m.len() != 32 {
+            return Err(self.words("is not a key Panda made"));
+        }
+        let mut seed = Seed::new([0; 32]);
+        f.read_exact(&mut seed[..]).map_err(unread)?;
+        Ok(Some(seed))
     }
 
-    #[cfg(unix)]
     fn add(&self, seed: &Seed) -> Result<Option<Seed>, String> {
-        use std::os::unix::fs::OpenOptionsExt;
         let d = self
             .file
             .parent()
@@ -238,12 +281,19 @@ impl KeyStore for FileStore {
             N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let written = (|| {
-            let mut f = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-                .open(&tmp)?;
+            let mut o = fs::OpenOptions::new();
+            o.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                o.mode(0o600)
+                    .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+            }
+            let mut f = o.open(&tmp)?;
+            // (the folder's own list may let others read, one made by the
+            // person)
+            #[cfg(windows)]
+            crate::private::only_mine(&tmp)?;
             f.write_all(&seed[..])?;
             f.sync_all()?;
             fs::hard_link(&tmp, &self.file)
@@ -262,11 +312,6 @@ impl KeyStore for FileStore {
             },
             Err(e) => Err(self.words(&format!("could not be written ({e})"))),
         }
-    }
-
-    #[cfg(not(unix))]
-    fn add(&self, _seed: &Seed) -> Result<Option<Seed>, String> {
-        Err("Panda’s key is kept in a file only on macOS, iOS and Linux.".to_string())
     }
 }
 
@@ -391,6 +436,8 @@ impl KeyStore for FirstOrFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::private::{Others, others};
+    use crate::test_system::{Access, access};
 
     #[test]
     fn the_key_is_made_once_and_found_again() {
@@ -404,16 +451,12 @@ mod tests {
             .public()
             .unwrap();
         assert_eq!(a.key_data(), b.key_data());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let m = fs::metadata(folder.join(FILE_NAME)).unwrap();
-            assert_eq!(m.mode() & 0o777, 0o600);
-            assert_eq!(m.len(), 32);
-            assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o777, 0o700);
-            // nothing else left in the folder (no temporary)
-            assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        assert_eq!(fs::metadata(folder.join(FILE_NAME)).unwrap().len(), 32);
+        for p in [&folder, &folder.join(FILE_NAME)] {
+            assert_eq!(others(p).unwrap(), Others::default());
         }
+        // nothing else left in the folder (no temporary)
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
         assert!(openssh(&a).starts_with("ssh-ed25519 AAAA"));
         assert!(openssh(&a).ends_with(" Panda"));
         assert_eq!(
@@ -459,10 +502,8 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_key_file_that_is_a_link_or_readable_by_others_is_refused() {
-        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let folder = d.path().join("ssh");
         let store = FileStore::new(&folder);
@@ -471,17 +512,22 @@ mod tests {
             .unwrap();
         let file = folder.join(FILE_NAME);
         // readable by the group or others
+        #[cfg(unix)]
         for mode in [0o640, 0o604, 0o644] {
+            use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
             let e = store.load().unwrap_err();
             assert!(e.contains("read by others"), "{mode:o}: {e}");
         }
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        access(&file, Access::OthersRead);
+        let e = store.load().unwrap_err();
+        assert!(e.contains("read by others"), "{e}");
+        access(&file, Access::Mine);
         assert!(store.load().unwrap().is_some());
         // a link, even to a good key file
         let real = d.path().join("real");
         fs::rename(&file, &real).unwrap();
-        std::os::unix::fs::symlink(&real, &file).unwrap();
+        crate::test_system::symlink(&real, &file);
         let e = store.load().unwrap_err();
         assert!(e.contains("is a link"), "{e}");
         // and no key is made over it
@@ -500,31 +546,39 @@ mod tests {
         fs::remove_file(&file).unwrap();
         let other = d.path().join("other");
         fs::create_dir(&other).unwrap();
-        fs::set_permissions(&other, fs::Permissions::from_mode(0o700)).unwrap();
+        access(&other, Access::Mine);
         let linked = d.path().join("linked");
-        std::os::unix::fs::symlink(&other, &linked).unwrap();
-        assert!(FileStore::new(&linked).load().is_err());
-        assert!(
-            Key::new(Arc::new(FileStore::new(&linked)))
-                .public()
-                .is_err()
-        );
+        crate::test_system::symlink(&other, &linked);
+        let joined = d.path().join("joined");
+        crate::test_system::junction(&other, &joined);
+        for linked in [linked, joined] {
+            assert!(FileStore::new(&linked).load().is_err());
+            assert!(
+                Key::new(Arc::new(FileStore::new(&linked)))
+                    .public()
+                    .is_err()
+            );
+        }
         assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
-        // a named pipe does not hold the reading
         fs::create_dir_all(&folder).unwrap();
         let _ = fs::remove_file(&file);
-        // (the program: rustix has no `mknodat` on Apple's systems)
-        let made = std::process::Command::new("mkfifo")
-            .args(["-m", "600"])
-            .arg(&file)
-            .status()
-            .unwrap();
-        assert!(made.success());
-        assert!(store.load().unwrap_err().contains("not a file"));
+        // a named pipe does not hold the reading (none in a folder of
+        // Windows')
+        #[cfg(unix)]
+        {
+            // (the program: rustix has no `mknodat` on Apple's systems)
+            let made = std::process::Command::new("mkfifo")
+                .args(["-m", "600"])
+                .arg(&file)
+                .status()
+                .unwrap();
+            assert!(made.success());
+            assert!(store.load().unwrap_err().contains("not a file"));
+            fs::remove_file(&file).unwrap();
+        }
         // a file of another size
-        fs::remove_file(&file).unwrap();
         fs::write(&file, [1u8; 64]).unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        access(&file, Access::Mine);
         assert!(store.load().unwrap_err().contains("not a key Panda made"));
     }
 
@@ -655,12 +709,9 @@ mod tests {
                     file.display()
                 )
             );
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                let m = fs::metadata(&file).unwrap();
-                assert_eq!((m.mode() & 0o777, m.len()), (0o600, 32));
-                assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o777, 0o700);
+            assert_eq!(fs::metadata(&file).unwrap().len(), 32);
+            for p in [&folder, &file] {
+                assert_eq!(others(p).unwrap(), Others::default());
             }
         }
     }
@@ -704,15 +755,11 @@ mod tests {
         assert_eq!(k.place(), "in the fake Keychain");
         assert_eq!(fs::read(folder.join(FILE_NAME)).unwrap(), before);
         // a file that Panda would refuse is not even looked at
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(folder.join(FILE_NAME), fs::Permissions::from_mode(0o644)).unwrap();
-            assert_eq!(
-                first_or_file(&first, &folder).public().unwrap().key_data(),
-                new.key_data()
-            );
-        }
+        access(&folder.join(FILE_NAME), Access::OthersRead);
+        assert_eq!(
+            first_or_file(&first, &folder).public().unwrap().key_data(),
+            new.key_data()
+        );
     }
 
     /// Every other refusal of the first store (locked since the restart,

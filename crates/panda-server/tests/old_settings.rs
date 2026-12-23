@@ -33,7 +33,8 @@ fn old_folder(top: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let dir = data.join(ID);
     std::fs::create_dir_all(&dir).unwrap();
     let mut h = History::open(&dir.join("history.sqlite")).unwrap();
-    h.adopt_root(&folder.canonicalize().unwrap()).unwrap();
+    h.adopt_root(&panda_core::paths::real(&folder).unwrap())
+        .unwrap();
     h.record("a.md", b"first\n", Origin::Opened).unwrap();
     h.record("a.md", b"second\n", Origin::Saved).unwrap();
     drop(h);
@@ -122,22 +123,24 @@ fn the_export_reads_an_old_folder_and_changes_nothing() {
 
 /// A folder that cannot be written: read by the old name, nothing changed,
 /// nothing said.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_old_folder_that_cannot_be_written_is_read_as_it_is() {
-    use std::os::unix::fs::PermissionsExt;
+    use common::test_system::{Access, access};
     let top = tempfile::tempdir().unwrap();
     let (folder, data) = old_folder(top.path());
     let panda = folder.join(".panda");
-    std::fs::set_permissions(&panda, std::fs::Permissions::from_mode(0o555)).unwrap();
-    // (as root, permissions do not stop the rename: nothing to test)
-    let writable = std::fs::write(panda.join("probe"), "x").is_ok();
-    if writable {
-        std::fs::set_permissions(&panda, std::fs::Permissions::from_mode(0o755)).unwrap();
+    access(&panda, Access::ReadOnly);
+    // (permissions do not stop the rename as root, nor on Windows as an
+    // administrator in Git's bash, which gives what it starts the right to
+    // restore files: nothing to test)
+    let old = folder.join(OLD_SETTINGS_FILE);
+    if std::fs::rename(&old, panda.join("probe")).is_ok() {
+        access(&panda, Access::Mine);
+        eprintln!("the rename was not stopped: nothing tested");
         return;
     }
     let (hello, versions) = hello_and_versions(&folder, &data).await;
-    std::fs::set_permissions(&panda, std::fs::Permissions::from_mode(0o755)).unwrap();
+    access(&panda, Access::Mine);
     assert_eq!(hello["library-id"], ID, "{hello}");
     assert!(hello.get("notes").is_none(), "{hello}");
     assert_eq!(hello["memory"]["last"], "sub/b.md", "{hello}");

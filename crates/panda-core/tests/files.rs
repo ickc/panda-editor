@@ -3,6 +3,9 @@
 //! with symbolic links, a rename that changes only the case, and a trash
 //! that holds every byte of what was removed, whatever it is.
 
+#[path = "../src/test_system.rs"]
+mod test_system;
+
 use std::fs;
 use std::path::Path;
 
@@ -105,11 +108,15 @@ fn names_are_checked_where_they_are_new() {
     assert_eq!(code(v.create_folder("trailing.")), ErrorCode::BadName);
     assert_eq!(v.create_note("trailing.", "").unwrap(), "trailing..md");
     // only the new parts are checked: an existing folder keeps its name
-    fs::create_dir(d.path().join("odd: name")).unwrap();
-    assert_eq!(
-        v.create_note("odd: name/fine", "").unwrap(),
-        "odd: name/fine.md"
-    );
+    // (on Windows no folder has a name the rules refuse)
+    #[cfg(unix)]
+    {
+        fs::create_dir(d.path().join("odd: name")).unwrap();
+        assert_eq!(
+            v.create_note("odd: name/fine", "").unwrap(),
+            "odd: name/fine.md"
+        );
+    }
     // nothing was made by a refusal
     assert!(!d.path().join("new folder").exists() && !d.path().join("x").exists());
 }
@@ -124,13 +131,12 @@ fn names_that_differ_only_by_normalization_are_one_name() {
     assert!(e.message.contains("only by case"), "{}", e.message);
 }
 
-#[cfg(unix)]
 #[test]
 fn symbolic_links_do_not_lead_out() {
     let (d, v) = library();
     let outside = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink(outside.path(), d.path().join("out")).unwrap();
-    std::os::unix::fs::symlink(d.path().join("notes"), d.path().join("inside")).unwrap();
+    test_system::symlink(outside.path(), d.path().join("out"));
+    test_system::symlink(d.path().join("notes"), d.path().join("inside"));
     assert_eq!(code(v.create_note("out/x", "")), ErrorCode::OutsideLibrary);
     assert_eq!(code(v.create_folder("out/x")), ErrorCode::OutsideLibrary);
     let a = v.item("a.md").unwrap();
@@ -154,7 +160,7 @@ fn symbolic_links_do_not_lead_out() {
     assert!(outside.path().is_dir());
     // a trash that leads out of the library is refused
     fs::rename(d.path().join(".panda"), d.path().join("old-panda")).unwrap();
-    std::os::unix::fs::symlink(outside.path(), d.path().join(".panda")).unwrap();
+    test_system::symlink(outside.path(), d.path().join(".panda"));
     assert_eq!(code(v.trash(&a)), ErrorCode::OutsideLibrary);
     assert!(d.path().join("a.md").is_file());
     assert!(fs::read_dir(outside.path()).unwrap().next().is_none());
@@ -252,7 +258,7 @@ fn the_trash_holds_every_byte_of_what_was_removed() {
         trash.starts_with(&format!("{TRASH}/")) && trash.ends_with("/project"),
         "{trash}"
     );
-    assert_eq!(at, d.path().canonicalize().unwrap().join(&trash));
+    assert_eq!(at, panda_core::paths::real(d.path()).unwrap().join(&trash));
     assert!(!dir.exists());
     assert_eq!(tree(&at), before);
     assert!(at.join("empty").is_dir());

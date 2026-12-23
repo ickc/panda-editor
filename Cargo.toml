@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/panda-core", "crates/panda-server", "crates/panda-gitmem", "crates/panda-keychain"]
+members = ["crates/panda-core", "crates/panda-server", "crates/panda-gitmem", "crates/panda-keychain", "crates/panda-windows"]
 # the macOS and iOS applications: workspaces of their own, built on the Mac
 # only
 exclude = ["crates/panda-app", "crates/panda-ios"]
@@ -20,6 +20,7 @@ unsafe_code = "forbid"
 panda-core = { path = "crates/panda-core", default-features = false }
 panda-gitmem = { path = "crates/panda-gitmem" }
 panda-keychain = { path = "crates/panda-keychain" }
+panda-windows = { path = "crates/panda-windows" }
 ropey = "1.6.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

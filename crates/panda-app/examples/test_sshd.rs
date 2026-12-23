@@ -10,6 +10,8 @@
 
 #[path = "../../panda-core/src/git/test_sshd.rs"]
 mod test_sshd;
+#[path = "../../panda-core/src/test_system.rs"]
+mod test_system;
 
 use std::path::PathBuf;
 

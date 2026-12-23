@@ -4047,6 +4047,7 @@ dependencies = [
  "git2",
  "libz-sys",
  "panda-gitmem",
+ "panda-windows",
  "pandablack",
  "pandadown",
  "ropey",
@@ -4100,6 +4101,7 @@ dependencies = [
  "native-tls",
  "notify",
  "panda-core",
+ "panda-windows",
  "parasite",
  "rustix",
  "ruzstd",
@@ -4112,6 +4114,14 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "tower",
  "zip",
+]
+
+[[package]]
+name = "panda-windows"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

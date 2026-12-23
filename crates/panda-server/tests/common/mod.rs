@@ -3,6 +3,9 @@
 
 #![allow(dead_code)]
 
+#[path = "../../../panda-core/src/test_system.rs"]
+pub mod test_system;
+
 use std::collections::VecDeque;
 use std::io::BufRead;
 use std::net::SocketAddr;
@@ -486,11 +489,44 @@ pub async fn http_get(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) ->
 pub struct Running(pub Child);
 
 impl Running {
-    /// SIGKILL, and wait.
+    /// Asks it to stop and lets it save, as a person does: SIGTERM, or
+    /// Ctrl-Break in its console (`CREATE_NEW_PROCESS_GROUP`, so that it
+    /// alone gets it).
+    pub fn ask_to_stop(&self) {
+        #[cfg(unix)]
+        {
+            let sent = Command::new("kill")
+                .args(["-TERM", &self.0.id().to_string()])
+                .status()
+                .unwrap();
+            assert!(sent.success());
+        }
+        #[cfg(windows)]
+        panda_windows::interrupt(self.0.id()).unwrap();
+    }
+
+    /// [`Running::ask_to_stop`], and wait: it ended well.
+    pub fn stop(mut self) {
+        self.ask_to_stop();
+        let status = self.0.wait().unwrap();
+        assert!(status.success(), "{status:?}");
+    }
+
+    /// SIGKILL (Windows: `TerminateProcess`), and wait.
     pub fn kill(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+/// `cmd`, to be asked to stop by [`Running::ask_to_stop`].
+pub fn stoppable(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
+        std::os::windows::process::CommandExt::creation_flags(cmd, CREATE_NEW_PROCESS_GROUP);
+    }
+    cmd
 }
 
 impl Drop for Running {
@@ -523,7 +559,7 @@ pub fn spawn_server_env(
     more: &[&str],
     env: &[(&str, &str)],
 ) -> (Running, SocketAddr) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_panda"))
+    let mut child = stoppable(&mut Command::new(env!("CARGO_BIN_EXE_panda")))
         .envs(env.iter().copied())
         .args([
             "serve",

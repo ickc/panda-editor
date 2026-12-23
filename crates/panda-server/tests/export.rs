@@ -33,7 +33,7 @@ struct Version {
 }
 
 fn database(data: &Path, library: &Path) -> PathBuf {
-    let id = panda_core::settings::peek(&library.canonicalize().unwrap()).id;
+    let id = panda_core::settings::peek(&panda_core::paths::real(library).unwrap()).id;
     data.join(id).join("history.sqlite")
 }
 
@@ -123,14 +123,23 @@ fn origins_of(c: &Value) -> Vec<String> {
         .collect()
 }
 
+/// A name in a folder with an accent.
+const TAB: &str = match cfg!(windows) {
+    true => "caf\u{e9}/\u{1f600} it's.md",
+    false => "caf\u{e9}/\u{1f600} tab\there.md",
+};
+
 /// Names that the stream must quote, and bytes that must pass exactly. (A
 /// name decomposed, NFD, as an older Mac wrote it: the history and the
-/// stream keep the name as the disk lists it.)
-const AWKWARD: [(&str, &[u8]); 6] = [
+/// stream keep the name as the disk lists it.) Windows takes some of them
+/// for no name.
+const AWKWARD: &[(&str, &[u8])] = &[
     ("with space.md", b"one\r\ntwo\r\n"),
+    #[cfg(unix)]
     ("say \"hi\".md", b"\xef\xbb\xbfbom and no final break"),
+    #[cfg(unix)]
     ("line\nbreak.md", b"lone\rreturns\r"),
-    ("caf\u{e9}/\u{1f600} tab\there.md", "é ü\n".as_bytes()),
+    (TAB, "é ü\n".as_bytes()),
     ("nai\u{308}ve.md", b"decomposed\n"),
     ("plain.md", b""),
 ];
@@ -236,7 +245,7 @@ async fn a_real_history() -> Server {
     assert_eq!(a["t"], "ok", "{a}");
     let all: Vec<_> = ["a.md", "moved/m2.md", "crlf.md", "sub/b.md", "untouched.md"]
         .into_iter()
-        .chain(AWKWARD.map(|(n, _)| n))
+        .chain(AWKWARD.iter().map(|(n, _)| *n))
         .collect();
     let mut seen = Vec::new();
     for path in all {
@@ -469,14 +478,9 @@ async fn imported_by_git_every_commit_is_its_version_exactly() {
     let newest = tree;
     assert!(
         newest.contains_key("moved/m2.md")
-            && newest.contains_key("Caf\u{e9}/\u{1f600} tab\there.md")
+            && newest.contains_key(TAB.replacen('c', "C", 1).as_str())
     );
-    for gone in [
-        "m.md",
-        "plain.md",
-        "untouched.md",
-        "caf\u{e9}/\u{1f600} tab\there.md",
-    ] {
+    for gone in ["m.md", "plain.md", "untouched.md", TAB] {
         assert!(!newest.contains_key(gone), "{gone}");
     }
     let listed = git(&repo, &["ls-tree", "-r", "-z", "--name-only", "main"]);
@@ -516,7 +520,6 @@ fn contents(dir: &Path) -> Vec<(PathBuf, usize, [u8; 32])> {
         .collect()
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_export_changes_neither_the_library_nor_the_data_folder() {
     let library = tempfile::tempdir().unwrap();

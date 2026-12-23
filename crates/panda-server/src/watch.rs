@@ -167,6 +167,8 @@ pub async fn run(mut rx: mpsc::UnboundedReceiver<PathBuf>, docs: Arc<Docs>, agai
         }
         let docs = docs.clone();
         let paths: Vec<PathBuf> = paths.into_iter().collect();
+        #[cfg(windows)]
+        let paths = as_told(paths, docs.library().root());
         let again = again.clone();
         let _ = tokio::task::spawn_blocking(move || {
             if let Some(a) = again {
@@ -178,16 +180,61 @@ pub async fn run(mut rx: mpsc::UnboundedReceiver<PathBuf>, docs: Arc<Docs>, agai
     }
 }
 
+/// More changes than this at once on Windows are taken for all of them.
+#[cfg(windows)]
+const MANY: usize = 32;
+
+/// What to look at on Windows for the changes told of. ReadDirectoryChangesW
+/// says when more came than it had room for (16 KB of names), but `notify`
+/// (8.2) does not pass that on: so when many come at once, everything under
+/// `root` is looked at. And it may tell of a file by its short name
+/// (`NOTES~1.MD`), which is no name of the library's: the whole name is
+/// asked for, and where the file is gone, everything is looked at again.
+#[cfg(windows)]
+fn as_told(paths: Vec<PathBuf>, root: &Path) -> Vec<PathBuf> {
+    let short = |p: &Path| {
+        p.strip_prefix(root)
+            .is_ok_and(|r| r.to_string_lossy().contains('~'))
+    };
+    if paths.len() >= MANY {
+        return vec![root.to_path_buf()];
+    }
+    paths
+        .into_iter()
+        .map(|p| match short(&p) {
+            false => p,
+            // (its folder's whole name when it is a link itself)
+            true => panda_core::paths::real_in(root, &p).unwrap_or_else(|_| root.to_path_buf()),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn many_changes_and_short_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = panda_core::paths::real(dir.path()).unwrap();
+        let at = |n: &str| root.join(n);
+        std::fs::write(at("a~b.md"), "a").unwrap();
+        assert_eq!(
+            as_told(vec![at("a.md"), at("a~b.md")], &root),
+            [at("a.md"), at("a~b.md")]
+        );
+        assert_eq!(as_told(vec![at("GONE~1.MD")], &root), vec![root.clone()]);
+        let many = (0..MANY).map(|n| at(&format!("{n}.md"))).collect();
+        assert_eq!(as_told(many, &root), vec![root.clone()]);
+    }
 
     /// Where the system's watcher is not used (iOS), only what the
     /// application reports comes out; where it is, both do.
     #[test]
     fn reported_paths_come_out_with_the_system_or_without_it() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = panda_core::paths::real(dir.path()).unwrap();
         let (w, mut rx) = Watcher::with(&root, true, false).unwrap();
         assert!(w.again().is_none());
         std::fs::write(root.join("a.md"), "a").unwrap();

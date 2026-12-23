@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::private;
 use crate::save;
 
 /// The list's name in the data folder.
@@ -55,19 +56,24 @@ struct List {
     libraries: Vec<Place>,
 }
 
-/// The folder's identity on this device: its inode (Unix) and its birth
-/// time to the nanosecond (where the system and the file system give one).
+/// The folder's identity on this device: its inode (Windows: its disk's
+/// number and its own there, never given again) and its birth time to the
+/// nanosecond (where the system and the file system give one).
 /// A folder made again at the same path, or a copy, has another; the same
 /// folder renamed away and back keeps it. Never read from the folder's
 /// content.
-fn identity(meta: &fs::Metadata) -> String {
+#[cfg_attr(unix, allow(unused_variables))]
+fn identity(real: &Path, meta: &fs::Metadata) -> String {
     #[cfg(unix)]
     let inode = {
         use std::os::unix::fs::MetadataExt;
         meta.ino().to_string()
     };
-    #[cfg(not(unix))]
-    let inode = String::from("-");
+    #[cfg(windows)]
+    let inode = panda_windows::identity_at(real).map_or_else(
+        |_| "-".to_string(),
+        |i| format!("{:x}.{:x}", i.disk, i.file),
+    );
     let born = meta
         .created()
         .ok()
@@ -80,7 +86,7 @@ fn identity(meta: &fs::Metadata) -> String {
 /// not a folder that can be looked at, or its path is not UTF-8 or too
 /// long (it cannot be kept, so it is never trusted).
 pub fn place(root: &Path) -> io::Result<Place> {
-    let real = root.canonicalize()?;
+    let real = crate::paths::real(root)?;
     let meta = fs::metadata(&real)?;
     if !meta.is_dir() {
         return Err(io::Error::new(
@@ -100,7 +106,7 @@ pub fn place(root: &Path) -> io::Result<Place> {
         .to_string();
     Ok(Place {
         path,
-        folder: identity(&meta),
+        folder: identity(&real, &meta),
     })
 }
 
@@ -119,12 +125,11 @@ fn read(data: &Path) -> Result<List, String> {
     if !meta.is_file() {
         return Err("it is not a plain file".into());
     }
-    #[cfg(unix)]
+    if private::others(&path)
+        .map_err(|e| format!("it cannot be read ({e})"))?
+        .write
     {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o022 != 0 {
-            return Err("others than its owner may write it".into());
-        }
+        return Err("others than its owner may write it".into());
     }
     let mut bytes = Vec::new();
     File::open(&path)
@@ -173,7 +178,7 @@ pub fn is_trusted(data: &Path, root: &Path) -> Result<bool, String> {
 /// [`LIBRARIES_MAX`], the oldest are dropped.
 pub fn set(data: &Path, root: &Path, trusted: bool) -> io::Result<()> {
     let here = place(root)?;
-    fs::create_dir_all(data)?;
+    private::make_folder(data)?;
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -196,12 +201,8 @@ pub fn set(data: &Path, root: &Path, trusted: bool) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e),
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if fs::symlink_metadata(&path)?.is_file() {
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        }
+    if fs::symlink_metadata(&path)?.is_file() {
+        private::only_mine(&path)?;
     }
     let bytes = serde_json::to_vec_pretty(&list).map_err(io::Error::other)?;
     save::write_atomic(&path, &bytes)
@@ -210,6 +211,7 @@ pub fn set(data: &Path, root: &Path, trusted: bool) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_system::{Access, access};
 
     fn dirs() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let top = tempfile::tempdir().unwrap();
@@ -249,10 +251,9 @@ mod tests {
         assert_eq!(is_trusted(&data, &lib), Ok(true));
         assert_eq!(is_trusted(&data, &inner), Ok(false));
         assert_eq!(is_trusted(&data, top.path()), Ok(false));
-        #[cfg(unix)]
         {
             let other_name = top.path().join("var");
-            std::os::unix::fs::symlink(&lib, &other_name).unwrap();
+            crate::test_system::symlink(&lib, &other_name);
             assert_eq!(is_trusted(&data, &other_name), Ok(true));
             // trusting the inner folder does not trust the outer, nor back
             set(&data, &inner, true).unwrap();
@@ -266,26 +267,16 @@ mod tests {
     fn the_list_is_its_owners_alone() {
         let (_top, data, lib) = dirs();
         set(&data, &lib, true).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let f = data.join(TRUST_FILE);
-            assert_eq!(
-                fs::metadata(&f).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-            // made writable by the group: not believed, and said
-            fs::set_permissions(&f, fs::Permissions::from_mode(0o620)).unwrap();
-            assert!(is_trusted(&data, &lib).is_err());
-            assert!(damaged(&data).unwrap().contains("others than its owner"));
-            // written again by Panda: its owner's again
-            set(&data, &lib, true).unwrap();
-            assert_eq!(
-                fs::metadata(&f).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-            assert_eq!(is_trusted(&data, &lib), Ok(true));
-        }
+        let f = data.join(TRUST_FILE);
+        assert_eq!(private::others(&f).unwrap(), private::Others::default());
+        // made writable by others: not believed, and said
+        access(&f, Access::OthersWrite);
+        assert!(is_trusted(&data, &lib).is_err());
+        assert!(damaged(&data).unwrap().contains("others than its owner"));
+        // written again by Panda: its owner's again
+        set(&data, &lib, true).unwrap();
+        assert_eq!(private::others(&f).unwrap(), private::Others::default());
+        assert_eq!(is_trusted(&data, &lib), Ok(true));
     }
 
     #[test]
@@ -305,12 +296,11 @@ mod tests {
             assert!(damaged(&data).is_some());
         }
         // a link in its place: not believed
-        #[cfg(unix)]
         {
             let elsewhere = data.join("elsewhere.json");
             fs::write(&elsewhere, &good).unwrap();
             fs::remove_file(&f).unwrap();
-            std::os::unix::fs::symlink(&elsewhere, &f).unwrap();
+            crate::test_system::symlink(&elsewhere, &f);
             assert!(is_trusted(&data, &lib).is_err());
             fs::remove_file(&f).unwrap();
         }
@@ -346,12 +336,11 @@ mod tests {
         assert_eq!(is_trusted(&data, &lib), Ok(true));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_link_is_judged_by_what_it_resolves_to() {
         let (top, data, lib) = dirs();
         let link = top.path().join("link");
-        std::os::unix::fs::symlink(&lib, &link).unwrap();
+        crate::test_system::symlink(&lib, &link);
         // trusted through the link: the library itself is
         set(&data, &link, true).unwrap();
         assert_eq!(is_trusted(&data, &lib), Ok(true));
@@ -359,13 +348,13 @@ mod tests {
         // the link turned to another folder: that one is not
         let other = top.path().join("other");
         fs::create_dir(&other).unwrap();
-        fs::remove_file(&link).unwrap();
-        std::os::unix::fs::symlink(&other, &link).unwrap();
+        crate::test_system::unlink(&link);
+        crate::test_system::symlink(&other, &link);
         assert_eq!(is_trusted(&data, &link), Ok(false));
         // the trusted path made a link to another folder: not trusted
         let real = top.path().join("real");
         fs::rename(&lib, &real).unwrap();
-        std::os::unix::fs::symlink(&other, &lib).unwrap();
+        crate::test_system::symlink(&other, &lib);
         assert_eq!(is_trusted(&data, &lib), Ok(false));
     }
 

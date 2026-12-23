@@ -46,6 +46,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::paths::real;
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -139,7 +141,9 @@ impl Seen {
         let flags = std::os::ios::fs::MetadataExt::st_flags(m);
         #[cfg(target_os = "macos")]
         let flags = std::os::macos::fs::MetadataExt::st_flags(m);
-        #[cfg(not(any(target_os = "ios", target_os = "macos")))]
+        #[cfg(windows)]
+        let flags = std::os::windows::fs::MetadataExt::file_attributes(m);
+        #[cfg(not(any(target_os = "ios", target_os = "macos", windows)))]
         let flags = 0;
         Seen {
             len: m.len(),
@@ -200,13 +204,13 @@ pub fn same_place(at: &Path, asked: &Path) -> bool {
     if at == asked {
         return true;
     }
-    let real = |p: &Path| {
-        p.canonicalize().ok().or_else(|| {
-            let dir = p.parent()?.canonicalize().ok()?;
+    let place = |p: &Path| {
+        real(p).ok().or_else(|| {
+            let dir = real(p.parent()?).ok()?;
             Some(dir.join(p.file_name()?))
         })
     };
-    matches!((real(at), real(asked)), (Some(a), Some(b)) if a == b)
+    matches!((place(at), place(asked)), (Some(a), Some(b)) if a == b)
 }
 
 /// The error when the coordinator handed back another path than the one
@@ -600,13 +604,17 @@ mod tests {
         assert_eq!(*rec.asked.lock().unwrap(), [root.join("a.md")]);
         asked();
         // fetched: only its change time moves (the system's fetch, as the
-        // made-up iCloud of the end-to-end tests does it)
-        rec.remote.lock().unwrap().clear();
-        let m = fs::metadata(root.join("b.md")).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        fs::set_permissions(root.join("b.md"), m.permissions()).unwrap();
-        let l = lib.list().unwrap();
-        assert_eq!((asked(), remote(&l)), (1, Vec::<String>::new()));
+        // made-up iCloud of the end-to-end tests does it; no library is
+        // coordinated on Windows, whose files have no such time)
+        #[cfg(unix)]
+        {
+            rec.remote.lock().unwrap().clear();
+            let m = fs::metadata(root.join("b.md")).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            fs::set_permissions(root.join("b.md"), m.permissions()).unwrap();
+            let l = lib.list().unwrap();
+            assert_eq!((asked(), remote(&l)), (1, Vec::<String>::new()));
+        }
         // one that came: it alone; one that went: its answer let go
         fs::write(root.join("sub/d.md"), "d").unwrap();
         fs::remove_file(root.join("a.md")).unwrap();

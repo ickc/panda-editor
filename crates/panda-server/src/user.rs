@@ -92,7 +92,7 @@ impl UserFile {
             format!("The settings file {} was not changed: {e}.", path.display())
         };
         crate::menubar::settings_file(path).map_err(|e| why(&e))?;
-        let file = path.canonicalize().map_err(|e| why(&e))?;
+        let file = panda_core::paths::real(path).map_err(|e| why(&e))?;
         let text = std::fs::read_to_string(&file).map_err(|e| why(&e))?;
         // (as the file is now: a save a moment ago may not be read yet)
         let last = self

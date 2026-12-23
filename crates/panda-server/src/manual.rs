@@ -197,8 +197,7 @@ mod tests {
         // (a link out of it: removed as a link, what it names untouched)
         let outside = top.path().join("outside.md");
         fs::write(&outside, "kept").unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&outside, folder.join("link.md")).unwrap();
+        crate::test_system::symlink(&outside, folder.join("link.md"));
         lay_out(&folder).unwrap();
         assert_eq!(names(&folder), carried());
         for (name, bytes) in FILES {

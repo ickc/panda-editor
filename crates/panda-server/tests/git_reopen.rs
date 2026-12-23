@@ -6,6 +6,14 @@
 //! named `git` is stuck until the process ends, and it keeps nothing of the
 //! library (DESIGN, "What a hostile repository can do"). Its own test
 //! program: that thread is stuck until this one ends.
+//!
+//! Not on Windows, whose folders hold no named pipe to wait on; the budget
+//! and the latch are the same code there.
+
+#![cfg(unix)]
+
+#[path = "../../panda-core/src/test_system.rs"]
+mod test_system;
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -42,7 +50,7 @@ fn made(lib: &Path) {
             .unwrap()
             .success()
     );
-    std::os::unix::fs::symlink(&pipe, lib.join(".gitignore")).unwrap();
+    test_system::symlink(&pipe, lib.join(".gitignore"));
 }
 
 #[test]
@@ -51,7 +59,7 @@ fn a_stuck_git_thread_is_started_once() {
     let lib = top.path().join("lib");
     std::fs::create_dir(&lib).unwrap();
     made(&lib);
-    let lib = lib.canonicalize().unwrap();
+    let lib = panda_core::paths::real(&lib).unwrap();
     let data = top.path().join("data");
     panda_core::trust::set(&data, &lib, true).unwrap();
     panda_server::git::set_budget(Duration::from_secs(1));

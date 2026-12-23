@@ -69,6 +69,15 @@ fn reserved(name: &str) -> bool {
         .any(|r| r.to_lowercase() == stem.to_lowercase())
 }
 
+/// Whether Windows takes `name`, one part of a path, for the entry of that
+/// name in its folder and nothing else: no character it refuses or reads
+/// as something else (`\`, a stream's `:`), no device, no full stop or
+/// space at the end, which it drops.
+pub fn plain_on_windows(name: &str) -> bool {
+    let refused = |c: char| c < ' ' || c == '/' || c == '\\' || WINDOWS_FORBIDS.contains(&c);
+    !name.contains(refused) && !name.ends_with(['.', ' ']) && !reserved(name)
+}
+
 /// What a name is on a file system that ignores case or Unicode
 /// normalization (macOS's and Windows' by default): two names with the
 /// same key are one name there, so a folder may hold only one of them.
@@ -118,6 +127,29 @@ mod tests {
             &"é".repeat(MAX_BYTES / 2),
         ] {
             assert_eq!(check(name), Ok(()), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn names_windows_takes_for_something_else() {
+        for name in ["a.md", ".panda", "..a", "console", "é ü.png", "a%3Ab"] {
+            assert!(plain_on_windows(name), "{name}");
+        }
+        for name in [
+            "a\\b",
+            "a:b",
+            "C:",
+            "a.md::$DATA",
+            "con",
+            "NUL.md",
+            "aux .md",
+            "lpt¹",
+            "a.",
+            "a ",
+            "a?b",
+            "a\nb",
+        ] {
+            assert!(!plain_on_windows(name), "{name:?}");
         }
     }
 

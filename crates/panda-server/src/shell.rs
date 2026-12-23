@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use panda_core::keymap::KeyBlock;
+use panda_core::paths::real;
 use panda_core::protocol::ErrorCode;
 use panda_core::settings;
 use serde_json::{Value, json};
@@ -168,7 +169,7 @@ pub fn start_drafts(
             format!("{}: {e}", folder.display()),
         ))
     })?;
-    let library = folder.canonicalize().map_err(StartError::Folder)?;
+    let library = real(folder).map_err(StartError::Folder)?;
     let own = settings.as_ref().map(|s| Own {
         files: own_files(s),
         temporary,
@@ -219,7 +220,7 @@ pub fn start_lone_coordinated(
     host: Option<Arc<dyn Host>>,
     coordination: Option<Coordination>,
 ) -> Result<Running, StartError> {
-    let file = file.canonicalize().map_err(|e| {
+    let file = real(file).map_err(|e| {
         StartError::Folder(io::Error::new(e.kind(), format!("{}: {e}", file.display())))
     })?;
     let fragment = file
@@ -252,7 +253,7 @@ pub fn start_manual(
     settings: Option<PathBuf>,
     host: Option<Arc<dyn Host>>,
 ) -> Result<Running, StartError> {
-    let library = folder.canonicalize().map_err(|e| {
+    let library = real(folder).map_err(|e| {
         StartError::Folder(io::Error::new(
             e.kind(),
             format!("{}: {e}", folder.display()),
@@ -444,8 +445,8 @@ fn inside(root: &Path, path: &Path) -> Option<PathBuf> {
     let mut there = path;
     let mut rest = Vec::new();
     loop {
-        if let Ok(real) = there.canonicalize() {
-            let mut p = real;
+        if let Ok(there) = real(there) {
+            let mut p = there;
             p.extend(rest.iter().rev());
             return p.starts_with(root).then_some(p);
         }
@@ -1615,7 +1616,7 @@ fn carry(
     if drafts_carried {
         // the Drafts library in its new place: its history follows it, and
         // its trust (one decision for every draft)
-        let (old, new) = (from_drafts.canonicalize(), drafts.canonicalize());
+        let (old, new) = (real(from_drafts), real(drafts));
         if let (Ok(old), Ok(new)) = (old, new) {
             let id = settings::peek(&new).id;
             let history = data.join(&id).join(settings::HISTORY_FILE);
@@ -1683,15 +1684,14 @@ mod tests {
     /// A path the file presenter gives may name the library by another of
     /// its names (iOS's `/var` is `/private/var`): it is named under the
     /// library's own, even when it is gone; one outside it is left.
-    #[cfg(unix)]
     #[test]
     fn a_reported_path_under_the_library_by_another_name() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("library");
         std::fs::create_dir_all(root.join("sub")).unwrap();
         std::fs::write(root.join("sub/a.md"), "a").unwrap();
-        let root = root.canonicalize().unwrap();
-        std::os::unix::fs::symlink(&root, dir.path().join("link")).unwrap();
+        let root = panda_core::paths::real(&root).unwrap();
+        crate::test_system::symlink(&root, dir.path().join("link"));
         let link = dir.path().join("link");
         assert_eq!(inside(&root, &root.join("a.md")), Some(root.join("a.md")));
         assert_eq!(
@@ -1898,12 +1898,15 @@ mod tests {
             ("d.sqlite", "note.md", false),
         ] {
             let given = d.join(link);
-            std::os::unix::fs::symlink(d.join(to), &given).unwrap();
-            let real = given.canonicalize().unwrap();
+            crate::test_system::symlink(d.join(to), &given);
+            let real = panda_core::paths::real(&given).unwrap();
             assert_eq!(opens_alone_at(&given, &real), ok, "{link} -> {to}");
         }
         let plain = d.join("note.md");
-        assert!(opens_alone_at(&plain, &plain.canonicalize().unwrap()));
+        assert!(opens_alone_at(
+            &plain,
+            &panda_core::paths::real(&plain).unwrap()
+        ));
     }
 
     #[test]
@@ -2143,7 +2146,7 @@ mod tests {
     #[test]
     fn a_copy_in_the_inbox_is_moved_into_pandas_own_folder() {
         let dir = tempfile::tempdir().unwrap();
-        let own = dir.path().canonicalize().unwrap();
+        let own = panda_core::paths::real(dir.path()).unwrap();
         let inbox = own.join(IOS_INBOX);
         std::fs::create_dir(&inbox).unwrap();
         std::fs::write(own.join("Letter 2.md"), "there already").unwrap();
@@ -2466,7 +2469,10 @@ mod tests {
         let secret = secret.trim_end_matches('/');
         assert_eq!(secret.len(), 32);
         assert!(running.address().ends_with("/#a.md"));
-        assert_eq!(running.library(), library.canonicalize().unwrap());
+        assert_eq!(
+            running.library(),
+            panda_core::paths::real(&library).unwrap()
+        );
         let addr = format!("127.0.0.1:{port}");
         assert!(get(&addr, &format!("/{secret}/healthz")).contains("200 OK"));
         assert!(get(&addr, &format!("/{secret}/library/a.md")).ends_with("# A\n"));
@@ -2484,10 +2490,10 @@ mod tests {
         assert_ne!(again.base(), base);
         drop(again);
         // a folder that cannot be listed is refused, as it is
-        use std::os::unix::fs::PermissionsExt;
+        use crate::test_system::{Access, access};
         let closed = dir.path().join("closed");
         std::fs::create_dir(&closed).unwrap();
-        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o300)).unwrap();
+        access(&closed, Access::Unlisted);
         if std::fs::read_dir(&closed).is_err() {
             // (not as root, which may list anything)
             let e = start(&closed, data, "/nonexistent".into(), None, None)
@@ -2500,7 +2506,7 @@ mod tests {
                 StartError::Server(e) => panic!("the folder's fault, not the server's: {e}"),
             }
         }
-        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).unwrap();
+        access(&closed, Access::Mine);
     }
 
     /// The install line, run by `sh` in a made-up home, makes the link to
@@ -2537,7 +2543,7 @@ mod tests {
         };
         // (the real path, which the line writes: a Mac's temporary folder is
         // reached through a link)
-        let real = dir.path().canonicalize().unwrap();
+        let real = panda_core::paths::real(dir.path()).unwrap();
         let first = real.join("Apps/Pan'da $HOME `x` \"q\" é 日本.app");
         assert!(run(&first));
         assert_eq!(
@@ -2560,7 +2566,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&link).unwrap(), "server build\n");
         // a link to something else: left too
         std::fs::remove_file(&link).unwrap();
-        std::os::unix::fs::symlink("/opt/other/panda", &link).unwrap();
+        crate::test_system::symlink("/opt/other/panda", &link);
         assert!(!run(&moved));
         assert_eq!(
             std::fs::read_link(&link).unwrap(),

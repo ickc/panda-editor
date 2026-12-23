@@ -6,12 +6,52 @@
 //! A file opened alone (no folder around it: `Library::open_lone`) cannot
 //! have a temporary beside it, nor its folder flushed, in macOS's sandbox:
 //! its temporary is made in a folder of the application's own on the same
-//! disk ([`write_atomic_via`]), and the file itself is flushed instead.
+//! disk ([`write_atomic_via`]), and the file itself is flushed instead. So
+//! it is on Windows too, where no folder can be flushed (`save/windows.rs`).
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::fs::{self, File};
+use std::io;
+#[cfg(not(windows))]
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::patiently;
+#[cfg(windows)]
+use windows::put;
+
+/// Does `act` (on Windows, again while another program holds the file for
+/// a moment).
+#[cfg(not(windows))]
+pub(crate) fn patiently<T>(mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    act()
+}
+
+/// [`fs::rename`], [`patiently`].
+pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    patiently(|| fs::rename(from, to))
+}
+
+/// Writes `bytes` at `tmp`, with the permissions of the file at `path` if
+/// there is one, flushed, and renames it to `path` (`new`: only where
+/// nothing is).
+#[cfg(not(windows))]
+fn put(path: &Path, bytes: &[u8], tmp: &Path, new: bool) -> io::Result<()> {
+    let mut f = File::options().write(true).create_new(true).open(tmp)?;
+    f.write_all(bytes)?;
+    if let Ok(meta) = fs::metadata(path) {
+        f.set_permissions(meta.permissions())?;
+    }
+    f.sync_all()?;
+    drop(f);
+    match new {
+        true => rename_new(tmp, path),
+        false => fs::rename(tmp, path),
+    }
+}
 
 /// The temporary file of a save of `name` by process `pid`: never longer
 /// than `name` once that is longer than [`TEMPORARY_SHORT`] bytes (the
@@ -62,7 +102,8 @@ fn next() -> u64 {
     COUNT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Writes `bytes` to `path` atomically. The file keeps its permissions. A
+/// Writes `bytes` to `path` atomically. The file keeps its permissions (on
+/// Windows its access list, its attributes and its named streams). A
 /// symbolic link is not replaced: give the canonical path (as
 /// [`crate::Library::resolve`] does).
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -80,16 +121,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         std::process::id(),
         next(),
     ));
-    let result = (|| {
-        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        f.write_all(bytes)?;
-        if let Ok(meta) = fs::metadata(path) {
-            f.set_permissions(meta.permissions())?;
-        }
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&tmp, path)
-    })();
+    let result = put(path, bytes, &tmp, false);
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -145,20 +177,7 @@ fn replace_via(path: &Path, bytes: &[u8], temporary: &Path, new: bool) -> io::Re
         std::process::id(),
         next(),
     ));
-    let result = (|| {
-        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        f.write_all(bytes)?;
-        if let Ok(meta) = fs::metadata(path) {
-            f.set_permissions(meta.permissions())?;
-        }
-        f.sync_all()?;
-        drop(f);
-        if new {
-            rename_new(&tmp, path)
-        } else {
-            fs::rename(&tmp, path)
-        }
-    })();
+    let result = put(path, bytes, &tmp, new);
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -177,7 +196,11 @@ fn replace_via(path: &Path, bytes: &[u8], temporary: &Path, new: bool) -> io::Re
             e
         }
     })?;
-    File::open(path)?.sync_all()
+    // (on Windows `put` has flushed it, under its new name)
+    if cfg!(not(windows)) {
+        File::open(path)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// Renames `from` to `to`, in the same folder, through a hidden temporary
@@ -199,21 +222,22 @@ pub fn rename_via_temporary(from: &Path, to: &Path) -> io::Result<()> {
         std::process::id(),
         next(),
     ));
-    fs::rename(from, &tmp)?;
-    if let Err(e) = fs::rename(&tmp, to) {
+    rename(from, &tmp)?;
+    if let Err(e) = rename(&tmp, to) {
         // back where it was
-        let _ = fs::rename(&tmp, from);
+        let _ = rename(&tmp, from);
         return Err(e);
     }
     sync_dir(dir)
 }
 
-/// Renames `from` to `to` only where nothing is. On Linux it is the
-/// system's own no-replace rename (`renameat2`), so that a file another
-/// program makes at `to` at that very moment is never replaced: the rename
-/// fails with `AlreadyExists` instead. Where the system or the file system
-/// has none (other systems for now; some network file systems), the target
-/// is checked and then renamed over, which leaves that moment open.
+/// Renames `from` to `to` only where nothing is. On Linux and on Windows it
+/// is the system's own no-replace rename (`renameat2`, `MoveFileExW`), so
+/// that a file another program makes at `to` at that very moment is never
+/// replaced: the rename fails with `AlreadyExists` instead. Where the system
+/// or the file system has none (other systems for now; some network file
+/// systems), the target is checked and then renamed over, which leaves that
+/// moment open.
 pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
@@ -226,18 +250,30 @@ pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
             Err(e) => return Err(e.into()),
         }
     }
-    if fs::symlink_metadata(to).is_ok() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "the target is already there",
-        ));
+    #[cfg(windows)]
+    return patiently(|| panda_windows::move_new(from, to));
+    #[cfg(not(windows))]
+    {
+        if fs::symlink_metadata(to).is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "the target is already there",
+            ));
+        }
+        fs::rename(from, to)
     }
-    fs::rename(from, to)
+}
+
+/// Flushes the file `path`, written by something else and closed.
+/// (Windows flushes only a file open to be written.)
+pub(crate) fn sync_file(path: &Path) -> io::Result<()> {
+    fs::OpenOptions::new().write(true).open(path)?.sync_all()
 }
 
 /// Flushes a folder, so that a rename in it survives a crash. (Unix only:
-/// Windows cannot open a folder as a file, and its rename is flushed with
-/// the file system's journal.)
+/// Windows flushes no folder. A save there flushes the file under its new
+/// name; a file or folder moved and then a power cut may be where it was:
+/// DESIGN, "Windows".)
 pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     if cfg!(unix) {
         File::open(dir)?.sync_all()?;
@@ -274,10 +310,9 @@ fn other_process_alive(pid: u32) -> bool {
     )
 }
 
-/// Windows: no portable way without code of our own that is unsafe.
-#[cfg(not(unix))]
-fn other_process_alive(_pid: u32) -> bool {
-    true
+#[cfg(windows)]
+fn other_process_alive(pid: u32) -> bool {
+    !panda_windows::has_ended(pid)
 }
 
 /// What processes now gone left behind, anywhere under `root` (symbolic
@@ -470,7 +505,8 @@ mod tests {
 
     /// A temporary folder on another disk: the save is refused with a
     /// sentence, the file untouched. (Tested where two such folders are
-    /// found: the temporary folder and `/dev/shm` on another file system.)
+    /// found: the temporary folder and `/dev/shm` on another file system;
+    /// Windows has no second disk that a test can count on.)
     #[cfg(unix)]
     #[test]
     fn a_save_across_disks_is_refused() {

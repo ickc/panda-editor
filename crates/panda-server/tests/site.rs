@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use common::test_system::{posix, script};
 use common::*;
 use panda_server::site::{Opener, Pages, Resource};
 use serde_json::{Value, json};
@@ -60,8 +61,11 @@ async fn server() -> Server {
 }
 
 /// Whether process `pid` runs (Linux: its `/proc` entry, not a zombie).
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    return !panda_windows::has_ended(pid);
+    #[cfg(target_os = "linux")]
     std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
         s.rsplit(')')
             .next()
@@ -70,7 +74,7 @@ fn alive(pid: u32) -> bool {
 }
 
 /// Waits up to 5 s for `pid` to end.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 async fn ends(pid: u32) -> bool {
     let start = Instant::now();
     while alive(pid) && start.elapsed() < Duration::from_secs(5) {
@@ -414,15 +418,13 @@ async fn addresses_out_of_the_site_are_refused() {
     // outside it
     let outside = tempfile::tempdir().unwrap();
     std::fs::write(outside.path().join("secret.txt"), "S").unwrap();
-    #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(s.file("a.md"), s.file("blog/static/a.txt")).unwrap();
-        std::os::unix::fs::symlink(
+        test_system::symlink(s.file("a.md"), s.file("blog/static/a.txt"));
+        test_system::symlink(
             outside.path().join("secret.txt"),
             s.file("blog/static/s.txt"),
-        )
-        .unwrap();
-        std::os::unix::fs::symlink(s.library.path(), s.file("blog/static/up")).unwrap();
+        );
+        test_system::symlink(s.library.path(), s.file("blog/static/up"));
     }
     let mut c = Client::connect(&s).await;
     site_on(&mut c, "blog/posts/note.md").await;
@@ -542,18 +544,16 @@ fn fake(s: &Server, files: Vec<(String, Resource)>, slow: Duration) -> Arc<Mutex
 /// files (and the pictures a preview put in its cache) in a restricted
 /// library: a link out of the site is not followed. (Fails without the
 /// guard in `site.rs`: para's own rule is the first, this the second.)
-#[cfg(unix)]
 #[tokio::test]
 async fn a_link_out_of_the_site_is_not_served_whatever_para_says() {
     let s = server().await;
     let outside = tempfile::tempdir().unwrap();
     std::fs::write(outside.path().join("secret.txt"), "S").unwrap();
-    std::os::unix::fs::symlink(
+    test_system::symlink(
         outside.path().join("secret.txt"),
         s.file("blog/static/s.txt"),
-    )
-    .unwrap();
-    std::os::unix::fs::symlink(s.file("a.md"), s.file("blog/static/a.txt")).unwrap();
+    );
+    test_system::symlink(s.file("a.md"), s.file("blog/static/a.txt"));
     fake(
         &s,
         vec![
@@ -982,29 +982,29 @@ async fn a_change_of_trust_ends_the_capability() {
     assert!(csp.starts_with("sandbox allow-scripts;"), "{csp}");
 }
 
+/// The bash script `text` as a filter in the site's `f/`: its path in the
+/// site.
+fn filter(s: &Server, name: &str, text: &str) -> String {
+    let at = script(&s.file("blog/f").join(name), text);
+    format!("f/{}", at.file_name().unwrap().to_str().unwrap())
+}
+
 /// A restricted library runs no filter of the site's; a trusted one runs
 /// its external filters.
-#[cfg(unix)]
 #[tokio::test]
 async fn only_a_trusted_library_runs_the_sites_filters() {
     let s = server().await;
     let mark = tempfile::tempdir().unwrap();
     let ran = mark.path().join("ran");
     std::fs::create_dir(s.file("blog/f")).unwrap();
-    std::fs::write(
-        s.file("blog/f/mark.sh"),
-        format!("#!/bin/sh\n: > '{}'\nexec cat\n", ran.display()),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(
-        s.file("blog/f/mark.sh"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
+    let filter = filter(
+        &s,
+        "mark",
+        &format!("#!/bin/sh\n: > '{}'\nexec cat\n", posix(&ran)),
+    );
     std::fs::write(
         s.file("blog/parasite.toml"),
-        format!("{CONFIG}\n[read]\nfilters = [{{ external = \"f/mark.sh\" }}]\n"),
+        format!("{CONFIG}\n[read]\nfilters = [{{ external = \"{filter}\" }}]\n"),
     )
     .unwrap();
     let mut c = Client::connect(&s).await;
@@ -1027,7 +1027,6 @@ async fn only_a_trusted_library_runs_the_sites_filters() {
 /// run at all); an environment not installed is said once, in words, and
 /// the filter is then looked for on the worker's own `PATH` (not found:
 /// the page's failure).
-#[cfg(unix)]
 #[tokio::test]
 async fn a_trusted_site_uses_its_pixi_environment() {
     let s = with_environment().await;
@@ -1067,12 +1066,14 @@ async fn a_trusted_site_uses_its_pixi_environment() {
 
 /// A server of the made-up site whose library has a `pixi.toml` and an
 /// installed environment holding `envfilter`, which the site's read names.
-#[cfg(unix)]
 async fn with_environment() -> Server {
-    use std::os::unix::fs::PermissionsExt;
     let s = server().await;
     std::fs::write(s.file("pixi.toml"), "[workspace]\nname = \"x\"\n").unwrap();
-    let bin = s.file(".pixi/envs/default/bin");
+    // (conda's layout: on Windows programs are in the folder itself)
+    let bin = match cfg!(windows) {
+        true => s.file(".pixi/envs/default"),
+        false => s.file(".pixi/envs/default/bin"),
+    };
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::create_dir_all(s.file(".pixi/envs/default/conda-meta")).unwrap();
     std::fs::write(s.file(".pixi/envs/default/conda-meta/pixi"), "{}").unwrap();
@@ -1080,13 +1081,12 @@ async fn with_environment() -> Server {
         ("envfilter", "#!/bin/sh\nexec helper\n"),
         (
             "helper",
-            "#!/bin/sh\ncase \"$CONDA_PREFIX\" in */.pixi/envs/default) w=EnvWord ;; *) w=NoPrefix ;; esac\n\
+            "#!/bin/sh\ncase \"$CONDA_PREFIX\" in *[/\\\\].pixi[/\\\\]envs[/\\\\]default) w=EnvWord ;; *) w=NoPrefix ;; esac\n\
              exec sed \"s/\\\"Other\\\"/\\\"$w\\\"/\"\n",
         ),
     ];
     for (name, text) in scripts {
-        std::fs::write(bin.join(name), text).unwrap();
-        std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        script(&bin.join(name), text);
     }
     std::fs::write(
         s.file("blog/parasite.toml"),
@@ -1184,33 +1184,35 @@ async fn the_frame_needs_no_secret() {
 /// A trusted site's filter that never ends: its render stopped at the
 /// limit, the worker and the filter killed (its process group), and the
 /// next text's page made by a new worker.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn a_stuck_filter_is_stopped_with_its_worker() {
     let s = server().await;
     let pids = tempfile::tempdir().unwrap();
     std::fs::create_dir(s.file("blog/f")).unwrap();
-    std::fs::write(
-        s.file("blog/f/stuck.sh"),
-        format!(
-            "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *STUCK*) echo $$ > '{}/filter'; exec sleep 60;; esac\nprintf '%s' \"$in\"\n",
-            pids.path().display()
+    // (the process its shell starts; on Windows by the number Windows gives
+    // it, once the shell's copy of itself has become it)
+    let number = match cfg!(windows) {
+        true => "sleep 0.5; cat /proc/$!/winpid",
+        false => "echo $!",
+    };
+    let stuck = filter(
+        &s,
+        "stuck",
+        &format!(
+            "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *STUCK*) sleep 60 & {{ {number}; }} > '{}/filter'; wait;; esac\nprintf '%s' \"$in\"\n",
+            posix(pids.path())
         ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(
-        s.file("blog/f/stuck.sh"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
+    );
     std::fs::write(
         s.file("blog/parasite.toml"),
-        format!("{CONFIG}\n[read]\nfilters = [{{ external = \"f/stuck.sh\" }}]\n"),
+        format!("{CONFIG}\n[read]\nfilters = [{{ external = \"{stuck}\" }}]\n"),
     )
     .unwrap();
+    // (time enough for the filter to write its number: Git's bash takes a
+    // second or more to start on Windows)
     s.state.sites.set_limits(
-        Duration::from_secs(2),
+        Duration::from_secs(if cfg!(windows) { 8 } else { 2 }),
         Duration::from_secs(60),
         Duration::from_secs(60),
     );
@@ -1251,7 +1253,7 @@ async fn a_stuck_filter_is_stopped_with_its_worker() {
 /// The worker is a process of its own, one for the library's sites: it
 /// ends when the trust changes, and when no site of the library has had a
 /// view for the idle time.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn the_worker_ends_with_trust_and_idleness() {
     let s = server().await;
@@ -1301,8 +1303,9 @@ async fn the_worker_ends_with_trust_and_idleness() {
 }
 
 /// No worker outlives its server: killed (SIGKILL, no chance to end it),
-/// the server's end closes the worker's input, and the worker ends.
-#[cfg(target_os = "linux")]
+/// the server's end closes the worker's input, and the worker ends (on
+/// Windows its job ends it).
+#[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn no_worker_outlives_its_server() {
     let library = tempfile::tempdir().unwrap();
@@ -1317,6 +1320,22 @@ async fn no_worker_outlives_its_server() {
     assert!(page(&mut c).await["html"].is_string());
     // the server's child named panda-site
     let parent = server.0.id();
+    #[cfg(windows)]
+    let worker: Vec<u32> = {
+        let asked = format!(
+            "(Get-CimInstance Win32_Process -Filter \"ParentProcessId={parent} AND \
+             Name='panda-site.exe'\").ProcessId"
+        );
+        let said = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &asked])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&said.stdout)
+            .split_whitespace()
+            .map(|n| n.parse().unwrap())
+            .collect()
+    };
+    #[cfg(target_os = "linux")]
     let worker: Vec<u32> = std::fs::read_dir("/proc")
         .unwrap()
         .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok())
@@ -1407,7 +1426,6 @@ async fn a_restricted_sites_own_scripts_never_run() {
 /// from each (a while: one is a
 /// pipe of libpandoc's own, left open to children and never written). The
 /// page is made, and made again (the frames still in step).
-#[cfg(unix)]
 #[tokio::test]
 async fn a_sites_code_writing_anywhere_breaks_no_frame() {
     let s = server().await;
@@ -1418,8 +1436,9 @@ async fn a_sites_code_writing_anywhere_breaks_no_frame() {
          function Pandoc(d) print('PRINTED-AGAIN') return d end\n",
     )
     .unwrap();
-    std::fs::write(
-        s.file("blog/f/loud.sh"),
+    let loud = filter(
+        &s,
+        "loud",
         // (bash: dash, Ubuntu's sh, takes no descriptor past 9 and ends;
         // `printf` the program: a Mac's old bash, writing by its own,
         // keeps the filter's output in descriptor 10 meanwhile)
@@ -1432,18 +1451,11 @@ async fn a_sites_code_writing_anywhere_breaks_no_frame() {
          \x20 eval \"timeout 0.2 head -c 64 <&$fd >/dev/null\" 2>/dev/null\n\
          done\n\
          printf '%s' \"$in\"\n",
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(
-        s.file("blog/f/loud.sh"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
+    );
     std::fs::write(
         s.file("blog/parasite.toml"),
         format!(
-            "{CONFIG}\n[read]\nfilters = [{{ lua = \"f/loud.lua\" }}, {{ external = \"f/loud.sh\" }}]\n"
+            "{CONFIG}\n[read]\nfilters = [{{ lua = \"f/loud.lua\" }}, {{ external = \"{loud}\" }}]\n"
         ),
     )
     .unwrap();
@@ -1472,25 +1484,20 @@ async fn a_sites_code_writing_anywhere_breaks_no_frame() {
 
 /// A worker that sends what is not a frame is ended, the person told in
 /// words; the next text starts another.
-#[cfg(unix)]
 #[tokio::test]
 async fn a_worker_sending_garbage_is_ended_and_started_again() {
     let s = server().await;
     let dir = tempfile::tempdir().unwrap();
     let once = dir.path().join("once");
-    let exe = dir.path().join("panda-site");
-    std::fs::write(
-        &exe,
-        format!(
+    let exe = script(
+        &dir.path().join("panda-site"),
+        &format!(
             "#!/bin/sh\nif [ -e '{0}' ] || [ \"$1\" = --prepare ]; then exec '{1}' \"$@\"; fi\n: > '{0}'\n\
              printf 'this is not a frame at all'\nexec cat > /dev/null\n",
-            once.display(),
-            env!("CARGO_BIN_EXE_panda-site"),
+            posix(&once),
+            posix(Path::new(env!("CARGO_BIN_EXE_panda-site"))),
         ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     s.state.sites.set_worker(exe);
     let mut c = Client::connect(&s).await;
     site_on(&mut c, "blog/posts/note.md").await;
@@ -1515,25 +1522,20 @@ async fn a_worker_sending_garbage_is_ended_and_started_again() {
 /// A worker that starts a frame and stalls while opening the site is
 /// stopped at the limit, in words, not waited for; the next text starts
 /// another.
-#[cfg(unix)]
 #[tokio::test]
 async fn a_worker_stalling_while_opening_is_stopped() {
     let s = server().await;
     let dir = tempfile::tempdir().unwrap();
     let once = dir.path().join("once");
-    let exe = dir.path().join("panda-site");
-    std::fs::write(
-        &exe,
-        format!(
+    let exe = script(
+        &dir.path().join("panda-site"),
+        &format!(
             "#!/bin/sh\nif [ -e '{0}' ] || [ \"$1\" = --prepare ]; then exec '{1}' \"$@\"; fi\n: > '{0}'\n\
              printf '\\000\\000\\000\\020'\nexec sleep 60\n",
-            once.display(),
-            env!("CARGO_BIN_EXE_panda-site"),
+            posix(&once),
+            posix(Path::new(env!("CARGO_BIN_EXE_panda-site"))),
         ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     s.state.sites.set_worker(exe);
     s.state.sites.set_limits(
         Duration::from_millis(300),
@@ -1652,7 +1654,6 @@ async fn preparing_is_said_and_not_counted_as_slow() {
 /// slow) before a restricted library's first worker: a second view
 /// meanwhile, of another site, is told and waits for it, and does not
 /// prepare again; neither is told "slow"; each gets its page.
-#[cfg(unix)]
 #[tokio::test]
 async fn one_prepare_for_the_library_the_second_view_waits() {
     let s = server().await;
@@ -1662,19 +1663,15 @@ async fn one_prepare_for_the_library_the_second_view_waits() {
     std::fs::write(site2.join("n.md"), "---\ntitle: N\n---\n\nN.\n").unwrap();
     let dir = tempfile::tempdir().unwrap();
     let count = dir.path().join("count");
-    let exe = dir.path().join("panda-site");
-    std::fs::write(
-        &exe,
-        format!(
+    let exe = script(
+        &dir.path().join("panda-site"),
+        &format!(
             "#!/bin/sh\nif [ \"$1\" = --prepare ]; then echo x >> '{0}'; echo preparing; \
              sleep 5; fi\nexec '{1}' \"$@\"\n",
-            count.display(),
-            env!("CARGO_BIN_EXE_panda-site"),
+            posix(&count),
+            posix(Path::new(env!("CARGO_BIN_EXE_panda-site"))),
         ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     s.state.sites.set_worker(exe);
     // (the page's limits shorter than preparing, which is not counted;
     // what follows it, the module mapped and the page made, well within,

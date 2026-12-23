@@ -44,7 +44,7 @@ fn write(path: &Path, text: &str) {
 }
 
 fn found(root: &Path) -> Repo {
-    match find(&root.canonicalize().unwrap()) {
+    match find(&crate::paths::real(root).unwrap()) {
         Found::Repository(r) => r,
         Found::None => panic!("no repository at {}", root.display()),
         Found::Refused(why) => panic!("refused: {why}"),
@@ -98,7 +98,10 @@ fn no_repository_is_none() {
     let lib = t.path().join("lib");
     fs::create_dir(&lib).unwrap();
     if sign_of(&lib).is_none() {
-        assert!(matches!(find(&lib.canonicalize().unwrap()), Found::None));
+        assert!(matches!(
+            find(&crate::paths::real(&lib).unwrap()),
+            Found::None
+        ));
     }
 }
 
@@ -305,7 +308,7 @@ fn a_working_tree_elsewhere_is_refused() {
         .unwrap()
         .set_str("core.worktree", t.path().to_str().unwrap())
         .unwrap();
-    match find(&lib.canonicalize().unwrap()) {
+    match find(&crate::paths::real(&lib).unwrap()) {
         Found::Refused(why) => assert_eq!(why, WORKTREE),
         _ => panic!("not refused"),
     }
@@ -400,14 +403,26 @@ fn a_hostile_configuration_runs_nothing() {
     let program = t.path().join("program.sh");
     write(
         &program,
-        &format!("#!/bin/sh\ntouch {}/\"$1\"\ncat\n", witnesses.display()),
+        &format!(
+            "#!/bin/sh\ntouch '{}'/\"$1\"\ncat\n",
+            crate::test_system::posix(&witnesses)
+        ),
     );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let run = |name: &str| format!("{} {name}", program.display());
+    let program = crate::test_system::posix(&program);
+    // (it does leave one: so that none, below, says something)
+    let ran = std::process::Command::new(crate::test_system::bash())
+        .args([program.as_str(), "witness"])
+        .stdin(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(ran.success());
+    fs::remove_file(witnesses.join("witness")).unwrap();
+    let run = |name: &str| format!("{program} {name}");
     let mut c = repo.config().unwrap();
     for (key, name) in [
         ("core.fsmonitor", "fsmonitor"),
@@ -460,7 +475,10 @@ fn a_hostile_configuration_runs_nothing() {
         let h = lib.join(".git/hooks").join(hook);
         write(
             &h,
-            &format!("#!/bin/sh\ntouch {}/hook-{hook}\n", witnesses.display()),
+            &format!(
+                "#!/bin/sh\ntouch '{}'/hook-{hook}\n",
+                crate::test_system::posix(&witnesses)
+            ),
         );
         #[cfg(unix)]
         {

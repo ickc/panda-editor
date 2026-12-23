@@ -39,7 +39,7 @@ fn path_of(i: usize) -> String {
 }
 
 fn repo(dir: &Path) -> git::Repo {
-    match git::find(&dir.canonicalize().unwrap()) {
+    match git::find(&panda_core::paths::real(dir).unwrap()) {
         Found::Repository(r) => r,
         _ => panic!("no repository"),
     }

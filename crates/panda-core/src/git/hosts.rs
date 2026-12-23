@@ -293,7 +293,7 @@ impl KnownHosts {
             .and_then(|()| f.sync_all())
             .map_err(words)?;
         drop(f);
-        fs::rename(&tmp, &self.file).map_err(words)?;
+        crate::save::rename(&tmp, &self.file).map_err(words)?;
         if let Some(d) = self.file.parent()
             && let Ok(d) = fs::File::open(d)
         {
@@ -419,12 +419,11 @@ mod tests {
         fs::write(h.file(), "garbage\nbox not-a-key\n\n# a comment\n").unwrap();
         assert_eq!(h.verdict("box", 22, &key(1)), Verdict::New);
         // a link is not followed
-        #[cfg(unix)]
         {
             let real = d.path().join("elsewhere");
             fs::write(&real, format!("box {}\n", key(1).to_openssh().unwrap())).unwrap();
             fs::remove_file(h.file()).unwrap();
-            std::os::unix::fs::symlink(&real, h.file()).unwrap();
+            crate::test_system::symlink(&real, h.file());
             assert_eq!(h.verdict("box", 22, &key(1)), Verdict::New);
         }
     }

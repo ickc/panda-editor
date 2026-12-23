@@ -155,8 +155,7 @@ async fn only_a_note_of_the_library_takes_an_image() {
     let s = start().await;
     let outside = tempfile::tempdir().unwrap();
     std::fs::write(outside.path().join("o.md"), "o").unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(outside.path(), s.file("out")).unwrap();
+    test_system::symlink(outside.path(), s.file("out"));
     std::fs::create_dir_all(s.file(".panda")).unwrap();
     std::fs::write(s.file(".panda/n.md"), "n").unwrap();
     for (note, code) in [
@@ -176,7 +175,6 @@ async fn only_a_note_of_the_library_takes_an_image() {
         assert!(status >= 400, "{note:?}: {status} {a}");
         assert_eq!(a["code"], code, "{note:?}: {a}");
     }
-    #[cfg(unix)]
     {
         let (status, a) = attach(&s, "out/o.md", Some("x.png"), &png("out")).await;
         assert_eq!(

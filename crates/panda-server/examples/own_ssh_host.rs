@@ -17,6 +17,8 @@
 
 #[path = "../../panda-core/src/git/test_sshd.rs"]
 mod test_sshd;
+#[path = "../../panda-core/src/test_system.rs"]
+mod test_system;
 
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
@@ -59,8 +61,8 @@ fn run() -> Result<(), String> {
         );
     };
     std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
-    let data = data.canonicalize().map_err(|e| e.to_string())?;
-    let remote = remote.canonicalize().map_err(|e| e.to_string())?;
+    let data = panda_core::paths::real(&data).map_err(|e| e.to_string())?;
+    let remote = panda_core::paths::real(&remote).map_err(|e| e.to_string())?;
     let beside = data.parent().ok_or("DATA has no folder")?.to_path_buf();
     let by = SyncBy::own_in_file(&data);
     let SyncBy::Own(own) = &by else {
