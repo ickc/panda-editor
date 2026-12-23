@@ -102,8 +102,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           LIBPANDOC_SUBDIR: linux-64-musl
         run: bash -c '. scripts/libpandoc.sh'
+      # (the checkout the container's user's own, as a developer's is: the
+      # container runs as root, and libgit2 refuses a repository that touches
+      # another user's folder, which some tests' do; given back afterwards)
       - name: The tests
         run: |
+          sudo chown -R 0:0 .
+          trap 'sudo chown -R "$(id -u):$(id -g)" .' EXIT
           docker run --rm -v "$GITHUB_WORKSPACE:/work" -w /work/panda-editor \
             quay.io/pypa/musllinux_1_2_x86_64:2026.11.14-1@sha256:c564755a06228cc28fe8383fc5fde4468f6cea91b9d35a38eaf853018bb3b320 \
             sh -c 'apk add -q git openssh gmp libstdc++ && scripts/container-rust scripts/test-musl'
