@@ -62,6 +62,16 @@ if [ "$1" = server ]; then
     *-musl) vendored "mimalloc (MIT), the memory allocator of the musl builds" libmimalloc-sys c_src/mimalloc/v3/LICENSE >>"$out" ;;
     esac
 fi
+# (webview2-com-sys carries Microsoft's library without its licence)
+case "$1-$(uname -s)" in
+desktop-MINGW* | desktop-MSYS*)
+    {
+        printf '\n\nWebView2 loader (BSD-3-Clause), of the WebView2 SDK, built into the application\n'
+        printf -- '------------------------------------------------------------------------\n\n'
+        cat crates/panda-app/windows/WebView2-LICENSE.txt
+    } >>"$out"
+    ;;
+esac
 {
     printf '\n\nWeb assets compiled into para, the Site view'"'"'s generator\n'
     printf '========================================================\n'
