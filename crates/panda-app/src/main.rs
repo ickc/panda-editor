@@ -1,7 +1,7 @@
 //! Panda, the desktop application (DESIGN, "The macOS application", "The
-//! Windows and Linux applications"): windows around the existing program. `panda-server` runs inside this process, a server per
-//! folder, each on a free loopback port under a secret path made when it
-//! starts, and a window per library shows its page, the library's notes
+//! Windows and Linux applications"): windows around the existing program.
+//! `panda-server` runs inside this process, a server per folder, each on a
+//! free loopback port under a secret path made when it starts, and a window per library shows its page, the library's notes
 //! as the page's tabs, each window on a Mac one of macOS's own tabs (DESIGN,
 //! "Tabs inside one page"); a Markdown file the system gives without its
 //! folder is served alone. The page never calls Tauri and is given no
@@ -283,10 +283,10 @@ fn carry_over(home: &Path, places: &Places) -> Option<String> {
     }
 }
 
-/// The login shell's `PATH` (the GitHub build and Linux's: a trusted site's programs,
-/// Homebrew's and Nix's included, found as in the person's terminal), as
-/// VS Code and Zed find it: the person's shell (`SHELL`, else zsh, on Linux sh), as a
-/// login and interactive one, asked to say it between two marks (what the
+/// The login shell's `PATH` (the GitHub build and Linux's: a trusted site's
+/// programs, Homebrew's and Nix's included, found as in the person's
+/// terminal), as VS Code and Zed find it: the person's shell (`SHELL`, else
+/// zsh, on Linux sh), as a login and interactive one, asked to say it between two marks (what the
 /// shell's files print around it is left), 10 s at most. `None`: Panda's
 /// own `PATH`.
 #[cfg(any(feature = "github", all(feature = "site", target_os = "linux")))]
@@ -1302,8 +1302,7 @@ fn key_file_window(app: &AppHandle) -> Option<WebviewWindow> {
 }
 
 /// The name a library's native tab shows (elsewhere, its windows' titles):
-/// the folder's, "Drafts", a file
-/// opened alone's.
+/// the folder's, "Drafts", a file opened alone's.
 fn library_name(app: &AppHandle, root: &Path) -> String {
     if lock(&app.state::<Shell>().servers)
         .get(root)
