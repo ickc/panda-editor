@@ -3,7 +3,7 @@
 //! `open` names no site, and its requests are refused in words; its
 //! frame's routes are not there.
 
-#![cfg(not(feature = "site"))]
+#![cfg(not(feature = "site-view"))]
 
 mod common;
 
