@@ -248,6 +248,11 @@ The core's, each with a test. Code and tests cite them by number.
    With no unsaved edits the document becomes the file's text, as one update from `disk` that replaces only what changed.
    With unsaved edits the two are merged by lines from what the file last held (`merge.rs`): a part changed on one side takes that side's; the same change on both is taken once; parts changed differently, or changes that touch, keep the document's lines and are a conflict, and the file's bytes, whole, go to `NAME (conflict YYYY-MM-DD HH-MM-SS).md` beside it (UTC).
    So every line either side added is in the document or in that file (property tests).
+   *A program that writes in place and slowly* (a copy over a network) empties the file first, and would go on writing into a file that a save had replaced: so the saver writes over a file changed from outside only once it has been still for 1 s, or 10 s if it was left empty (`STILL`, `STILL_EMPTY`).
+   Each state it was seen in meanwhile may leave a conflict file of its own.
+   A file that never is (a log) is not written over: the typing stays in the journal until a save that does not wait.
+   A coordinated library's saves do not wait, since the system has the programs take turns.
+   Known limits: a pause longer than that, a change that begins just as a save does, and the saves that do not wait (the last page left, the server stopping, an operation on the note).
    A removed file's document stays open, and the next edit writes it again.
 7. **No path leaves the library, nor enters a hidden name.**
    No absolute path, no `..`, no symbolic link that resolves outside the root; a part that begins with `.`, or that leads to one through a link, is refused (`outside-library`; 404 over HTTP).

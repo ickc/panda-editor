@@ -678,6 +678,15 @@ pub const NOTEBOOK_PAUSE: u32 = 4;
 /// the server; DESIGN, "Notebooks in the editor").
 pub const LOSSY_PAUSE: u32 = 30;
 
+/// How long a file another program changed must be still before the saver
+/// writes over it: a program that writes in place and slowly would go on
+/// writing into the file the save replaced (DESIGN, rule 6).
+const STILL: Duration = Duration::from_secs(1);
+
+/// The same, for a file another program left empty: most likely it is
+/// about to be written.
+const STILL_EMPTY: Duration = Duration::from_secs(10);
+
 /// How many times a save in a coordinated library starts again when
 /// another program wrote the file between its read and its write
 /// ([`Doc::sync_coordinated`]); then the save fails, and the saver tries
@@ -894,6 +903,9 @@ struct State {
     /// When the text last changed: a notebook's save that would take a
     /// code cell's outputs away waits for a long pause ([`LOSSY_PAUSE`]).
     changed_at: Instant,
+    /// When the file was last found changed by another program: a save
+    /// waits until it is still ([`STILL`]).
+    outside_at: Option<Instant>,
     /// A notebook's outputs as shown, of the carrier the last `styled`
     /// was made with (for `open`'s `outputs`).
     shown: Option<Arc<Shown>>,
@@ -957,6 +969,19 @@ struct Follower {
 }
 
 impl State {
+    /// How long to wait still before writing over a file another program
+    /// changed: it may be writing it now ([`STILL`], [`STILL_EMPTY`]).
+    fn being_written(&self) -> Option<Duration> {
+        let still = if self.disk.is_empty() {
+            STILL_EMPTY
+        } else {
+            STILL
+        };
+        still
+            .checked_sub(self.outside_at?.elapsed())
+            .filter(|wait| !wait.is_zero())
+    }
+
     fn broadcast(&self, make: impl Fn(&str) -> Message) {
         for f in self.followers.values() {
             f.tx.send(&make(&f.path));
@@ -2441,6 +2466,7 @@ impl Doc {
                 left: None,
                 carrier,
                 changed_at: Instant::now(),
+                outside_at: None,
                 shown: None,
                 sent: HashSet::new(),
                 told: Vec::new(),
@@ -3017,6 +3043,9 @@ impl Doc {
         };
         let long = self.shared.debounce * LOSSY_PAUSE;
         let quiet = s.changed_at.elapsed();
+        if may_hold && let Some(wait) = s.being_written() {
+            return Ok(Some(wait));
+        }
         if may_hold && w.drops && quiet < long {
             // the saver asks again when the text has been quiet that long
             return Ok(Some(long - quiet));
@@ -3301,7 +3330,14 @@ impl Doc {
     /// change from outside is followed or merged, a removal noticed.
     fn follow_disk(&self, s: &mut State, read: io::Result<Vec<u8>>) {
         match read {
-            Ok(bytes) if bytes != s.disk => self.outside(s, bytes),
+            Ok(bytes) if bytes != s.disk => {
+                s.outside_at = Some(Instant::now());
+                self.outside(s, bytes);
+                if s.doc.unsaved() {
+                    // (a save that waits for the file may wait less now)
+                    self.save.notify_one();
+                }
+            }
             Ok(_) => s.gone = false,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 if !s.gone {
