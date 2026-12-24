@@ -45,7 +45,7 @@ titled() { xdotool search --onlyvisible --name "$1"; }
 running() { kill -0 "$pid" 2>/dev/null; }
 gone() { ! running; }
 # (the Site view's: a program of Panda's own)
-worker() { grep -a -l '[p]anda-site.*library' /proc/[0-9]*/cmdline 2>/dev/null | grep -q .; }
+worker() { [ -n "$(grep -a -l '[p]anda-site.*library' /proc/[0-9]*/cmdline 2>/dev/null)" ]; }
 workless() { ! worker; }
 ports() { ss -ltnpH | awk -v p="pid=$pid," 'index($0, p) { print $4 }'; }
 loopback() { local p; p=$(ports); [ -n "$p" ] && ! grep -qv '^127\.0\.0\.1:' <<<"$p"; }
@@ -56,9 +56,8 @@ unkept() { # (the page's addresses are http://127.0.0.1:PORT/SECRET/)
     ! grep -r -a -l -E "127\.0\.0\.1:[0-9]+/[0-9a-f]{32}" "$HOME" "${TMPDIR:-/tmp}/"panda* 2>/dev/null
 }
 offered() { # Panda is among a Markdown file's programs, and took nothing over
-    gio mime text/markdown | tee -a "$out/checks.log" | grep -q 'Panda.desktop' &&
-        ! gio mime text/plain | grep -q 'Panda.desktop' &&
-        ! gio mime inode/directory | grep -q 'Panda.desktop'
+    grep 'Panda.desktop' <<<"$(gio mime text/markdown)" &&
+        ! grep 'Panda.desktop' <<<"$(gio mime text/plain; gio mime inode/directory)"
 }
 
 library=$out/library
@@ -93,7 +92,8 @@ key alt+v
 key Down
 key Down
 key Return
-check "the Site view's worker at work" within 60 worker
+# (pandoc's wasm is compiled first, which takes a slow machine minutes)
+check "the Site view's worker at work" within 400 worker
 picture site 8
 timeout 30 "$app" "$out/alone.md" >>"$out/panda.log" 2>&1
 check "a file alone has its own window" within 20 titled 'alone.md · Panda$'

@@ -164,7 +164,8 @@ Key '%v'
 Key '{DOWN}'
 Key '{DOWN}'
 Key '{ENTER}'
-Check "the Site view's worker at work" { Within 60 { Get-Process panda-site -ErrorAction SilentlyContinue } }
+# (pandoc's wasm is compiled first, which takes a slow machine minutes)
+Check "the Site view's worker at work" { Within 400 { Get-Process panda-site -ErrorAction SilentlyContinue } }
 Picture 'site' 15
 $third = Start-Process $app "`"$alone`"" -PassThru
 Check 'a file alone has its own window' { Within 30 { Titled 'alone\.md · Panda$' } }
