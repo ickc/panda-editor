@@ -182,6 +182,11 @@ jobs:
         run: cd ui && npm ci && npm run build
       - name: Pack
         run: scripts/pack-app "$RUNNER_TEMP/out"
+      # (the machine's own agent asks for `wsl` twice a minute, and until WSL
+      # is updated that opens a terminal in front, which takes the keys)
+      - name: No offer of WSL's over the screen
+        if: matrix.platform == 'windows-aarch64'
+        run: wsl.exe --update --web-download
       - name: Opened once (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

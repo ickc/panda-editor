@@ -79,14 +79,13 @@ function Picture([string] $Name, [int] $After = 1) {
     $image.Save((Join-Path $Out "$Name.png"))
 }
 # What comes to the front unasked on GitHub's Windows 11 and takes the keys:
-# a new account's privacy settings (WWAHost), then the Start menu, and now and
-# then a terminal with WSL's offer to install itself.
+# a new account's privacy settings (WWAHost), then the Start menu, and a
+# terminal with WSL's offer to update itself (release.yml ends those).
 function Unasked([string[]] $Names) {
     $them = Get-Process $Names -ErrorAction SilentlyContinue
     if ($them) { $them | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3 }
 }
 function Key([string] $Keys) {
-    if (Get-Process wsl -ErrorAction SilentlyContinue) { Unasked wsl, WindowsTerminal }
     [System.Windows.Forms.SendKeys]::SendWait($Keys)
     Start-Sleep -Seconds 1
 }
@@ -114,7 +113,7 @@ $classes = 'HKCU:\Software\Classes'
 $before = (Get-ItemProperty -ErrorAction SilentlyContinue "$classes\.md").'(default)'
 
 Unasked WWAHost
-Unasked StartMenuExperienceHost, SearchHost
+Unasked StartMenuExperienceHost, SearchHost, WindowsTerminal
 $p = Start-Process $Setup '/S' -PassThru -Wait
 Check 'installed for the person alone' { $p.ExitCode -eq 0 -and (Test-Path $app) }
 Check 'offered for Markdown files' {
