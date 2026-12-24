@@ -155,10 +155,10 @@ jobs:
         with: { workspaces: panda-editor }
       - run: scripts/ci-local lint ui
 
-  # what only a Mac compiles: the code for macOS, and the applications,
-  # workspaces of their own
+  # what only a Mac compiles: the code for macOS, and the Mac application, a
+  # workspace of its own (the iOS application: ios.yml)
   mac:
-    name: clippy (macOS, iOS)
+    name: clippy (macOS)
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -182,7 +182,6 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
-          rustup target add aarch64-apple-ios
           rustc --version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { workspaces: panda-editor }
@@ -199,6 +198,3 @@ jobs:
           for features in "" github site-store; do
             cargo clippy --all-targets --locked --features "$features" -- -D warnings
           done
-      - name: The iOS application
-        if: ${{ !cancelled() }}
-        run: cd crates/panda-ios && cargo check --locked --target aarch64-apple-ios

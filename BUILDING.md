@@ -41,6 +41,12 @@ scripts/ios-project && cd crates/panda-ios && \
     cargo tauri ios build --target aarch64-sim              # for the simulator
 ```
 
+`cargo tauri ios build --target aarch64 --no-sign` builds for a device without
+signing, which shows that it links: such a build installs on no phone.
+GitHub does both when the iOS application's code changes
+(`.github/workflows/ios.yml`), and opens the simulator's with
+`scripts/ios-smoke`, built with `--features bench`.
+
 DESIGN.md, "Two builds", says what the macOS application's two builds may
 do, and `crates/panda-app/site.sh` stages the Site view's parts.
 
@@ -71,8 +77,9 @@ sends `/ws` and `/library` to a `panda serve` on port 7263.
 ## Test
 
 GitHub runs the Rust tests on Linux (glibc and musl), macOS and Windows, and the lints, at each change
-(`.github/workflows/ci.yml`); the browser tests and the licences are run
-here.
+(`.github/workflows/ci.yml`), and builds the iOS application and opens it in
+a simulator when its code changes (`ios.yml`); the browser tests and the
+licences are run here.
 
 The tests need `podman`, with the image
 `mcr.microsoft.com/playwright:v1.65.1-noble`, and

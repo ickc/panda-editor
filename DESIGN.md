@@ -1597,6 +1597,8 @@ The folder's own file was `.panda/vault.toml` in early builds: it is read by tha
 - **`scripts/ci-local [lint] [test] [ui] [licences]`** is what the checks are; it runs on Linux with no network but the package managers'.
 - **`.github/workflows/ci.yml`** runs on GitHub what needs no container: the Rust tests, the Site view's among them, on linux-64, linux-aarch64, osx-64, osx-arm64 and win-64; `lint` and `ui` on Linux; clippy on Windows, and on a Mac with the applications'.
   The browser tests and the licences stay local. No test there bounds a time on an Intel Mac, whose runners are slow.
+- **`.github/workflows/ios.yml`** builds the iOS application on a Mac when what it is made of changes: for the simulator, where `scripts/ios-smoke` opens it once (it stays up, its server answers, its web view loads the page, a note made and typed into through the server is on the disk with those bytes, and the page shows it at the next launch), and for a device without signing, to know that it links.
+  The build in the simulator has the `bench` feature, whose log is what the check asks. No test there touches the folder picker, another program's folder, or leaving the screen.
 - **Rust**: unit tests beside the code, the server's over real sockets and files (`crates/panda-server/tests/`), with the crash tests killing a real process between the steps of a save, a commit and a sync.
 - **`ui/tests/`**: the page's modules that need no page, by Node.
 - **`e2e/`** (`scripts/e2e`): Playwright in a container, in WebKit, Chromium and Firefox, against the release build. **WebKit leads**: Safari and the applications are the first readers.
@@ -1605,7 +1607,7 @@ The folder's own file was `.panda/vault.toml` in early builds: it is read by tha
 - **Measurements** are tests run by hand, behind a variable (`TYPING_MEASURE=1`): **a limit is set from one**, just before the slowest engine becomes unusable, not by caution, and the test says where.
 - What a test found that is not evident is a comment where it is mended.
 
-The macOS and iOS applications cannot be built or driven on Linux: what can be plain Rust is in `panda_server::shell`, tested here.
+The macOS and iOS applications cannot be built or driven on Linux: what can be plain Rust is in `panda_server::shell`, tested here, and GitHub's Macs build both and open each once.
 
 ## Deployment
 

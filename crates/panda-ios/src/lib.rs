@@ -702,6 +702,7 @@ fn window(app: &AppHandle, url: Url) {
     let (nav, new) = (app.clone(), app.clone());
     let (bases_load, bases_title) = (shell.bases.clone(), shell.bases.clone());
     let (log_load, log_down) = (shell.log.clone(), shell.log.clone());
+    let log_title = shell.log.clone();
     let built = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
         // WebKit's data not kept: no cache of the page's addresses (the
         // secret) or of the library's files in the container
@@ -718,7 +719,11 @@ fn window(app: &AppHandle, url: Url) {
             }
             guard(w, bases_load.clone());
         })
-        .on_document_title_changed(move |w, _| guard(w, bases_title.clone()))
+        .on_document_title_changed(move |w, title| {
+            // (the page names a note here once its scripts have opened it)
+            log_title.say(&format!("title: {title}"));
+            guard(w, bases_title.clone())
+        })
         // (the event record's "Save as a file": no save panel on the phone
         // yet, so no download)
         .on_download(move |_, _| {
