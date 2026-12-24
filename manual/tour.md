@@ -3,7 +3,7 @@ title: A tour
 ---
 
 This page has one of everything Panda draws, to be changed and broken.
-Do it in a copy: `panda try` makes one from a terminal, and in the Mac application Help > Try Panda on a Copy does.
+Do it in a copy: `panda try` makes one from a terminal, and in the application Help > Try Panda on a Copy does.
 Panda keeps every earlier version, so nothing here can be lost: the clock at the top of the right sidebar lists them.
 
 ## Words

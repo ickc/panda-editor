@@ -116,10 +116,10 @@ pub trait Host: Send + Sync + 'static {
 pub const NO_MENUS: &str = "No menus here follow the page.";
 
 /// Why the settings file is not opened where the application does not.
-pub const NO_SETTINGS: &str = "Panda opens its settings file in the Mac application only.";
+pub const NO_SETTINGS: &str = "Panda opens its settings file in the desktop application only.";
 
 /// Why the manual is not opened where the application has none.
-pub const NO_MANUAL: &str = "Panda’s manual opens from the Mac application’s Help menu.";
+pub const NO_MANUAL: &str = "Panda’s manual opens from the desktop application’s Help menu.";
 
 /// A row of the list the page was given last.
 #[derive(Clone, Debug)]

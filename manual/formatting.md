@@ -12,7 +12,7 @@ Three things do go: a footnote or a link's address that nothing refers to, a com
 
 ## How to format
 
-- Choose Format > Format Document in the Mac application, or "Format Document" in the command list (Shift-Cmd-P on a Mac, Ctrl-Shift-P elsewhere).
+- Choose Format > Format Document in the application, or "Format Document" in the command list (Shift-Cmd-P on a Mac, Ctrl-Shift-P elsewhere).
 - It has no key of its own: VS Code's Shift-Option-F types a character on a Mac, and inside a grid table it realigns the table.
   To give it a key, bind `note.format` in your `keymap.json` (see [Keys and menus](keys.md)).
 - Or turn on `format_on_save` (below): then Save (Cmd-S) formats the note.

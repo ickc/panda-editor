@@ -2,7 +2,8 @@
 title: In a web browser
 ---
 
-On Linux and Windows, and on a Mac if you like, Panda is a program called `panda`: it shows a folder in your web browser.
+Beside the application there is a program called `panda`, for Linux, Windows and a Mac, that shows a folder in your web browser.
+Take it for a computer without a screen of its own, to read your notes from your other devices, or where the application does not run.
 On Windows, type its commands in Windows Terminal, as `.\panda` in the folder you extracted (or as `panda` anywhere, once that folder is in your `Path`).
 Everything stays on your computer: only programs on it can reach the page.
 

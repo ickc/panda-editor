@@ -75,7 +75,13 @@ jobs:
           tar -xzf "$RUNNER_TEMP/tauri.tgz" -C "$HOME/.cargo/bin" cargo-tauri
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: { workspaces: panda-editor/crates/panda-ios, cache-on-failure: true }
+        with:
+          workspaces: panda-editor/crates/panda-ios
+          cache-on-failure: true
+          # (Gradle's downloads: Maven Central refuses the runners at times)
+          cache-directories: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
       - name: The page
         run: cd ui && npm ci --no-audit --no-fund && npm run build
       - name: The Android project

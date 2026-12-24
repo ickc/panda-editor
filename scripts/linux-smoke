@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# A first look at Panda, the application, where it is installed on a Linux
+# with a screen (X11):
+#
+#   scripts/linux-smoke PANDA_APP OUT      # PANDA_APP: /usr/bin/panda-app
+#
+# asks what scripts/mac-smoke asks of the Mac's, and what Linux adds: a
+# window of it comes on the screen, its server listens on the loopback
+# address only and answers nothing without its secret, the folder is in the
+# recent list, a second start hands its file to the first, the menus open and
+# take their keys, the Site view shows, nothing on the disk holds the server's secret, and it ends
+# with its last window. OUT gets pictures of the screen and the application's
+# log. "ok" and "FAIL" lines; ends with status 1 after any FAIL. In a home of
+# its own; for the containers of scripts/try-app, or by hand under Xvfb.
+# Needs xdotool, ImageMagick's import, ss and curl.
+set -uo pipefail
+app=${1:?usage: scripts/linux-smoke PANDA_APP OUT}
+out=${2:?usage: scripts/linux-smoke PANDA_APP OUT}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+export HOME=$out/home
+unset XDG_DATA_HOME
+rm -rf "$HOME"
+mkdir -p "$HOME"
+own=$HOME/.local/share/dev.kolen.panda
+fails=0
+check() { # NAME COMMAND...
+    local name=$1
+    shift
+    if "$@" >>"$out/checks.log" 2>&1; then echo "ok   $name"; else echo "FAIL $name"; fails=$((fails + 1)); fi
+}
+within() { # SECONDS COMMAND...: true as soon as the command is
+    local n=$(($1 * 2))
+    shift
+    while [ "$n" -gt 0 ]; do
+        "$@" && return 0
+        sleep 0.5
+        n=$((n - 1))
+    done
+    return 1
+}
+picture() { sleep "${2:-1}"; import -window root "$out/$1.png" || echo "(no picture $1)"; }
+key() { xdotool key --clearmodifiers "$1"; sleep 1; }
+titled() { xdotool search --onlyvisible --name "$1"; }
+running() { kill -0 "$pid" 2>/dev/null; }
+gone() { ! running; }
+# (the Site view's: a program of Panda's own)
+worker() { [ -n "$(grep -a -l '[p]anda-site.*library' /proc/[0-9]*/cmdline 2>/dev/null)" ]; }
+workless() { ! worker; }
+spent() { # the processor's time it has had
+    awk '{ n += $14 + $15 } END { print n }' \
+        $(grep -a -l '[p]anda-site.*library' /proc/[0-9]*/cmdline 2>/dev/null | sed 's/cmdline/stat/') </dev/null
+}
+rested() { # at rest for a few seconds: the page is made
+    local before
+    before=$(spent)
+    sleep 4
+    [ "${before:-0}" -gt 0 ] && [ "$(spent)" = "$before" ]
+}
+ports() { ss -ltnpH | awk -v p="pid=$pid," 'index($0, p) { print $4 }'; }
+loopback() { local p; p=$(ports); [ -n "$p" ] && ! grep -qv '^127\.0\.0\.1:' <<<"$p"; }
+closed() { [ "$(curl -s -o /dev/null -w '%{http_code}' "http://$(ports | head -1)/")" = 404 ]; }
+listed() { grep -qs -F "$library" "$own/data/recent.json"; }
+windows() { [ "$(titled 'Panda$' | wc -l)" = "$1" ]; }
+unkept() { # (the page's addresses are http://127.0.0.1:PORT/SECRET/)
+    ! grep -r -a -l -E "127\.0\.0\.1:[0-9]+/[0-9a-f]{32}" "$HOME" "${TMPDIR:-/tmp}/"panda* 2>/dev/null
+}
+offered() { # Panda is among a Markdown file's programs, and took nothing over
+    grep 'Panda.desktop' <<<"$(gio mime text/markdown)" &&
+        ! grep 'Panda.desktop' <<<"$(gio mime text/plain; gio mime inode/directory)"
+}
+
+library=$out/library
+mkdir -p "$library"
+printf '# A note\n\nSome *text*, and $x^2$.\n' >"$library/note.md"
+printf '[site]\ntitle = "A site"\n\n[[collections]]\ndir = ""\n' >"$library/parasite.toml"
+printf 'Alone.\n' >"$out/alone.md"
+
+"$app" "$library" >"$out/panda.log" 2>&1 &
+pid=$!
+check "a window of it on the screen, titled by its library" within 180 titled 'library · Panda$'
+check "its server on the loopback address only" within 20 loopback
+check "nothing answered without the secret" closed
+check "the folder in the recent list" within 20 listed
+picture window 4
+key alt+f
+picture menu-file
+key Escape
+key ctrl+comma
+check "Ctrl+, opens the settings" within 20 titled 'settings.json · Drafts · Panda$'
+picture settings 2
+key ctrl+w
+sleep 1
+key ctrl+w
+check "Ctrl+W closes the tab, then the window" within 20 windows 1
+(cd "$library" && timeout 30 "$app" note.md) >>"$out/panda.log" 2>&1
+check "a second start ends" test $? = 0
+check "its note shown by the first" within 20 titled 'note.md · library · Panda$'
+picture note 2
+# (View > Site View, the menu's third)
+key alt+v
+key Down
+key Down
+key Return
+# (pandoc's wasm is compiled first, which takes a slow machine minutes; no
+# worker starts where that was stopped, at site.rs's SITE_PREPARE_TIME)
+picture preparing 3
+check "the Site view's worker at work" within 660 worker
+check "its page made" within 120 rested
+picture site 3
+timeout 30 "$app" "$out/alone.md" >>"$out/panda.log" 2>&1
+check "a file alone has its own window" within 20 titled 'alone.md · Panda$'
+picture alone 2
+key F11
+picture full-screen
+key F11
+check "offered for Markdown files, the default for none it should not be" offered
+check "the server's secret on no disk" unkept
+key ctrl+shift+w
+check "one window closed" within 20 windows 1
+check "it is still there" running
+key ctrl+shift+w
+check "it ends with its last window" within 20 gone
+check "and its worker with it" within 20 workless
+"$app" >>"$out/panda.log" 2>&1 &
+pid=$!
+check "started with nothing named, it shows what it showed last" within 180 windows 1
+picture again 3
+kill -TERM "$pid"
+check "it quits when asked to" within 20 gone
+exit $((fails > 0))

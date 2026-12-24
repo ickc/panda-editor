@@ -276,11 +276,11 @@ pub const NO_JOURNAL: &str = "Panda’s data folder cannot be used (said when Pa
 pub const RESTRICTED: &str = "This library is restricted on this device: Panda does not read its \
      git. Trust it to see its commits.";
 
-pub const NO_SYNC: &str = "This Panda does not sync: Sync now is in the Mac application, and in `panda serve` and `panda open` started with --git.";
+pub const NO_SYNC: &str = "This Panda does not sync: Sync now is in the desktop application, and in `panda serve` and `panda open` started with --git.";
 
 /// The words for the key's place where Panda does not sync with its own
 /// SSH.
-pub const NO_OWN_KEY: &str = "Panda’s own SSH key is not used for this library: only the Mac application syncs with it, in a trusted git repository not opened read only.";
+pub const NO_OWN_KEY: &str = "Panda’s own SSH key is not used for this library: only the desktop application syncs with it, in a trusted git repository not opened read only.";
 
 /// The most notices kept (the oldest let go).
 pub const NOTICES_MAX: usize = 200;

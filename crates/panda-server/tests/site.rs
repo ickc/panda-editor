@@ -1702,3 +1702,34 @@ async fn one_prepare_for_the_library_the_second_view_waits() {
     let lines = std::fs::read_to_string(&count).unwrap();
     assert_eq!(lines.lines().count(), 1, "prepared more than once");
 }
+
+/// Preparing that is stopped at its limit is said in words, and no worker is
+/// started, at this page or the next: it would compile the same over, in the
+/// page's time, and be stopped too.
+#[tokio::test]
+async fn a_prepare_stopped_is_not_begun_again_by_the_worker() {
+    let s = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let count = dir.path().join("count");
+    let exe = script(
+        &dir.path().join("panda-site"),
+        &format!(
+            "#!/bin/sh\necho \"$1\" >> '{0}'\nif [ \"$1\" = --prepare ]; then echo preparing; \
+             sleep 60; fi\nexec '{1}' \"$@\"\n",
+            posix(&count),
+            posix(Path::new(env!("CARGO_BIN_EXE_panda-site"))),
+        ),
+    );
+    s.state.sites.set_worker(exe);
+    s.state.sites.set_prepare_limit(Duration::from_secs(3));
+    let mut c = Client::connect(&s).await;
+    for path in ["blog/posts/note.md", "blog/posts/other.md"] {
+        site_on(&mut c, path).await;
+        let p = page(&mut c).await;
+        let why = p["failed"].as_str().unwrap_or_default();
+        assert!(why.contains("could not be compiled"), "{p}");
+        assert!(why.contains("longer than 3 s"), "{p}");
+    }
+    let lines = std::fs::read_to_string(&count).unwrap();
+    assert_eq!(lines, "--prepare\n");
+}

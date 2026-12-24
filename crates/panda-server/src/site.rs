@@ -81,19 +81,19 @@ pub const SITE_TIME: Duration = Duration::from_secs(10);
 
 /// How long a worker's first page may take (it is told slow at
 /// [`SITE_TIME`] all the same): its site opened, and libpandoc.wasm mapped
-/// (a restricted library's; prepared ahead, [`SITE_PREPARE_TIME`]), or
-/// compiled by the worker itself where preparing failed: 12 to 14 s on 8
-/// threads, 55 s on one (DESIGN, "The Site view", "Preparing").
+/// (a restricted library's; compiled ahead, [`SITE_PREPARE_TIME`], never by
+/// the worker in this time: DESIGN, "The Site view", "Preparing").
 pub const SITE_OPEN_TIME: Duration = Duration::from_secs(120);
 
 /// How long preparing a restricted library's Site view may take
 /// (`panda-site --prepare`: libpandoc.wasm compiled, once for this user)
-/// before it is stopped: measured 12 to 14 s on 8 threads of a desktop,
-/// 18 s on 4, 32 s on 2, 55 s on one (DESIGN, "The Site view",
-/// "Preparing"); about three times the slowest. Not counted in the page's
+/// before it is stopped: measured 12 to 14 s on 8 threads of a desktop, 55 s
+/// on one; on GitHub's machines 41 s (Windows) to 98 s (Linux), and 270 s on
+/// a busy Mac (DESIGN, "The Site view", "Preparing"); about twice the
+/// slowest, since one stopped keeps nothing. Not counted in the page's
 /// limits, which start once it is done. Stopped or failed, it is not tried
-/// again by this server: the worker compiles the module itself, as before.
-pub const SITE_PREPARE_TIME: Duration = Duration::from_secs(180);
+/// again by this server, and the view says why.
+pub const SITE_PREPARE_TIME: Duration = Duration::from_secs(600);
 
 /// How long the worker stays once the last view of the library's sites
 /// ended (and a site once its last view ended): 60 s: a note closed and opened again, or another note,
@@ -218,7 +218,8 @@ pub trait Opener: Send + Sync {
     /// (a restricted library's libpandoc.wasm compiled, once; `limit` at
     /// most), calling `preparing` if that takes a while (it is being done,
     /// here or by another caller this one waits for). Done, or failed, it
-    /// is not done again; failed, sites are opened all the same.
+    /// is not done again; failed, `open` is asked all the same, and says why
+    /// if the site cannot be opened then.
     fn prepare(
         &self,
         _trusted: bool,
@@ -234,13 +235,15 @@ pub trait Opener: Send + Sync {
 }
 
 /// The worker's program: `panda-site` beside this one (the macOS
-/// application's `Contents/MacOS`, the dev server's build folder).
+/// application's `Contents/MacOS`, the dev server's build folder), or in
+/// `/usr/lib/Panda` of a `/usr/bin/panda-app` (Linux's application).
 fn worker_beside() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let w = exe
-        .parent()?
-        .join(format!("panda-site{}", std::env::consts::EXE_SUFFIX));
-    w.is_file().then_some(w)
+    let dir = exe.parent()?;
+    let name = format!("panda-site{}", std::env::consts::EXE_SUFFIX);
+    [dir.join(&name), dir.join("../lib/Panda").join(&name)]
+        .into_iter()
+        .find(|w| w.is_file())
 }
 
 /// Where a trusted worker's `PATH` comes from, when the program around the
@@ -301,9 +304,10 @@ struct WorkerOpener {
     library: PathBuf,
     cache: PathBuf,
     worker: Mutex<Option<Arc<Worker>>>,
-    /// A restricted worker's libpandoc.wasm prepared (or tried) by this
-    /// server: held while it is being done, so that a second caller waits.
-    prepared: Mutex<bool>,
+    /// A restricted worker's libpandoc.wasm prepared by this server, or why
+    /// it could not be: held while it is being done, so that a second caller
+    /// waits.
+    prepared: Mutex<Option<Result<(), String>>>,
     /// It is being prepared, and said so.
     preparing: AtomicBool,
 }
@@ -315,7 +319,7 @@ impl WorkerOpener {
             library: library.to_path_buf(),
             cache: cache.map(Path::to_path_buf).unwrap_or_default(),
             worker: Mutex::new(None),
-            prepared: Mutex::new(false),
+            prepared: Mutex::new(None),
             preparing: AtomicBool::new(false),
         }
     }
@@ -462,11 +466,11 @@ impl Opener for WorkerOpener {
             preparing();
         }
         let mut done = lock(&self.prepared);
-        if *done {
+        if done.is_some() {
             return Ok(());
         }
         let r = self.run_prepare(limit, preparing);
-        *done = true;
+        *done = Some(r.clone());
         self.preparing.store(false, Ordering::SeqCst);
         r
     }
@@ -487,6 +491,14 @@ impl Opener for WorkerOpener {
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or("No cache for the site.")?;
+        // (a worker would start the same compilation over, in the page's
+        // time, at every page)
+        if !trusted && let Some(Err(why)) = &*lock(&self.prepared) {
+            return Err(format!(
+                "pandoc could not be compiled for this computer ({why}). \
+                 It is tried again when Panda is started next."
+            ));
+        }
         let worker = self.worker(trusted)?;
         let head = serde_json::json!({"op": "open", "root": rel, "cache": name});
         let answer = worker.call(head, b"", None)?;
@@ -1450,9 +1462,8 @@ impl Slot {
                 self.kill_unless(trusted);
                 let opener = sites.opener();
                 if let Some(o) = &opener {
-                    // (failed: the site opened all the same, its worker
-                    // compiling what was not prepared; said on the server's
-                    // standard error)
+                    // (failed: said on the server's standard error, and by
+                    // `open` if the site cannot be opened then)
                     lock(&self.state).preparing = true;
                     let limit = *lock(&sites.prepare_limit);
                     let version = job.version;

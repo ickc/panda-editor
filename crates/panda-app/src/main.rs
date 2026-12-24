@@ -1,65 +1,63 @@
-//! Panda for macOS (DESIGN, "The macOS application"): windows around the
-//! existing program. `panda-server` runs inside this process, a server per
-//! folder, each on a free loopback port under a secret path made when it
-//! starts, and a window per library shows its page, the library's notes
-//! as the page's tabs, each window one of macOS's own tabs (DESIGN, "Tabs
-//! inside one page"); a Markdown file the system gives without its
+//! Panda, the desktop application (DESIGN, "The macOS application", "The
+//! Windows and Linux applications"): windows around the existing program.
+//! `panda-server` runs inside this process, a server per folder, each on a
+//! free loopback port under a secret path made when it starts, and a window per library shows its page, the library's notes
+//! as the page's tabs, each window on a Mac one of macOS's own tabs (DESIGN,
+//! "Tabs inside one page"); a Markdown file the system gives without its
 //! folder is served alone. The page never calls Tauri and is given no
 //! command (DESIGN, decision 1); the application tells it what its menus ask by
 //! one fixed line (`shell::to_page`). What is plain Rust is
 //! `panda_server::shell`, tested on Linux; this is the thin part: windows,
 //! menus, the dialogs, the sandbox's bookmarks, the Drafts folder, Save As.
+//! What is a system's own is in `macos.rs`, and in `elsewhere.rs` for
+//! Windows and Linux.
 
 #![deny(unsafe_code)]
+// (no console beside the window on Windows; a build for debugging has one)
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(not(target_os = "macos"))]
+mod elsewhere;
+#[cfg(target_os = "macos")]
 mod keychain;
 #[cfg(target_os = "macos")]
 mod macos;
 mod switcher;
 
-/// Elsewhere (not built today): no bookmarks, no browser, no tabs.
 #[cfg(not(target_os = "macos"))]
-mod macos {
-    use std::path::{Path, PathBuf};
-    pub struct Resolved {
-        pub path: PathBuf,
-        pub renewed: Option<Vec<u8>>,
-    }
-    pub fn bookmark(_: &Path) -> Result<Vec<u8>, String> {
-        Err("no bookmarks on this system".into())
-    }
-    pub fn open_bookmark(_: &[u8]) -> Result<Resolved, String> {
-        Err("no bookmarks on this system".into())
-    }
-    pub fn let_go(_: &Path) {}
-    pub fn text_checking(_: bool) {}
-    pub fn let_go_all() {}
-    pub fn open_in_browser(_: &str) -> bool {
-        false
-    }
-    pub fn reveal(_: &Path) -> bool {
-        false
-    }
-    pub fn finish_menus(_: &[super::Finish]) {}
-    pub fn set_menu_items(_: &[panda_server::menubar::ItemNow]) {}
-    pub fn undo_or_redo(_: bool) -> bool {
-        false
-    }
-}
+use elsewhere as system;
+#[cfg(target_os = "macos")]
+use macos as system;
+
+#[cfg(all(feature = "bench", not(target_os = "macos")))]
+compile_error!("the launch check's build (`bench`) is the Mac's");
+#[cfg(all(
+    any(feature = "github", feature = "site-store"),
+    not(target_os = "macos")
+))]
+compile_error!("elsewhere than on a Mac the build is one: `--features site`");
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+#[cfg(any(
+    target_os = "macos",
+    all(feature = "site", target_os = "linux")
+))]
 use std::time::Duration;
 
 use panda_core::protocol::LibraryKind;
 use panda_core::save;
 use panda_server::Lone;
-use panda_server::menubar::{self, Item};
+use panda_server::menubar;
+#[cfg(target_os = "macos")]
+use panda_server::menubar::Item;
 use panda_server::open::{fragment, library_and_note};
 use panda_server::shell::{self, Last, Recent, Running, StartError, Target};
-use tauri::menu::{IsMenuItem, Menu, MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder};
+#[cfg(target_os = "macos")]
+use tauri::menu::{IsMenuItem, Menu};
+use tauri::menu::{MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder};
 use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{
     AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
@@ -175,6 +173,10 @@ enum Action {
     App(&'static str),
     /// The page's command, told to the page in front (`shell::ToPage::Command`).
     Page(&'static str),
+    /// The web view's own editing command (Linux: GTK's menus have no Cut
+    /// or Copy of their own).
+    #[cfg(target_os = "linux")]
+    Edit(&'static str),
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -192,8 +194,9 @@ enum How {
 
 /// Whether this build runs in the App Sandbox (the store build), or not
 /// (the GitHub build, the `github` feature): DESIGN, "The macOS
-/// application", "Two builds".
-const SANDBOXED: bool = !cfg!(feature = "github");
+/// application", "Two builds". Windows and Linux have the one build, in no
+/// sandbox.
+const SANDBOXED: bool = cfg!(all(target_os = "macos", not(feature = "github")));
 
 /// The GitHub build's own folder in `~/Library/Application Support`, named
 /// by its bundle identifier (tauri.github.conf.json's), as Tauri's and
@@ -219,7 +222,7 @@ struct Places {
 
 /// The store build: in the sandbox `HOME` is the container, and the core's
 /// own places are in it (`~/Library/Containers/dev.kolen.panda/Data/…`).
-#[cfg(not(feature = "github"))]
+#[cfg(all(target_os = "macos", not(feature = "github")))]
 fn places(home: &Path) -> Option<Places> {
     Some(Places {
         data: panda_core::settings::default_data_dir()?,
@@ -260,7 +263,10 @@ fn places(home: &Path) -> Option<Places> {
 /// failed.
 #[cfg(feature = "github")]
 fn carry_over(home: &Path, places: &Places) -> Option<String> {
-    let container = home.join("Library/Containers").join(SANDBOXED_ID).join("Data");
+    let container = home
+        .join("Library/Containers")
+        .join(SANDBOXED_ID)
+        .join("Data");
     match shell::carry_over(&container, &places.data, &places.drafts)? {
         Ok(said) => {
             eprintln!("panda: {said}");
@@ -277,13 +283,13 @@ fn carry_over(home: &Path, places: &Places) -> Option<String> {
     }
 }
 
-/// The login shell's `PATH` (the GitHub build: a trusted site's programs,
-/// Homebrew's and Nix's included, found as in the person's terminal), as
-/// VS Code and Zed find it: the person's shell (`SHELL`, else zsh), as a
-/// login and interactive one, asked to say it between two marks (what the
+/// The login shell's `PATH` (the GitHub build and Linux's: a trusted site's
+/// programs, Homebrew's and Nix's included, found as in the person's
+/// terminal), as VS Code and Zed find it: the person's shell (`SHELL`, else
+/// zsh, on Linux sh), as a login and interactive one, asked to say it between two marks (what the
 /// shell's files print around it is left), 10 s at most. `None`: Panda's
 /// own `PATH`.
-#[cfg(feature = "github")]
+#[cfg(any(feature = "github", all(feature = "site", target_os = "linux")))]
 fn login_path() -> Option<std::ffi::OsString> {
     use std::io::Read;
     use std::os::unix::ffi::OsStringExt;
@@ -291,7 +297,13 @@ fn login_path() -> Option<std::ffi::OsString> {
     let shell = std::env::var_os("SHELL")
         .map(PathBuf::from)
         .filter(|s| s.is_absolute())
-        .unwrap_or_else(|| PathBuf::from("/bin/zsh"));
+        .unwrap_or_else(|| {
+            PathBuf::from(if cfg!(target_os = "linux") {
+                "/bin/sh"
+            } else {
+                "/bin/zsh"
+            })
+        });
     let mut child = std::process::Command::new(&shell)
         .args(["-l", "-i", "-c"])
         .arg(format!("printf '{MARK}%s{MARK}' \"$PATH\""))
@@ -323,16 +335,27 @@ fn login_path() -> Option<std::ffi::OsString> {
 }
 
 fn main() {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    let Some(places) = places(&home) else {
+    #[cfg(target_os = "macos")]
+    let (home, places) = {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        let places = places(&home);
+        (home, places)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (home, places) = {
+        let home = system::home().unwrap_or_default();
+        let places = system::places(&home);
+        (home, places)
+    };
+    let Some(places) = places else {
         eprintln!("panda: no data folder is known here (HOME is not set)");
         std::process::exit(1);
     };
     #[cfg(feature = "github")]
     let carry_failed = carry_over(&home, &places);
-    #[cfg(feature = "github")]
+    #[cfg(any(feature = "github", all(feature = "site", target_os = "linux")))]
     panda_server::site::set_trusted_path(login_path);
     // (the launch check's: the engine page's idle time shortened, to see
     // it closed; never in the shipped build)
@@ -351,7 +374,10 @@ fn main() {
     // build keeps it in the file and never calls the Keychain, unless the
     // launch check asks for the shipped build's choice
     // (`PANDA_BENCH_SHIPPED_KEY=1`, read by the bench build only)
-    #[cfg(not(feature = "bench"))]
+    // (Windows and Linux: in the file)
+    #[cfg(not(target_os = "macos"))]
+    shell::sync_by(panda_server::git::SyncBy::own_in_file(&data));
+    #[cfg(all(target_os = "macos", not(feature = "bench")))]
     shell::sync_by(panda_server::git::SyncBy::own_first_or_file(
         &data,
         Arc::new(keychain::Keychain),
@@ -369,6 +395,9 @@ fn main() {
     let last = shell::last(&data);
     let zoom = menubar::zoom(&data);
     // the built page, in the bundle: Contents/Resources/ui
+    #[cfg(not(target_os = "macos"))]
+    let ui = system::resources().unwrap_or_default().join("ui");
+    #[cfg(target_os = "macos")]
     let ui = std::env::current_exe()
         .ok()
         .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/ui")))
@@ -405,10 +434,15 @@ fn main() {
     // does: PANDA_BENCH_SPELL_DEFAULT=0)
     #[cfg(feature = "bench")]
     let spell_default = std::env::var_os("PANDA_BENCH_SPELL_DEFAULT").is_none_or(|v| v != "0");
-    #[cfg(not(feature = "bench"))]
+    #[cfg(all(target_os = "macos", not(feature = "bench")))]
     let spell_default = true;
+    #[cfg(target_os = "macos")]
     macos::text_checking(spell_default);
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // (before every other plugin: a second start ends in it)
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.plugin(system::single());
+    builder
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
         .setup(move |app| {
@@ -435,7 +469,19 @@ fn main() {
             }
             Ok(())
         })
-        .on_menu_event(|app, event| menu_event(app, event.id().as_ref()))
+        .on_menu_event(|app, event| {
+            #[cfg(target_os = "macos")]
+            menu_event(app, event.id().as_ref());
+            #[cfg(not(target_os = "macos"))]
+            {
+                let id = event.id().as_ref().to_string();
+                system::later(app, move |app| {
+                    menu_event(app, &id);
+                    // (an item with a tick turned it itself: the page says)
+                    set_menus(app);
+                });
+            }
+        })
         .build(tauri::generate_context!())
         .expect("the application could not be built")
         .run(|app, event| match event {
@@ -468,6 +514,9 @@ fn main() {
                     open_last(app);
                 }
             }
+            // (elsewhere the last window closed ends the application, by
+            // each system's convention)
+            #[cfg(target_os = "macos")]
             RunEvent::ExitRequested {
                 code: None, api, ..
             } => {
@@ -494,7 +543,7 @@ fn main() {
                 for s in servers {
                     s.running.stop();
                 }
-                macos::let_go_all();
+                system::let_go_all();
             }
             _ => {}
         });
@@ -526,7 +575,12 @@ fn launch(app: &AppHandle) {
         }
         return;
     }
+    // (no Dock elsewhere: nothing more comes)
+    #[cfg(not(target_os = "macos"))]
+    open_last(app);
+    #[cfg(target_os = "macos")]
     let app = app.clone();
+    #[cfg(target_os = "macos")]
     std::thread::spawn(move || {
         // (the system says what was dropped on the Dock's icon just after
         // the launch)
@@ -580,11 +634,42 @@ fn tell(app: &AppHandle, text: String) {
         });
     }
     #[cfg(not(target_os = "macos"))]
-    app.dialog()
-        .message(text)
-        .title("Panda")
-        .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
-        .show(|_| {});
+    say(app, text, tauri_plugin_dialog::MessageDialogKind::Warning);
+}
+
+/// A message on the window the person is in.
+#[cfg(not(target_os = "macos"))]
+fn say(app: &AppHandle, text: String, kind: tauri_plugin_dialog::MessageDialogKind) {
+    system::later(app, move |app| {
+        let mut message = app.dialog().message(text).title("Panda").kind(kind);
+        if let Some(w) = system::current(app) {
+            message = message.parent(&w);
+        }
+        message.show(|_| {});
+    });
+}
+
+/// The file dialog, on Windows and Linux on the window the person is in (a
+/// Mac's is a panel of the application's).
+fn file_dialog(app: &AppHandle) -> tauri_plugin_dialog::FileDialogBuilder<Wry> {
+    let dialog = app.dialog().file();
+    #[cfg(not(target_os = "macos"))]
+    if let Some(w) = system::current(app) {
+        return dialog.set_parent(&w);
+    }
+    dialog
+}
+
+/// Where the save of the file `path`, outside every library, has its
+/// temporary file made: Panda's own folder on a Mac (the sandbox grants the
+/// file, not its folder), and elsewhere the file's folder, which is on its
+/// disk whatever the disk.
+fn temporary_for(shell: &Shell, path: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        return shell.temporary.clone();
+    }
+    path.parent()
+        .map_or_else(|| shell.temporary.clone(), Path::to_path_buf)
 }
 
 /// File > Open… (Cmd-O): the file dialog; the Markdown file chosen is
@@ -593,9 +678,7 @@ fn choose_file(app: &AppHandle) {
     let app = app.clone();
     let extensions = shell::open_extensions();
     let extensions: Vec<&str> = extensions.iter().map(String::as_str).collect();
-    app.clone()
-        .dialog()
-        .file()
+    file_dialog(&app)
         .set_title("Open a note or a file of text")
         .add_filter("Markdown, code and text", &extensions)
         .pick_file(move |picked| {
@@ -634,7 +717,7 @@ fn choose_folder_at(app: &AppHandle, at: Option<PathBuf>) {
         }
     }
     let app = app.clone();
-    let mut dialog = app.dialog().file().set_title("Open a folder of notes");
+    let mut dialog = file_dialog(&app).set_title("Open a folder of notes");
     if let Some(at) = at {
         dialog = dialog.set_directory(at);
     }
@@ -662,7 +745,7 @@ fn server_for(
     let shell = app.state::<Shell>();
     let alone = kind != Kind::Drafts && !path.is_dir();
     let (root, note, kind) = if alone {
-        let file = path.canonicalize().map_err(StartError::Folder)?;
+        let file = panda_core::paths::real(path).map_err(StartError::Folder)?;
         let name = file
             .file_name()
             .and_then(|n| n.to_str())
@@ -693,7 +776,7 @@ fn server_for(
     let running = match kind {
         Kind::Lone => {
             let lone = Lone {
-                temporary: shell.temporary.clone(),
+                temporary: temporary_for(&shell, &root),
                 copies: shell.drafts.clone(),
                 copies_name: None,
             };
@@ -812,7 +895,7 @@ fn serve_quietly(app: &AppHandle, how: How) -> Result<(PathBuf, Option<String>),
     let (path, bookmark) = match how {
         How::Chosen(path) => (path, None),
         // (through its bookmark only: an entry has one, `shell::recent`)
-        How::Recent(entry) => match macos::open_bookmark(&entry.bookmark) {
+        How::Recent(entry) => match system::open_bookmark(&entry.bookmark) {
             Ok(r) => (r.path, Some(r.renewed.unwrap_or(entry.bookmark))),
             // (the GitHub build needs no grant: a bookmark it cannot
             // resolve, one of the sandboxed build's say, leaves the path)
@@ -830,7 +913,7 @@ fn serve_quietly(app: &AppHandle, how: How) -> Result<(PathBuf, Option<String>),
         Ok(r) => r,
         Err(error) => {
             if held {
-                macos::let_go(&path);
+                system::let_go(&path);
             }
             return Err(Failed::Start { path, error });
         }
@@ -839,13 +922,13 @@ fn serve_quietly(app: &AppHandle, how: How) -> Result<(PathBuf, Option<String>),
     // server stops: `stop`; held under the path the bookmark gave, which
     // is the server's key unless it named a note of an open folder)
     if held && path != root {
-        macos::let_go(&path);
+        system::let_go(&path);
     }
     // a bookmark of the folder or the file alone, for the recent list
     // (none: it opens at this launch only)
     let bookmark = bookmark
         .filter(|_| path == root)
-        .or_else(|| match macos::bookmark(&root) {
+        .or_else(|| match system::bookmark(&root) {
             Ok(b) => Some(b),
             Err(e) => {
                 eprintln!(
@@ -1218,8 +1301,8 @@ fn key_file_window(app: &AppHandle) -> Option<WebviewWindow> {
         .find(|w| w.is_focused().unwrap_or(false))
 }
 
-/// The name a library's native tab shows: the folder's, "Drafts", a file
-/// opened alone's.
+/// The name a library's native tab shows (elsewhere, its windows' titles):
+/// the folder's, "Drafts", a file opened alone's.
 fn library_name(app: &AppHandle, root: &Path) -> String {
     if lock(&app.state::<Shell>().servers)
         .get(root)
@@ -1280,11 +1363,21 @@ fn open_window(app: &AppHandle, root: &Path, note: Option<&str>) -> Option<Webvi
         .on_download(move |_, event| download(&down_app, &base_down, &downloads, event));
     #[cfg(target_os = "macos")]
     let builder = builder.tabbing_identifier(TABS);
+    // (the page reads the clipboard for Paste and Match Style, when the
+    // person asks for it; a Mac's key for that, and Linux's in `linux.rs`,
+    // is the web view's own paste)
+    #[cfg(windows)]
+    let builder = builder.enable_clipboard_access();
     match builder.build() {
         Ok(window) => {
             #[cfg(target_os = "macos")]
             if let Ok(w) = window.ns_window() {
                 macos::library_tab(w, &library_name(app, root));
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                system::dress(&window);
+                let _ = window.set_title(&system::title(app, &label, "Panda"));
             }
             let _ = window.set_zoom(*lock(&shell.zoom));
             let _ = window.show();
@@ -1394,7 +1487,10 @@ fn set_menus(app: &AppHandle) {
         items.iter().filter(|i| !i.enabled).count(),
         items.iter().filter(|i| i.ticked).count()
     );
+    #[cfg(target_os = "macos")]
     macos::set_menu_items(&items);
+    #[cfg(not(target_os = "macos"))]
+    system::set_menu_items(app, &items);
 }
 
 /// Stops the server of `root`, saving first; its files' windows close and
@@ -1421,7 +1517,7 @@ fn stop(app: &AppHandle, root: &Path) {
     if let Some(server) = server {
         server.running.stop();
     }
-    macos::let_go(root);
+    system::let_go(root);
 }
 
 fn menu_event(app: &AppHandle, id: &str) {
@@ -1441,6 +1537,8 @@ fn menu_event(app: &AppHandle, id: &str) {
             }
         }
         Some(Action::App(name)) => app_action(app, name),
+        #[cfg(target_os = "linux")]
+        Some(Action::Edit(command)) => system::edit(app, command),
         None => {
             if id == "recent-clear" {
                 let shell = app.state::<Shell>();
@@ -1484,7 +1582,7 @@ fn undo_or_redo(app: &AppHandle, name: &'static str) {
     let Some(window) = key else {
         #[cfg(feature = "bench")]
         eprintln!("bench: {name} to the key window");
-        macos::undo_or_redo(redo);
+        native_undo(app, redo);
         return;
     };
     let main = app.clone();
@@ -1492,11 +1590,21 @@ fn undo_or_redo(app: &AppHandle, name: &'static str) {
         if left {
             #[cfg(feature = "bench")]
             eprintln!("bench: {name} left by the page");
-            let _ = main.run_on_main_thread(move || {
-                macos::undo_or_redo(redo);
-            });
+            let app = main.clone();
+            let _ = main.run_on_main_thread(move || native_undo(&app, redo));
         }
     });
+}
+
+/// Undo or redo by the web view's own list.
+fn native_undo(app: &AppHandle, redo: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        macos::undo_or_redo(redo);
+    }
+    #[cfg(not(target_os = "macos"))]
+    system::edit(app, if redo { "Redo" } else { "Undo" });
 }
 
 /// The application's own action `name` (`menubar::APP`), chosen in a menu.
@@ -1543,7 +1651,11 @@ fn app_action(app: &AppHandle, name: &str) {
         "show-drafts" => {
             let drafts = app.state::<Shell>().drafts.clone();
             let _ = std::fs::create_dir_all(&drafts);
-            if !macos::reveal(&drafts) {
+            #[cfg(target_os = "macos")]
+            let shown = macos::reveal(&drafts);
+            #[cfg(not(target_os = "macos"))]
+            let shown = drafts.to_str().is_some_and(system::open);
+            if !shown {
                 tell(app, format!("The Drafts folder is {}.", drafts.display()));
             }
         }
@@ -1552,7 +1664,14 @@ fn app_action(app: &AppHandle, name: &str) {
             set_zoom(app, menubar::zoom_step(now, name == "zoom-in"));
         }
         "actual-size" => set_zoom(app, 1.0),
+        #[cfg(target_os = "macos")]
         "install-command" => install_command(app),
+        #[cfg(not(target_os = "macos"))]
+        "full-screen" => system::full_screen(app),
+        #[cfg(not(target_os = "macos"))]
+        "about" => system::about(app),
+        #[cfg(not(target_os = "macos"))]
+        "quit" => app.exit(0),
         _ => eprintln!("panda: no action {name} of the application"),
     }
 }
@@ -1562,6 +1681,7 @@ fn app_action(app: &AppHandle, name: &str) {
 /// `panda` command into `~/.local/bin`, and Copy. The application makes no
 /// link itself: its sandbox does not let it write there, and a line the
 /// person runs is plain about what happens to their system.
+#[cfg(target_os = "macos")]
 fn install_command(app: &AppHandle) {
     // the bundle: Panda.app/Contents/MacOS/panda-app, three folders up,
     // at its real place (the link must outlive a path through a link)
@@ -1612,10 +1732,7 @@ fn install_command(app: &AppHandle) {
     };
     #[cfg(feature = "bench")]
     eprintln!("bench: install line {line}");
-    #[cfg(target_os = "macos")]
     macos::install_sheet(&shell::install_text(&line), &line);
-    #[cfg(not(target_os = "macos"))]
-    tell(app, shell::install_text(&line));
 }
 
 /// Every window's zoom becomes `zoom` (the web view's own: WebKit's page
@@ -1720,11 +1837,18 @@ fn save_as(app: &AppHandle, label: &str) {
     #[cfg(feature = "bench")]
     eprintln!("bench: save-panel {label} {note}");
     let app2 = app.clone();
-    let mut dialog = app
-        .dialog()
-        .file()
+    let mut dialog = file_dialog(app)
         .set_title("Save the note")
         .set_file_name(&name);
+    // (a Mac's panel remembers its folder)
+    #[cfg(not(target_os = "macos"))]
+    if let Some(there) = match kind_of(app, label) {
+        Some(Kind::Folder) => root.join(&note).parent().map(Path::to_path_buf),
+        Some(Kind::Lone) => root.parent().map(Path::to_path_buf),
+        _ => None,
+    } {
+        dialog = dialog.set_directory(there);
+    }
     // its own extension kept (a note's, a file of code's)
     if let Some((what, ext)) = shell::save_filter(&name) {
         dialog = dialog.add_filter(what, &[ext.as_str()]);
@@ -1761,12 +1885,13 @@ fn saved_as(app: &AppHandle, root: &Path, note: &str, to: &Path) {
             return;
         }
     };
-    let _ = std::fs::create_dir_all(&shell.temporary);
+    let temporary = temporary_for(&shell, to);
+    let _ = std::fs::create_dir_all(&temporary);
     let written = if std::fs::symlink_metadata(to).is_ok() {
         // (the panel asked whether to replace it, and the person said yes)
-        save::write_atomic_via(to, &bytes, &shell.temporary)
+        save::write_atomic_via(to, &bytes, &temporary)
     } else {
-        save::write_new_via(to, &bytes, &shell.temporary)
+        save::write_new_via(to, &bytes, &temporary)
     };
     if let Err(e) = written {
         tell(
@@ -1813,8 +1938,12 @@ fn fill_recent_menu(app: &AppHandle) -> tauri::Result<()> {
     }
     let list = lock(&shell.recent).clone();
     for (i, entry) in list.iter().enumerate() {
-        let item = MenuItemBuilder::with_id(format!("recent-{i}"), entry.path.to_string_lossy())
-            .build(app)?;
+        let item = MenuItemBuilder::with_id(
+            format!("recent-{i}"),
+            // (`&` alone would mark a letter, and not be shown)
+            entry.path.to_string_lossy().replace('&', "&&"),
+        )
+        .build(app)?;
         menu.append(&item)?;
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
@@ -1836,6 +1965,18 @@ fn fill_recent_menu(app: &AppHandle) -> tauri::Result<()> {
 /// neither `+` nor Shift-Tab, nor an action of a window.
 fn build_menu(app: &AppHandle) -> tauri::Result<()> {
     let recent = SubmenuBuilder::new(app, "Open Recent").build()?;
+    #[cfg(not(target_os = "macos"))]
+    let actions = system::build_menu(app, &recent)?;
+    #[cfg(target_os = "macos")]
+    let actions = mac_menu(app, &recent)?;
+    *lock(&app.state::<Shell>().menu_actions) = actions;
+    *lock(&app.state::<Shell>().recent_menu) = Some(recent);
+    fill_recent_menu(app)
+}
+
+/// The Mac's menu bar; what each item does, by its id.
+#[cfg(target_os = "macos")]
+fn mac_menu(app: &AppHandle, recent: &Submenu<Wry>) -> tauri::Result<HashMap<String, Action>> {
     let mut made = Made::default();
     let mut tops = Vec::new();
     for menu in menubar::menus() {
@@ -1844,32 +1985,28 @@ fn build_menu(app: &AppHandle) -> tauri::Result<()> {
             &menu.title,
             &menu.items,
             &[],
-            &recent,
+            recent,
             &mut made,
         )?);
     }
     let items: Vec<&dyn IsMenuItem<Wry>> = tops.iter().map(|s| s as &dyn IsMenuItem<Wry>).collect();
     app.set_menu(Menu::with_items(app, &items)?)?;
-    #[cfg(target_os = "macos")]
-    {
-        for (menu, sub) in menubar::menus().iter().zip(&tops) {
-            match menu.title.as_str() {
-                // (macOS adds its own to these: the list of windows, and
-                // the search field that finds any item by its words)
-                "Window" => sub.set_as_windows_menu_for_nsapp()?,
-                "Help" => sub.set_as_help_menu_for_nsapp()?,
-                _ => {}
-            }
+    for (menu, sub) in menubar::menus().iter().zip(&tops) {
+        match menu.title.as_str() {
+            // (macOS adds its own to these: the list of windows, and
+            // the search field that finds any item by its words)
+            "Window" => sub.set_as_windows_menu_for_nsapp()?,
+            "Help" => sub.set_as_help_menu_for_nsapp()?,
+            _ => {}
         }
-        macos::finish_menus(&made.finish);
     }
-    *lock(&app.state::<Shell>().menu_actions) = made.actions;
-    *lock(&app.state::<Shell>().recent_menu) = Some(recent);
-    fill_recent_menu(app)
+    macos::finish_menus(&made.finish);
+    Ok(made.actions)
 }
 
 /// What building the menus made: each item's action by its id, and what
 /// AppKit must give items afterwards.
+#[cfg(target_os = "macos")]
 #[derive(Default)]
 struct Made {
     actions: HashMap<String, Action>,
@@ -1880,6 +2017,7 @@ struct Made {
 /// What AppKit gives an item once the menus are made
 /// (`macos::finish_menus`): its key, whether it is hidden, and for the
 /// Window menu's tab items their action (`menubar::TITLED_SYSTEM`).
+#[cfg(target_os = "macos")]
 pub struct Finish {
     /// The titles of the menus it is in, from the menu bar down.
     pub path: Vec<&'static str>,
@@ -1895,6 +2033,7 @@ pub struct Finish {
 }
 
 /// A menu of the table, `above` the titles of the menus it is in.
+#[cfg(target_os = "macos")]
 fn submenu(
     app: &AppHandle,
     title: &'static str,
@@ -2004,14 +2143,28 @@ fn route(app: &AppHandle, base: &Arc<Mutex<String>>, url: &Url, new_window: bool
     match shell::target(&here, url.as_str(), new_window) {
         Target::Here => true,
         Target::LibraryWindow => {
-            let (app, url, base) = (app.clone(), url.clone(), base.clone());
-            let main = app.clone();
-            let _ = main.run_on_main_thread(move || library_window(&app, url, base));
+            let (url, base) = (url.clone(), base.clone());
+            #[cfg(target_os = "macos")]
+            {
+                let (app, main) = (app.clone(), app.clone());
+                let _ = main.run_on_main_thread(move || library_window(&app, url, base));
+            }
+            // (WebView2 makes no window inside its own call)
+            #[cfg(not(target_os = "macos"))]
+            system::later(app, move |app| library_window(app, url, base));
             false
         }
         Target::Browser => {
+            #[cfg(target_os = "macos")]
             if !macos::open_in_browser(url.as_str()) {
                 eprintln!("panda: the browser did not take {url}");
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let url = url.to_string();
+                system::later(app, move |_| {
+                    system::open(&url);
+                });
             }
             false
         }
@@ -2044,8 +2197,12 @@ fn download(
                 .filter(|n| !n.starts_with('.') && !n.contains('/'))
                 .unwrap_or_else(|| "panda-download.txt".into());
             let n = app.state::<Shell>().count.fetch_add(1, Ordering::SeqCst);
-            let dir =
-                std::env::temp_dir().join(format!("panda-download-{}-{n}", std::process::id()));
+            #[cfg(target_os = "macos")]
+            let own = std::env::temp_dir();
+            // (Linux's is every account's)
+            #[cfg(not(target_os = "macos"))]
+            let own = app.state::<Shell>().temporary.clone();
+            let dir = own.join(format!("panda-download-{}-{n}", std::process::id()));
             if std::fs::create_dir_all(&dir).is_err() {
                 return false;
             }
@@ -2065,8 +2222,7 @@ fn download(
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            app.dialog()
-                .file()
+            file_dialog(app)
                 .set_file_name(&name)
                 .save_file(move |chosen| {
                     if let Some(to) = chosen.and_then(|p| p.into_path().ok())
@@ -2134,6 +2290,8 @@ fn library_window(app: &AppHandle, url: Url, base: Arc<Mutex<String>>) {
     match built {
         Ok(window) => {
             let _ = window.set_zoom(*lock(&shell.zoom));
+            #[cfg(not(target_os = "macos"))]
+            system::dress(&window);
         }
         Err(e) => {
             lock(&shell.file_windows).remove(&label);
@@ -2173,6 +2331,8 @@ fn guard(
             *lock(&note) = committed.as_ref().and_then(|u| shell::note_of(u.as_str()));
             // (Save and Save As… greyed or not with it)
             let app = window.app_handle().clone();
+            #[cfg(not(target_os = "macos"))]
+            let title = title.map(|t| system::title(&app, window.label(), &t));
             let main = app.clone();
             let _ = main.run_on_main_thread(move || set_menus(&app));
             if let Some(title) = title.filter(|t| !t.is_empty()) {

@@ -2,7 +2,8 @@
 //! "Windows"), each wrapped so that what is around it is safe Rust: a
 //! rename that never replaces, who may read or write a file, what tells one
 //! file from another, whether a process has ended, a program ended with
-//! what it started, the Site view worker's standard streams.
+//! what it started, the Site view worker's standard streams, an address
+//! opened in the person's browser.
 //!
 //! The crate's `unsafe` is these calls. Nothing of it is compiled on
 //! another system.
@@ -11,11 +12,13 @@
 mod access;
 mod files;
 mod processes;
+mod shell;
 mod streams;
 
 pub use access::{Others, keep_access, only_mine, others, others_of_open};
 pub use files::{Identity, free_space, has_streams, identity, identity_at, may_write_in, move_new};
 pub use processes::{Job, has_ended, interrupt, own_console, spawn};
+pub use shell::open;
 pub use streams::{apart, readable};
 
 use std::io;

@@ -4,7 +4,7 @@
 // command's title (`TITLES`, ui/src/commands.ts), its default keys on an
 // Apple keyboard and on any other (ui/src/keymap.ts's `defaults`, read as
 // the page reads them), the keys the applications add
-// (crates/panda-server/src/shell.rs's `keys`), and the Mac's menu bar
+// (crates/panda-server/src/shell.rs's `keys`), and the menus
 // (ui/src/menus.json). Written into manual/keys.md, which is committed.
 //
 //     node scripts/manual-keys.mjs           # writes manual/keys.md
@@ -77,8 +77,8 @@ function keysFor(apple, blocks) {
 }
 const mac = keysFor(true, defaults(true));
 const other = keysFor(false, defaults(false));
-// (Panda's applications are Apple's: the Mac's and the iPhone's and iPad's)
 const macApp = keysFor(true, [...defaults(true), shell]);
+const otherApp = keysFor(false, [...defaults(false), shell]);
 
 /** The keys of `name` in a cell: those of every page, then those only the
  * applications add, marked. */
@@ -149,20 +149,23 @@ const SYSTEM = {
   bring_all_to_front: "Bring All to Front",
 };
 
-/** A key of menus.json as a Mac shows it. */
-function macKey(text) {
-  const strokes = parseKeys(text, true);
+/** A key of menus.json as a Mac (`apple`) shows it, or another system. */
+function menuKey(text, apple) {
+  const strokes = parseKeys(text, apple);
   if (typeof strokes === "string") throw new Error(`menus.json: the key ${text}: ${strokes}`);
-  return shownKeys(strokes, true);
+  return shownKeys(strokes, apple);
 }
 
-/** The lines of one menu's items, nested for a submenu. */
+/** Whether a menu or an item is one of `system`'s (menus.json's `for`). */
+const isFor = (item, system) => item.for === undefined || item.for.includes(system);
+
+/** The lines of one menu's items on a Mac, nested for a submenu. */
 function menuLines(items, depth) {
   const out = [];
   const pad = "    ".repeat(depth);
   for (const item of items) {
-    if (item === "-") continue;
-    if (item.hidden) continue;
+    if (item === "-" || item.separator) continue;
+    if (item.hidden || !isFor(item, "mac")) continue;
     if ("submenu" in item) {
       out.push(`${pad}- ${item.submenu}`);
       out.push(...menuLines(item.items, depth + 1));
@@ -174,7 +177,7 @@ function menuLines(items, depth) {
       if (title === undefined) throw new Error(`menus.json: macOS's item ${item.system} has no words here: add it to SYSTEM`);
     }
     if (title === undefined) throw new Error(`menus.json: an item without a title: ${JSON.stringify(item)}`);
-    const key = item.key === undefined ? "" : ` (${macKey(item.key)})`;
+    const key = item.key === undefined ? "" : ` (${menuKey(item.key, true)})`;
     // a switch whose words say its state: both words (DESIGN, "Menus that
     // say their state")
     const words = item.on === undefined ? title : `${title} / ${item.on}`;
@@ -185,6 +188,23 @@ function menuLines(items, depth) {
 
 const menus = JSON.parse(readFileSync(at("ui/src/menus.json"), "utf8")).menus;
 
+/** The items Windows and Linux have and a Mac has not, a line each. */
+function elsewhereLines() {
+  const out = [];
+  const walk = (items, path) => {
+    for (const item of items) {
+      if (typeof item === "string" || item.separator || item.hidden) continue;
+      if (item.items !== undefined) walk(item.items, `${path} > ${item.submenu}`);
+      if (isFor(item, "mac")) continue;
+      const key = item.key === undefined ? "" : ` (${menuKey(item.key, false)})`;
+      const only = isFor(item, "windows") && isFor(item, "linux") ? "" : isFor(item, "windows") ? ", on Windows" : ", on Linux";
+      out.push(`- ${path} > ${item.title}${key}${only}`);
+    }
+  };
+  for (const menu of menus) walk(menu.items, menu.title);
+  return out;
+}
+
 const lines = [];
 lines.push("---");
 lines.push("title: Keys and menus");
@@ -193,7 +213,7 @@ lines.push("");
 lines.push("<!-- Made by scripts/manual-keys.mjs from Panda's own tables: do not edit it by hand. -->");
 lines.push("");
 lines.push(
-  "Every command Panda has, with the keys it comes with, and the menus of the Mac application.",
+  "Every command Panda has, with the keys it comes with, and the menus of the desktop applications.",
   "This page is made from Panda's own lists, so it says what the program does.",
 );
 lines.push("");
@@ -214,7 +234,7 @@ lines.push("");
 lines.push(
   "The **Apple keyboard** column is for a Mac, an iPad with a keyboard, and any keyboard on an Apple device.",
   "The **other keyboard** column is for Linux and Windows.",
-  "A key marked “(app)” works in Panda's applications for the Mac, the iPhone and the iPad, and not in a web browser, which keeps that key for itself.",
+  "A key marked “(app)” works in Panda's applications, and not in a web browser, which keeps that key for itself.",
 );
 lines.push("");
 lines.push(
@@ -231,12 +251,22 @@ lines.push(
   "A switch that is on has a tick beside it, or its words say what choosing it does: Show Sidebar / Hide Sidebar.",
 );
 lines.push("");
-for (const menu of menus) {
+for (const menu of menus.filter((m) => isFor(m, "mac"))) {
   lines.push(`### ${menu.title}`);
   lines.push("");
   lines.push(...menuLines(menu.items, 0));
   if (lines.at(-1) !== "") lines.push("");
 }
+lines.push("## The menus on Windows and Linux");
+lines.push("");
+lines.push(
+  "Each window has its own: the Mac's File, Edit, Format, View and Help, their items' keys those of the other keyboard below.",
+  "Alt with the letter underlined in a menu's title opens it, and so do F10 and the arrows.",
+  "There is no Panda menu and no Window menu; these items are only there:",
+);
+lines.push("");
+lines.push(...elsewhereLines());
+lines.push("");
 lines.push("## Every command");
 lines.push("");
 for (const [space, names] of groups) {
@@ -245,7 +275,7 @@ for (const [space, names] of groups) {
   lines.push("| Command | Apple keyboard | Other keyboard | Name |");
   lines.push("|---|---|---|---|");
   for (const name of names) {
-    lines.push(`| ${esc(TITLES[name])} | ${esc(cell(name, mac, macApp))} | ${esc(cell(name, other))} | \`${name}\` |`);
+    lines.push(`| ${esc(TITLES[name])} | ${esc(cell(name, mac, macApp))} | ${esc(cell(name, other, otherApp))} | \`${name}\` |`);
   }
   lines.push("");
 }

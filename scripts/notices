@@ -6,6 +6,8 @@
 #                                   this runs on (scripts/pack)
 #   scripts/notices mac OUTPUT      the Mac application (and its worker),
 #                                   for Apple silicon and Intel alike
+#   scripts/notices desktop OUTPUT  the application (and its worker) for
+#                                   Windows or Linux, whichever this is
 #
 # By cargo-about, from pixi.toml: about.toml has the licences accepted (a
 # crate with another fails the run), about.hbs the text. It reads the
@@ -13,13 +15,13 @@
 # lock gives the same file on any machine: the Mac's is made on Linux too.
 # Each ends with the web assets compiled into para (the Site view), by
 # their licence files in the sibling folder `parasite`.
-# `panda` for Linux also has OpenSSL built in, and for musl mimalloc: the C
-# sources of those two have licences of their own, which cargo-about does not
-# read (a build dependency's, and a `-sys` crate's).
+# `panda` for Linux also has OpenSSL built in, and for musl and Windows
+# mimalloc: the C sources of those two have licences of their own, which
+# cargo-about does not read (a build dependency's, and a `-sys` crate's).
 # The page's JavaScript has its own (`ui/dist/third-party-licences.txt`), and
 # so have libgit2 (crates/panda-core/licences) and libpandoc (its release).
 set -euo pipefail
-usage="usage: scripts/notices server|mac OUTPUT"
+usage="usage: scripts/notices server|mac|desktop OUTPUT"
 [ $# -eq 2 ] || { echo "$usage" >&2; exit 2; }
 mkdir -p "$(dirname "$2")"
 out=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
@@ -32,6 +34,7 @@ server)
     what=(--target "$target" -m crates/panda-server/Cargo.toml --features "$features")
     ;;
 mac) what=(--target aarch64-apple-darwin --target x86_64-apple-darwin -m crates/panda-app/Cargo.toml --all-features) ;;
+desktop) what=(--target "$(rustc -vV | sed -n 's/^host: //p')" -m crates/panda-app/Cargo.toml --features site) ;;
 *) echo "$usage" >&2; exit 2 ;;
 esac
 # (cargo's metadata names the crates of every platform; a build fetches its
@@ -56,9 +59,20 @@ if [ "$1" = server ]; then
     *-linux-*) vendored "OpenSSL (Apache-2.0), built into panda (not into panda-site)" openssl-src openssl/LICENSE.txt >>"$out" ;;
     esac
     case "$target" in
-    *-musl) vendored "mimalloc (MIT), the memory allocator of the musl builds" libmimalloc-sys c_src/mimalloc/v3/LICENSE >>"$out" ;;
+    *-musl | *-windows-*) vendored "mimalloc (MIT), the memory allocator" libmimalloc-sys c_src/mimalloc/v3/LICENSE >>"$out" ;;
     esac
 fi
+# (webview2-com-sys carries Microsoft's library without its licence)
+case "$1-$(uname -s)" in
+desktop-MINGW* | desktop-MSYS*)
+    vendored "mimalloc (MIT), the memory allocator of the Site view's program" libmimalloc-sys c_src/mimalloc/v3/LICENSE >>"$out"
+    {
+        printf '\n\nWebView2 loader (BSD-3-Clause), of the WebView2 SDK, built into the application\n'
+        printf -- '------------------------------------------------------------------------\n\n'
+        cat crates/panda-app/windows/WebView2-LICENSE.txt
+    } >>"$out"
+    ;;
+esac
 {
     printf '\n\nWeb assets compiled into para, the Site view'"'"'s generator\n'
     printf '========================================================\n'

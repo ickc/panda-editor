@@ -1,8 +1,9 @@
 # Building Panda
 
-There are applications for macOS, iOS and Android, and `panda`, a program
-that serves a folder to a browser on the same machine. The last one is the
-quickest to build, on Linux, macOS and Windows.
+There is an application for macOS, Windows and Linux, there are ones for iOS
+and Android, and there is `panda`, a program that serves a folder to a browser
+on the same machine. The last one is the quickest to build, on Linux, macOS
+and Windows.
 
 It needs Rust 1.97, Node 22 or later and npm, and three repositories beside
 this one, which it builds with:
@@ -32,8 +33,22 @@ their C libraries, so one packed here asks for this system's.
 
 ## The applications
 
-They are built on a Mac, with Xcode and Tauri's command
-(`cargo install tauri-cli`), after the interface is built as above:
+On Windows and Linux, after the interface is built as above, one command
+makes what is installed (an installer, or a `.deb` and an `.rpm`):
+
+```sh
+TAURI_CLI=2.12.6 scripts/pack-app OUT    # Tauri's command, fetched by npx
+```
+
+Windows needs what `panda` needs; Linux the headers of WebKitGTK 4.1, GTK 3 and
+OpenSSL (`libwebkit2gtk-4.1-dev libgtk-3-dev libssl-dev` on Ubuntu). Both need
+`pixi`, for the licences, and GitHub's `gh`, which fetches libpandoc.
+`scripts/try-app PACKAGE OUT` installs a Linux package in plain containers and
+opens it there, with pictures; `scripts/windows-smoke.ps1` does it on a Windows
+that may be changed.
+
+Apple's are built on a Mac, with Xcode and Tauri's command
+(`cargo install tauri-cli`):
 
 ```sh
 cd crates/panda-app && cargo tauri build --bundles app     # Panda.app
@@ -83,7 +98,7 @@ do, and `crates/panda-app/site.sh` stages the Site view's parts.
 - `e2e/`: the end-to-end tests (Playwright) and their small library of
   invented text.
 - `scripts/`: `ci-local` (every check), `e2e`, `pack` (a release of `panda`),
-  `pictures` (the manual's, taken again), `deploy-dev` (a server kept running,
+  `pack-app` (the Windows and Linux applications), `pictures` (the manual's, taken again), `deploy-dev` (a server kept running,
   published to a tailnet) and the smaller checks.
 
 DESIGN.md, "Architecture", has the modules.

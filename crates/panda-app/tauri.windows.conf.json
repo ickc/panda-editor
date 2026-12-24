@@ -1,0 +1,25 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": [
+      "nsis"
+    ],
+    "publisher": "Kolen Cheung",
+    "homepage": "https://github.com/ickc/panda-editor",
+    "license": "GPL-2.0-or-later",
+    "icon": [
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "bin/panda": null,
+      "site/": "./"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "windows/hooks.nsh"
+      }
+    }
+  }
+}

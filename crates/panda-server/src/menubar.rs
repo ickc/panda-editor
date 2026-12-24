@@ -1,18 +1,49 @@
-//! The macOS application's menu bar (DESIGN, "The menu bar"), read from
-//! the one table that says it, `ui/src/menus.json`, which the page reads
+//! The desktop applications' menus (DESIGN, "The menu bar"), read from
+//! the one table that says them, `ui/src/menus.json`, which the page reads
 //! too (`ui/src/appevent.ts`: the commands the application may ask of
 //! it). Here, in plain Rust so that it is tested on Linux: the table
-//! read, a key as AppKit's menus take it, and the zoom's steps and their
-//! file. `crates/panda-app` builds the menus from [`menus`].
+//! read for each system ([`System`]), a key as its menus take it, and the
+//! zoom's steps and their file. `crates/panda-app` builds the menus from
+//! [`menus`].
 
 use std::io;
 use std::path::Path;
 use std::sync::LazyLock;
 
+use panda_core::keymap::KeyBlock;
 use serde_json::{Value, json};
 
 /// The table, as the repository has it (read when this crate is built).
 const TABLE: &str = include_str!("../../../ui/src/menus.json");
+
+/// The systems whose menus the table says: macOS's bar at the top of the
+/// screen, Windows' and Linux's in each window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum System {
+    Mac,
+    Windows,
+    Linux,
+}
+
+impl System {
+    /// The one this program is built for.
+    pub const HERE: System = if cfg!(windows) {
+        System::Windows
+    } else if cfg!(target_vendor = "apple") {
+        System::Mac
+    } else {
+        System::Linux
+    };
+
+    /// Its name in the table's `for`.
+    fn name(self) -> &'static str {
+        match self {
+            System::Mac => "mac",
+            System::Windows => "windows",
+            System::Linux => "linux",
+        }
+    }
+}
 
 /// One of the menu bar's menus.
 #[derive(Clone, Debug, PartialEq)]
@@ -86,6 +117,10 @@ pub const APP: &[&str] = &[
     "help",
     "try",
     "install-command",
+    // (Windows' and Linux's: on a Mac these are the system's items)
+    "full-screen",
+    "about",
+    "quit",
 ];
 
 /// macOS's own items: Tauri's ready ones, Open Recent, the Window menu's
@@ -198,11 +233,93 @@ pub fn key(text: &str) -> Option<Key> {
     Some(k)
 }
 
-/// The menu bar, from the table.
+impl Key {
+    /// Ctrl held: on Windows and Linux `secondary` is Ctrl.
+    fn control(&self) -> bool {
+        self.cmd || self.ctrl
+    }
+
+    /// Whether it is typed with a character that Shift makes on some
+    /// keyboards and not on others (`+`), so that Shift says nothing.
+    fn sign(&self) -> bool {
+        self.equivalent
+            .chars()
+            .all(|c| c.is_ascii_punctuation() || c.is_ascii_digit())
+    }
+
+    /// Whether the two are one key on Windows and Linux.
+    pub fn same_elsewhere(&self, other: &Key) -> bool {
+        self.equivalent == other.equivalent
+            && self.control() == other.control()
+            && self.alt == other.alt
+            && (self.shift == other.shift || self.sign())
+    }
+
+    /// As Windows' menus write it: `Ctrl+Shift+P`.
+    pub fn shown(&self) -> String {
+        let mut out = String::new();
+        for (held, name) in [
+            (self.control(), "Ctrl+"),
+            (self.shift, "Shift+"),
+            (self.alt, "Alt+"),
+        ] {
+            if held {
+                out.push_str(name);
+            }
+        }
+        match self.equivalent.as_str() {
+            "\r" => out.push_str("Enter"),
+            "\t" => out.push_str("Tab"),
+            "\u{1b}" => out.push_str("Esc"),
+            " " => out.push_str("Space"),
+            "\u{8}" => out.push_str("Backspace"),
+            "\u{7f}" => out.push_str("Delete"),
+            "\u{f700}" => out.push_str("Up"),
+            "\u{f701}" => out.push_str("Down"),
+            "\u{f702}" => out.push_str("Left"),
+            "\u{f703}" => out.push_str("Right"),
+            e => match e.chars().next().map(u32::from) {
+                Some(n @ 0xf704..=0xf70f) => out.push_str(&format!("F{}", n - 0xf703)),
+                _ => out.push_str(&e.to_uppercase()),
+            },
+        }
+        out
+    }
+}
+
+/// Whether the person's `keymap` gives the key `pressed` a command.
+pub fn gives(keymap: &[KeyBlock], pressed: &Key) -> bool {
+    keymap
+        .iter()
+        .flat_map(|b| &b.bindings)
+        .any(|(k, command)| command.is_some() && key(k).is_some_and(|k| k.same_elsewhere(pressed)))
+}
+
+/// The application's action whose key was `pressed` in a window of
+/// Windows or Linux, where no menu takes keys itself: the page has them
+/// first (DESIGN, "The menu bar"). `keymap` is the person's: a key it
+/// gives a command is the page's.
+pub fn action_of(pressed: &Key, keymap: &[KeyBlock]) -> Option<&'static str> {
+    if gives(keymap, pressed) {
+        return None;
+    }
+    menus().iter().flat_map(|m| &m.items).find_map(|i| match i {
+        Item::App {
+            name, key: Some(k), ..
+        } if k.same_elsewhere(pressed) => Some(name.as_str()),
+        _ => None,
+    })
+}
+
+/// The menus of the system this program is built for, from the table.
 pub fn menus() -> &'static [Menu] {
-    static MENUS: LazyLock<Vec<Menu>> =
-        LazyLock::new(|| read(TABLE).expect("ui/src/menus.json (its tests say what is wrong)"));
+    static MENUS: LazyLock<Vec<Menu>> = LazyLock::new(|| menus_of(System::HERE));
     &MENUS
+}
+
+/// The menus of `system`, from the table.
+pub fn menus_of(system: System) -> Vec<Menu> {
+    read(TABLE, system).expect("ui/src/menus.json (its tests say what is wrong)")
 }
 
 /// The page's commands named in the menus, in their order.
@@ -354,8 +471,24 @@ pub fn items_now(window: bool, note: bool, state: Option<&MenuState>) -> Vec<Ite
     out
 }
 
-/// Reads a table: what is wrong with it, if anything.
-fn read(text: &str) -> Result<Vec<Menu>, String> {
+/// Whether the menu or item `v` of the table is one of `system`'s.
+fn is_for(v: &Value, system: System) -> Result<bool, String> {
+    match v.get("for") {
+        None => Ok(true),
+        Some(Value::Array(names))
+            if !names.is_empty()
+                && names
+                    .iter()
+                    .all(|n| matches!(n.as_str(), Some("mac" | "windows" | "linux"))) =>
+        {
+            Ok(names.iter().any(|n| n == system.name()))
+        }
+        Some(other) => Err(format!("for: {other}")),
+    }
+}
+
+/// Reads a table for `system`: what is wrong with it, if anything.
+fn read(text: &str, system: System) -> Result<Vec<Menu>, String> {
     let value: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let menus = value
         .get("menus")
@@ -363,14 +496,20 @@ fn read(text: &str) -> Result<Vec<Menu>, String> {
         .ok_or("no \"menus\" list")?;
     menus
         .iter()
+        .filter_map(|m| match is_for(m, system) {
+            Ok(true) => Some(Ok(m)),
+            Ok(false) => None,
+            Err(e) => Some(Err(e)),
+        })
         .map(|m| {
+            let m = m?;
             let title = string(m, "title")?.ok_or("a menu with no title")?;
             let items = m
                 .get("items")
                 .and_then(Value::as_array)
                 .ok_or_else(|| format!("{title}: no items"))?;
             Ok(Menu {
-                items: read_items(&title, items)?,
+                items: read_items(&title, items, system)?,
                 title,
             })
         })
@@ -385,11 +524,19 @@ fn string(v: &Value, field: &str) -> Result<Option<String>, String> {
     }
 }
 
-fn read_items(menu: &str, items: &[Value]) -> Result<Vec<Item>, String> {
-    items.iter().map(|v| read_item(menu, v)).collect()
+fn read_items(menu: &str, items: &[Value], system: System) -> Result<Vec<Item>, String> {
+    let mut out = Vec::new();
+    for v in items {
+        // (each is read, so that what is wrong is said on every system)
+        let item = read_item(menu, v, system)?;
+        if is_for(v, system)? {
+            out.push(item);
+        }
+    }
+    Ok(out)
 }
 
-fn read_item(menu: &str, v: &Value) -> Result<Item, String> {
+fn read_item(menu: &str, v: &Value, system: System) -> Result<Item, String> {
     if v.as_str() == Some("-") {
         return Ok(Item::Separator);
     }
@@ -400,7 +547,11 @@ fn read_item(menu: &str, v: &Value) -> Result<Item, String> {
         .map(String::as_str)
         .collect();
     let title = string(v, "title")?;
-    let key = match string(v, "key")? {
+    let written = match string(v, "other_key")? {
+        Some(other) if system != System::Mac => Some(other),
+        _ => string(v, "key")?,
+    };
+    let key = match written {
         Some(text) => Some(key(&text).ok_or_else(|| format!("{menu}: the key {text}"))?),
         None => None,
     };
@@ -411,8 +562,12 @@ fn read_item(menu: &str, v: &Value) -> Result<Item, String> {
         }
     };
     let titled = |t: Option<String>| t.ok_or_else(|| format!("{menu}: {v} has no title"));
+    if v.get("separator") == Some(&Value::Bool(true)) {
+        allowed(&["separator", "for"])?;
+        return Ok(Item::Separator);
+    }
     if let Some(name) = string(v, "system")? {
-        allowed(&["system", "title", "key"])?;
+        allowed(&["system", "title", "key", "for"])?;
         if !SYSTEM.contains(&name.as_str()) {
             return Err(format!("{menu}: no system item {name}"));
         }
@@ -422,7 +577,7 @@ fn read_item(menu: &str, v: &Value) -> Result<Item, String> {
         return Ok(Item::System { name, title, key });
     }
     if let Some(name) = string(v, "app")? {
-        allowed(&["app", "title", "key", "hidden"])?;
+        allowed(&["app", "title", "key", "hidden", "for"])?;
         if !APP.contains(&name.as_str()) {
             return Err(format!("{menu}: no action {name} of the application"));
         }
@@ -439,7 +594,7 @@ fn read_item(menu: &str, v: &Value) -> Result<Item, String> {
         });
     }
     if let Some(name) = string(v, "command")? {
-        allowed(&["command", "title", "key", "when", "tick", "on"])?;
+        allowed(&["command", "title", "key", "other_key", "when", "tick", "on"])?;
         // (`when` is the page's to read: a list of words)
         match v.get("when") {
             None => {}
@@ -489,7 +644,7 @@ fn read_item(menu: &str, v: &Value) -> Result<Item, String> {
             .and_then(Value::as_array)
             .ok_or_else(|| format!("{menu}: {title}: no items"))?;
         return Ok(Item::Submenu {
-            items: read_items(&title, items)?,
+            items: read_items(&title, items, system)?,
             title,
         });
     }
@@ -586,7 +741,7 @@ mod tests {
 
     #[test]
     fn the_table_is_read() {
-        let menus = menus();
+        let menus = menus_of(System::Mac);
         let titles: Vec<&str> = menus.iter().map(|m| m.title.as_str()).collect();
         // macOS's order: the application's menu, File, Edit, Format, View,
         // Window, Help
@@ -610,7 +765,7 @@ mod tests {
     #[test]
     fn every_item_is_one_the_application_knows_with_macs_wording() {
         let mut keys = HashSet::new();
-        for menu in menus() {
+        for menu in &menus_of(System::Mac) {
             for item in all(&menu.items) {
                 let (title, key) = match item {
                     Item::Separator => continue,
@@ -675,7 +830,8 @@ mod tests {
             }
         }
         // the four tab items of the Window menu, with macOS's keys
-        let window = menus().iter().find(|m| m.title == "Window").unwrap();
+        let menus = menus_of(System::Mac);
+        let window = menus.iter().find(|m| m.title == "Window").unwrap();
         let tab = |name: &str| {
             window.items.iter().find_map(|i| match i {
                 Item::System {
@@ -706,7 +862,7 @@ mod tests {
             Some(("Merge All Windows".into(), None))
         );
         // Edit's Paste and Match Style, under Paste, with macOS's key
-        let edit = menus().iter().find(|m| m.title == "Edit").unwrap();
+        let edit = menus.iter().find(|m| m.title == "Edit").unwrap();
         let names: Vec<&str> = edit
             .items
             .iter()
@@ -743,7 +899,10 @@ mod tests {
             ("secondary-t", "new-tab"),
             ("secondary-s", "save"),
         ];
-        for menu in menus() {
+        for menu in [System::Mac, System::Windows, System::Linux]
+            .iter()
+            .flat_map(|s| menus_of(*s))
+        {
             for item in all(&menu.items) {
                 match item {
                     Item::Command {
@@ -770,6 +929,121 @@ mod tests {
         }
         // Cmd-Shift-T: the page's tab.reopen, in the menu as Reopen Closed Tab
         assert!(is_command("tab.reopen"));
+    }
+
+    #[test]
+    fn the_menus_in_a_window_have_nothing_of_macs() {
+        let mac: HashSet<String> = commands_of(&menus_of(System::Mac));
+        for system in [System::Windows, System::Linux] {
+            let menus = menus_of(system);
+            let titles: Vec<&str> = menus.iter().map(|m| m.title.as_str()).collect();
+            assert_eq!(titles, ["File", "Edit", "Format", "View", "Help"]);
+            // the page's commands are the same ones
+            assert_eq!(commands_of(&menus), mac);
+            let mut keys = HashSet::new();
+            for menu in &menus {
+                // (no separator first, last or beside another)
+                let ends = [menu.items.first(), menu.items.last()];
+                assert!(!ends.contains(&Some(&Item::Separator)), "{}", menu.title);
+                assert!(
+                    !menu
+                        .items
+                        .windows(2)
+                        .any(|w| w == [Item::Separator, Item::Separator])
+                );
+                for item in all(&menu.items) {
+                    let key = match item {
+                        Item::System { name, key, .. } => {
+                            let known = [
+                                "open_recent",
+                                "cut",
+                                "copy",
+                                "paste",
+                                "paste_plain",
+                                "select_all",
+                            ];
+                            assert!(known.contains(&name.as_str()), "{name}");
+                            key
+                        }
+                        Item::App {
+                            name, title, key, ..
+                        } => {
+                            assert_ne!(name, "install-command");
+                            assert!(!title.contains("Finder"));
+                            key
+                        }
+                        Item::Command { key, .. } => key,
+                        _ => &None,
+                    };
+                    if let Some(k) = key {
+                        assert!(keys.insert(k.shown()), "{} twice", k.shown());
+                    }
+                }
+            }
+            let last = |menu: &str| match menus
+                .iter()
+                .find(|m| m.title == menu)
+                .and_then(|m| m.items.last())
+            {
+                Some(Item::App { title, .. }) => title.clone(),
+                other => panic!("{other:?}"),
+            };
+            let quit = if system == System::Windows {
+                "Exit"
+            } else {
+                "Quit"
+            };
+            assert_eq!(last("File"), quit);
+            assert_eq!(last("Help"), "About Panda");
+        }
+    }
+
+    fn commands_of(menus: &[Menu]) -> HashSet<String> {
+        menus
+            .iter()
+            .flat_map(|m| all(&m.items))
+            .filter_map(|i| match i {
+                Item::Command { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_key_in_words_and_the_action_it_asks_for() {
+        for (written, shown) in [
+            ("secondary-shift-p", "Ctrl+Shift+P"),
+            ("ctrl-r", "Ctrl+R"),
+            ("secondary-alt-enter", "Ctrl+Alt+Enter"),
+            ("secondary--", "Ctrl+-"),
+            ("secondary-+", "Ctrl++"),
+            ("f11", "F11"),
+            ("ctrl-shift-tab", "Ctrl+Shift+Tab"),
+        ] {
+            assert_eq!(key(written).unwrap().shown(), shown);
+        }
+        let asks = |written: &str| action_of(&key(written).unwrap(), &[]);
+        assert_eq!(asks("ctrl-n"), Some("new-note"));
+        assert_eq!(asks("ctrl-shift-s"), Some("save-as"));
+        assert_eq!(asks("ctrl-s"), Some("save"));
+        // (`+` with Shift or, on a German keyboard, without)
+        assert_eq!(asks("ctrl-+"), Some("zoom-in"));
+        assert_eq!(asks("ctrl-shift-+"), Some("zoom-in"));
+        assert_eq!(asks("ctrl-="), Some("zoom-in"));
+        // the page's own, and what is nobody's
+        assert_eq!(asks("ctrl-b"), None);
+        assert_eq!(asks("ctrl-alt-n"), None);
+        assert_eq!(asks("n"), None);
+        // the person's keymap comes first, and `null` gives a key back
+        let theirs = |command: Option<&str>| {
+            vec![KeyBlock {
+                context: Some("editor".into()),
+                bindings: [("secondary-n".to_string(), command.map(str::to_string))].into(),
+            }]
+        };
+        let n = key("ctrl-n").unwrap();
+        assert_eq!(action_of(&n, &theirs(Some("cursor.down"))), None);
+        assert_eq!(action_of(&n, &theirs(None)), Some("new-note"));
     }
 
     #[test]
@@ -800,9 +1074,10 @@ mod tests {
     #[test]
     fn a_table_that_is_wrong_is_said_so() {
         let bad = |items: &str| {
-            read(&format!(
-                r#"{{"menus": [{{"title": "M", "items": {items}}}]}}"#
-            ))
+            read(
+                &format!(r#"{{"menus": [{{"title": "M", "items": {items}}}]}}"#),
+                System::Linux,
+            )
         };
         assert!(bad(r#"["-"]"#).is_ok());
         assert!(bad(r#"[{"system": "nothing"}]"#).is_err());
@@ -819,6 +1094,14 @@ mod tests {
         );
         assert!(bad(r#"[{"command": "format.strong", "title": "Strong", "extra": 1}]"#).is_err());
         assert!(bad(r#"["--"]"#).is_err());
+        assert!(bad(r#"[{"system": "copy", "for": ["amiga"]}]"#).is_err());
+        assert!(bad(r#"[{"system": "copy", "for": []}]"#).is_err());
+        assert!(bad(r#"[{"app": "nothing", "title": "N", "for": ["mac"]}]"#).is_err());
+        assert!(bad(r#"[{"command": "a.b", "title": "N", "for": ["mac"]}]"#).is_err());
+        assert_eq!(
+            bad(r#"[{"system": "copy", "for": ["mac"]}]"#).unwrap()[0].items,
+            []
+        );
         assert!(bad(r#"[{"submenu": "S"}]"#).is_err());
         // a switch: a tick or Show/Hide words, never both
         let ok = r#"[{"command": "v.p", "title": "Show Preview", "on": "Hide Preview", "when": ["preview"]}]"#;

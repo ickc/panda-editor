@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Linux's application tried where it was not built (release.yml):
+#
+#   scripts/try-app PACKAGE OUT      # PACKAGE: Panda-linux-x86_64.deb or .rpm
+#
+# in plain containers of the systems it is for: installed as a person does,
+# by apt or dnf, which brings the libraries it names; its programs find them; then
+# scripts/linux-smoke, on a screen of its own (Xvfb). OUT/SYSTEM gets the
+# pictures and the logs. CONTAINER names docker's stand-in, IMAGES other
+# systems.
+set -euo pipefail
+[ $# -eq 2 ] || { echo "usage: scripts/try-app PACKAGE OUT" >&2; exit 2; }
+package=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+mkdir -p "$2"
+out=$(cd "$2" && pwd)
+scripts=$(cd "$(dirname "$0")" && pwd)
+case "$package" in
+    *.deb) images='ubuntu:22.04 ubuntu:24.04 debian:12 debian:13' ;;
+    *) images='fedora:latest' ;;
+esac
+failed=
+for image in ${IMAGES:-$images}; do
+    echo "== $image"
+    pictures=$out/${image//[:.\/]/-}
+    mkdir -p "$pictures"
+    # (--init: what is started there ends with it)
+    "${CONTAINER:-docker}" run --rm --init -v "$package:/release/$(basename "$package"):ro,z" \
+        -v "$scripts:/scripts:ro,z" -v "$pictures:/pictures:z" "$image" \
+        bash /scripts/try-app-inside "/release/$(basename "$package")" || failed="$failed $image"
+done
+[ -z "$failed" ] || { echo "try-app: failed on$failed" >&2; exit 1; }

@@ -1,6 +1,6 @@
 [package]
 name = "panda-app"
-description = "Panda for macOS: a window around panda-server, which runs inside it (DESIGN, \"The macOS application\")"
+description = "Panda, the desktop application: windows around panda-server, which runs inside it (DESIGN, \"The macOS application\", \"The Windows and Linux applications\")"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.97"
@@ -43,21 +43,42 @@ github = ["site"]
 site-store = ["panda-server/site-store"]
 
 [build-dependencies]
-tauri-build = { version = "2.5", default-features = false }
+tauri-build = { version = "2.5", default-features = false , features = [] }
 
 [dependencies]
 # (Panda's own SSH: the application syncs with it, its key in the
 # Keychain, or in a file where the Keychain refuses the build; DESIGN, "Git in Panda", "Panda's own SSH")
 panda-server = { path = "../panda-server", features = ["own-ssh"] }
 panda-core = { path = "../panda-core" }
-# Panda's SSH key in the Keychain (src/keychain.rs)
-panda-keychain = { path = "../panda-keychain" }
 # no default features: no `dynamic-acl` (capabilities added at run time),
 # none of Linux's or Windows's
 tauri = { version = "2.12", default-features = false, features = ["wry"] }
 tauri-plugin-dialog = { version = "2.8", default-features = false }
 
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# one application a person: a second start's files are opened by the first
+tauri-plugin-single-instance = { version = "2.5", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# (Tauri's defaults there: X11 beside Wayland, and the desktop's dark
+# setting, which it asks over D-Bus; the file dialogs GTK's)
+tauri = { version = "2.12", default-features = false, features = ["x11", "dbus"] }
+tauri-plugin-dialog = { version = "2.8", default-features = false, features = ["gtk3"] }
+# the versions Tauri uses: the menus' keys, the web view's editing commands
+gtk = { version = "0.18", features = ["v3_24"] }
+webkit2gtk = "2.0"
+
+[target.'cfg(windows)'.dependencies]
+# (Tauri's default there: the dialogs in Windows' own look)
+tauri = { version = "2.12", default-features = false, features = ["common-controls-v6"] }
+panda-windows = { path = "../panda-windows" }
+# the versions Tauri uses: the keys WebView2 gives the application first
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
+# Panda's SSH key in the Keychain (src/keychain.rs)
+panda-keychain = { path = "../panda-keychain" }
 objc2 = "0.6"
 # (NSDictionary, NSUserDefaults, NSValue: macOS's substitutions off for the
 # web views, registered as defaults at launch)

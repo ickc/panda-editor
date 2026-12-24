@@ -48,6 +48,9 @@ menu = [
     { href = "from-mac.md", text = "Any Mac application" },
 ]
 [[nav]]
+href = "windows-and-linux.md"
+text = "On Windows and Linux"
+[[nav]]
 href = "settings.md"
 text = "Settings"
 [[nav]]
