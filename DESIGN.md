@@ -977,7 +977,7 @@ Zoom is WebKit's `pageZoom`, 50 % to 300 %.
 - **Coming back**: the server is asked whether it answers and made again if not (iOS may take a suspended application's listener), at the same port when it can, and every open note is compared with the disk.
 - **Watching** is a file presenter and that check on return; kqueue loses a note once a save has replaced it.
 - **The container's path changes at every install**, so nothing keeps an absolute path to it.
-- Tauri's Xcode project is generated, not kept in the repository.
+- Tauri's Xcode project is generated, not kept in the repository (`scripts/ios-project`), with libiconv added to it: libgit2 calls it, and a static library cannot tell Xcode's link so.
 
 ### Several libraries
 

@@ -37,7 +37,7 @@ They are built on a Mac, with Xcode and Tauri's command
 
 ```sh
 cd crates/panda-app && cargo tauri build --bundles app     # Panda.app
-cd crates/panda-ios && cargo tauri ios init && \
+scripts/ios-project && cd crates/panda-ios && \
     cargo tauri ios build --target aarch64-sim              # for the simulator
 ```
 

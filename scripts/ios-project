@@ -1,0 +1,18 @@
+#!/bin/sh
+# Tauri's Xcode project, generated anew (crates/panda-ios/gen/apple, not kept
+# in the repository), with the one library it does not know to link: libgit2
+# calls iconv on Apple's systems, which Cargo is told but Xcode, whose link it
+# is, is not. BUILDING.md says what building needs.
+#
+#   scripts/ios-project
+set -eu
+cd "$(dirname "$0")/../crates/panda-ios"
+rm -rf gen/apple
+cargo tauri ios init --ci
+# beside the last of the SDK's libraries in XcodeGen's description
+perl -pi -e 's/^( *)- sdk: WebKit\.framework$/$&\n$1- sdk: libiconv.tbd/' gen/apple/project.yml
+grep -q 'sdk: libiconv.tbd' gen/apple/project.yml || {
+    echo "scripts/ios-project: Tauri's project.yml is not as it was: libiconv is not in it" >&2
+    exit 1
+}
+cd gen/apple && xcodegen generate --quiet
