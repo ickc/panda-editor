@@ -50,7 +50,7 @@ Some things behave as they do in VS Code and Zed too:
   To move the focus with the keyboard, press Escape and then Tab, or turn on "Tab moves the focus" with Shift-Option-M (VS Code's key for it is Ctrl-Shift-M).
 - **Cmd-K is a link**, as in writing programs, so no key sequence starts with it: there is no Cmd-K Cmd-C and the like.
 - **Option-Enter follows a link** at the cursor; in the find panel, its "all" button selects every match.
-- **Cmd-T opens a file in a new tab**, in the applications, and Shift-Cmd-O opens a folder, in the Mac application: they do not go to a symbol.
+- **Cmd-T opens a file in a new tab**, and Shift-Cmd-O opens a folder, in the applications: they do not go to a symbol.
   The Contents panel lists a note's headings instead.
 - **Ctrl-Tab and Ctrl-Shift-Tab**, in the applications, go to the next tab and the one before in the order of the row of tabs, not in the order you last used them.
 - **Ctrl-1 to Ctrl-9** show the tab of that number, as in VS Code (Ctrl-9 the ninth); in the applications **Cmd-1 to Cmd-8** do too and **Cmd-9 shows the last tab**, as in a browser.

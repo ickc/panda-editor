@@ -110,7 +110,7 @@ pub struct Fallback {
     /// configuration is not read there, by the shell's word.
     pub application: bool,
     /// The menu item that opens the settings file (the Mac application's
-    /// "Panda > Settings…"); `None`: Panda's menu's line that names it.
+    /// "Panda > Settings…", say); `None`: Panda's menu's line that names it.
     pub settings_menu: Option<String>,
 }
 pub const LOCKED: &str = "Another git is at work in this repository (its index is locked: \

@@ -342,12 +342,15 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           cat > notes.md <<EOF
-          The newest builds of Panda, an alpha, replaced as the code changes. This one is from $GITHUB_SHA. How to install each is in the [README](https://github.com/$GH_REPO#install).
+          The newest builds of Panda, an alpha, replaced as the code changes. This one is from $GITHUB_SHA. How to install each is in the [README](https://github.com/$GH_REPO#try-it).
 
           | File | For |
           | --- | --- |
           | \`Panda-macos-arm64.zip\` | **the Mac application**, for a Mac with Apple silicon |
           | \`Panda-macos-x86_64.zip\` | **the Mac application**, for a Mac with an Intel processor |
+          | \`Panda-windows-x86_64-setup.exe\` | **the Windows application**: an installer, for Windows 10 or 11 on an Intel or AMD processor |
+          | \`Panda-linux-x86_64.deb\`, \`Panda-linux-aarch64.deb\` | **the Linux application**, for Ubuntu 22.04, Debian 12 or later (\`sudo apt install ./FILE\`) |
+          | \`Panda-linux-x86_64.rpm\`, \`Panda-linux-aarch64.rpm\` | **the Linux application**, for Fedora (\`sudo dnf install ./FILE\`) |
           | \`panda-linux-x86_64.tar.gz\`, \`panda-linux-aarch64.tar.gz\` | \`panda\`, used in a browser, on Linux (glibc 2.28 or newer: RHEL 8, Debian 10, Ubuntu 20.04 or later) |
           | \`panda-linux-x86_64-musl.tar.gz\`, \`panda-linux-aarch64-musl.tar.gz\` | the same on Alpine and other systems with musl, and only there (\`apk add gmp libstdc++\`) |
           | \`panda-macos-arm64.tar.gz\`, \`panda-macos-x86_64.tar.gz\` | the same on a Mac: Apple silicon, Intel |
@@ -356,7 +359,7 @@ jobs:
 
           Which Mac: Apple menu > About This Mac says "Chip: Apple …" (Apple silicon) or "Processor: … Intel …".
 
-          The Mac applications are not notarized: the first opening is allowed in System Settings > Privacy & Security. To check a download: \`gh attestation verify FILE -R $GH_REPO\`, or \`SHA256SUMS\`.
+          The Mac applications are not notarized: the first opening is allowed in System Settings > Privacy & Security. The Windows installer is not signed: where Windows says that it protected your PC, choose More info, then Run anyway. To check a download: \`gh attestation verify FILE -R $GH_REPO\`, or \`SHA256SUMS\`.
           EOF
           gh release view continuous > /dev/null 2>&1 ||
             gh release create continuous --prerelease --title "Panda, the newest build" --target "$GITHUB_SHA" --notes-file notes.md

@@ -7,7 +7,7 @@ You type in the editor, and the preview beside it shows the note as pandoc rende
 Everything you type is saved as you type it: there is no Save to forget.
 Panda also keeps the earlier versions of every note, so you can go back to one even after the note was closed.
 
-In the Mac application, Help > Panda Help opens this manual in Panda itself, as a library of its own: you can read it, search it and copy from it, but not change it.
+In the application on a computer, Help > Panda Help opens this manual in Panda itself, as a library of its own: you can read it, search it and copy from it, but not change it.
 
 **To learn by doing**, open a copy of it that is yours to change: Help > Try Panda on a Copy, or `panda try` in a terminal.
 It opens on [a tour](tour.md), a page with one of everything.
@@ -20,7 +20,7 @@ The files stay where they are and as they are, so other programs can read and ch
 
 To open a folder:
 
-- in the Mac application, choose File > Open Folder… (Shift-Cmd-O), or a folder in File > Open Recent;
+- in the application on a computer, choose File > Open Folder… (Shift-Cmd-O on a Mac, Ctrl-Shift-O elsewhere), or a folder in File > Open Recent;
 - on an iPhone or an iPad, tap the library's name at the top of the files and choose "Open a folder…";
 - from a terminal on a Mac, run `panda .` for the folder you are in, or `panda FOLDER` (choose Panda > Install Command Line Tool… once: it gives the line that puts `panda` in `~/.local/bin`);
 - [in a web browser](panda-command.md), run `panda open FOLDER` in a terminal, then open the address it prints.
@@ -33,13 +33,13 @@ The library's name at the top of the files, or Ctrl-R, lists them, so you can go
 
 ## Drafts
 
-In the Mac application, File > New Note (Cmd-N) starts a note at once, with no folder to choose.
+In the application on a computer, File > New Note (Cmd-N on a Mac, Ctrl-N elsewhere) starts a note at once, with no folder to choose.
 Such a note is a **draft**.
 Drafts live in Panda's own folder, in a library of their own called Drafts, and are saved as you type, like any note.
 
-When a draft should live somewhere else, choose File > Save (Cmd-S): Panda asks where, and moves the draft there.
+When a draft should live somewhere else, choose File > Save (Cmd-S, or Ctrl-S): Panda asks where, and moves the draft there.
 A draft you leave empty goes away by itself.
-File > Show Drafts in Finder shows their folder.
+File > Show Drafts in Finder (in File Explorer on Windows, in File Manager on Linux) shows their folder.
 
 ## Restricted until you trust it
 
@@ -93,7 +93,7 @@ The arrow is off for a file Panda does not open (an image, a file of data); for 
 Panda does not commit when it cannot do it safely, and says why: no branch checked out, another git at work or in the middle of a merge or a rebase, a repository that signs its commits, a file that git would change on its way in (Git LFS, line endings), more than 8 GB of files at once.
 Branches, stash and the rest are not in Panda: use git as you do, and Panda follows within a second.
 
-In the Mac and iPhone applications Panda may commit.
+In the applications Panda may commit.
 `panda serve` and `panda open` commit only when started with `--git`: without it they show the repository and change nothing in it, and Commit… is not offered.
 
 ### Sync now
@@ -101,7 +101,7 @@ In the Mac and iPhone applications Panda may commit.
 `panda serve` and `panda open` started with `--git` also sync: beside the branch at the top is a sync button, as in VS Code.
 Click it, or choose "Git: sync now" in the command list, and Panda fetches the branch's upstream, brings in what came, and sends this branch's commits; it does not commit what you have not committed.
 Beside it are the counts (`1↓ 2↑`: commits to bring in, commits to send) and the last state: "Synced 14:02", "2 changes not sent", "Offline", or "git.example.org does not answer since 14:02". Its tooltip has the rest, ssh's own words after a failure.
-The Mac application syncs too, with an SSH of its own and a key of its own (below); the iPhone and iPad application does not sync yet.
+The application on a computer syncs too, with an SSH of its own and a key of its own (below); the iPhone and iPad application does not sync yet.
 
 `panda serve` and `panda open` sync through your computer's `ssh`, as `git pull` and `git push` do from a terminal, with your `~/.ssh/config` and your ssh agent; it never asks for a passphrase and never reads or keeps a key.
 A key whose passphrase is not in your agent, or a host ssh does not know yet, fails at once with ssh's words: add the key to the agent (`ssh-add`), or connect once with `ssh HOST` in a terminal, then sync again.
@@ -125,10 +125,11 @@ Panda keeps its record of a sync under way in its own data folder, never in the 
 A host that sends nothing for 30 seconds, or sends too slowly, or more than 2 GB at once, is ended, and Panda says so: sync such a library with git.
 Panda believes what came only when every file of the new commits is there: a host that leaves one out is refused, and nothing moves.
 
-### Panda's SSH key (the Mac application)
+### Panda's SSH key (the application on a computer)
 
-The Mac application cannot start your computer's `ssh`, so it connects by itself, with **one key of its own** for all your libraries: an Ed25519 key, made the first time you sync or look at it, kept in iCloud Keychain.
-A build of Panda that is not signed for the Keychain, as the Mac application is for now, keeps it instead in a file of its own data folder, readable by you only, and "Git: Panda's SSH key…" says so; a later build that is signed for the Keychain will make a key of its own there, to be added again.
+The application does not start your computer's `ssh`: it connects by itself, with **one key of its own** for all your libraries, an Ed25519 key, made the first time you sync or look at it.
+It is kept in a file of Panda's own data folder, readable by you only, and "Git: Panda's SSH key…" says where.
+On a Mac, a later build that is signed for iCloud Keychain will make a key of its own there, to be added again.
 Panda never shows its private half, never writes it into a library, and never reads your `~/.ssh`, your agent or your `~/.ssh/config` (so a name from `~/.ssh/config` is not known to it: use the host's own name in the address).
 
 To see it, choose "Git: Panda's SSH key…" in the command list. There is:
@@ -148,7 +149,7 @@ There is no button to accept it there. Ask the host's owner which key is its own
 If GitHub ever replaces its keys, Panda refuses the new ones until you update Panda, and says so.
 
 Panda's SSH asks only for today's ways of securing a connection; a host that offers only older ones is refused, and Panda names what it offered.
-A host that refuses Panda's key is named, with the user Panda signed in as (the one in the address, else your account's name on this Mac): add the key there, then sync again.
+A host that refuses Panda's key is named, with the user Panda signed in as (the one in the address, else your account's name on this computer): add the key there, then sync again.
 
 If a repository cannot be read to its end (a file in it that never ends, or one libgit2 cannot read), the top says "Git not answering": Panda goes on without git for that library, and tries again only when you quit Panda and open it again.
 When more files changed than Panda marks (100,000), none is marked, and the branch's tooltip says so.
@@ -189,7 +190,7 @@ Write and Read switch between the editor and the preview, and the files and the 
 Shift-Cmd-P on a Mac (Ctrl-Shift-P or F1 elsewhere) opens the **command list**.
 Type a few words of what you want, then press Enter to do it.
 Each command's keys are shown beside it, so the list is also the way to learn them.
-Panda's menu has it too ("Every command…"), and so does Help in the Mac application, whose search field finds any item of the menus.
+Panda's menu has it too ("Every command…"), and so does Help in the application on a computer (on a Mac its search field finds any item of the menus).
 
 ## Where to go next
 
@@ -197,4 +198,5 @@ Panda's menu has it too ("Every command…"), and so does Help in the Mac applic
 - [Keys and menus](keys.md): every command and its keys.
 - Coming from [VS Code or Zed](from-vs-code.md), from [a Markdown editor](from-markdown-editors.md), or from [any Mac application](from-mac.md).
 - [Settings](settings.md): fonts, sizes, light and dark.
+- [On Windows and Linux](windows-and-linux.md): the application there, and where it keeps things.
 - [In a web browser](panda-command.md): the `panda` program, for Linux, Windows and a Mac.

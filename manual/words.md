@@ -13,7 +13,7 @@ The same words are used in the menus, the command list and this manual.
   Each library is restricted until you trust it on your device (see [Start here](index.md)).
 
 **Draft**
-: A note started with New Note (Cmd-N) in the Mac application, before you choose where it lives.
+: A note started with New Note (Cmd-N, or Ctrl-N) in the application, before you choose where it lives.
   Drafts are kept together in a library of their own, called Drafts.
 
 **The library switcher**
@@ -21,7 +21,7 @@ The same words are used in the menus, the command list and this manual.
   It lists your libraries: the one you are in first, with a tick, and then the others, each with where it is in small grey words.
   A dot after a name means a window shows that library already.
   Choose one to go there, or "Open a folder…" to add another.
-  Ctrl-R opens the list from the keyboard, and so does File > Switch Library… on a Mac.
+  Ctrl-R opens the list from the keyboard, and so does File > Switch Library… on a computer.
   "⋯" beside a library, or a right click on it, offers Forget, which takes it off the list and keeps its history.
   In a web browser the name is plain text, since the page serves one library only.
 
@@ -92,7 +92,7 @@ Characters of no width (a zero-width space, a word joiner, a byte-order mark) ar
 **Temporary tab**
 : A plain click on a file opens it in the temporary tab, whose name is in italics.
   The next file you click takes its place, so reading from note to note does not fill the row with tabs.
-  The tab becomes an ordinary one, kept open, as soon as you type in it, or when you double-click its name, or choose "Tab: keep this tab open" (File > Keep Tab Open on a Mac).
+  The tab becomes an ordinary one, kept open, as soon as you type in it, or when you double-click its name, or choose "Tab: keep this tab open" (File > Keep Tab Open in the application).
   A file opened by its name (Cmd-P) or by Cmd-click always gets an ordinary tab.
 
 ## The preview

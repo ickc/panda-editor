@@ -11,12 +11,14 @@ Names of commands, keys, settings and the protocol between the page and the core
 | macOS 15 or later, the application | works on Apple silicon; built and opened once on GitHub for Intel, not otherwise tried there; ad hoc signed and not notarized, so its first opening is allowed by hand |
 | macOS, the App Store's build | builds and runs in the App Sandbox; not submitted |
 | iOS and iPadOS, the application | works on a phone and in the simulator; built and opened once in a simulator on GitHub; built from source only; little tested on an iPad |
+| Windows 10 and 11 (x86-64), the application | new: built, installed and opened once on GitHub's Windows Server at each change, not yet used on a person's computer; not signed, so SmartScreen warns of its installer |
+| Linux (x86-64 and ARM), the application | new: opened at each change on Ubuntu 22.04 and 24.04, Debian 12 and 13 and Fedora, on a display with no graphics card; not yet used day to day |
 | Linux (x86-64 and ARM), `panda` in a browser | works, on glibc 2.28 or newer; the platform most tests run on |
 | Alpine and other musl systems (x86-64 and ARM), `panda` in a browser | works; the releases are tried on Alpine, the tests run on x86-64 (those of power mode that need a Jupyter server do not) |
 | macOS 15 or later (Apple silicon and Intel), `panda` in a browser | works |
 | Windows (x86-64), `panda` in a browser | works; its Rust tests run on each change, no browser test does |
 | Android 12 or later, the application | built and opened in an emulator on GitHub, not tried on a phone; an APK signed for debugging, from a run's artifact or built from source |
-| an application on Linux or Windows | not made |
+| Windows on ARM | not made |
 
 The page is tested in WebKit, Chromium and Firefox.
 
@@ -35,14 +37,14 @@ The page is tested in WebKit, Chromium and Firefox.
 | Outlines | TaskPaper files, with an outliner's keys, `@done` and TaskPaper 3's queries |
 | Finding | files by name, words in every note, the headings of the note |
 | Git | what changed, Commit…, a note's changes discarded, and Sync now over SSH |
-| Site view | a note as [para](https://github.com/ickc/parasite) builds its page, with the whole site behind it: lists, tags, search; in the macOS application and in the releases of `panda` |
+| Site view | a note as [para](https://github.com/ickc/parasite) builds its page, with the whole site behind it: lists, tags, search; in the desktop applications and in the releases of `panda` |
 
 ## What does not
 
 - **No collaboration.** Two pages of one server share a document; two people on two machines meet through Git or a synced folder, and what cannot be merged is kept beside.
 - **Git is small on purpose**: no branches, no staging, no history rewritten, no address over HTTPS.
 - **Limits.** A file over 16 MB (a notebook, 64 MB) is not opened, a note too large to colour is shown plain, and a CSV file of more than 5,000 rows or 10,000 cells opens as text.
-- **Settings are files**, `settings.json` and `keymap.json`: Panda's menu has the text's size and light or dark, the rest is typed.
+- **Settings are files**, `settings.json` and `keymap.json`: the page's Panda menu has the text's size and light or dark, the rest is typed.
 - **The trash is not emptied by Panda.**
 - **The App Store's build runs no program**: no filter that is a program, and no `git` or `ssh` of the system's.
 - **The Site view** is not on iOS or Android.

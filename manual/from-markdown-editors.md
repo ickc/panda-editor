@@ -27,13 +27,13 @@ The keys below are a Mac's; elsewhere Ctrl takes Cmd's place.
 ## What differs
 
 - **Headings, lists, quotes, inline code, code blocks and strikeout have no keys**, because the programs do not agree on them.
-  You find them in the Format menu of the Mac application and in the command list (Shift-Cmd-P): type "heading" or "list".
+  You find them in the Format menu of the application and in the command list (Shift-Cmd-P): type "heading" or "list".
 - **Some keys you know do other things here**, as they do in VS Code:
-  Cmd-L selects the line, Shift-Cmd-L selects every occurrence, Cmd-T opens a new tab, and Cmd-0, Cmd-+ and Cmd-- zoom in the Mac application.
+  Cmd-L selects the line, Shift-Cmd-L selects every occurrence, Cmd-T opens a new tab, and Cmd-0, Cmd-+ and Cmd-- zoom in the application.
 - **Shift-Cmd-V shows or hides the preview**; it does not paste plain text.
   The plain paste is macOS's own Paste and Match Style, Option-Shift-Cmd-V, in the Edit menu (Ctrl-Alt-Shift-V on Linux and Windows).
   An address pasted over selected words makes them a link; Cmd-Z right after leaves the address pasted plainly.
-- **Nothing rewrites what you type**: no automatic capitals and no corrections, and in the Mac application no curly quotes or long dashes either.
+- **Nothing rewrites what you type**: no automatic capitals and no corrections, no curly quotes and no long dashes.
 - **The preview is a pane of its own**, beside the editor, and shows the note as pandoc renders it.
   Typora has one pane; Panda has both, and the preview can be hidden with Shift-Cmd-V.
 - **Panda reads pandoc's Markdown.**

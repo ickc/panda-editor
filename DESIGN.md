@@ -227,7 +227,7 @@ The core's, each with a test. Code and tests cite them by number.
 1. **A file opened and saved with no edit is byte for byte the same.**
 2. **A save is atomic**: a temporary file in the same folder, flushed, renamed over the target, the folder flushed.
    After a kill at any moment the file is the old content or the new, never a mix or empty.
-   *A file opened alone*, whose folder Panda may not write in: the temporary is in a folder of the application's own on the same disk; a file on another disk is refused, never written in place.
+   *A file opened alone* on a Mac or a phone, whose folder Panda may not write in: the temporary is in a folder of the application's own on the same disk; a file on another disk is refused, never written in place.
    *A coordinated library* (a folder picked on iOS): the same, renamed over the note inside a coordinated write; no temporary is ever made in the library.
 3. **An edit acknowledged to the client is not lost by a crash.**
    A push's updates are committed to the journal before it is answered `accepted` and before any follower hears of them; an update from the disk, a restore or a merge goes the same way.
@@ -289,7 +289,7 @@ Each rule has tests; the files named hold most of them.
   The file must be the person's alone and hold 32 to 128 letters, digits, `-` or `_`; the secret is never on a command line. (`open.rs`)
 - **Every answer says `Cross-Origin-Resource-Policy: same-origin`**, and a library's file is served under a policy of `sandbox`, so that an HTML or SVG file opened on its own runs nothing in the server's origin.
 - **A frame's navigation made by a document of no origin or of another site is refused on every route** (`Sec-Fetch-Dest` a frame and `Sec-Fetch-Site` not `same-origin`): a live output or a figure sending itself here reaches nothing.
-- **The data folder is never served**, with one exception: the person's own `settings.json` and `keymap.json`, by those two names, in the macOS application's Drafts only ("Opened in Panda").
+- **The data folder is never served**, with one exception: the person's own `settings.json` and `keymap.json`, by those two names, in the desktop application's Drafts only ("Opened in Panda").
 - **The preview frame** has `sandbox` without `allow-scripts` and a policy with no script source and images from this server only.
   A set of hostile documents is run in the three engines; a document's code running, or a request leaving for another host, fails the build. (`hostile.spec.ts`)
 - **Links in the preview never navigate the frame.**
@@ -386,7 +386,7 @@ What only Windows gives is asked for in one small crate, `panda-windows`, the on
 - A file's executable bit is the last commit's (`core.filemode` is false).
 - `ssh` is Windows' own, or Git's; an address like `C:/notes` is a path and no host.
 
-**Not made**: an application, and a build for Windows on ARM.
+**The application** is in "The Windows and Linux applications". **Not made**: a build for Windows on ARM.
 
 # The page and the core
 
@@ -725,7 +725,7 @@ Strict JSON, every key optional; there is no settings screen.
 
 ### Opened in Panda
 
-The macOS application opens the settings file in a tab of its Drafts window.
+The desktop applications open the settings file in a tab of the Drafts window.
 It lies in the data folder, which the core never serves, so this is **the one exception, and the whole of it** (`Library::with_own`):
 
 - only the Drafts library's server that the application starts, never `panda serve`, `panda open`, another library or a file opened alone;
@@ -883,11 +883,11 @@ A library is one page with tabs, each a CodeMirror session with its undo, scroll
 - A **temporary tab** (its name in italic), opened by a single click in the files, is replaced by the next; typing in it or a double click keeps it.
 - A tab closed with typing not yet confirmed hands it on as "A page loaded again" does.
 - The tabs are remembered for the library, and a note is opened in the core only when its tab is first shown.
-- In the macOS application a window is a library, with macOS's own tab for it, and the page's tabs are its files.
+- In the desktop applications a window is a library (with macOS's own tab for it on a Mac), and the page's tabs are its files.
 
 ## Menus that say their state
 
-`ui/src/menus.json` is the one table of the native menu bar, and says beside each item what it needs to act (`when`) and which switch it is.
+`ui/src/menus.json` is the one table of the native menus, and says beside each item what it needs to act (`when`) and which switch it is.
 The page sends the application only what changed (`menus`), at most every 100 ms.
 As macOS does: an item that cannot act is greyed; what is shown and hidden changes its words; an attribute has a tick; never both.
 The command list leaves out what cannot act.
@@ -911,7 +911,7 @@ One page, the tour, is the exception: it has one of everything, and `manual/exam
 It is a site made by `para`, and all of it travels inside the program (`panda_server::manual`), its `parasite.toml` too, so that the Site view shows it.
 It is had in two ways:
 
-- **To read**: the macOS application's Help, laid out beside the data folder as a read-only library, put back as the program has it at each opening.
+- **To read**: the desktop application's Help, laid out beside the data folder as a read-only library, put back as the program has it at each opening.
 - **To try Panda on**: a copy that is an ordinary library of the person's, made once and never written again by Panda, opened on the tour.
   `panda try [FOLDER]` makes it in the folder named, and refuses one that holds something else; in the application, Help > Try Panda on a Copy makes it beside Drafts.
 
@@ -946,13 +946,54 @@ A restricted library is as held in the one as in the other.
 
 At its first start the GitHub build copies what a sandboxed build of before kept in its container (the history, the settings, the recent list, the trust, the drafts), once, never over anything, and leaves the container as it was.
 
+## The Windows and Linux applications
+
+The same crate, `crates/panda-app`: what the system gives is `src/macos.rs` on a Mac and `src/elsewhere.rs` with `windows.rs` or `linux.rs` elsewhere, so what is said above of the page, of navigation and of quitting holds here.
+One build each, not sandboxed, with the native libpandoc and the worker, as the Mac's GitHub build.
+Where the systems differ, what VS Code and Zed do on that system is done.
+
+- **The web view** is the system's: WebView2 (Chromium) on Windows, WebKitGTK 4.1 on Linux, each updated by the system and not by Panda.
+  WebView2 is opened in private: its folder on the disk is under the application's own, and the secret is not in it (`scripts/windows-smoke.ps1` looks).
+- **The menus are in each window**, from the one table, `menus.json`, where `for` names the systems of an item that not all have.
+  There is no Panda menu and no Window menu: Settings… and Exit (Quit on Linux) are in File, About in Help.
+- **The page has the keys first**, and the menus only show them.
+  On Linux WebKitGTK gives a key back that the page did not take.
+  WebView2 asks the application before the page: one of the application's own is taken there, unless the person's keymap has it; Alt and F10 open the menu bar, which has no focus to see them itself; the browser's own keys (find, print, reload) are off.
+- **The last window closed ends the application.**
+- **One Panda a person**: a second start gives its files to the first, over the session's D-Bus on Linux, and ends.
+  An address is never taken so, only paths.
+- **Everything of the application's is in one folder**: `%LOCALAPPDATA%\dev.kolen.panda`, `~/.local/share/dev.kolen.panda` (or under `$XDG_DATA_HOME`): the data folder (`data`, the settings file in it), Drafts, the manual, the copy to try.
+  It is not the folder of `panda`, the program for a browser: two programs do not write one history.
+- **Panda's SSH key** is the file "Panda's own SSH" describes, the person's alone.
+- **A file opened alone, and Save As**, have their temporary in the file's own folder, since no sandbox forbids it: the rename then works on any disk.
+- **Markdown files are offered to Panda, not taken**: it is in "Open with", and what opened them before still does.
+- **Linux**: WebKitGTK checks spelling only when told to, in the session's languages, with the dictionaries installed (`hunspell`).
+  It gives a page no way to read the clipboard, so Paste and Match Style is WebKit's own command there.
+  It opens no window for a script without a click of the page's own, and a click in the preview is its frame's: that is allowed, and where an address goes is still the application's to say.
+  WebKitGTK's sandbox around its web process is off, as in every Tauri application.
+
+**What is given out** (`scripts/pack-app`):
+
+- *Windows*: an installer (NSIS) for one person, who need not be an administrator.
+  It carries no WebView2: Windows 11 and an updated Windows 10 have it, and where it is missing the installer fetches Microsoft's.
+  Uninstalling leaves the data unless a box is ticked, and then asks again before it deletes drafts.
+- *Linux*: a `.deb` and an `.rpm`, which ask the system for WebKitGTK 4.1, GTK 3, OpenSSL 3, GMP: Ubuntu 22.04, Debian 12, a current Fedora, or later.
+  They are built on Ubuntu 22.04, for its glibc.
+  The version ends in the commit's time, so that a newer one is an update to `apt`.
+- **No AppImage.** One was built and tried: it carries WebKitGTK and over a hundred libraries of the builder's (205 MB), and on a plain Fedora its window stayed empty for want of one that it leaves to the system.
+  Its WebKitGTK would have no security updates but ours, and every library's licence would have to travel with it.
+  Where neither package fits there is `panda`, in a browser.
+
+Neither updates itself, and nothing is reported to anyone.
+Neither is signed: SmartScreen warns of the installer until it has a certificate and a reputation.
+
 ## Windows, tabs and drafts
 
 - A window is a library, with a server of its own; a folder opened twice brings its window forward.
 - **At launch: what was shown last, else a new draft**; never a dialog, never an empty window.
 - **Drafts** is a library in the application's own folder, where New Note makes `Untitled.md`; Save on a draft asks where it goes, writes it there and removes it from Drafts.
 - An empty draft let go of is removed, by the Drafts server's rule only.
-- The last window closed leaves the application running.
+- The last window closed leaves the application running on a Mac, and ends it elsewhere.
 
 ## The panda command
 
@@ -968,10 +1009,10 @@ Esc answers as OK does, by a key equivalent on a hidden button, since AppKit giv
 
 ## The menu bar
 
-Built from `ui/src/menus.json`: separators, macOS's own items, the application's actions, and the page's commands by name.
+Built from `ui/src/menus.json`: separators, the system's own items, the application's actions, and the page's commands by name.
 The page has the keys first, since a web view gets a key before the menus.
-Undo and Redo are the page's, not WebKit's, whose list holds only what was typed natively.
-Zoom is WebKit's `pageZoom`, 50 % to 300 %.
+Undo and Redo are the page's, not the web view's, whose list holds only what was typed natively.
+Zoom is the web view's own, 50 % to 300 %.
 
 ## The iOS application
 
@@ -1039,6 +1080,7 @@ So it is a library of one file (`Library::open_lone`): one name resolves, its fo
 
 - Nothing is made beside it: no `.panda`, no temporary file; a conflict's copy goes to the application's own folder, and the page says where.
 - **Its save** writes the temporary file in a folder of the application's own on the same disk and renames it over the file, never in place.
+  (On Windows and Linux, where the right is to the folder too, the temporary is beside the file for that moment.)
 - It is never trusted, git is not read, and its history is kept under an identifier made from its path.
 
 # Kinds of document
@@ -1447,6 +1489,7 @@ There is no limit on a whole sync, since an honest slow line must be able to fin
   It is in the Apple Keychain (`panda-keychain`), and **only the Keychain's answer that this build is not signed for it (-34018) chooses a file** instead (`FirstOrFile`): `ssh/ed25519` in the data folder, mode 0600 in a folder of 0700, read without following a link and checked on the open file.
   A reading cannot tell: a build not signed for it is answered "not found" on reading and refused only on adding, so the first use asks to add.
   A build that has a Keychain never reads the file.
+  On Windows and Linux it is that file always.
 - The page's place for it, the command "Git: Panda's SSH key…", shows the public half, a restricted `authorized_keys` line, and the hosts known.
 
 `~/.ssh/config` is not read, and there is no ECDSA host key, passphrase or second key.
@@ -1627,7 +1670,7 @@ The folder's own file was `.panda/vault.toml` in early builds: it is read by tha
 ## Testing and the loop
 
 - **`scripts/ci-local [lint] [test] [ui] [licences]`** is what the checks are; it runs on Linux with no network but the package managers'.
-- **`.github/workflows/ci.yml`** runs on GitHub what needs no container: the Rust tests, the Site view's among them, on linux-64, linux-aarch64, osx-64, osx-arm64 and win-64; `lint` and `ui` on Linux; clippy on Windows, and on a Mac with the applications'.
+- **`.github/workflows/ci.yml`** runs on GitHub what needs no container: the Rust tests, the Site view's among them, on linux-64, linux-aarch64, osx-64, osx-arm64 and win-64; `lint` and `ui` on Linux; clippy on Windows and on a Mac, with the applications' of each, and the Linux application's.
   The browser tests and the licences stay local. No test there bounds a time on an Intel Mac, whose runners are slow.
 - **`.github/workflows/ios.yml`** builds the iOS application on a Mac when what it is made of changes: for the simulator, where `scripts/ios-smoke` opens it once (it stays up, its server answers, its web view loads the page, a note made and typed into through the server is on the disk with those bytes, and the page shows it at the next launch), and for a device without signing, to know that it links.
   The build in the simulator has the `bench` feature, whose log is what the check asks. No test there touches the folder picker, another program's folder, or leaving the screen.
@@ -1641,7 +1684,7 @@ The folder's own file was `.panda/vault.toml` in early builds: it is read by tha
 - **Measurements** are tests run by hand, behind a variable (`TYPING_MEASURE=1`): **a limit is set from one**, just before the slowest engine becomes unusable, not by caution, and the test says where.
 - What a test found that is not evident is a comment where it is mended.
 
-The macOS and iOS applications cannot be built or driven on Linux: what can be plain Rust is in `panda_server::shell`, tested here, and GitHub's Macs build both and open each once.
+The macOS, iOS and Windows applications cannot be driven on Linux: what can be plain Rust is in `panda_server::shell`, tested here, and GitHub's machines build each and open it once.
 
 ## Deployment
 
@@ -1669,7 +1712,10 @@ Before a stable version there are no numbered releases.
 - **The Mac application**, both builds, is opened once on the machine that built it (`scripts/mac-smoke`).
   It is built for Apple silicon and, the GitHub build only, for Intel Macs, on an Intel runner: two applications, not one universal, each with one libpandoc.
   The store's build is Apple silicon's alone.
+- **The Windows and Linux applications** are packed by `scripts/pack-app`, installed and opened once: the installer on the machine that built it (`scripts/windows-smoke.ps1`), the packages in plain containers of the systems they are for, under Xvfb (`scripts/try-app`).
+  They are asked what the Mac's is (`scripts/mac-smoke`): the page answers, a folder and a file given open, a second start joins the first, quitting ends it.
+  The applications use the system's OpenSSL on Linux; the worker has none, as above.
 - **The job that writes the release runs no code of the repository's.**
 - `scripts/notices` writes the licences of everything a build carries.
 
-The applications are signed ad hoc until there is a Developer ID.
+The Mac applications are signed ad hoc until there is a Developer ID; the Windows installer is not signed.

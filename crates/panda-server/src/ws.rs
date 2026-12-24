@@ -140,11 +140,18 @@ impl Conn {
         let application = self.state.application;
         panda_core::git::Fallback {
             person: self.state.user.git_person(),
-            application,
-            // (the Mac application's menu item; iOS has none, and the
+            // (Apple's applications: on Windows and Linux one reads git's
+            // global configuration as git does)
+            application: application && cfg!(target_vendor = "apple"),
+            // (the desktop application's menu item; iOS has none, and the
             // page's own menu names the file everywhere)
-            settings_menu: (application && cfg!(target_os = "macos"))
-                .then(|| "Panda > Settings…".to_string()),
+            settings_menu: match std::env::consts::OS {
+                "macos" => Some("Panda > Settings…"),
+                "windows" | "linux" => Some("File > Settings…"),
+                _ => None,
+            }
+            .filter(|_| application)
+            .map(str::to_string),
         }
     }
 

@@ -1,6 +1,7 @@
 ; What Panda's installer does beside Tauri's own
-; (DESIGN, "The Windows and Linux applications"). Everything is the person's own (HKCU: the installer
-; asks for no administrator).
+; (DESIGN, "The Windows and Linux applications").
+; Everything is the person's own (HKCU: the installer asks for no
+; administrator).
 ;
 ; Markdown files are offered to Panda in File Explorer's "Open with", and what
 ; opens them now is left as it is. (Tauri's `fileAssociations` makes the
