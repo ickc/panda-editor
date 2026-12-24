@@ -1912,7 +1912,9 @@ impl Docs {
             s.stamp = stamp(&file);
             // rendered again under the new path: the page resolves the
             // preview's relative images and links from the note's folder
+            // (`restyle`: also when one is being made under the old path)
             s.rendered = None;
+            s.restyle = true;
             doc.wake();
             for f in s.followers.values_mut() {
                 f.tx.send(&Message::Renamed {

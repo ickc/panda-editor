@@ -278,11 +278,11 @@ async fn a_rename_keeps_the_document_open_in_every_page_with_its_typing() {
             json!({"t": "renamed", "path": "sub/b.md", "to": "moved/sub2/b.md", "kind": "markdown"})
         );
     }
-    // the preview again, under the new name (its folder is another)
+    // the preview again, under the new name (its folder is another; one of
+    // the text before the typing may still come first)
     let r = a
-        .wait(|m| m["t"] == "rendered" && m["path"] == "moved/sub2/b.md")
+        .wait(|m| m["t"] == "rendered" && m["path"] == "moved/sub2/b.md" && m["version"] == 1)
         .await;
-    assert_eq!(r["version"], 1);
     // with where its blocks came from: "b\ntyped" is one paragraph, lines
     // 1 to 2, then the end
     assert_eq!(r["blocks"].as_array().unwrap()[1..], [1, 1, 1, 0, 0]);

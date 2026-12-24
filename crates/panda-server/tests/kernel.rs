@@ -854,7 +854,9 @@ async fn restricting_the_library_ends_the_connection() {
     let r = other.request(json!({"t": "trust", "trusted": false})).await;
     assert_eq!(r["t"], "ok", "{r}");
     for page in [&mut c, &mut other] {
-        assert_eq!(page.event("trust").await["trusted"], false);
+        // (told that it was trusted, it may be again, first)
+        page.wait(|m| m["t"] == "trust" && m["trusted"] == false && m.get("id").is_none())
+            .await;
         let e = page
             .wait(|m| m["t"] == "kernel" && m["state"] == "disconnected")
             .await;
