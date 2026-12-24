@@ -90,6 +90,10 @@ function Kept {
     Get-ChildItem -Recurse -File -Force $own, (Join-Path $env:TEMP 'panda*') -ErrorAction SilentlyContinue |
         Where-Object { Select-String -Quiet -LiteralPath $_.FullName -Encoding latin1 -Pattern '127\.0\.0\.1:[0-9]+/[0-9a-f]{32}' }
 }
+# (the Site view's: a program of Panda's own, started for a library)
+function Worker([string] $For) {
+    Get-CimInstance Win32_Process -Filter "Name = 'panda-site.exe'" | Where-Object CommandLine -like "*$For*"
+}
 
 $own = Join-Path $env:LOCALAPPDATA 'dev.kolen.panda'
 $program = Join-Path $env:LOCALAPPDATA 'Panda'
@@ -165,7 +169,7 @@ Key '{DOWN}'
 Key '{DOWN}'
 Key '{ENTER}'
 # (pandoc's wasm is compiled first, which takes a slow machine minutes)
-Check "the Site view's worker at work" { Within 400 { Get-Process panda-site -ErrorAction SilentlyContinue } }
+Check "the Site view's worker at work" { Within 400 { Worker 'library' } }
 Picture 'site' 15
 $third = Start-Process $app "`"$alone`"" -PassThru
 Check 'a file alone has its own window' { Within 30 { Titled 'alone\.md · Panda$' } }
@@ -180,7 +184,7 @@ Check 'it is still there' { -not $script:panda.HasExited }
 Said 'before the last'
 Key '^+w'
 Check 'it ends with its last window' { $script:panda.WaitForExit(20000) }
-Check 'and its worker with it' { Within 20 { -not (Get-Process panda-site -ErrorAction SilentlyContinue) } }
+Check 'and its worker with it' { Within 20 { -not (Worker '') } }
 
 $script:panda = Start-Process $app -PassThru
 Check 'started with nothing named, it shows what it showed last' { Within 60 { Titled 'Panda$' } }
@@ -197,7 +201,7 @@ Check "the server's secret on no disk" {
     -not $kept
 }
 # (whom its folders let in: the access lists, for the log)
-icacls $own (Join-Path $own 'data') (Join-Path $own 'Drafts')
+$own, (Join-Path $own 'data'), (Join-Path $own 'Drafts') | ForEach-Object { icacls $_ }
 
 $p = Start-Process (Join-Path $program 'uninstall.exe') "/S _?=$program" -PassThru -Wait
 Check 'uninstalled, the drafts and the history left' {
