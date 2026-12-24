@@ -7,7 +7,7 @@
 # are offered to it and what opens them is left alone, a window of it comes on
 # the screen, its server listens on the loopback address only and answers
 # nothing without its secret, the folder is in the recent list, the menus open
-# and take their keys, a second start hands its file to the first, it ends with
+# and take their keys, the Site view shows, a second start hands its file to the first, it ends with
 # its last window, nothing on the disk holds the server's secret, and the
 # uninstaller takes the program away and leaves the person's drafts. OUT gets
 # pictures of the screen. "ok" and "FAIL" lines; ends with status 1 after any
@@ -116,6 +116,7 @@ Check "the Site view's worker starts" {
 $library = Join-Path $Out 'library'
 New-Item -ItemType Directory -Force $library | Out-Null
 Set-Content (Join-Path $library 'note.md') "# A note`n`nSome *text*, and `$x^2`$."
+Set-Content (Join-Path $library 'parasite.toml') "[site]`ntitle = `"A site`"`n`n[[collections]]`ndir = `"`""
 $alone = Join-Path $Out 'alone.md'
 Set-Content $alone 'Alone.'
 
@@ -158,6 +159,13 @@ Pop-Location
 Check 'a second start ends' { $second.WaitForExit(30000) }
 Check 'its note shown by the first' { Within 20 { Titled 'note\.md · library · Panda$' } }
 Picture 'note' 3
+# (View > Site View, the menu's third)
+Key '%v'
+Key '{DOWN}'
+Key '{DOWN}'
+Key '{ENTER}'
+Check "the Site view's worker at work" { Within 60 { Get-Process panda-site -ErrorAction SilentlyContinue } }
+Picture 'site' 15
 $third = Start-Process $app "`"$alone`"" -PassThru
 Check 'a file alone has its own window' { Within 30 { Titled 'alone\.md · Panda$' } }
 Picture 'alone' 3
@@ -171,6 +179,7 @@ Check 'it is still there' { -not $script:panda.HasExited }
 Said 'before the last'
 Key '^+w'
 Check 'it ends with its last window' { $script:panda.WaitForExit(20000) }
+Check 'and its worker with it' { Within 20 { -not (Get-Process panda-site -ErrorAction SilentlyContinue) } }
 
 $script:panda = Start-Process $app -PassThru
 Check 'started with nothing named, it shows what it showed last' { Within 60 { Titled 'Panda$' } }

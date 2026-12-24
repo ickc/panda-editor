@@ -8,7 +8,7 @@
 # window of it comes on the screen, its server listens on the loopback
 # address only and answers nothing without its secret, the folder is in the
 # recent list, a second start hands its file to the first, the menus open and
-# take their keys, nothing on the disk holds the server's secret, and it ends
+# take their keys, the Site view shows, nothing on the disk holds the server's secret, and it ends
 # with its last window. OUT gets pictures of the screen and the application's
 # log. "ok" and "FAIL" lines; ends with status 1 after any FAIL. In a home of
 # its own; for the containers of scripts/try-app, or by hand under Xvfb.
@@ -44,6 +44,9 @@ key() { xdotool key --clearmodifiers "$1"; sleep 1; }
 titled() { xdotool search --onlyvisible --name "$1"; }
 running() { kill -0 "$pid" 2>/dev/null; }
 gone() { ! running; }
+# (the Site view's: a program of Panda's own)
+worker() { grep -a -l '[p]anda-site.*library' /proc/[0-9]*/cmdline 2>/dev/null | grep -q .; }
+workless() { ! worker; }
 ports() { ss -ltnpH | awk -v p="pid=$pid," 'index($0, p) { print $4 }'; }
 loopback() { local p; p=$(ports); [ -n "$p" ] && ! grep -qv '^127\.0\.0\.1:' <<<"$p"; }
 closed() { [ "$(curl -s -o /dev/null -w '%{http_code}' "http://$(ports | head -1)/")" = 404 ]; }
@@ -61,6 +64,7 @@ offered() { # Panda is among a Markdown file's programs, and took nothing over
 library=$out/library
 mkdir -p "$library"
 printf '# A note\n\nSome *text*, and $x^2$.\n' >"$library/note.md"
+printf '[site]\ntitle = "A site"\n\n[[collections]]\ndir = ""\n' >"$library/parasite.toml"
 printf 'Alone.\n' >"$out/alone.md"
 
 "$app" "$library" >"$out/panda.log" 2>&1 &
@@ -84,6 +88,13 @@ check "Ctrl+W closes the tab, then the window" within 20 windows 1
 check "a second start ends" test $? = 0
 check "its note shown by the first" within 20 titled 'note.md · library · Panda$'
 picture note 2
+# (View > Site View, the menu's third)
+key alt+v
+key Down
+key Down
+key Return
+check "the Site view's worker at work" within 60 worker
+picture site 8
 timeout 30 "$app" "$out/alone.md" >>"$out/panda.log" 2>&1
 check "a file alone has its own window" within 20 titled 'alone.md · Panda$'
 picture alone 2
@@ -97,6 +108,7 @@ check "one window closed" within 20 windows 1
 check "it is still there" running
 key ctrl+shift+w
 check "it ends with its last window" within 20 gone
+check "and its worker with it" within 20 workless
 "$app" >>"$out/panda.log" 2>&1 &
 pid=$!
 check "started with nothing named, it shows what it showed last" within 60 windows 1
