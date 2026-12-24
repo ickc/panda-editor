@@ -78,7 +78,15 @@ function Picture([string] $Name, [int] $After = 1) {
     $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
     $image.Save((Join-Path $Out "$Name.png"))
 }
+# What comes to the front unasked on GitHub's Windows 11 and takes the keys:
+# a new account's privacy settings (WWAHost), then the Start menu, and now and
+# then a terminal with WSL's offer to install itself.
+function Unasked([string[]] $Names) {
+    $them = Get-Process $Names -ErrorAction SilentlyContinue
+    if ($them) { $them | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3 }
+}
 function Key([string] $Keys) {
+    if (Get-Process wsl -ErrorAction SilentlyContinue) { Unasked wsl, WindowsTerminal }
     [System.Windows.Forms.SendKeys]::SendWait($Keys)
     Start-Sleep -Seconds 1
 }
@@ -105,10 +113,8 @@ $app = Join-Path $program 'panda-app.exe'
 $classes = 'HKCU:\Software\Classes'
 $before = (Get-ItemProperty -ErrorAction SilentlyContinue "$classes\.md").'(default)'
 
-# (Windows 11 asks a new account for its privacy settings, over everything and
-# taking the keys)
-Get-Process WWAHost -ErrorAction SilentlyContinue | Stop-Process -Force
-
+Unasked WWAHost
+Unasked StartMenuExperienceHost, SearchHost
 $p = Start-Process $Setup '/S' -PassThru -Wait
 Check 'installed for the person alone' { $p.ExitCode -eq 0 -and (Test-Path $app) }
 Check 'offered for Markdown files' {
