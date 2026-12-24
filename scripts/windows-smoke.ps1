@@ -1,6 +1,6 @@
 # A first look at Panda, the application, on a Windows with a screen:
 #
-#   scripts/windows-smoke.ps1 SETUP OUT      # SETUP: Panda-windows-x86_64-setup.exe
+#   scripts/windows-smoke.ps1 SETUP OUT      # SETUP: Panda-windows-ARCH-setup.exe
 #
 # installs it as a person's own (no window, no administrator), and asks what
 # scripts/mac-smoke asks of the Mac's, and what Windows adds: Markdown files

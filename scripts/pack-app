@@ -6,16 +6,16 @@
 #     scripts/pack-app OUT
 #
 # makes OUT/Panda-linux-x86_64.deb and .rpm (or -aarch64), or
-# OUT/Panda-windows-x86_64-setup.exe, each with its .sha256. Built from this
-# checkout and the sibling folders as they are; the page (ui/dist) is built
-# before.
+# OUT/Panda-windows-x86_64-setup.exe (or -aarch64), each with its .sha256.
+# Built from this checkout and the sibling folders as they are; the page
+# (ui/dist) is built before.
 #
 # What the application carries beside its page is put in
 # crates/panda-app/site/, laid out as it is installed: the Site view's worker
 # panda-site, the libpandoc it alone loads (lib/, on Windows pandoc.dll
-# beside it), libpandoc.wasm, and the licences. The worker is a program of its
-# own: OpenSSL, which the application uses, is not in it (DESIGN,
-# "Releases").
+# beside it; on Windows on ARM both x86_64's, scripts/libpandoc.sh),
+# libpandoc.wasm, and the licences. The worker is a program of its own:
+# OpenSSL, which the application uses, is not in it (DESIGN, "Releases").
 #
 # libpandoc is found or fetched by scripts/libpandoc.sh. CARGO_TARGET_DIR is
 # honoured. TAURI_CLI is the version of Tauri's command, as release.yml has it,
@@ -26,17 +26,20 @@ set -euo pipefail
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
 cd "$(dirname "$0")/.."
-exe=
+exe='' features=site
 case "$(uname -s)-$(uname -m)" in
     Linux-x86_64) name=Panda-linux-x86_64 kinds=(deb rpm) ;;
     Linux-aarch64) name=Panda-linux-aarch64 kinds=(deb rpm) ;;
-    MINGW64_NT-*-x86_64 | MSYS_NT-*-x86_64)
-        name=Panda-windows-x86_64 kinds=(nsis) exe=.exe
-        # the C runtime in the programs: a fresh Windows has no vcruntime140.dll
-        export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS='-C target-feature=+crt-static'
-        ;;
+    # (on ARM the server's half of the Site view alone, which needs no
+    # libpandoc: this machine's program cannot link x86_64's)
+    MINGW64_NT-*-ARM64-* | MSYS_NT-*-ARM64-*)
+        name=Panda-windows-aarch64 kinds=(nsis) exe=.exe features=panda-server/site-view ;;
+    MINGW64_NT-*-x86_64 | MSYS_NT-*-x86_64) name=Panda-windows-x86_64 kinds=(nsis) exe=.exe ;;
     *) echo "pack-app: no application for $(uname -sm)" >&2; exit 1 ;;
 esac
+# the C runtime in Windows' programs: a fresh one has no vcruntime140.dll
+export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS='-C target-feature=+crt-static'
+export CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS='-C target-feature=+crt-static'
 : "${TAURI_CLI:?the version of the command of Tauri, as .github/workflows/release.yml has it}"
 [ -f ui/dist/index.html ] || { echo "pack-app: build the page first (ui: npm ci && npm run build)" >&2; exit 1; }
 [ -f ui/dist/third-party-licences.txt ] || { echo "pack-app: the page's licence texts are missing" >&2; exit 1; }
@@ -51,8 +54,10 @@ export LIBPANDOC_RPATH="\$ORIGIN/lib"
 # calls or loads, which the linker asks of this system's all the same: as in
 # release.yml's containers)
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS='-C link-arg=-Wl,--allow-shlib-undefined'
-cargo build --release --locked -p panda-server --bin panda-site --features site
-if grep -q -a 'OpenSSL 3\.' "$target/release/panda-site$exe"; then
+cargo build --release --locked -p panda-server --bin panda-site --features site \
+    ${worker_target:+--target "$worker_target"}
+worker=$target/${worker_target:+$worker_target/}release/panda-site$exe
+if grep -q -a 'OpenSSL 3\.' "$worker"; then
     echo "pack-app: OpenSSL is in panda-site" >&2
     exit 1
 fi
@@ -60,9 +65,10 @@ fi
 site=crates/panda-app/site
 rm -rf crates/panda-app/site
 mkdir -p "$site/licences/libpandoc"
-cp "$target/release/panda-site$exe" "$site/"
+cp "$worker" "$site/"
 if [ -n "$exe" ]; then
     cp "$LIBPANDOC_PREFIX/bin/pandoc.dll" "$site/"
+    scripts/check-exe x86_64 "$site/panda-site.exe" "$site/pandoc.dll"
 else
     # (under the name the worker asks for: the packages copy what a link names)
     mkdir "$site/lib"
@@ -82,7 +88,7 @@ chmod -R u+w "$site"
 
 # The version with the commit's time after it on Linux: `apt install` takes a
 # package of the same version for the one it has. (Windows' installer asks.)
-args=(--features site --bundles "$(IFS=,; echo "${kinds[*]}")")
+args=(--features "$features" --bundles "$(IFS=,; echo "${kinds[*]}")")
 if [ -z "$exe" ]; then
     version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/panda-app/Cargo.toml | head -1)
     when=$(TZ=UTC0 git show -s --format=%cd --date=format-local:%Y%m%d%H%M HEAD)
@@ -92,6 +98,7 @@ fi
 cd crates/panda-app
 rm -rf "$target/release/bundle"
 npx --yes "@tauri-apps/cli@$TAURI_CLI" build "${args[@]}" -- --locked
+if [ -n "$exe" ]; then ../../scripts/check-exe "${name#Panda-windows-}" "$target/release/panda-app.exe"; fi
 for kind in "${kinds[@]}"; do
     case "$kind" in
         nsis) made=("$target"/release/bundle/nsis/*-setup.exe) file=$name-setup.exe ;;

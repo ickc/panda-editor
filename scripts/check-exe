@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Whether a Windows program (or DLL) is for the processor it is said to be
+# for, and needs no C runtime that a fresh Windows lacks:
+#
+#     scripts/check-exe x86_64|aarch64 FILE...
+#
+# (scripts/pack and scripts/pack-app, of what they pack.)
+set -euo pipefail
+case "$1" in
+    x86_64) want=8664 ;;
+    aarch64) want=aa64 ;;
+    *) echo "usage: scripts/check-exe x86_64|aarch64 FILE..." >&2; exit 2 ;;
+esac
+shift
+for file in "$@"; do
+    # (the header's place is at 60, the machine's type 4 after its beginning)
+    at=$(od -An -tu4 -j60 -N4 "$file" | tr -d ' ')
+    got=$(od -An -tx2 -j$((at + 4)) -N2 "$file" | tr -d ' ')
+    [ "$got" = "$want" ] || { echo "check-exe: $file is for the machine $got, not $want" >&2; exit 1; }
+    # (a DLL asked for is named in the file)
+    if grep -aqi 'vcruntime140\|msvcp140' "$file"; then
+        echo "check-exe: $file needs the C runtime installed" >&2
+        exit 1
+    fi
+done

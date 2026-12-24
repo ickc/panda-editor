@@ -26,15 +26,18 @@ usage="usage: scripts/notices server|mac|desktop OUTPUT"
 mkdir -p "$(dirname "$2")"
 out=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 cd "$(dirname "$0")/.."
+target=${NOTICES_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}
+targets=(--target "$target")
+# (on Windows on ARM the Site view's program is x86_64's: scripts/libpandoc.sh)
+case "$target" in aarch64-*-windows-*) targets+=(--target x86_64-pc-windows-msvc) ;; esac
 case "$1" in
 server)
-    target=${NOTICES_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}
     features=site
     case "$target" in *-linux-*) features=site,vendored-openssl ;; esac
-    what=(--target "$target" -m crates/panda-server/Cargo.toml --features "$features")
+    what=("${targets[@]}" -m crates/panda-server/Cargo.toml --features "$features")
     ;;
 mac) what=(--target aarch64-apple-darwin --target x86_64-apple-darwin -m crates/panda-app/Cargo.toml --all-features) ;;
-desktop) what=(--target "$(rustc -vV | sed -n 's/^host: //p')" -m crates/panda-app/Cargo.toml --features site) ;;
+desktop) what=("${targets[@]}" -m crates/panda-app/Cargo.toml --features site) ;;
 *) echo "$usage" >&2; exit 2 ;;
 esac
 # (cargo's metadata names the crates of every platform; a build fetches its

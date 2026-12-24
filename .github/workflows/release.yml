@@ -26,7 +26,7 @@ on:
     branches: [main]
     paths-ignore: [README.md, BUILDING.md, STATUS.md, DESIGN.md, LICENSE.md, e2e/**, .github/workflows/manual.yml, .github/workflows/ci.yml]
   pull_request:
-    paths: [crates/panda-app/**, scripts/mac-smoke, scripts/pack-app, scripts/try-app, scripts/try-app-inside, scripts/linux-smoke, scripts/windows-smoke.ps1, scripts/pack, scripts/build-release, scripts/container-rust, scripts/try-release, scripts/try-release.mjs, scripts/try-container, scripts/notices, scripts/libpandoc.sh, .cargo/**, .github/workflows/release.yml]
+    paths: [crates/panda-app/**, scripts/mac-smoke, scripts/pack-app, scripts/try-app, scripts/try-app-inside, scripts/linux-smoke, scripts/windows-smoke.ps1, scripts/pack, scripts/build-release, scripts/check-exe, scripts/container-rust, scripts/try-release, scripts/try-release.mjs, scripts/try-container, scripts/notices, scripts/libpandoc.sh, .cargo/**, .github/workflows/release.yml]
   workflow_dispatch:
 
 permissions:
@@ -143,6 +143,7 @@ jobs:
       matrix:
         include:
           - { os: windows-2022, platform: windows-x86_64 }
+          - { os: windows-11-arm, platform: windows-aarch64 }
           - { os: ubuntu-22.04, platform: linux-x86_64 }
           - { os: ubuntu-22.04-arm, platform: linux-aarch64 }
     env:
@@ -169,6 +170,9 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+      - name: Rust for the Site view's worker (scripts/libpandoc.sh)
+        if: matrix.platform == 'windows-aarch64'
+        run: rustup target add x86_64-pc-windows-msvc
       - name: WebKitGTK
         if: runner.os == 'Linux'
         run: |
@@ -181,7 +185,9 @@ jobs:
       - name: Opened once (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: scripts/windows-smoke.ps1 "$env:RUNNER_TEMP/out/Panda-windows-x86_64-setup.exe" "$env:RUNNER_TEMP/smoke"
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: scripts/windows-smoke.ps1 "$env:RUNNER_TEMP/out/Panda-$env:PLATFORM-setup.exe" "$env:RUNNER_TEMP/smoke"
       - name: Opened once in plain containers (Linux)
         if: runner.os == 'Linux'
         env:
@@ -234,6 +240,7 @@ jobs:
           - { os: macos-15, platform: macos-arm64 }
           - { os: macos-15-intel, platform: macos-x86_64 }
           - { os: windows-2022, platform: windows-x86_64 }
+          - { os: windows-11-arm, platform: windows-aarch64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -260,6 +267,9 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+      - name: Rust for the Site view's worker (scripts/libpandoc.sh)
+        if: matrix.platform == 'windows-aarch64'
+        run: rustup target add x86_64-pc-windows-msvc
       - name: Pack
         if: ${{ !matrix.image }}
         run: scripts/pack "$RUNNER_TEMP/out"
@@ -324,7 +334,7 @@ jobs:
         run: |
           cat -- *.sha256 > SHA256SUMS
           sha256sum -c SHA256SUMS
-          test "$(wc -l < SHA256SUMS)" -eq 15
+          test "$(wc -l < SHA256SUMS)" -eq 17
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
@@ -349,12 +359,14 @@ jobs:
           | \`Panda-macos-arm64.zip\` | **the Mac application**, for a Mac with Apple silicon |
           | \`Panda-macos-x86_64.zip\` | **the Mac application**, for a Mac with an Intel processor |
           | \`Panda-windows-x86_64-setup.exe\` | **the Windows application**: an installer, for Windows 10 or 11 on an Intel or AMD processor |
+          | \`Panda-windows-aarch64-setup.exe\` | **the Windows application**, for Windows 11 on an ARM processor (Snapdragon) |
           | \`Panda-linux-x86_64.deb\`, \`Panda-linux-aarch64.deb\` | **the Linux application**, for Ubuntu 22.04, Debian 12 or later (\`sudo apt install ./FILE\`) |
           | \`Panda-linux-x86_64.rpm\`, \`Panda-linux-aarch64.rpm\` | **the Linux application**, for Fedora (\`sudo dnf install ./FILE\`) |
           | \`panda-linux-x86_64.tar.gz\`, \`panda-linux-aarch64.tar.gz\` | \`panda\`, used in a browser, on Linux (glibc 2.28 or newer: RHEL 8, Debian 10, Ubuntu 20.04 or later) |
           | \`panda-linux-x86_64-musl.tar.gz\`, \`panda-linux-aarch64-musl.tar.gz\` | the same on Alpine and other systems with musl, and only there (\`apk add gmp libstdc++\`) |
           | \`panda-macos-arm64.tar.gz\`, \`panda-macos-x86_64.tar.gz\` | the same on a Mac: Apple silicon, Intel |
           | \`panda-windows-x86_64.zip\` | the same on Windows (10 or 11, an Intel or AMD processor) |
+          | \`panda-windows-aarch64.zip\` | the same on Windows 11 on an ARM processor |
           | \`Panda-store-macos-arm64.zip\` | the Mac application as built for the App Store, in the App Sandbox: for trying that build (Apple silicon) |
 
           Which Mac: Apple menu > About This Mac says "Chip: Apple …" (Apple silicon) or "Processor: … Intel …".
