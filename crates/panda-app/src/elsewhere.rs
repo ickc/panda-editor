@@ -46,7 +46,7 @@ pub fn places(home: &Path) -> Option<Places> {
 /// The folder of the application's other files (the page, the licences):
 /// beside the program on Windows, and `/usr/lib/Panda` of `/usr/bin`'s.
 pub fn resources() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let exe = panda_core::paths::real(&std::env::current_exe().ok()?).ok()?;
     let beside = exe.parent()?;
     let system = beside.parent()?.join("lib/Panda");
     Some(if system.join("ui").is_dir() {

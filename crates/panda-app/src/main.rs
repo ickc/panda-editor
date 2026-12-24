@@ -745,7 +745,7 @@ fn server_for(
     let shell = app.state::<Shell>();
     let alone = kind != Kind::Drafts && !path.is_dir();
     let (root, note, kind) = if alone {
-        let file = path.canonicalize().map_err(StartError::Folder)?;
+        let file = panda_core::paths::real(path).map_err(StartError::Folder)?;
         let name = file
             .file_name()
             .and_then(|n| n.to_str())

@@ -43,7 +43,8 @@ public static class Screen1 {
             uint p; GetWindowThreadProcessId(w, out p);
             if (p == pid && IsWindowVisible(w)) {
                 var s = new StringBuilder(512); GetWindowText(w, s, 512);
-                if (s.Length > 0) found.Add(s.ToString());
+                // (the second starts' mailbox: see-through, of no size)
+                if (s.Length > 0 && !s.ToString().EndsWith("-siw")) found.Add(s.ToString());
             }
             return true;
         }, IntPtr.Zero);
