@@ -15,6 +15,13 @@ libpandoc_sums=0cf10e980495099a682f304f364653815455487c5e7978ee0f81965189fa6e9e
 # fetched outside the container that builds against it). (musl's `ldd
 # --version` exits 1: no pipe, under `pipefail`.)
 libpandoc_libc=
+# Windows on ARM takes x86_64's (GHC, pandoc's compiler, has no release for
+# it): the Site view's worker is built for that, and Windows runs it
+# emulated beside a native Panda. The target it is built for, or nothing
+# where it is this machine's. (The bash there says x86_64 of the machine: it
+# is emulated too.)
+worker_target=
+case "$(uname -s)" in *_NT-*-ARM64) worker_target=x86_64-pc-windows-msvc ;; esac
 case "${LIBPANDOC_SUBDIR:-}" in
     *-musl) libpandoc_libc=-musl ;;
     "") case "$(ldd --version 2>&1 || :)" in *musl*) libpandoc_libc=-musl ;; esac ;;

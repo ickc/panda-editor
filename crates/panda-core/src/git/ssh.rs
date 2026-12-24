@@ -1113,7 +1113,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = crate::test_system::script(
             &d.path().join("ssh"),
-            "sleep 4 </dev/null >/dev/null &\necho 'ssh: the words before it ends' >&2\nexit 255\n",
+            "sleep 30 </dev/null >/dev/null &\necho 'ssh: the words before it ends' >&2\nexit 255\n",
         );
         let s = Session::new(
             Connect::System(Ssh {
@@ -1122,8 +1122,8 @@ mod tests {
             }),
             address("ssh://test/x").unwrap(),
             Limits {
-                idle: Duration::from_secs(5),
-                grace: Duration::from_secs(5),
+                idle: Duration::from_secs(60),
+                grace: Duration::from_secs(60),
                 rate: 1,
                 bytes: 1 << 20,
                 connect: Duration::from_secs(5),
@@ -1141,9 +1141,11 @@ mod tests {
         // (the reader ended, and was waited for, within its bound)
         let reader = lock(&s.inner).stderr_thread.take();
         assert!(reader.is_none_or(|r| r.is_finished()));
+        // (half the time it sleeps, not less: a busy machine takes seconds to
+        // start the stand-in)
         assert!(
             cfg!(all(target_os = "macos", target_arch = "x86_64"))
-                || t.elapsed() < Duration::from_secs(2),
+                || t.elapsed() < Duration::from_secs(15),
             "the reader waited {:?} for the process left behind",
             t.elapsed()
         );

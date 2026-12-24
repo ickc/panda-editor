@@ -932,7 +932,7 @@ async fn the_history_holds_the_files_bytes_and_restores_them() {
     file_becomes(&s.file("n.ipynb"), f0.as_bytes()).await;
     // a version that is not a notebook (another program broke the file)
     // is refused in words
-    std::fs::write(s.file("n.ipynb"), "{not json").unwrap();
+    replace_from_outside(&s.file("n.ipynb"), "{not json");
     c.wait(|m| m["t"] == "conflict").await;
     let v = c.request(json!({"t": "versions", "path": "n.ipynb"})).await;
     let broken = v["versions"][0]["n"].clone();

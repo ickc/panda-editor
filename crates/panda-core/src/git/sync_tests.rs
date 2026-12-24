@@ -182,12 +182,21 @@ macro_rules! both {
     };
 }
 
-pub(crate) const QUICK: Limits = Limits {
+/// The bounds where a server's silence is what is tested.
+const QUICK: Limits = Limits {
     idle: Duration::from_secs(2),
     grace: Duration::from_secs(3),
     rate: 1,
     bytes: 64 << 20,
     connect: Duration::from_secs(2),
+};
+
+/// The bounds of every other sync: Panda's own on silence, since the disks
+/// of GitHub's Windows machines take up to 6 s over a flush of git's.
+const ORDINARY: Limits = Limits {
+    idle: sync::IDLE,
+    grace: sync::GRACE,
+    ..QUICK
 };
 
 impl World {
@@ -214,7 +223,7 @@ impl World {
             own: OWN.with(|o| o.get()).then(|| OwnSide::new(&root)),
             root,
             bare,
-            limits: QUICK,
+            limits: ORDINARY,
             _dir: dir,
         }
     }
@@ -419,7 +428,7 @@ fn a_sync_runs_panda_s_command_line_only() {
 
 #[test]
 fn ssh_s_words_reach_the_person_and_each_failure_has_its_state() {
-    let w = World::new(true);
+    let mut w = World::new(true);
     let a = w.person("a");
     let before = head(&a);
     for (mode, kind, words) in [
@@ -442,6 +451,10 @@ fn ssh_s_words_reach_the_person_and_each_failure_has_its_state() {
             "does not appear to be a git repository",
         ),
     ] {
+        w.limits = match mode {
+            Mode::Silent => QUICK,
+            _ => ORDINARY,
+        };
         let t = std::time::Instant::now();
         let e = w.sync_by(&a, mode, &mut |_| false).unwrap_err();
         assert_eq!(e.kind, kind, "{mode:?}: {}", e.message);
@@ -490,7 +503,7 @@ fn a_pack_that_never_ends_is_ended_by_its_size_and_one_that_trickles_by_its_rate
     let mut w2 = World {
         limits: Limits {
             bytes: 1 << 20,
-            ..QUICK
+            ..ORDINARY
         },
         ..w
     };
@@ -501,7 +514,7 @@ fn a_pack_that_never_ends_is_ended_by_its_size_and_one_that_trickles_by_its_rate
     w2.limits = Limits {
         rate: 1000,
         grace: Duration::from_secs(2),
-        ..QUICK
+        ..ORDINARY
     };
     let e = w2.sync_by(&a, Mode::Trickle, &mut |_| false).unwrap_err();
     assert_eq!(e.kind, Failed::NotAnswering, "{}", e.message);
@@ -615,7 +628,7 @@ fn no_upstream_and_a_library_inside_the_repository_are_said() {
         .sync_with(
             &w.connect(Mode::Ok),
             &journal(&a),
-            QUICK,
+            ORDINARY,
             &Fallback::default(),
             "d",
             "x",
@@ -1497,7 +1510,7 @@ fn a_real_kill_then_a_save_then_sync_now_keeps_both() {
         let _ = found(Path::new(&lib)).sync_with(
             &Connect::System(stand_in(&root, Mode::Ok)),
             &journal(Path::new(&lib)),
-            QUICK,
+            ORDINARY,
             &Fallback::default(),
             "b",
             "2026-12-07 10-00",

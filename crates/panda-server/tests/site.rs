@@ -1,9 +1,11 @@
 //! The Site view (DESIGN, "The Site view"): a note of a para site shown as
 //! para builds its page, at the protocol's level and its frame's routes;
-//! on made-up sites in temporary libraries. Built with the `site` feature
-//! only (it links libpandoc).
+//! on made-up sites in temporary libraries. Built with the `site` feature,
+//! which builds the worker too, or with the server's half alone
+//! (`site-view`) and the worker's path in `PANDA_SITE` (Windows on ARM,
+//! where the worker is x86_64's).
 
-#![cfg(feature = "site")]
+#![cfg(all(feature = "site-view", not(feature = "site-store")))]
 
 mod common;
 
@@ -50,13 +52,19 @@ fn make_site(library: &Path) {
     std::fs::write(site.join("static/s.js"), "document.title = 'ran';\n").unwrap();
 }
 
-/// A server whose sites are opened by Cargo's build of the worker.
+/// The worker: Cargo's build of it, or `PANDA_SITE`.
+fn worker() -> PathBuf {
+    std::env::var_os("PANDA_SITE")
+        .or_else(|| option_env!("CARGO_BIN_EXE_panda-site").map(Into::into))
+        .map(PathBuf::from)
+        .expect("the worker: build with the `site` feature, or name it in PANDA_SITE")
+}
+
+/// A server whose sites are opened by the worker.
 async fn server() -> Server {
     let s = start().await;
     make_site(s.library.path());
-    s.state
-        .sites
-        .set_worker(PathBuf::from(env!("CARGO_BIN_EXE_panda-site")));
+    s.state.sites.set_worker(worker());
     s
 }
 
@@ -1138,9 +1146,7 @@ async fn the_frame_needs_no_secret() {
     let secret = "s".repeat(32);
     let s = start_with_secret("k@x", &secret).await;
     make_site(s.library.path());
-    s.state
-        .sites
-        .set_worker(PathBuf::from(env!("CARGO_BIN_EXE_panda-site")));
+    s.state.sites.set_worker(worker());
     let login = [("Tailscale-User-Login", "k@x")];
     let ws = {
         let mut req =
@@ -1495,7 +1501,7 @@ async fn a_worker_sending_garbage_is_ended_and_started_again() {
             "#!/bin/sh\nif [ -e '{0}' ] || [ \"$1\" = --prepare ]; then exec '{1}' \"$@\"; fi\n: > '{0}'\n\
              printf 'this is not a frame at all'\nexec cat > /dev/null\n",
             posix(&once),
-            posix(Path::new(env!("CARGO_BIN_EXE_panda-site"))),
+            posix(&worker()),
         ),
     );
     s.state.sites.set_worker(exe);
@@ -1533,7 +1539,7 @@ async fn a_worker_stalling_while_opening_is_stopped() {
             "#!/bin/sh\nif [ -e '{0}' ] || [ \"$1\" = --prepare ]; then exec '{1}' \"$@\"; fi\n: > '{0}'\n\
              printf '\\000\\000\\000\\020'\nexec sleep 60\n",
             posix(&once),
-            posix(Path::new(env!("CARGO_BIN_EXE_panda-site"))),
+            posix(&worker()),
         ),
     );
     s.state.sites.set_worker(exe);
@@ -1670,7 +1676,7 @@ async fn one_prepare_for_the_library_the_second_view_waits() {
             "#!/bin/sh\nif [ \"$1\" = --prepare ]; then echo x >> '{0}'; echo preparing; \
              sleep 5; fi\nexec '{1}' \"$@\"\n",
             posix(&count),
-            posix(Path::new(env!("CARGO_BIN_EXE_panda-site"))),
+            posix(&worker()),
         ),
     );
     s.state.sites.set_worker(exe);
@@ -1717,7 +1723,7 @@ async fn a_prepare_stopped_is_not_begun_again_by_the_worker() {
             "#!/bin/sh\necho \"$1\" >> '{0}'\nif [ \"$1\" = --prepare ]; then echo preparing; \
              sleep 60; fi\nexec '{1}' \"$@\"\n",
             posix(&count),
-            posix(Path::new(env!("CARGO_BIN_EXE_panda-site"))),
+            posix(&worker()),
         ),
     );
     s.state.sites.set_worker(exe);

@@ -1,6 +1,6 @@
 # A first look at Panda, the application, on a Windows with a screen:
 #
-#   scripts/windows-smoke.ps1 SETUP OUT      # SETUP: Panda-windows-x86_64-setup.exe
+#   scripts/windows-smoke.ps1 SETUP OUT      # SETUP: Panda-windows-ARCH-setup.exe
 #
 # installs it as a person's own (no window, no administrator), and asks what
 # scripts/mac-smoke asks of the Mac's, and what Windows adds: Markdown files
@@ -78,6 +78,15 @@ function Picture([string] $Name, [int] $After = 1) {
     $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
     $image.Save((Join-Path $Out "$Name.png"))
 }
+# What comes to the front unasked on GitHub's Windows 11 and takes the keys:
+# a new account's privacy settings (WWAHost), then the Start menu, and a
+# terminal with WSL's offer to update itself (release.yml ends those). Not on
+# a person's computer, whose terminal it would be.
+function Unasked([string[]] $Names) {
+    if (-not $env:GITHUB_ACTIONS) { return }
+    $them = Get-Process $Names -ErrorAction SilentlyContinue
+    if ($them) { $them | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3 }
+}
 function Key([string] $Keys) {
     [System.Windows.Forms.SendKeys]::SendWait($Keys)
     Start-Sleep -Seconds 1
@@ -105,6 +114,8 @@ $app = Join-Path $program 'panda-app.exe'
 $classes = 'HKCU:\Software\Classes'
 $before = (Get-ItemProperty -ErrorAction SilentlyContinue "$classes\.md").'(default)'
 
+Unasked WWAHost
+Unasked StartMenuExperienceHost, SearchHost, WindowsTerminal
 $p = Start-Process $Setup '/S' -PassThru -Wait
 Check 'installed for the person alone' { $p.ExitCode -eq 0 -and (Test-Path $app) }
 Check 'offered for Markdown files' {

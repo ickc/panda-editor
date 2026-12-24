@@ -653,9 +653,15 @@ pub async fn http_post(
     } else {
         req.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
     }
-    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut req = req.into_bytes();
     // (a server that answers before the whole body is sent may close the
-    // connection: what it said is still read below)
+    // connection: what it said is still read below. A short body goes with the
+    // head: bytes that come once it is refused unread reset the connection on
+    // Windows, and the answer is lost)
+    if !chunked {
+        req.extend_from_slice(body);
+    }
+    let _ = stream.write_all(&req).await;
     if chunked {
         for piece in body.chunks(1 << 20) {
             let head = format!("{:x}\r\n", piece.len());
@@ -667,8 +673,6 @@ pub async fn http_post(
             }
         }
         let _ = stream.write_all(b"0\r\n\r\n").await;
-    } else {
-        let _ = stream.write_all(body).await;
     }
     let mut out = Vec::new();
     let _ = stream.read_to_end(&mut out).await;

@@ -20,7 +20,9 @@ target/release/panda try                 # or: open path/to/folder-or-note.md
 ```
 
 On Windows these are for Git's bash, with Visual Studio's C++ build tools; the
-program is `target/release/panda.exe`.
+program is `target/release/panda.exe`. On ARM they need clang too (LLVM's
+installer), and the Site view's worker is built for x86-64, since libpandoc is
+(`rustup target add x86_64-pc-windows-msvc`): the scripts below do it.
 
 `scripts/pack OUT` makes what a release holds: `panda` with the interface,
 the Site view and the licences, in one folder that runs anywhere. GitHub runs

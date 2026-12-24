@@ -13,5 +13,13 @@ if [ "$(uname -s)" = Darwin ]; then rpath='@executable_path/lib'; else rpath="\$
 features=site
 # OpenSSL built in: a system's is 1.1 or 3, and a program runs with one only
 if [ "$(uname -s)" = Linux ]; then features=site,vendored-openssl; fi
-LIBPANDOC_RPATH="$rpath" cargo build --release --locked -p panda-server --features "$features"
-rustc --version >"${CARGO_TARGET_DIR:-target}/release/rustc.version"
+target=${CARGO_TARGET_DIR:-target}
+if [ -n "$worker_target" ]; then
+    # (the server's half of the Site view needs no libpandoc)
+    cargo build --release --locked -p panda-server --bin panda --features site-view
+    cargo build --release --locked -p panda-server --bin panda-site --features "$features" --target "$worker_target"
+    cp "$target/$worker_target/release/panda-site.exe" "$target/release/"
+else
+    LIBPANDOC_RPATH="$rpath" cargo build --release --locked -p panda-server --features "$features"
+fi
+rustc --version >"$target/release/rustc.version"
