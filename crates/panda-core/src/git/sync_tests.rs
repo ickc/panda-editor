@@ -331,6 +331,10 @@ fn ident(dir: &Path, name: &str) {
     git(dir, &["config", "core.autocrlf", "false"]);
     // (Git for Windows' own, for a path over 260 letters)
     git(dir, &["config", "core.longpaths", "true"]);
+    // git's commit starts its maintenance in the background, which (seen
+    // with 2.56) may remove an emptied folder of objects as libgit2 writes
+    // one into it: refused, and right the next time
+    git(dir, &["config", "maintenance.auto", "false"]);
 }
 
 /// Where a person's syncs keep their journal: a folder beside the

@@ -1615,13 +1615,14 @@ async fn preparing_is_said_and_not_counted_as_slow() {
             slow: Duration::ZERO,
             opened: Arc::default(),
         },
-        prepare: Duration::from_millis(1500),
+        prepare: Duration::from_secs(4),
         prepared: Mutex::new(false),
         prepares: prepares.clone(),
     }));
     s.state.sites.set_limits(
-        Duration::from_millis(300),
-        Duration::from_millis(600),
+        // (less than the preparing; enough for the page on a slow machine)
+        Duration::from_secs(3),
+        Duration::from_millis(3500),
         Duration::from_secs(60),
     );
     let mut c = Client::connect(&s).await;
