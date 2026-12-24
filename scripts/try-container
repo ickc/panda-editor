@@ -1,0 +1,30 @@
+#!/bin/sh
+# Inside a plain container of a system a Linux release is for
+# (scripts/try-release starts it): the release unpacked, its libraries found,
+# and its server started on /try/notes. PLATFORM is the release's; its
+# tarball is in /release.
+set -eu
+
+# what README, "Install", says Alpine must be given
+case "$PLATFORM" in *-musl) apk add -q gmp libstdc++ ;; esac
+# the system's certificate authorities, which Debian's and Ubuntu's images
+# lack (an installed system has them)
+if command -v apt-get > /dev/null; then
+    apt-get update -qq
+    apt-get install -qq -y ca-certificates > /dev/null
+fi
+
+mkdir /tmp/opt
+tar -xzf "/release/panda-$PLATFORM.tar.gz" -C /tmp/opt
+dir=/tmp/opt/panda-$PLATFORM
+cat "$dir/BUILDINFO"
+for f in "$dir/panda" "$dir/panda-site" "$dir"/lib/*.so*; do
+    if env -i PATH=/usr/bin:/bin ldd "$f" 2>&1 | grep -e "not found" -e "Error "; then
+        echo "try-container: $f lacks a library" >&2
+        exit 1
+    fi
+done
+# (its usage, once its libraries are loaded)
+{ env -i PATH=/usr/bin:/bin "$dir/panda-site" 2>&1 || true; } | grep -q "^usage: panda-site" ||
+    { echo "try-container: panda-site does not start" >&2; exit 1; }
+exec env -i HOME=/try/home PATH=/usr/bin:/bin "$dir/panda" serve /try/notes --port "$PORT" --data /tmp/data

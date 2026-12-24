@@ -13,6 +13,9 @@
 # lock gives the same file on any machine: the Mac's is made on Linux too.
 # Each ends with the web assets compiled into para (the Site view), by
 # their licence files in the sibling folder `parasite`.
+# `panda` for Linux also has OpenSSL built in, and for musl mimalloc: the C
+# sources of those two have licences of their own, which cargo-about does not
+# read (a build dependency's, and a `-sys` crate's).
 # The page's JavaScript has its own (`ui/dist/third-party-licences.txt`), and
 # so have libgit2 (crates/panda-core/licences) and libpandoc (its release).
 set -euo pipefail
@@ -22,7 +25,12 @@ mkdir -p "$(dirname "$2")"
 out=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 cd "$(dirname "$0")/.."
 case "$1" in
-server) what=(--target "$(rustc -vV | sed -n 's/^host: //p')" -m crates/panda-server/Cargo.toml --features site) ;;
+server)
+    target=${NOTICES_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}
+    features=site
+    case "$target" in *-linux-*) features=site,vendored-openssl ;; esac
+    what=(--target "$target" -m crates/panda-server/Cargo.toml --features "$features")
+    ;;
 mac) what=(--target aarch64-apple-darwin --target x86_64-apple-darwin -m crates/panda-app/Cargo.toml --all-features) ;;
 *) echo "$usage" >&2; exit 2 ;;
 esac
@@ -33,6 +41,24 @@ for ((i = 0; i < ${#what[@]}; i++)); do
 done
 pixi run cargo-about generate --locked --offline --fail "${what[@]}" -o "$out" about.hbs
 [ -s "$out" ] || { echo "scripts/notices: $out is empty" >&2; exit 1; }
+
+# A file of a crate's C sources, under a heading: `vendored TITLE CRATE FILE`
+# (the version Cargo.lock has).
+vendored() {
+    local version files
+    version=$(sed -n "/^name = \"$2\"\$/{n;s/^version = \"\(.*\)\"/\1/p;}" Cargo.lock)
+    files=("${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/"$2-$version/$3")
+    printf '\n\n%s\n------------------------------------------------------------------------\n\n' "$1"
+    cat "${files[0]}"
+}
+if [ "$1" = server ]; then
+    case "$target" in
+    *-linux-*) vendored "OpenSSL (Apache-2.0), built into panda (not into panda-site)" openssl-src openssl/LICENSE.txt >>"$out" ;;
+    esac
+    case "$target" in
+    *-musl) vendored "mimalloc (MIT), the memory allocator of the musl builds" libmimalloc-sys c_src/mimalloc/v3/LICENSE >>"$out" ;;
+    esac
+fi
 {
     printf '\n\nWeb assets compiled into para, the Site view'"'"'s generator\n'
     printf '========================================================\n'

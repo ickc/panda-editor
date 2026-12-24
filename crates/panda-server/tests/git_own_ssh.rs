@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use common::test_system::{self, posix};
 use common::{Client, Server, start_sync};
 use panda_server::git::SyncBy;
 use serde_json::{Value, json};
@@ -55,7 +56,7 @@ struct World {
 
 async fn world() -> World {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = panda_core::paths::real(dir.path()).unwrap();
     let data = root.join("panda-data");
     let by = SyncBy::own_in_file(&data);
     let SyncBy::Own(own) = &by else { panic!() };
@@ -73,7 +74,7 @@ async fn world() -> World {
     git(lib, &["add", "-A"]);
     git(lib, &["commit", "-q", "-m", "first"]);
     git(lib, &["push", "-q", bare.to_str().unwrap(), "main"]);
-    let url = format!("ssh://127.0.0.1:{}{}", sshd.port, bare.display());
+    let url = format!("ssh://127.0.0.1:{}{}", sshd.port, posix(&bare));
     git(lib, &["remote", "add", "origin", &url]);
     git(lib, &["config", "branch.main.remote", "origin"]);
     git(lib, &["config", "branch.main.merge", "refs/heads/main"]);
@@ -290,7 +291,7 @@ async fn an_answer_counts_only_for_the_host_it_was_about() {
     let a = c1.request(json!({"t": "git-host"})).await;
     let shown = a["git-host"]["host"].clone();
     assert_eq!(shown["host"], "127.0.0.1", "{a}");
-    let url = format!("ssh://localhost:{}{}", w.sshd.port, w.bare.display());
+    let url = format!("ssh://localhost:{}{}", w.sshd.port, posix(&w.bare));
     git(w.s.library.path(), &["config", "remote.origin.url", &url]);
     let mut c2 = Client::connect(&w.s).await;
     let a = c2.request(json!({"t": "git-sync"})).await;

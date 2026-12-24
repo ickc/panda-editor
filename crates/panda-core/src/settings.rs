@@ -17,6 +17,8 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::coordinated::Coordinated;
+use crate::paths;
+use crate::private;
 use crate::render::DEFAULT_FORMAT;
 use crate::save;
 
@@ -229,6 +231,10 @@ fn read_file(
     c: Option<&Coordinated>,
 ) -> (io::Result<String>, &'static str) {
     let read = |file: &Path| match c {
+        // (`.panda` a link to a server: not followed)
+        None if !paths::stays_on_disk(root, file) => {
+            Err(io::Error::other("it leads to another disk or a server"))
+        }
         None => fs::read_to_string(file),
         Some(c) => c.read(file, |at| fs::read_to_string(at)),
     };
@@ -250,18 +256,15 @@ fn read_file(
 /// a folder that cannot be written keeps the old name, and nothing is said
 /// (it is read by that name as well).
 fn rename_old(root: &Path, c: Option<&Coordinated>) -> bool {
-    let own = root
-        .join(".panda")
-        .canonicalize()
-        .is_ok_and(|d| d.starts_with(root));
+    let own = paths::real_in(root, &root.join(".panda")).is_ok_and(|d| d.starts_with(root));
     let new = root.join(SETTINGS_FILE);
     if !own || new.exists() {
         return false;
     }
     let old = root.join(OLD_SETTINGS_FILE);
     match c {
-        None => fs::rename(old, new).is_ok(),
-        Some(c) => c.moving(&old, &new, |a, b| fs::rename(a, b)).is_ok(),
+        None => crate::save::rename(&old, &new).is_ok(),
+        Some(c) => c.moving(&old, &new, crate::save::rename).is_ok(),
     }
 }
 
@@ -275,7 +278,7 @@ fn create(root: &Path, c: Option<&Coordinated>) -> io::Result<String> {
         Some(c) => c.write(&dir, |at| fs::create_dir_all(at))?,
     }
     // (the folder must still be the library's: not a symbolic link out)
-    if !dir.canonicalize()?.starts_with(root) {
+    if !paths::real_in(root, &dir)?.starts_with(root) {
         return Err(io::Error::other(".panda leads out of the library"));
     }
     let text = format!("{NEW_FILE}\nid = \"{id}\"\nformat = \"{DEFAULT_FORMAT}\"\n");
@@ -345,7 +348,7 @@ pub(crate) fn canonical_to_be(path: &Path) -> Result<PathBuf, String> {
     let mut rest = Vec::new();
     let mut at = path.as_path();
     loop {
-        match at.canonicalize() {
+        match paths::real(at) {
             Ok(c) => {
                 let mut out = c;
                 for part in rest.iter().rev() {
@@ -486,25 +489,24 @@ pub fn library_data_dir(
     // created inside the library...
     let to_be = canonical_to_be(data).map_err(Refused)?;
     refuse_nesting(&to_be, library).map_err(Refused)?;
-    fs::create_dir_all(&to_be).map_err(|e| Io(format!("{}: {e}", to_be.display())))?;
+    let open = private::make_folder(&to_be).map_err(|e| Io(format!("{}: {e}", to_be.display())))?;
     // ...and again once it exists (a symbolic link made meanwhile)
-    let data = to_be
-        .canonicalize()
-        .map_err(|e| Io(format!("{}: {e}", to_be.display())))?;
+    let data = paths::real(&to_be).map_err(|e| Io(format!("{}: {e}", to_be.display())))?;
     refuse_nesting(&data, library).map_err(Refused)?;
     let (dir, note) = history_folder(&data, library, id);
-    fs::create_dir_all(&dir).map_err(|e| Io(format!("{}: {e}", dir.display())))?;
-    Ok((dir, note))
+    let own = private::make_folder(&dir).map_err(|e| Io(format!("{}: {e}", dir.display())))?;
+    Ok((dir, note.or(open).or(own)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_system::{Access, access};
 
     #[test]
     fn made_once_then_read() {
         let v = tempfile::tempdir().unwrap();
-        let root = v.path().canonicalize().unwrap();
+        let root = crate::paths::real(v.path()).unwrap();
         let s = load(&root);
         assert!(s.notes.is_empty(), "{:?}", s.notes);
         assert_eq!(s.id.len(), 32);
@@ -527,7 +529,7 @@ mod tests {
     #[test]
     fn the_trash_is_ignored_by_git() {
         let v = tempfile::tempdir().unwrap();
-        let root = v.path().canonicalize().unwrap();
+        let root = crate::paths::real(v.path()).unwrap();
         load(&root);
         let ignore = root.join(".panda/.gitignore");
         let text = fs::read_to_string(&ignore).unwrap();
@@ -542,12 +544,11 @@ mod tests {
         ignore_trash(&root.join(".panda"), None);
         assert_eq!(fs::read_to_string(&ignore).unwrap(), "mine\n");
         // a link in its place, even one to nothing, is not written through
-        #[cfg(unix)]
         {
             fs::remove_file(&ignore).unwrap();
             let outside = tempfile::tempdir().unwrap();
             let target = outside.path().join("elsewhere");
-            std::os::unix::fs::symlink(&target, &ignore).unwrap();
+            crate::test_system::symlink(&target, &ignore);
             ignore_trash(&root.join(".panda"), None);
             assert!(!target.exists());
         }
@@ -557,7 +558,7 @@ mod tests {
     #[test]
     fn a_new_folder_gets_the_new_name() {
         let v = tempfile::tempdir().unwrap();
-        let root = v.path().canonicalize().unwrap();
+        let root = crate::paths::real(v.path()).unwrap();
         let s = load(&root);
         assert_eq!(s.file, SETTINGS_FILE);
         assert!(root.join(SETTINGS_FILE).is_file());
@@ -570,7 +571,7 @@ mod tests {
     #[test]
     fn the_old_name_is_read_and_renamed() {
         let v = tempfile::tempdir().unwrap();
-        let root = v.path().canonicalize().unwrap();
+        let root = crate::paths::real(v.path()).unwrap();
         fs::create_dir(root.join(".panda")).unwrap();
         let text = "# mine\nid = \"old-id\"\nformat = \"pfm+wikilinks_title_after_pipe\"\n";
         fs::write(root.join(OLD_SETTINGS_FILE), text).unwrap();
@@ -609,7 +610,7 @@ mod tests {
     #[test]
     fn with_both_names_the_new_one_is_read() {
         let v = tempfile::tempdir().unwrap();
-        let root = v.path().canonicalize().unwrap();
+        let root = crate::paths::real(v.path()).unwrap();
         fs::create_dir(root.join(".panda")).unwrap();
         fs::write(root.join(OLD_SETTINGS_FILE), "id = \"old\"\n").unwrap();
         fs::write(root.join(SETTINGS_FILE), "id = \"new\"\n").unwrap();
@@ -623,19 +624,17 @@ mod tests {
 
     /// A folder that cannot be written keeps the old name, read by it, and
     /// nothing is said.
-    #[cfg(unix)]
     #[test]
     fn an_old_name_that_cannot_be_renamed_is_read() {
-        use std::os::unix::fs::PermissionsExt;
         let v = tempfile::tempdir().unwrap();
-        let root = v.path().canonicalize().unwrap();
+        let root = crate::paths::real(v.path()).unwrap();
         let panda = root.join(".panda");
         fs::create_dir(&panda).unwrap();
         fs::write(root.join(OLD_SETTINGS_FILE), "id = \"kept\"\n").unwrap();
-        fs::set_permissions(&panda, fs::Permissions::from_mode(0o555)).unwrap();
+        access(&panda, Access::ReadOnly);
         let s = load(&root);
         let renamed = root.join(SETTINGS_FILE).exists();
-        fs::set_permissions(&panda, fs::Permissions::from_mode(0o755)).unwrap();
+        access(&panda, Access::Mine);
         // (as root, permissions do not stop the rename: nothing to test)
         if renamed {
             return;
@@ -647,14 +646,13 @@ mod tests {
 
     /// A `.panda` that leads out of the folder: the old file there is read
     /// (as before the rename) but not renamed through the link.
-    #[cfg(unix)]
     #[test]
     fn an_old_name_through_a_link_out_is_not_renamed() {
         let v = tempfile::tempdir().unwrap();
-        let root = v.path().canonicalize().unwrap();
+        let root = crate::paths::real(v.path()).unwrap();
         let outside = tempfile::tempdir().unwrap();
         fs::write(outside.path().join("vault.toml"), "id = \"out\"\n").unwrap();
-        std::os::unix::fs::symlink(outside.path(), root.join(".panda")).unwrap();
+        crate::test_system::symlink(outside.path(), root.join(".panda"));
         assert_eq!(load(&root).id, "out");
         assert!(outside.path().join("vault.toml").is_file());
         assert!(!outside.path().join("library.toml").exists());
@@ -663,7 +661,7 @@ mod tests {
     #[test]
     fn peek_never_makes_the_file() {
         let v = tempfile::tempdir().unwrap();
-        let root = v.path().canonicalize().unwrap();
+        let root = crate::paths::real(v.path()).unwrap();
         let s = peek(&root);
         assert_eq!(s.id, path_id(&root));
         assert!(s.notes[0].contains("has no"), "{:?}", s.notes);
@@ -675,7 +673,7 @@ mod tests {
     #[test]
     fn a_bad_file_is_reported_not_fatal() {
         let v = tempfile::tempdir().unwrap();
-        let root = v.path().canonicalize().unwrap();
+        let root = crate::paths::real(v.path()).unwrap();
         fs::create_dir(root.join(".panda")).unwrap();
         for bad in ["id = ", "id = \"../../etc\"", "format = \"pfm\"", "id = 7"] {
             fs::write(root.join(SETTINGS_FILE), bad).unwrap();
@@ -690,15 +688,13 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_read_only_library_gets_an_identifier_from_its_path() {
-        use std::os::unix::fs::PermissionsExt;
         let v = tempfile::tempdir().unwrap();
-        let root = v.path().canonicalize().unwrap();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o555)).unwrap();
+        let root = crate::paths::real(v.path()).unwrap();
+        access(&root, Access::ReadOnly);
         let s = load(&root);
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        access(&root, Access::Mine);
         // (as root, permissions do not stop the write: nothing to test)
         if root.join(SETTINGS_FILE).exists() {
             return;
@@ -710,7 +706,7 @@ mod tests {
     #[test]
     fn data_folder_never_in_the_library() {
         let t = tempfile::tempdir().unwrap();
-        let top = t.path().canonicalize().unwrap();
+        let top = crate::paths::real(t.path()).unwrap();
         let library = top.join("library");
         fs::create_dir(&library).unwrap();
         let ok = library_data_dir(&top.join("data/new"), &library, "x1").unwrap();
@@ -726,10 +722,9 @@ mod tests {
             assert!(e.to_string().contains(why), "{}: {e}", data.display());
         }
         assert!(!library.join("sub").exists(), "a refused folder was made");
-        #[cfg(unix)]
         {
             // through a symbolic link to the library
-            std::os::unix::fs::symlink(&library, top.join("link")).unwrap();
+            crate::test_system::symlink(&library, top.join("link"));
             let e = library_data_dir(&top.join("link/data"), &library, "x1").unwrap_err();
             assert!(e.to_string().contains("inside the library"), "{e}");
         }
@@ -742,7 +737,7 @@ mod tests {
     #[test]
     fn a_file_opened_alone_and_the_data_folder() {
         let t = tempfile::tempdir().unwrap();
-        let top = t.path().canonicalize().unwrap();
+        let top = crate::paths::real(t.path()).unwrap();
         let file = top.join("a.md");
         fs::write(&file, "x").unwrap();
         let s = lone(&file);
@@ -762,7 +757,7 @@ mod tests {
     fn a_library_may_say_format_on_save() {
         use crate::user::OnOff;
         let v = tempfile::tempdir().unwrap();
-        let root = v.path().canonicalize().unwrap();
+        let root = crate::paths::real(v.path()).unwrap();
         // made: says nothing (the person's setting is followed)
         let s = load(&root);
         assert_eq!(s.format_on_save, None);

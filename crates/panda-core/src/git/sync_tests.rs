@@ -7,6 +7,7 @@
 use super::ssh::{Connect, Ended, Limits, Ssh};
 use super::sync::{Failed, SyncError, SyncStep, Synced};
 use super::*;
+use crate::test_system::{environment, killed_here, posix, script as script_at};
 use git2::{ObjectType, Oid};
 use std::collections::BTreeMap;
 use std::process::Command;
@@ -92,6 +93,14 @@ fn body(mode: Mode) -> &'static str {
     }
 }
 
+/// The stand-in's environment.
+fn test_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let mut env = environment();
+    env.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
+    env.push(("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()));
+    env
+}
+
 pub(crate) fn stand_in(dir: &Path, mode: Mode) -> Ssh {
     let bin = dir.join(format!("bin-{mode:?}"));
     fs::create_dir_all(&bin).unwrap();
@@ -99,46 +108,11 @@ pub(crate) fn stand_in(dir: &Path, mode: Mode) -> Ssh {
     let body = body(mode);
     let script = format!(
         "#!/bin/bash\nprintf '%s\\n' \"$*\" >> '{}'\nfor a; do last=$a; done\n{body}\n",
-        log.display()
+        posix(&log)
     );
-    let p = bin.join("ssh");
-    install(&p, &script);
     Ssh {
-        program: p,
-        env: vec![
-            ("PATH".into(), std::env::var_os("PATH").unwrap_or_default()),
-            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-            ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
-        ],
-    }
-}
-
-/// A stand-in's program written (once: unchanged, it is not written
-/// again), then run once until the system runs it: another test's thread
-/// that forks while this one writes holds the file open for writing
-/// until its child runs its own program ("Text file busy").
-pub(crate) fn install(p: &Path, script: &str) {
-    let script = format!(
-        "#!/bin/bash\n[ -n \"$PANDA_STAND_IN_PROBE\" ] && exit 0\n{}",
-        script.trim_start_matches("#!/bin/bash\n")
-    );
-    if fs::read_to_string(p).ok().as_deref() != Some(script.as_str()) {
-        let tmp = p.with_extension("tmp");
-        fs::write(&tmp, &script).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        fs::rename(&tmp, p).unwrap();
-    }
-    for _ in 0..200 {
-        match Command::new(p).env("PANDA_STAND_IN_PROBE", "1").status() {
-            Err(e) if e.raw_os_error() == Some(26) => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            _ => return,
-        }
+        program: script_at(&bin.join("ssh"), &script),
+        env: test_env(),
     }
 }
 
@@ -220,7 +194,7 @@ impl World {
     /// A remote with one commit (`README.md`), or none.
     pub fn new(seeded: bool) -> World {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = crate::paths::real(dir.path()).unwrap();
         let bare = root.join("remote.git");
         git(
             &root,
@@ -291,9 +265,9 @@ impl World {
     pub fn url(&self) -> String {
         #[cfg(feature = "own-ssh")]
         if let Some(o) = &self.own {
-            return format!("ssh://127.0.0.1:{}{}", o.sshd.port, self.bare.display());
+            return format!("ssh://127.0.0.1:{}{}", o.sshd.port, posix(&self.bare));
         }
-        format!("ssh://test{}", self.bare.display())
+        format!("ssh://test{}", posix(&self.bare))
     }
 
     pub fn sync(&self, who: &Path) -> std::result::Result<Synced, SyncError> {
@@ -355,6 +329,12 @@ fn ident(dir: &Path, name: &str) {
     );
     git(dir, &["config", "commit.gpgsign", "false"]);
     git(dir, &["config", "core.autocrlf", "false"]);
+    // (Git for Windows' own, for a path over 260 letters)
+    git(dir, &["config", "core.longpaths", "true"]);
+    // git's commit starts its maintenance in the background, which (seen
+    // with 2.56) may remove an emptied folder of objects as libgit2 writes
+    // one into it: refused, and right the next time
+    git(dir, &["config", "maintenance.auto", "false"]);
 }
 
 /// Where a person's syncs keep their journal: a folder beside the
@@ -366,7 +346,7 @@ fn journal(who: &Path) -> PathBuf {
 }
 
 fn found(root: &Path) -> Repo {
-    match find(&root.canonicalize().unwrap()) {
+    match find(&crate::paths::real(root).unwrap()) {
         Found::Repository(r) => r,
         Found::None => panic!("no repository at {}", root.display()),
         Found::Refused(why) => panic!("refused: {why}"),
@@ -425,7 +405,7 @@ fn a_sync_runs_panda_s_command_line_only() {
     assert_eq!(s.sent, 1);
     assert_eq!(w.remote_head(), Some(head(&a)));
     let log = read(&w.root.join("ssh.log"));
-    let bare = w.bare.display();
+    let bare = posix(&w.bare);
     let fixed = "-o BatchMode=yes -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes \
                  -o PermitLocalCommand=no -T -o ConnectTimeout=2 -- test";
     assert_eq!(
@@ -543,8 +523,8 @@ fn only_ssh_addresses_of_the_two_forms_are_synced() {
     let witness = w.root.join("witness");
     for url in [
         w.bare.display().to_string(),
-        format!("file://{}", w.bare.display()),
-        format!("ext::sh -c touch% {}", witness.display()),
+        format!("file://{}", posix(&w.bare)),
+        format!("ext::sh -c touch% {}", posix(&witness)),
         "https://github.com/example/notes.git".to_string(),
         "ssh://-oProxyCommand=touch%20x/y".to_string(),
         "-oProxyCommand=touch:x".to_string(),
@@ -566,7 +546,7 @@ both! {
 fn a_configuration_that_would_change_what_runs_or_where_is_refused() {
     let w = World::new(true);
     let witness = w.root.join("witness");
-    let touch = format!("touch {}", witness.display());
+    let touch = format!("touch {}", posix(&witness));
     for (k, v, words, i) in [
         ("remote.origin.pushurl", w.url(), "pushurl"),
         ("remote.origin.uploadpack", touch.clone(), "uploadpack"),
@@ -627,7 +607,7 @@ fn no_upstream_and_a_library_inside_the_repository_are_said() {
     );
     git(&a, &["config", "branch.main.merge", "refs/heads/main"]);
     fs::create_dir(a.join("sub")).unwrap();
-    let inner = match find(&a.join("sub").canonicalize().unwrap()) {
+    let inner = match find(&crate::paths::real(&a.join("sub")).unwrap()) {
         Found::Repository(r) => r,
         _ => panic!(),
     };
@@ -1057,12 +1037,14 @@ fn a_file_too_large_to_write_is_refused() {
 both! {
 /// A file git would change on its way out of a commit (a filter, as Git
 /// LFS's; line endings made CRLF): Panda writes bytes as they are, so it
-/// is git's to bring in. Refused whole, nothing written.
+/// is git's to bring in. Refused whole, nothing written. (Line endings are
+/// converted on Windows: `line_endings_of_git_for_windows`.)
 fn a_file_git_would_change_on_its_way_out_is_refused() {
-    for (attributes, what) in [
-        ("*.md filter=lfs\n", "a filter"),
-        ("*.md text eol=crlf\n", "CRLF"),
-    ] {
+    let mut refused = vec![("*.md filter=lfs\n", "a filter")];
+    if !cfg!(windows) {
+        refused.push(("*.md text eol=crlf\n", "CRLF"));
+    }
+    for (attributes, what) in refused {
         let w = World::new(true);
         let a = w.person("a");
         let b = w.person("b");
@@ -1081,6 +1063,40 @@ fn a_file_git_would_change_on_its_way_out_is_refused() {
         );
         assert_eq!(files(&b), before, "{attributes}");
     }
+}
+}
+
+#[cfg(windows)]
+both! {
+/// Git for Windows' `core.autocrlf=true`: what comes is written with CRLF,
+/// what changed on both sides on different lines is merged all the same,
+/// and git sees nothing changed; the commits have LF.
+fn line_endings_of_git_for_windows() {
+    let w = World::new(true);
+    let a = w.person("a");
+    let b = w.person("b");
+    git(&b, &["config", "core.autocrlf", "true"]);
+    let lines = |first: &str, last: &str| format!("{first}\n2\n3\n4\n5\n6\n{last}\n");
+    w.commit(&a, &[("Ideas.md", Some(&lines("1", "7")))], "a note");
+    w.sync(&a).unwrap();
+    w.sync(&b).unwrap();
+    let at = b.join("Ideas.md");
+    let crlf = |s: String| s.replace('\n', "\r\n");
+    assert_eq!(std::fs::read_to_string(&at).unwrap(), crlf(lines("1", "7")));
+    w.commit(&a, &[("Ideas.md", Some(&lines("one", "7")))], "above");
+    w.sync(&a).unwrap();
+    w.commit(&b, &[("Ideas.md", Some(&crlf(lines("1", "seven"))))], "below");
+    w.sync(&b).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&at).unwrap(),
+        crlf(lines("one", "seven"))
+    );
+    assert_eq!(git(&b, &["status", "--porcelain"]), "");
+    w.sync(&a).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(a.join("Ideas.md")).unwrap(),
+        lines("one", "seven")
+    );
 }
 }
 
@@ -1363,11 +1379,10 @@ fn stand_in_with(dir: &Path, name: &str, prelude: &str) -> Ssh {
     let mut ssh = stand_in(dir, Mode::Ok);
     let p = dir.join(format!("bin-{name}")).join("ssh");
     fs::create_dir_all(p.parent().unwrap()).unwrap();
-    install(
+    ssh.program = script_at(
         &p,
         &format!("for a; do last=$a; done\n{prelude}\nexec sh -c \"$last\"\n"),
     );
-    ssh.program = p;
     ssh
 }
 
@@ -1473,7 +1488,6 @@ fn the_same_lines_saved_while_the_sync_writes_keep_both() {
 /// drop runs, no lock removed by Rust) at a step of the writing, the
 /// person saves a line, then Sync now: the resumed journal merges the
 /// line with what came, reports what it wrote, and the branch moves.
-#[cfg(unix)]
 #[test]
 fn a_real_kill_then_a_save_then_sync_now_keeps_both() {
     // (the child: the sync, killed at the step named)
@@ -1491,15 +1505,7 @@ fn a_real_kill_then_a_save_then_sync_now_keeps_both() {
             None,
             &mut |s| {
                 if format!("{s:?}") == at {
-                    let _ = rustix::process::kill_process(
-                        rustix::process::getpid(),
-                        rustix::process::Signal::KILL,
-                    );
-                    // (a Mac may let this thread run on for a moment:
-                    // nothing more is to be written)
-                    loop {
-                        std::thread::park();
-                    }
+                    killed_here();
                 }
                 false
             },
@@ -1535,7 +1541,6 @@ fn a_real_kill_then_a_save_then_sync_now_keeps_both() {
 /// A sync of `b` in a process of its own, killed by `SIGKILL` at the step
 /// `at` (the test binary run again: the child's part of
 /// `a_real_kill_then_a_save_then_sync_now_keeps_both`).
-#[cfg(unix)]
 fn killed_at(w: &World, b: &Path, at: &str) {
     let child = Command::new(std::env::current_exe().unwrap())
         .args([
@@ -1549,8 +1554,17 @@ fn killed_at(w: &World, b: &Path, at: &str) {
         .env("PANDA_TEST_KILL_AT", at)
         .output()
         .unwrap();
-    use std::os::unix::process::ExitStatusExt;
-    assert_eq!(child.status.signal(), Some(9), "{at}: {child:?}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(child.status.signal(), Some(9), "{at}: {child:?}");
+    }
+    #[cfg(windows)]
+    {
+        assert_eq!(child.status.code(), Some(1), "{at}: {child:?}");
+        let said = String::from_utf8_lossy(&child.stderr);
+        assert!(!said.contains("panicked"), "{at}: {said}");
+    }
 }
 
 /// A pack that leaves out an object the new history needs (a
@@ -1609,24 +1623,22 @@ fn a_pack_with_a_hole_is_not_believed() {
 /// through the server's own global configuration.
 fn serving_only(w: &World, list: &str) -> Ssh {
     fs::write(w.root.join("objects.list"), list).unwrap();
+    // (git's own `sh` runs it, on Windows too)
     let hook = w.root.join("hook.sh");
-    fs::write(
+    script_at(
         &hook,
-        format!(
-            "#!/bin/bash\ncat > /dev/null\nexec git pack-objects --stdout --quiet < '{}'\n",
-            w.root.join("objects.list").display()
+        &format!(
+            "cat > /dev/null\nexec git pack-objects --stdout --quiet < '{}'\n",
+            posix(&w.root.join("objects.list"))
         ),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    );
     let config = w.root.join("server.gitconfig");
     fs::write(
         &config,
-        format!("[uploadpack]\n\tpackObjectsHook = {}\n", hook.display()),
+        format!(
+            "[uploadpack]\n\tpackObjectsHook = {}\n",
+            crate::paths::slashed(&hook)
+        ),
     )
     .unwrap();
     let mut ssh = stand_in(&w.root, Mode::Ok);
@@ -1928,7 +1940,6 @@ fn a_damaged_journal_is_set_aside_and_said() {
 /// Sync now, which takes the files that already hold what comes as its
 /// own: a real kill half way, the journal deleted, Sync now: synced,
 /// nothing refused, nothing lost, `git status` clean.
-#[cfg(unix)]
 #[test]
 fn a_journal_lost_after_a_real_kill_heals_at_the_next_sync() {
     for (at, merge) in [
@@ -2305,7 +2316,6 @@ fn a_sync_under_way_elsewhere_is_said_in_words() {
 
 both! {
 /// A link in the library where a file comes (p17): its own words.
-#[cfg(unix)]
 fn a_link_where_a_file_comes_is_said_as_a_link() {
     let w = World::new(true);
     let a = w.person("a");
@@ -2319,7 +2329,7 @@ fn a_link_where_a_file_comes_is_said_as_a_link() {
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("x.md"), "x\n").unwrap();
     fs::remove_dir_all(b.join("notes")).unwrap();
-    std::os::unix::fs::symlink(&outside, b.join("notes")).unwrap();
+    crate::test_system::symlink(&outside, b.join("notes"));
     let e = w.sync(&b).unwrap_err();
     assert!(e.message.contains("notes is a link here"), "{}", e.message);
     assert_eq!(read(&outside.join("x.md")), "x\n");
@@ -2329,7 +2339,6 @@ fn a_link_where_a_file_comes_is_said_as_a_link() {
 /// A link made in the git folder while the fetch runs (by a local
 /// program; here the stand-in `ssh`) is found just before the
 /// remote-tracking branch is written: nothing written through it.
-#[cfg(unix)]
 #[test]
 fn a_link_made_in_the_git_folder_during_the_fetch_is_found_before_the_write() {
     let w = World::new(true);
@@ -2345,9 +2354,9 @@ fn a_link_made_in_the_git_folder_during_the_fetch_is_found_before_the_write() {
         &w.root,
         "plant",
         &format!(
-            "if [ ! -L '{l}' ]; then mv '{l}' '{o}/was'; ln -s '{o}' '{l}'; fi",
-            l = logs.display(),
-            o = outside.display()
+            "export MSYS=winsymlinks:nativestrict; if [ ! -L '{l}' ]; then mv '{l}' '{o}/was'; ln -s '{o}' '{l}'; fi",
+            l = posix(&logs),
+            o = posix(&outside)
         ),
     );
     let e = w

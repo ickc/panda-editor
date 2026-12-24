@@ -572,6 +572,50 @@ async fn http_routes_and_headers() {
     assert!(status == 403 || status == 404);
 }
 
+/// What only Windows makes of a request's path: a stream, a device, a
+/// drive, `\\` as a separator, a second spelling of a name. The library's
+/// files and the page's are served by their own names alone.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_windows_path_serves_nothing_else() {
+    let s = start().await;
+    std::fs::write(s.file("a.md"), "a").unwrap();
+    std::fs::create_dir_all(s.file("sub")).unwrap();
+    std::fs::write(s.file("sub/b.md"), "b").unwrap();
+    assert_eq!(http_get(s.addr, "/library/sub/b.md", &[]).await.0, 200);
+    for name in [
+        "A.md",
+        "a.md.",
+        "a.md%20",
+        "a.md::$DATA",
+        "a.md%3A%3A%24DATA",
+        "sub%5Cb.md",
+        "sub%2Fb.md%5C..%5C..%5Ca.md",
+        "..%5Ca.md",
+        "nul",
+        "con.md",
+        "C%3A%5CWindows%5Cwin.ini",
+        "C:/Windows/win.ini",
+        "%5C%5Clocalhost%5CC$%5CWindows%5Cwin.ini",
+        "%5C%5C%3F%5CC%3A%5CWindows%5Cwin.ini",
+    ] {
+        let (status, _) = http_get(s.addr, &format!("/library/{name}"), &[]).await;
+        assert!((400..500).contains(&status), "/library/{name}: {status}");
+        let (status, body) = http_get(s.addr, &format!("/{name}"), &[]).await;
+        assert!((400..500).contains(&status), "/{name}: {status} {body}");
+        let (status, _) = http_get(s.addr, &format!("/assets/{name}"), &[]).await;
+        assert!((400..500).contains(&status), "/assets/{name}: {status}");
+    }
+    for name in [
+        "index.html::$DATA",
+        "index.html.",
+        "assets%5C..%5Cindex.html",
+    ] {
+        let (status, _) = http_get(s.addr, &format!("/{name}"), &[]).await;
+        assert!((400..500).contains(&status), "/{name}: {status}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn websocket_only_from_this_servers_page() {
     let s = start().await;
@@ -679,17 +723,17 @@ fn insert_is_a_change_set() {
     assert_eq!(set.len(), 3);
 }
 
-/// The command itself: stopped (SIGTERM, as a service manager stops it)
-/// within the pause before a save, it saves before it ends.
-#[cfg(unix)]
+/// The command itself: stopped (SIGTERM, as a service manager stops it;
+/// Ctrl-Break on Windows) within the pause before a save, it saves before
+/// it ends.
 #[tokio::test(flavor = "multi_thread")]
-async fn sigterm_saves_first() {
+async fn stopped_it_saves_first() {
     use std::io::BufRead;
     use std::process::{Command, Stdio};
     let library = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
     std::fs::write(library.path().join("a.md"), "a\n").unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_panda"))
+    let mut child = stoppable(&mut Command::new(env!("CARGO_BIN_EXE_panda")))
         .args([
             "serve",
             library.path().to_str().unwrap(),
@@ -733,12 +777,7 @@ async fn sigterm_saves_first() {
     c.request(json!({"t": "push", "path": "a.md", "version": 0,
         "updates": [{"client": "c", "changes": insert(2, 2, "b")}]}))
         .await;
-    let killed = Command::new("kill")
-        .args(["-TERM", &child.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(killed.success());
-    assert!(child.wait().unwrap().success());
+    Running(child).stop();
     assert_eq!(
         std::fs::read_to_string(library.path().join("a.md")).unwrap(),
         "a\nb"
@@ -996,9 +1035,7 @@ async fn a_look_chosen_is_written_in_the_persons_settings() {
     let own = config.path().join("own.json");
     std::fs::write(&own, "{ \"indent\":2,  \"read\": {\"size\": 20} }\n").unwrap();
     std::fs::remove_file(&file).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&own, &file).unwrap();
-    #[cfg(unix)]
+    test_system::symlink(&own, &file);
     {
         let a = d
             .request(json!({"t": "look", "look": {"ground": "paper"}}))

@@ -164,7 +164,7 @@ async fn a_reported_change_reaches_the_open_note_and_the_list() {
     // as the iOS application's file presenter hears of them, by the
     // library's real path (`Running::changed` sees to that; a Mac's
     // temporary folder is reached through a link)
-    let real = |name| s.file("").canonicalize().unwrap().join(name);
+    let real = |name| panda_core::paths::real(&s.file("")).unwrap().join(name);
     let (state, paths) = (s.state.clone(), vec![real("a.md"), real("b.md")]);
     tokio::task::spawn_blocking(move || state.report(paths))
         .await

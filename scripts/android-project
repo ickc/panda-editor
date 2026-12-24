@@ -1,0 +1,15 @@
+#!/bin/sh
+# Tauri's Android project, generated anew (crates/panda-ios/gen/android, not
+# kept in the repository), with Panda's own files laid over it: the manifest
+# and what it names, the activity and the icons. BUILDING.md says what
+# building needs.
+#
+#   scripts/android-project
+set -eu
+cd "$(dirname "$0")/../crates/panda-ios"
+rm -rf gen/android
+cargo tauri android init --ci
+cp -R android/. gen/android/
+icons=$(mktemp -d)
+cargo tauri icon -o "$icons" ../panda-app/icons/icon.png
+cp -R "$icons/android/." gen/android/app/src/main/res/

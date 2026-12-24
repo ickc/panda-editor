@@ -33,11 +33,15 @@ works, and on which platforms.
 | **Mac** with an Intel processor | [Panda.app](https://github.com/ickc/panda-editor/releases/download/continuous/Panda-macos-x86_64.zip) |
 | **Linux** (x86-64) | [panda-linux-x86_64.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-linux-x86_64.tar.gz) |
 | **Linux** (ARM) | [panda-linux-aarch64.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-linux-aarch64.tar.gz) |
+| **Alpine** and other musl systems (x86-64) | [panda-linux-x86_64-musl.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-linux-x86_64-musl.tar.gz) |
+| **Alpine** and other musl systems (ARM) | [panda-linux-aarch64-musl.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-linux-aarch64-musl.tar.gz) |
+| **Windows** 10 or 11 (Intel or AMD) | [panda-windows-x86_64.zip](https://github.com/ickc/panda-editor/releases/download/continuous/panda-windows-x86_64.zip) |
 | **Mac, in a browser** (Apple silicon) | [panda-macos-arm64.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-macos-arm64.tar.gz) |
 | **Mac, in a browser** (Intel) | [panda-macos-x86_64.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-macos-x86_64.tar.gz) |
 
 Which Mac you have is in Apple menu > About This Mac: "Chip: Apple …"
-is Apple silicon, "Processor: … Intel …" is Intel.
+is Apple silicon, "Processor: … Intel …" is Intel. Panda needs macOS 15 or
+later.
 
 **The Mac application** is not signed by Apple's programme yet, so macOS
 stops it the first time: open it once, then choose "Open Anyway" in System
@@ -52,12 +56,31 @@ curl -fsSL https://github.com/ickc/panda-editor/releases/download/continuous/pan
 panda-linux-x86_64/panda try
 ```
 
-and `panda open path/to/folder` opens a folder of yours. It needs glibc 2.35
-or newer (on ARM, 2.39) and OpenSSL 3, as Ubuntu 22.04 and 24.04 have them.
+and `panda open path/to/folder` opens a folder of yours. It needs glibc 2.28
+or newer: RHEL 8 and its kin, Debian 10, Ubuntu 20.04 or later. OpenSSL is
+built in; which certificates are trusted is still the system's to say (its
+`ca-certificates` package, which a container may lack).
+
+The `-musl` builds are for Alpine Linux and other systems whose C library is
+musl, and run nowhere else; they need two of the system's libraries
+(`apk add gmp libstdc++`). Everywhere else take the ones above.
+
+**On Windows** it is the same program. Extract the `.zip` (right-click it,
+Extract All), open the folder `panda-windows-x86_64` in it, right-click there
+and choose Open in Terminal, then:
+
+```powershell
+.\panda try
+.\panda open C:\path\to\folder
+```
+
+Each prints an address to open in your browser. The program is not signed, so
+Windows may say that it protected your PC: More info, then Run anyway.
 
 These are the newest builds, made by GitHub from each change
 ([all of them, with checksums](https://github.com/ickc/panda-editor/releases/tag/continuous)).
-The iPhone and iPad application is built from source for now.
+The iPhone and iPad application is built from source for now, and the Android
+one too, or taken from a run of GitHub's (BUILDING.md).
 
 ## Read more
 

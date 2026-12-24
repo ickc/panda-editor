@@ -199,7 +199,7 @@ async fn run() -> Result<(), String> {
                 .into(),
         );
     };
-    let root = library.canonicalize().map_err(|e| e.to_string())?;
+    let root = panda_core::paths::real(&library).map_err(|e| e.to_string())?;
     let made_up = Arc::new(MadeUp {
         root: root.clone(),
         remote,

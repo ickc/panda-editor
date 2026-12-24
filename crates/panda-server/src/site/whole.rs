@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+use panda_core::paths;
 use parasite::{Options, Resource, Site, Trust};
 
 pub struct Whole {
@@ -97,13 +98,17 @@ impl Whole {
             return None;
         }
         let names = url.strip_suffix('/').unwrap_or(url);
-        if !names.is_empty() && names.split('/').any(|n| matches!(n, "" | "." | "..")) {
+        if !names.is_empty()
+            && (names
+                .split("/")
+                .any(|n| matches!(n, "" | "." | "..") || !paths::nameable(n)))
+        {
             return None;
         }
-        let root = self.options.output.as_ref()?.canonicalize().ok()?;
-        let at = root.join(names).canonicalize().ok()?;
+        let root = paths::real(self.options.output.as_ref()?).ok()?;
+        let at = paths::real_in(&root, &root.join(names)).ok()?;
         let file = match at.is_dir() {
-            true => at.join("index.html").canonicalize().ok()?,
+            true => paths::real_in(&root, &at.join("index.html")).ok()?,
             false => at,
         };
         (file.starts_with(&root) && file.is_file()).then_some(file)

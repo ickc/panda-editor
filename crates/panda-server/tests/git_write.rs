@@ -422,6 +422,11 @@ async fn the_flag_as_a_program() {
     all(target_os = "macos", target_arch = "x86_64"),
     ignore = "bounds a time: not on an Intel Mac"
 )]
+// (as slow on Windows; CI runs these tests in a release build too)
+#[cfg_attr(
+    all(windows, debug_assertions),
+    ignore = "bounds a time: in a release build only"
+)]
 async fn a_large_honest_commit_never_turns_git_off() {
     let lib = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
@@ -491,7 +496,9 @@ fn a_commits_budget_is_bounded_whatever_a_page_sends() {
 }
 
 /// A removed script Panda opens comes back executable, as in the last
-/// commit; a removed file Panda does not open is git's.
+/// commit; a removed file Panda does not open is git's. (Not on Windows,
+/// where no file is executable by a mode; the rest of it is tested in the
+/// core, `a_discard_brings_back_only_what_panda_opens`.)
 #[cfg(unix)]
 #[tokio::test]
 async fn a_discard_brings_back_only_what_panda_opens_with_its_mode() {

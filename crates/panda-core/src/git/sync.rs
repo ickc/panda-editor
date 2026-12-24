@@ -437,6 +437,7 @@ pub fn writable_path(p: &str) -> bool {
                 && c.len() <= 255
                 && !c.chars().any(|ch| ch.is_control() || ch == '\\')
                 && !reserved_name(c)
+                && crate::paths::nameable(c)
         })
 }
 
@@ -448,7 +449,13 @@ fn reserved_name(c: &str) -> bool {
         .collect::<String>()
         .to_lowercase();
     let folded = folded.trim_end_matches(['.', ' ']);
-    matches!(folded, ".git" | ".panda" | "git~1" | "panda~1")
+    // (the short name Windows gives, `~1` unless something had it)
+    let short = |name: &str| {
+        folded
+            .strip_prefix(name)
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    matches!(folded, ".git" | ".panda") || short("git~") || short("panda~")
 }
 
 /// The code points HFS+ ignores in a name (git's own list for `.git`).
@@ -1120,10 +1127,8 @@ impl Repo {
             }
         }
         // (appended to: no second name, as a commit's logs)
-        #[cfg(unix)]
-        if fs::symlink_metadata(self.commondir.join("logs").join(&up.tracking))
-            .is_ok_and(|m| std::os::unix::fs::MetadataExt::nlink(&m) > 1)
-        {
+        let log = self.commondir.join("logs").join(&up.tracking);
+        if fs::symlink_metadata(&log).is_ok_and(|m| super::names_of(&log, &m) > 1) {
             return Err(super::linked_words(&format!("logs/{}", up.tracking)));
         }
         // (libgit2 1.9's download writes `shallow`, by a lock, and removes
@@ -1327,7 +1332,8 @@ impl Repo {
         Ok(())
     }
 
-    /// What the disk holds at the repository's `path`.
+    /// What the disk holds at the repository's `path` (a file by the blob
+    /// git would make of it).
     fn on_disk(&self, path: &str) -> Result<OnDisk> {
         Ok(self.read_disk(path)?.0)
     }
@@ -1352,8 +1358,24 @@ impl Repo {
         fs::File::open(&at)
             .and_then(|f| f.take(super::COMMIT_FILE_MAX + 1).read_to_end(&mut bytes))
             .map_err(|e| format!("{path} could not be read: {e}."))?;
-        let id = Oid::hash_object(ObjectType::Blob, &bytes).map_err(|e| words(&e))?;
+        let config = self.settled_config()?;
+        let stored = self.as_stored(path, &bytes, &config)?;
+        let id = Oid::hash_object(ObjectType::Blob, &stored).map_err(|e| words(&e))?;
         Ok((OnDisk::File(id), Some(bytes)))
+    }
+
+    fn settled_config(&self) -> Result<git2::Config> {
+        self.repo
+            .config()
+            .and_then(|mut c| c.snapshot())
+            .map_err(|e| words(&e))
+    }
+
+    /// A commit's `bytes` written at the repository's `path`, as git
+    /// writes them out ([`Repo::put`]).
+    fn put_out(&self, path: &str, bytes: &[u8], exec: bool) -> Result<()> {
+        let config = self.settled_config()?;
+        self.put(path, &self.as_written(path, bytes, &config)?, exec)
     }
 
     /// The file system's own limits where the library is: the longest
@@ -1369,8 +1391,9 @@ impl Repo {
             ),
             Err(_) => (255, None),
         };
-        #[cfg(not(unix))]
-        let (name_max, free) = (255, None);
+        // (255 UTF-16 units, which is never fewer than 255 bytes)
+        #[cfg(windows)]
+        let (name_max, free) = (255, panda_windows::free_space(&self.workdir).ok());
         DiskLimits {
             name_max,
             path_max: PATH_MAX,
@@ -1647,14 +1670,16 @@ impl Repo {
                 }
             )));
         }
-        #[cfg(unix)]
         for d in &folders {
-            if rustix::fs::access(
+            #[cfg(unix)]
+            let may = rustix::fs::access(
                 d,
                 rustix::fs::Access::WRITE_OK | rustix::fs::Access::EXEC_OK,
             )
-            .is_err()
-            {
+            .is_ok();
+            #[cfg(windows)]
+            let may = panda_windows::may_write_in(d);
+            if !may {
                 let shown = d
                     .strip_prefix(&self.workdir)
                     .map_or_else(|_| d.display().to_string(), |r| r.display().to_string());
@@ -2018,7 +2043,7 @@ impl Repo {
             match (now == before, after, bytes) {
                 (true, Some(a), _) => {
                     let blob = self.repo.find_blob(a).map_err(|e| words(&e))?;
-                    self.put(&w.path, blob.content(), w.exec)?;
+                    self.put_out(&w.path, blob.content(), w.exec)?;
                     out.written.push(w.path.clone());
                 }
                 (true, None, _) => {
@@ -2027,21 +2052,22 @@ impl Repo {
                 }
                 // changed here and there: the conflict rule
                 (false, Some(a), Some(mine)) => {
+                    let stored = self.as_stored(&w.path, &mine, &self.settled_config()?)?;
                     let text = before.and_then(|b| {
                         let m = crate::merge::merge3(
                             &text_of(&self.repo, b)?,
-                            &bytes_text(&mine)?,
+                            &bytes_text(&stored)?,
                             &text_of(&self.repo, a)?,
                         );
                         (!m.conflict).then_some(m.text)
                     });
                     match text {
-                        Some(t) => self.put(&w.path, t.as_bytes(), w.exec)?,
+                        Some(t) => self.put_out(&w.path, t.as_bytes(), w.exec)?,
                         None => {
                             // (the person's text safe first)
                             let copy = copy_beside(&mine)?;
                             let blob = self.repo.find_blob(a).map_err(|e| words(&e))?;
-                            self.put(&w.path, blob.content(), w.exec)?;
+                            self.put_out(&w.path, blob.content(), w.exec)?;
                             out.written.push(copy.clone());
                             out.copies.push(Copy {
                                 path: w.path.clone(),
@@ -2055,7 +2081,7 @@ impl Repo {
                 // removed here meanwhile, changed there: the changed one kept
                 (false, Some(a), None) => {
                     let blob = self.repo.find_blob(a).map_err(|e| words(&e))?;
-                    self.put(&w.path, blob.content(), w.exec)?;
+                    self.put_out(&w.path, blob.content(), w.exec)?;
                     out.written.push(w.path.clone());
                     out.kept.push(Kept {
                         path: w.path.clone(),
@@ -2274,13 +2300,11 @@ impl Repo {
             index.write().map_err(|e| words(&e))?;
         }
         if !existed {
-            fs::rename(&fresh, &lock_path).map_err(|e| e.to_string())?;
+            crate::save::rename(&fresh, &lock_path).map_err(|e| e.to_string())?;
             fresh_lock.armed = false;
         }
-        fs::File::open(&lock_path)
-            .and_then(|f| f.sync_all())
-            .map_err(|e| e.to_string())?;
-        fs::rename(&lock_path, &index_path).map_err(|e| e.to_string())?;
+        crate::save::sync_file(&lock_path).map_err(|e| e.to_string())?;
+        crate::save::rename(&lock_path, &index_path).map_err(|e| e.to_string())?;
         lock.armed = false;
         if let Ok(d) = fs::File::open(&self.gitdir) {
             let _ = d.sync_all();
@@ -2438,7 +2462,8 @@ fn write_journal(at: &Path, j: &Journal) -> Result<()> {
         .and_then(|()| f.sync_all())
         .map_err(|e| format!("Panda’s journal could not be written: {e}."))?;
     drop(f);
-    fs::rename(&tmp, at).map_err(|e| format!("Panda’s journal could not be written: {e}."))?;
+    crate::save::rename(&tmp, at)
+        .map_err(|e| format!("Panda’s journal could not be written: {e}."))?;
     flush_folder_of(at);
     Ok(())
 }
@@ -2483,7 +2508,7 @@ fn set_aside(at: &Path, why: &str) -> SyncError {
     let mut name = at.file_name().unwrap_or_default().to_os_string();
     name.push(".set-aside");
     let aside = at.with_file_name(name);
-    let moved = fs::rename(at, &aside).is_ok();
+    let moved = crate::save::rename(at, &aside).is_ok();
     flush_folder_of(at);
     let why = ssh::clean(why, 300);
     SyncError::refused(if moved {

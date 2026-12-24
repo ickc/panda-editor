@@ -106,6 +106,47 @@ async fn the_cores_own_saves_are_not_changes_from_outside() {
     assert!(!c.pending.iter().any(from_disk));
 }
 
+/// Another program empties the file and takes its time to write its text (a
+/// copy over a network), as a save here comes due: the save waits, since the
+/// text would go into a file that the save has replaced (rule 6).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_being_written_in_place_is_not_saved_over() {
+    use std::io::Write;
+    let s = start().await;
+    std::fs::write(s.file("m.md"), "one\n").unwrap();
+    let mut c = Client::connect(&s).await;
+    c.request(json!({"t": "open", "path": "m.md"})).await;
+    c.request(json!({"t": "push", "path": "m.md", "version": 0,
+        "updates": [{"client": "c", "changes": [[3, "ours"], 1]}]}))
+        .await;
+    let mut other = std::fs::File::create(s.file("m.md")).unwrap();
+    c.wait(|m| m["t"] == "conflict").await;
+    // half of it, and the rest: each after many times a save's pause
+    for part in ["the", "irs\n"] {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        other.write_all(part.as_bytes()).unwrap();
+    }
+    drop(other);
+    // both are there in the end: ours in the file, theirs whole beside it
+    let holds = |text: &str, copy: bool| {
+        std::fs::read_dir(s.library.path()).unwrap().any(|e| {
+            let e = e.unwrap();
+            let name = e.file_name().into_string().unwrap();
+            (if copy {
+                name.contains("(conflict ")
+            } else {
+                name == "m.md"
+            }) && std::fs::read(e.path()).is_ok_and(|b| b == text.as_bytes())
+        })
+    };
+    let mut tries = 0;
+    while !(holds("ours\n", false) && holds("theirs\n", true)) {
+        tries += 1;
+        assert!(tries < 200, "a text is lost");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn with_unsaved_edits_the_two_are_merged() {
     // a pause of a minute: the edit stays unsaved
@@ -343,7 +384,6 @@ async fn where_watching_does_not_work_opening_checks_the_file() {
 /// note's folder swapped for a symbolic link to a folder outside the library
 /// after the note was opened. The next save writes nothing there and reads
 /// nothing from there; the page is told, and keeps its text.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_folder_swapped_for_a_link_out_of_the_library_is_not_written_through() {
     let s = start().await;
@@ -354,7 +394,7 @@ async fn a_folder_swapped_for_a_link_out_of_the_library_is_not_written_through()
     assert_eq!(open["text"], "b\n");
     // another program swaps `sub` for a link out
     std::fs::rename(s.file("sub"), s.file("sub-was")).unwrap();
-    std::os::unix::fs::symlink(outside.path(), s.file("sub")).unwrap();
+    test_system::symlink(outside.path(), s.file("sub"));
     let pushed = c
         .request(json!({"t": "push", "path": "sub/b.md", "version": 0,
             "updates": [{"client": "c", "changes": insert(2, 0, "typed ")}]}))

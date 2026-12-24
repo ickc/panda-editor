@@ -8,7 +8,6 @@ mod common;
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,6 +17,20 @@ use panda_core::coordinated::recording::Recording;
 use panda_server::{AppState, Config, Coordination, Lone, shell};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+/// Sets the folder's mode, so that it cannot be listed. (Nothing on
+/// Windows, where no Panda opens a file so, yet: the desktop application
+/// does. The tests run all the same, and check that nothing is made in
+/// the folder.)
+fn mode(dir: impl AsRef<Path>, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = (dir, mode);
+}
 
 const TEXT: &str = "# Note\n\none\ntwo\n";
 
@@ -47,12 +60,12 @@ impl Alone {
     /// The folder's names, read with its mode put back for a moment.
     fn names_in_folder(&self) -> Vec<String> {
         let dir = self.folder();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        mode(&dir, 0o700);
         let mut names: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o300)).unwrap();
+        mode(&dir, 0o300);
         names.sort();
         names
     }
@@ -62,8 +75,7 @@ impl Alone {
     /// (tried on GitHub's Mac), so there it is made listable first.
     fn let_a_mac_see_it(&self) {
         if cfg!(target_os = "macos") {
-            std::fs::set_permissions(self.folder(), std::fs::Permissions::from_mode(0o700))
-                .unwrap();
+            mode(self.folder(), 0o700);
         }
     }
 
@@ -76,7 +88,9 @@ impl Alone {
 impl Drop for Alone {
     fn drop(&mut self) {
         // (so that the temporary folder can be removed)
-        let _ = std::fs::set_permissions(self.folder(), std::fs::Permissions::from_mode(0o700));
+        if self.folder().exists() {
+            mode(self.folder(), 0o700);
+        }
     }
 }
 
@@ -105,7 +119,7 @@ async fn start_alone_by(
     std::fs::write(folder.join("note.md"), TEXT).unwrap();
     std::fs::write(folder.join("other.md"), "one, in another note\n").unwrap();
     before(top.path());
-    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o300)).unwrap();
+    mode(&folder, 0o300);
     let state = AppState::new(Config {
         library: folder.join("note.md"),
         data: top.path().join("data"),
@@ -183,14 +197,6 @@ async fn until_text(c: &mut Client, want: &str) {
     assert_eq!(fetched["text"], want);
 }
 
-/// Writes `bytes` over `file` as another program's atomic save does: a
-/// temporary beside it renamed over it.
-fn replace_from_outside(file: &Path, bytes: &str) {
-    let tmp = file.with_file_name("outside.tmp");
-    std::fs::write(&tmp, bytes).unwrap();
-    std::fs::rename(&tmp, file).unwrap();
-}
-
 #[tokio::test]
 async fn typing_is_saved_through_pandas_own_folder_and_nothing_is_made_beside() {
     let s = start_alone(Duration::from_millis(50), |_| {}).await;
@@ -223,7 +229,7 @@ async fn typing_is_saved_through_pandas_own_folder_and_nothing_is_made_beside() 
         .request(json!({"t": "remember", "key": "last", "value": "note.md"}))
         .await;
     assert_eq!(remembered["t"], "ok", "{remembered}");
-    let id = panda_core::settings::path_id(&s.file().canonicalize().unwrap());
+    let id = panda_core::settings::path_id(&panda_core::paths::real(&s.file()).unwrap());
     let own = s.data().join(&id);
     assert!(own.join("history.sqlite").is_file());
     assert!(own.join("lock").is_file());
@@ -284,7 +290,7 @@ async fn a_conflict_is_kept_in_pandas_folder_for_copies_and_the_page_is_told() {
         "updates": [{"client": "c", "changes": insert(TEXT.len(), at, "mine ")}]}))
         .await;
     let theirs = TEXT.replace("one", "theirs");
-    std::fs::write(s.file(), &theirs).unwrap();
+    replace_from_outside(&s.file(), &theirs);
     let e = c.event("conflict").await;
     assert_eq!(e["folder"], "Drafts", "{e}");
     let copy = e["copy"].as_str().unwrap();
@@ -410,7 +416,7 @@ fn the_application_starts_a_file_alone_and_stops_it_with_the_typing_saved() {
     std::fs::create_dir(&folder).unwrap();
     let file = folder.join("note.md");
     std::fs::write(&file, "one\n").unwrap();
-    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o300)).unwrap();
+    mode(&folder, 0o300);
     let running = shell::start_lone(
         &file,
         top.path().join("data"),
@@ -425,7 +431,7 @@ fn the_application_starts_a_file_alone_and_stops_it_with_the_typing_saved() {
     )
     .unwrap();
     assert!(running.is_lone());
-    assert_eq!(running.library(), file.canonicalize().unwrap());
+    assert_eq!(running.library(), panda_core::paths::real(&file).unwrap());
     assert!(
         running.address().ends_with("/#note.md"),
         "{}",
@@ -462,7 +468,7 @@ fn the_application_starts_a_file_alone_and_stops_it_with_the_typing_saved() {
     });
     running.stop();
     drop(c);
-    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    mode(&folder, 0o700);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "one two\n");
     let names: Vec<_> = std::fs::read_dir(&folder).unwrap().collect();
     assert_eq!(names.len(), 1);
@@ -474,7 +480,10 @@ fn the_application_starts_a_file_alone_and_stops_it_with_the_typing_saved() {
 /// The calls the recording coordinator has seen, the file's path written
 /// `F`, and none kept.
 fn calls(s: &Alone, rec: &Recording) -> Vec<String> {
-    let file = s.file().canonicalize().unwrap().display().to_string();
+    let file = panda_core::paths::real(&s.file())
+        .unwrap()
+        .display()
+        .to_string();
     rec.take()
         .into_iter()
         .map(|c| c.replace(&file, "F"))
@@ -506,7 +515,10 @@ async fn a_file_alone_on_ios_is_read_and_saved_through_the_coordinator() {
         .await;
     assert_eq!(pushed["accepted"], true, "{pushed}");
     c.saved_after(v).await;
-    assert_eq!(calls(&s, &rec), ["read F", "write F"]);
+    // (then the watcher tells of it, and it is read again: at times already)
+    let saved = calls(&s, &rec);
+    assert_eq!(saved[..2], ["read F", "write F"], "{saved:?}");
+    assert!(saved[2..].iter().all(|c| c == "read F"), "{saved:?}");
     assert_eq!(
         std::fs::read_to_string(s.file()).unwrap(),
         format!("three {TEXT}")
@@ -518,7 +530,7 @@ async fn a_file_alone_on_ios_is_read_and_saved_through_the_coordinator() {
     rec.remote
         .lock()
         .unwrap()
-        .insert(s.file().canonicalize().unwrap());
+        .insert(panda_core::paths::real(&s.file()).unwrap());
     std::fs::write(s.file(), format!("three {TEXT}")).unwrap();
     let list = c.request(json!({"t": "list"})).await;
     assert_eq!(list["files"][0]["remote"], true, "{list}");
@@ -635,10 +647,11 @@ async fn a_file_alone_on_ios_refuses_the_rest_and_comes_back_when_removed() {
         std::fs::read_to_string(s.file()).unwrap(),
         format!("back {TEXT}")
     );
+    // (then the watcher tells of it, and it is read again: at times already)
     let calls = calls(&s, &rec);
-    assert_eq!(
-        calls.last().map(String::as_str),
-        Some("write F"),
+    let written = calls.iter().filter(|c| *c == "write F").count();
+    assert!(
+        written == 1 && calls.iter().all(|c| c.ends_with(" F")),
         "{calls:?}"
     );
     s.nothing_beside();

@@ -141,7 +141,7 @@ fn serve(library: &Path, data: &str, cwd: &Path) -> std::process::Child {
 #[test]
 fn the_database_is_never_made_in_the_library() {
     let top = tempfile::tempdir().unwrap();
-    let top = top.path().canonicalize().unwrap();
+    let top = panda_core::paths::real(top.path()).unwrap();
     let library = top.join("library");
     std::fs::create_dir(&library).unwrap();
     std::fs::write(library.join("a.md"), "a\n").unwrap();
@@ -168,9 +168,8 @@ fn the_database_is_never_made_in_the_library() {
             "is inside the data folder",
         ),
     ];
-    #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(&library, top.join("link")).unwrap();
+        test_system::symlink(&library, top.join("link"));
         cases.push((
             "link/data".to_string(),
             top.clone(),
@@ -339,20 +338,19 @@ async fn an_unusable_data_folder_keeps_the_history_in_memory() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_missing_database_starts_a_new_history_and_the_file_is_the_truth() {
     let library = library_with_id("missing");
     let data = tempfile::tempdir().unwrap();
     let (child, addr) = spawn_server(library.path(), data.path(), 0);
     let first = edit(addr, "b").await;
-    stop(child);
+    child.stop();
     for ext in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(data.path().join(format!("missing/history.sqlite{ext}")));
     }
     let (child, addr) = spawn_server(library.path(), data.path(), 0);
     let second = edit(addr, "c").await;
-    stop(child);
+    child.stop();
     assert_ne!(first["instance"], second["instance"]);
     // (the same library all the same: its id is in its settings file)
     assert_eq!(first["library-id"], "missing");
@@ -363,17 +361,6 @@ async fn a_missing_database_starts_a_new_history_and_the_file_is_the_truth() {
     );
 }
 
-/// SIGTERM, and wait.
-#[cfg(unix)]
-fn stop(mut child: Running) {
-    Command::new("kill")
-        .args(["-TERM", &child.0.id().to_string()])
-        .status()
-        .unwrap();
-    child.0.wait().unwrap();
-}
-
-#[cfg(unix)]
 #[test]
 fn a_second_server_on_the_same_library_and_data_folder_is_refused() {
     let library = library_with_id("twice");
@@ -454,7 +441,6 @@ fn notes(hello: &Value) -> String {
 /// library's identifier must not see that library's history. Library A has a
 /// removed note; B, with A's identifier and the same data folder, does
 /// not list it and cannot restore it, and is told it is taken for a copy.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_folder_with_another_librarys_identifier_has_a_history_of_its_own() {
     let a = library_with_id("shared-id");
@@ -471,7 +457,7 @@ async fn a_folder_with_another_librarys_identifier_has_a_history_of_its_own() {
     let gone = removals(&mut c).await;
     assert_eq!(gone.len(), 1);
     let n = gone[0]["n"].clone();
-    stop(server);
+    server.stop();
     // B: the same identifier, the same data folder
     let b = library_with_id("shared-id");
     let (server, addr) = spawn_server(b.path(), data.path(), 0);
@@ -490,22 +476,21 @@ async fn a_folder_with_another_librarys_identifier_has_a_history_of_its_own() {
     assert!(!b.path().join("private.md").exists());
     let v = c.request(json!({"t": "versions", "path": "a.md"})).await;
     assert_eq!(v["versions"].as_array().unwrap().len(), 2, "{v}");
-    stop(server);
+    server.stop();
     // told once: at the next start it is its own library's history
     let (server, addr) = spawn_server(b.path(), data.path(), 0);
     let hello = edit(addr, "B again").await;
     assert!(!notes(&hello).contains("copy"), "{hello}");
-    stop(server);
+    server.stop();
     // and A still has its own
     let (server, addr) = spawn_server(a.path(), data.path(), 0);
     let mut c = Client::connect_to(addr).await;
     assert_eq!(removals(&mut c).await.len(), 1);
-    stop(server);
+    server.stop();
 }
 
 /// A library moved to another folder keeps its history: the old root is
 /// not there any more.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_moved_library_keeps_its_history() {
     let top = tempfile::tempdir().unwrap();
@@ -515,7 +500,7 @@ async fn a_moved_library_keeps_its_history() {
     let data = tempfile::tempdir().unwrap();
     let (server, addr) = spawn_server(&first, data.path(), 0);
     edit(addr, "one").await;
-    stop(server);
+    server.stop();
     let moved = top.path().join("moved");
     std::fs::rename(&first, &moved).unwrap();
     let (server, addr) = spawn_server(&moved, data.path(), 0);
@@ -525,7 +510,7 @@ async fn a_moved_library_keeps_its_history() {
     let v = c.request(json!({"t": "versions", "path": "a.md"})).await;
     // opened, saved "one", saved "two": one history
     assert_eq!(v["versions"].as_array().unwrap().len(), 3, "{v}");
-    stop(server);
+    server.stop();
     // the new root is recorded: the old place, made again as another
     // library with the identifier, is now the copy
     std::fs::create_dir_all(first.join(".panda")).unwrap();
@@ -534,12 +519,11 @@ async fn a_moved_library_keeps_its_history() {
     let (server, addr) = spawn_server(&first, data.path(), 0);
     let hello = edit(addr, "three").await;
     assert!(notes(&hello).contains("taken for a copy"), "{hello}");
-    stop(server);
+    server.stop();
 }
 
 /// A database from before roots were recorded adopts the first root
 /// that opens it.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_database_with_no_root_is_adopted() {
     let a = library_with_id("old-one");
@@ -561,10 +545,13 @@ async fn a_database_with_no_root_is_adopted() {
     let mut c = Client::connect_to(addr).await;
     let v = c.request(json!({"t": "versions", "path": "a.md"})).await;
     assert!(v["versions"].as_array().unwrap().len() >= 3, "{v}");
-    stop(server);
+    server.stop();
     let h = panda_core::history::History::open_read_only(
         &data.path().join("old-one").join("history.sqlite"),
     )
     .unwrap();
-    assert_eq!(h.root().unwrap(), Some(a.path().canonicalize().unwrap()));
+    assert_eq!(
+        h.root().unwrap(),
+        Some(panda_core::paths::real(a.path()).unwrap())
+    );
 }

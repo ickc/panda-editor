@@ -7,7 +7,8 @@
 //! It also plays the hostile peers of Panda's own SSH ([`Serve`], [`Algos`],
 //! [`raw`]). Used by panda-core's tests (included by `#[path]`), by the
 //! server's example `test_sshd` (the browser tests and the launch check), so
-//! it uses nothing of Panda's.
+//! it uses nothing of Panda's but `test_system`, which the program that
+//! includes it names.
 
 #![allow(dead_code)]
 
@@ -15,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::test_system as system;
 use russh::keys::ssh_key::private::Ed25519Keypair;
 use russh::keys::{Algorithm, HashAlg, PrivateKey, PublicKey};
 use russh::server::{self, Auth, Msg, Session};
@@ -213,6 +215,7 @@ fn rsa_key() -> PrivateKey {
         .args(["-q", "-t", "rsa", "-b", "2048", "-N", "", "-f"])
         .arg(&f)
         .env_clear()
+        .envs(system::environment())
         .status()
         .expect("ssh-keygen")
         .success();
@@ -284,6 +287,16 @@ struct Handler {
     stdin: Stdins,
 }
 
+/// The path that [`system::posix`] wrote so.
+fn of_posix(p: &str) -> PathBuf {
+    match p.strip_prefix('/').and_then(|r| r.split_once('/')) {
+        Some((drive, rest)) if cfg!(windows) => {
+            Path::new(&format!(r"{}:\", drive.to_uppercase())).join(rest.replace('/', "\\"))
+        }
+        _ => p.into(),
+    }
+}
+
 /// The repository path of `git-upload-pack '/path'`, and the command.
 fn parse(command: &str) -> Option<(&'static str, PathBuf)> {
     for c in ["git-upload-pack", "git-receive-pack"] {
@@ -292,7 +305,7 @@ fn parse(command: &str) -> Option<(&'static str, PathBuf)> {
             if p.contains('\'') {
                 return None;
             }
-            return Some((c, PathBuf::from(p)));
+            return Some((c, of_posix(p)));
         }
     }
     None
@@ -406,14 +419,14 @@ impl server::Handler for Handler {
         }
         let mut cmd = match (&serve, parse(&command)) {
             (Serve::Script(body), _) => {
-                let mut c = tokio::process::Command::new("bash");
+                let mut c = tokio::process::Command::new(system::bash());
                 c.arg("-c").arg(body);
                 c
             }
             (_, Some((c, path))) if path.starts_with(&self.shared.root) => {
-                let mut c = tokio::process::Command::new(c);
-                c.arg(path);
-                c
+                let mut g = tokio::process::Command::new("git");
+                g.arg(c.trim_start_matches("git-")).arg(path);
+                g
             }
             _ => {
                 session.channel_failure(channel)?;
@@ -421,7 +434,7 @@ impl server::Handler for Handler {
             }
         };
         cmd.env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .envs(system::environment())
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("last", &command)

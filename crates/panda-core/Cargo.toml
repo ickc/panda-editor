@@ -58,6 +58,11 @@ rustix = { version = "1", features = ["event", "fs", "process", "system"] }
 [target.'cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))'.dependencies]
 rustix = { version = "1", features = ["event", "fs", "process", "system"] }
 
+# the same on Windows, and its access lists where Unix has modes (the one
+# crate with `unsafe` for it)
+[target.'cfg(windows)'.dependencies]
+panda-windows.workspace = true
+
 # libgit2's zlib built in on Apple's systems (DESIGN, "Git in Panda"):
 # the iOS application links
 # Panda as a static library, where a system `-lz` is not passed on

@@ -14,6 +14,9 @@ pub mod open;
 pub mod shell;
 #[cfg(feature = "site-view")]
 pub mod site;
+#[cfg(test)]
+#[path = "../../panda-core/src/test_system.rs"]
+mod test_system;
 pub mod trust;
 mod ui;
 mod user;
@@ -35,6 +38,7 @@ use axum::routing::{get, post};
 use panda_core::history::History;
 use panda_core::images::{self, IMAGE_MAX};
 use panda_core::memory::Memory;
+use panda_core::paths::real;
 use panda_core::protocol::ErrorCode;
 use panda_core::settings::{self, DataDirError};
 use panda_core::{Library, PathError, library, render, save};
@@ -101,7 +105,7 @@ impl Lone {
     fn ready(&self) -> std::io::Result<Lone> {
         let ready = |dir: &Path| {
             std::fs::create_dir_all(dir)
-                .and_then(|()| dir.canonicalize())
+                .and_then(|()| real(dir))
                 .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", dir.display())))
         };
         Ok(Lone {
@@ -285,7 +289,7 @@ impl AppState {
             None => None,
             Some(c) => {
                 let temporary = std::fs::create_dir_all(&c.temporary)
-                    .and_then(|()| c.temporary.canonicalize())
+                    .and_then(|()| real(&c.temporary))
                     .map_err(|e| {
                         std::io::Error::new(e.kind(), format!("{}: {e}", c.temporary.display()))
                     })?;
@@ -529,7 +533,7 @@ impl AppState {
             docs,
             // (missing is allowed: the WebSocket works without the
             // interface, and its files answer 404)
-            ui: config.ui.canonicalize().unwrap_or(config.ui),
+            ui: real(&config.ui).unwrap_or(config.ui),
             allow_login: config.allow_login,
             tailnet_name: config.tailnet_name,
             secret: config.secret,
@@ -565,7 +569,10 @@ impl AppState {
 }
 
 /// Ctrl-C, or (on Unix) SIGTERM as a service manager sends it, or SIGHUP
-/// as a terminal that closes does (a connection by SSH that drops).
+/// as a terminal that closes does (a connection by SSH that drops). On
+/// Windows also Ctrl-Break, the console's window closed, and the session's
+/// or the computer's end: Windows waits a few seconds after the last three,
+/// in which what is typed is saved.
 pub async fn stopped() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
@@ -587,8 +594,22 @@ pub async fn stopped() {
             _ => ctrl_c.await,
         }
     }
-    #[cfg(not(unix))]
-    ctrl_c.await;
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_logoff, ctrl_shutdown};
+        match (ctrl_break(), ctrl_close(), ctrl_logoff(), ctrl_shutdown()) {
+            (Ok(mut pause), Ok(mut close), Ok(mut logoff), Ok(mut shutdown)) => {
+                tokio::select! {
+                    () = ctrl_c => {}
+                    _ = pause.recv() => {}
+                    _ = close.recv() => {}
+                    _ = logoff.recv() => {}
+                    _ = shutdown.recv() => {}
+                }
+            }
+            _ => ctrl_c.await,
+        }
+    }
 }
 
 /// Serves on `listener` until the process ends.
@@ -696,9 +717,9 @@ pub fn same_secret(a: &[u8], b: &[u8]) -> bool {
 
 /// The secret path in `file` (`panda serve --secret-file`): its content,
 /// spaces and line breaks around it dropped; 32 to 128 letters, digits,
-/// `-` or `_`. The file must be the person's alone (on Unix: no access for
-/// the group or others), since the secret is all that keeps another
-/// program out.
+/// `-` or `_`. The file must be the person's alone (no access for the group
+/// or others, or on Windows for another account), since the secret is all
+/// that keeps another program out.
 pub fn read_secret_file(file: &Path) -> std::io::Result<String> {
     let named = |m: String| std::io::Error::other(format!("{}: {m}", file.display()));
     #[cfg(unix)]
@@ -712,6 +733,17 @@ pub fn read_secret_file(file: &Path) -> std::io::Result<String> {
             return Err(named(format!(
                 "others may read it (mode {:o}): `chmod 600` it",
                 mode & 0o777
+            )));
+        }
+    }
+    #[cfg(windows)]
+    {
+        let others = panda_core::private::others(file).map_err(|e| named(e.to_string()))?;
+        if others.read || others.write {
+            return Err(named(format!(
+                "other accounts of this computer may read it: `icacls \"{}\" /inheritance:r \
+                 /grant:r \"%USERNAME%:F\"` in a command prompt makes it yours alone",
+                file.display()
             )));
         }
     }
@@ -986,6 +1018,7 @@ async fn attach(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok());
     if said.is_some_and(|n| n > IMAGE_MAX as u64) {
+        let _ = tokio::time::timeout(UPLOAD_TIME, up_to(body, 0)).await;
         return too_large();
     }
     // (a place among the uploads before the bytes are read)
@@ -994,15 +1027,14 @@ async fn attach(
     };
     // (and a bound on how long a place is held: a sender that stalls
     // must not keep the others waiting for ever)
-    let Ok(read) = tokio::time::timeout(UPLOAD_TIME, axum::body::to_bytes(body, IMAGE_MAX)).await
-    else {
+    let Ok(read) = tokio::time::timeout(UPLOAD_TIME, up_to(body, IMAGE_MAX)).await else {
         let body = serde_json::json!({
             "code": ErrorCode::BadRequest,
             "message": "the image took too long to arrive",
         });
         return (StatusCode::REQUEST_TIMEOUT, axum::Json(body)).into_response();
     };
-    let Ok(bytes) = read else {
+    let Some(bytes) = read else {
         return too_large();
     };
     let docs = state.docs.clone();
@@ -1010,6 +1042,28 @@ async fn attach(
         .await
         .unwrap_or_else(|_| Err((ErrorCode::Io, "the request stopped".to_string())));
     attach_answer(made)
+}
+
+/// The body's bytes, `None` past `max` (or cut short). What is past it is
+/// still read, and dropped, up to four times the largest image: a
+/// connection closed on bytes not read is reset, and the answer lost with
+/// it before the sender reads it (always on Windows).
+async fn up_to(body: axum::body::Body, max: usize) -> Option<Vec<u8>> {
+    use futures_util::StreamExt;
+    let mut pieces = body.into_data_stream();
+    let (mut bytes, mut seen) = (Vec::new(), 0);
+    while let Some(piece) = pieces.next().await {
+        let piece = piece.ok()?;
+        seen += piece.len();
+        if seen <= max {
+            bytes.extend_from_slice(&piece);
+        } else if seen > 4 * IMAGE_MAX {
+            return None;
+        } else {
+            bytes = Vec::new();
+        }
+    }
+    (seen <= max).then_some(bytes)
 }
 
 fn content_type(path: &Path) -> &'static str {

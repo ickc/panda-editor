@@ -691,7 +691,7 @@ async fn a_conflict_keeps_the_notebook_jupyter_wrote_beside_it() {
     let text = a["text"].as_str().unwrap().to_string();
     push(&mut c, "n.ipynb", 0, replace(&text, "x = 1", "x = 'mine'")).await;
     let theirs = notebook("theirs").replace("x = 1", "x = 'theirs'");
-    std::fs::write(s.file("n.ipynb"), &theirs).unwrap();
+    replace_from_outside(&s.file("n.ipynb"), &theirs);
     let m = c.event("conflict").await;
     let copy = m["copy"].as_str().unwrap().to_string();
     assert!(
@@ -947,7 +947,7 @@ async fn the_history_holds_the_files_bytes_and_restores_them() {
 }
 
 fn data_history(data: &Path, library: &Path) -> std::path::PathBuf {
-    let id = panda_core::settings::peek(&library.canonicalize().unwrap()).id;
+    let id = panda_core::settings::peek(&panda_core::paths::real(library).unwrap()).id;
     data.join(id).join("history.sqlite")
 }
 

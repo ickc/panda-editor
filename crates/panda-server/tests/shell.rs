@@ -139,13 +139,12 @@ fn a_flush_puts_what_was_typed_on_disk_and_the_server_goes_on() {
 /// (DESIGN, "The iOS application"; `tests/recheck.rs` tests them on a
 /// server that does not watch): through the running server, a reported
 /// path named by another name of the library.
-#[cfg(unix)]
 #[test]
 fn a_check_on_return_and_a_reported_change_through_the_running_server() {
     let top = tempfile::tempdir().unwrap();
     let library = top.path().join("library");
     std::fs::create_dir(&library).unwrap();
-    std::os::unix::fs::symlink(&library, top.path().join("link")).unwrap();
+    test_system::symlink(&library, top.path().join("link"));
     let data = tempfile::tempdir().unwrap();
     std::fs::write(library.join("a.md"), "one\n").unwrap();
     let running = shell::start(
@@ -647,7 +646,10 @@ fn leaving_a_switch_and_a_forget_never_wait_on_a_rescan() {
         *cloud.gate.lock().unwrap() = true;
         cloud.opened.notify_all();
         let r = rescan.join().unwrap().expect("a served library");
-        assert_eq!((r.files, r.came), (2, 1), "{r:?}");
+        // (or the watcher, which waited too, told the pages of it first)
+        assert!(r.files == 2 && r.came <= 1, "{r:?}");
+        c.wait(|m| m["t"] == "files" && m["present"].to_string().contains("slow.md"))
+            .await;
     });
     for s in servers.drain() {
         shell::Servers::stop(s, |s| s.stop());
@@ -690,10 +692,10 @@ fn the_sandboxed_builds_state_is_carried_over_once() {
     )
     .unwrap();
     running.stop();
-    let old_drafts = old_drafts.canonicalize().unwrap();
+    let old_drafts = panda_core::paths::real(&old_drafts).unwrap();
     panda_core::trust::set(&old_data, &old_drafts, true).unwrap();
     shell::write_recent(&old_data, &[], Some(&shell::Last::Drafts)).unwrap();
-    std::os::unix::fs::symlink(tmp.path(), old_data.join("elsewhere")).unwrap();
+    test_system::symlink(tmp.path(), old_data.join("elsewhere"));
     let id = panda_core::settings::peek(&old_drafts).id;
     assert!(old_data.join(&id).join("history.sqlite").is_file());
 
@@ -720,7 +722,7 @@ fn the_sandboxed_builds_state_is_carried_over_once() {
     assert_eq!(shell::last(&data), Some(shell::Last::Drafts));
     assert!(!data.join("elsewhere").exists(), "a link is not followed");
     assert!(data.join(shell::CARRIED_FILE).is_file());
-    let drafts = drafts.canonicalize().unwrap();
+    let drafts = panda_core::paths::real(&drafts).unwrap();
     assert_eq!(panda_core::trust::is_trusted(&data, &drafts), Ok(true));
     // its history its own, not a copy's
     let (folder, note) = panda_core::settings::history_folder(&data, &drafts, &id);

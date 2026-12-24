@@ -58,15 +58,30 @@ ruzstd = { version = "0.9.1", optional = true }
 tar = { version = "0.4", default-features = false, optional = true }
 # (the frame script's hash, for its policy)
 sha2 = { workspace = true, optional = true }
-# (the worker's process group ended with it; its frames kept apart from
-# what else writes to its standard output)
-rustix = { version = "1", features = ["process", "stdio"], optional = true }
 # (a trusted site's pixi environment found: a `pyproject.toml`'s pixi table;
 # site/env.rs)
 toml = { workspace = true, optional = true }
 
+# musl's allocator makes threads wait for one another: mimalloc instead, in
+# the commands, never in the library (the applications are built for no musl)
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = "0.1"
+
+# (the worker's process group ended with it; its frames kept apart from
+# what else writes to its standard output)
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process", "stdio"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+panda-windows.workspace = true
+
 [features]
 default = ["jupyter"]
+# OpenSSL built from its sources into the programs (Linux's releases,
+# scripts/pack; DESIGN, "Releases"): RHEL 8 has OpenSSL 1.1 and the rest 3,
+# so that a binary linked to either fails on the other. The certificates
+# trusted are still the system's. Without it, the system's OpenSSL.
+vendored-openssl = ["native-tls?/vendored"]
 # Panda's own SSH (DESIGN, "Git in Panda", "Panda's own SSH"): the
 # applications' sync (shell.rs), chosen by the application's build
 # (panda-app's `features`). Not a default: `panda serve --git` syncs
@@ -92,7 +107,7 @@ jupyter = [
 # plain `cargo build` do not have. On for the dev server
 # (scripts/deploy-dev). Without it none of it is compiled, and `hello`
 # says nothing of it.
-site = ["site-view", "dep:parasite", "parasite/libpandoc", "parasite/subprocess", "parasite/search", "parasite/opencc", "dep:libpandoc-sys", "dep:libpandoc", "dep:toml"]
+site = ["site-view", "dep:parasite", "parasite/libpandoc", "parasite/subprocess", "parasite/search", "parasite/opencc", "dep:libpandoc-sys", "dep:libpandoc", "dep:toml", "dep:rustix"]
 # The Site view with no pandoc of Panda's own (DESIGN, "The Site view in the
 # App Store build"): para in the server's process, its pandoc
 # libpandoc.wasm run by a page (`engine/`) that the application shows in a
@@ -116,7 +131,7 @@ site-store = [
 ]
 # The server's half of the Site view (its routes, the frame, the sites'
 # coordination), whichever runs para: on with `site` or `site-store`.
-site-view = ["dep:sha2", "dep:rustix"]
+site-view = ["dep:sha2"]
 
 [dev-dependencies]
 tempfile.workspace = true

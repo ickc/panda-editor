@@ -35,7 +35,7 @@ fn largest() -> String {
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    let root = PathBuf::from(&a[1]).canonicalize().unwrap();
+    let root = panda_core::paths::real(&PathBuf::from(&a[1])).unwrap();
     let note = &a[2];
     let open = || match git::find(&root) {
         Found::Repository(r) => r,

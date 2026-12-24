@@ -261,15 +261,14 @@ async fn a_note_being_typed_in_while_its_link_changes() {
 
 /// The server finds what to change from the two paths alone: a note
 /// outside the library, reached by a link, is never read or written.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_outside_the_library_is_touched() {
     let s = start().await;
     let outside = tempfile::tempdir().unwrap();
     let theirs = outside.path().join("theirs.md");
     fs::write(&theirs, "[b](sub/b.md)\n").unwrap();
-    std::os::unix::fs::symlink(&theirs, s.file("link.md")).unwrap();
-    std::os::unix::fs::symlink(outside.path(), s.file("out")).unwrap();
+    test_system::symlink(&theirs, s.file("link.md"));
+    test_system::symlink(outside.path(), s.file("out"));
     fs::write(outside.path().join("n.md"), "[b](../sub/b.md)\n").unwrap();
     let mut c = Client::connect(&s).await;
     let a = c

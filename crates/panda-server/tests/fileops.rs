@@ -35,6 +35,18 @@ fn gone(m: &Value, path: &str) -> bool {
     files_event(m) && m["gone"].as_array().unwrap().iter().any(|g| g == path)
 }
 
+/// Waits until the page was told that `gone_` is not there and `present_`
+/// is: in one message, or two when the system's watcher tells of the move
+/// first.
+async fn moved(c: &mut Client, gone_: &str, present_: &str) {
+    let (mut went, mut came) = (false, false);
+    while !(went && came) {
+        let m = c.wait(|m| gone(m, gone_) || present(m, present_)).await;
+        went |= gone(&m, gone_);
+        came |= present(&m, present_);
+    }
+}
+
 fn origins(v: &Value) -> Vec<(String, String)> {
     v["versions"]
         .as_array()
@@ -199,8 +211,7 @@ async fn every_request_and_its_refusals_and_every_page_hears() {
         .request(json!({"t": "rename", "from": "a.md", "to": "notes/first"}))
         .await;
     assert_eq!(a["path"], "notes/first.md");
-    let f = other.wait(|m| gone(m, "a.md")).await;
-    assert!(present(&f, "notes/first.md"), "{f}");
+    moved(&mut other, "a.md", "notes/first.md").await;
     assert_eq!(
         std::fs::read(s.file("notes/first.md")).unwrap(),
         b"# Title\n\nSome text.\n"
@@ -210,8 +221,7 @@ async fn every_request_and_its_refusals_and_every_page_hears() {
         .request(json!({"t": "rename", "from": "ideas", "to": "archive/ideas"}))
         .await;
     assert_eq!(a["path"], "archive/ideas");
-    let f = other.wait(|m| gone(m, "ideas")).await;
-    assert!(present(&f, "archive/ideas/2026/plan.md"), "{f}");
+    moved(&mut other, "ideas", "archive/ideas/2026/plan.md").await;
     // a removal: to the trash
     let a = c.request(json!({"t": "remove", "path": "archive"})).await;
     let trash = a["trash"].as_str().unwrap();

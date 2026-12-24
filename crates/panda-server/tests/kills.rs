@@ -6,8 +6,6 @@
 //! and no temporary file is left. And a restart is, for a client, a
 //! dropped connection: its versions still mean the same.
 
-#![cfg(unix)]
-
 mod common;
 
 use std::collections::HashSet;
@@ -123,7 +121,12 @@ async fn kills_lose_nothing_acknowledged() {
     let mut rng = Rng(7);
     let rounds = 40;
     let mut on_disk_after_kill = Vec::new();
-    for round in 0..rounds {
+    // (more rounds where a machine is too slow for the updates asked for
+    // below)
+    for round in 0..rounds * 3 {
+        if round >= rounds && acked.lock().unwrap().len() > rounds as usize * 10 {
+            break;
+        }
         let (mut child, addr) = spawn_server(library.path(), data.path(), port);
         let mut check = Client::connect_to(addr).await;
         // what the previous round left

@@ -309,7 +309,7 @@ async fn a_conflict_copy_is_of_the_files_own_kind() {
                 "updates": [{"client": "c", "changes": [0, [utf16_len(text.trim_end()), "mine"], 1]}]}))
             .await;
         assert_eq!(r["accepted"], true, "{r}");
-        std::fs::write(s.file(path), theirs).unwrap();
+        replace_from_outside(&s.file(path), theirs);
         let m = c.wait(|m| m["t"] == "conflict" && m["path"] == path).await;
         let copy = m["copy"].as_str().unwrap();
         assert!(copy.contains("(conflict ") && copy.ends_with(ext), "{copy}");

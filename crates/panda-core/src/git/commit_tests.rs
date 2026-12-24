@@ -18,7 +18,7 @@ fn write(path: &Path, text: &str) {
 }
 
 fn found(root: &Path) -> Repo {
-    match find(&root.canonicalize().unwrap()) {
+    match find(&crate::paths::real(root).unwrap()) {
         Found::Repository(r) => r,
         Found::None => panic!("no repository at {}", root.display()),
         Found::Refused(why) => panic!("refused: {why}"),
@@ -455,11 +455,9 @@ fn links_are_refused_and_submodules_left() {
     let repo = repo_at(t.path());
     write(&t.path().join("a.md"), "a\n");
     commit_all(&repo, "first");
-    #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(outside.path().join("secret.md"), t.path().join("l.md"))
-            .unwrap();
-        std::os::unix::fs::symlink(outside.path(), t.path().join("dir")).unwrap();
+        crate::test_system::symlink(outside.path().join("secret.md"), t.path().join("l.md"));
+        crate::test_system::symlink(outside.path(), t.path().join("dir"));
         let r = found(t.path());
         let git_before = snapshot(&t.path().join(".git"));
         let why = r.commit(&paths(&["l.md"]), "m").unwrap_err();
@@ -590,8 +588,10 @@ fn a_library_below_the_root_commits_its_own_notes() {
 
 /// What git would change on its way into a commit is git's to commit:
 /// a filter (Git LFS's), line endings git converts in a file with a
-/// carriage return, `ident`. A file with no carriage return under
-/// `text=auto` is committed (git would store the same bytes).
+/// carriage return (converted on Windows:
+/// `git_for_windows_line_endings_go_in_and_out`), `ident`. A file with no
+/// carriage return under `text=auto` is committed (git would store the same
+/// bytes).
 #[test]
 fn files_git_would_filter_are_refused() {
     let t = tempfile::tempdir().unwrap();
@@ -609,6 +609,7 @@ fn files_git_would_filter_are_refused() {
     let r = found(t.path());
     for (p, what) in [
         ("p.png", "filter"),
+        #[cfg(not(windows))]
         ("crlf.md", "line endings"),
         ("x.id", "ident"),
     ] {
@@ -619,6 +620,42 @@ fn files_git_would_filter_are_refused() {
     if let Some(s) = git_says(t.path()) {
         assert!(!s.contains("lf.md") || s.contains("crlf.md"), "{s}");
         assert!(!s.lines().any(|l| l.ends_with(" lf.md")), "{s}");
+    }
+}
+
+/// Git for Windows as it is installed (`core.autocrlf=true`): a note with
+/// CRLF is LF in the commit and git sees nothing changed; its changes
+/// discarded, it has CRLF again; so by `eol=crlf`. One committed with CRLF
+/// stays so.
+#[cfg(windows)]
+#[test]
+fn git_for_windows_line_endings_go_in_and_out() {
+    let t = tempfile::tempdir().unwrap();
+    let repo = repo_at(t.path());
+    write(&t.path().join("old.md"), "one\r\n");
+    write(&t.path().join(".gitattributes"), "*.txt eol=crlf\n");
+    commit_all(&repo, "with CRLF, before");
+    repo.config()
+        .unwrap()
+        .set_str("core.autocrlf", "true")
+        .unwrap();
+    write(&t.path().join("a.md"), "one\r\ntwo\r\n");
+    write(&t.path().join("a.txt"), "one\r\ntwo\r\n");
+    write(&t.path().join("old.md"), "one\r\ntwo\r\n");
+    let all = ["a.md", "a.txt", "old.md"];
+    found(t.path()).commit(&paths(&all), "m").unwrap();
+    let r = found(t.path());
+    assert_eq!(r.committed("a.md").unwrap().unwrap(), b"one\ntwo\n");
+    assert_eq!(r.committed("a.txt").unwrap().unwrap(), b"one\ntwo\n");
+    assert_eq!(r.committed("old.md").unwrap().unwrap(), b"one\r\ntwo\r\n");
+    assert_eq!(git_says(t.path()).unwrap(), "");
+    for p in ["a.md", "a.txt", "old.md"] {
+        write(&t.path().join(p), "changed\r\n");
+        assert_eq!(
+            found(t.path()).discard(p).unwrap(),
+            Discard::Restore(b"one\r\ntwo\r\n".to_vec()),
+            "{p}"
+        );
     }
 }
 
@@ -771,14 +808,26 @@ fn a_commit_runs_nothing_of_the_repositorys() {
     let program = t.path().join("program.sh");
     write(
         &program,
-        &format!("#!/bin/sh\ntouch {}/\"$1\"\ncat\n", witnesses.display()),
+        &format!(
+            "#!/bin/sh\ntouch '{}'/\"$1\"\ncat\n",
+            crate::test_system::posix(&witnesses)
+        ),
     );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let run = |name: &str| format!("{} {name}", program.display());
+    let program = crate::test_system::posix(&program);
+    // (it does leave one: so that none, below, says something)
+    let ran = std::process::Command::new(crate::test_system::bash())
+        .args([program.as_str(), "witness"])
+        .stdin(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(ran.success());
+    fs::remove_file(witnesses.join("witness")).unwrap();
+    let run = |name: &str| format!("{program} {name}");
     let mut c = repo.config().unwrap();
     for (key, name) in [
         ("core.fsmonitor", "fsmonitor"),
@@ -809,7 +858,10 @@ fn a_commit_runs_nothing_of_the_repositorys() {
         let h = lib.join(".git/hooks").join(hook);
         write(
             &h,
-            &format!("#!/bin/sh\ntouch {}/hook-{hook}\n", witnesses.display()),
+            &format!(
+                "#!/bin/sh\ntouch '{}'/hook-{hook}\n",
+                crate::test_system::posix(&witnesses)
+            ),
         );
         #[cfg(unix)]
         {
@@ -888,9 +940,8 @@ fn what_a_discard_writes() {
     assert_eq!(r.discard("new.md").unwrap(), Discard::Remove);
     assert!(r.discard("s.md").unwrap_err().contains("staged"));
     assert!(r.discard("none.md").unwrap_err().contains("no changes"));
-    #[cfg(unix)]
     {
-        std::os::unix::fs::symlink("a.md", t.path().join("l.md")).unwrap();
+        crate::test_system::symlink("a.md", t.path().join("l.md"));
         assert!(r.discard("l.md").unwrap_err().contains("link"));
     }
     fs::write(t.path().join(".git/index.lock"), "theirs").unwrap();
@@ -1020,10 +1071,9 @@ fn a_git_folder_elsewhere_is_neither_read_nor_written() {
     // and a `.git` that is a link to it
     let lib2 = t.path().join("linked");
     write(&lib2.join("hello.md"), "# Hello\n");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(other.join(".git"), lib2.join(".git")).unwrap();
+    crate::test_system::symlink(other.join(".git"), lib2.join(".git"));
     for l in [&lib, &lib2] {
-        match find(&l.canonicalize().unwrap()) {
+        match find(&crate::paths::real(l).unwrap()) {
             Found::Refused(why) => assert_eq!(why, ELSEWHERE),
             Found::Repository(_) => panic!("{}: read", l.display()),
             Found::None => panic!("{}: not seen", l.display()),
@@ -1205,6 +1255,7 @@ fn a_discard_refuses_what_git_would_change_on_checkout() {
     for (p, what) in [
         ("big.md", "Git LFS"),
         ("u.md", "working-tree-encoding"),
+        #[cfg(not(windows))]
         ("c.md", "CRLF"),
     ] {
         write(&t.path().join(p), "changed\n");
@@ -1294,7 +1345,6 @@ fn a_discard_brings_back_only_what_panda_opens() {
 
 /// A link is listed, marked a link (its box off
 /// in the page), and does not stop the commit of everything else.
-#[cfg(unix)]
 #[test]
 fn a_link_is_listed_apart_and_stops_nothing_else() {
     let t = tempfile::tempdir().unwrap();
@@ -1303,8 +1353,8 @@ fn a_link_is_listed_apart_and_stops_nothing_else() {
     commit_all(&repo, "first");
     let outside = tempfile::tempdir().unwrap();
     write(&outside.path().join("secret.md"), "secret\n");
-    std::os::unix::fs::symlink(outside.path().join("secret.md"), t.path().join("l.md")).unwrap();
-    std::os::unix::fs::symlink(outside.path(), t.path().join("d")).unwrap();
+    crate::test_system::symlink(outside.path().join("secret.md"), t.path().join("l.md"));
+    crate::test_system::symlink(outside.path(), t.path().join("d"));
     write(&t.path().join("a.md"), "a changed\n");
     let r = found(t.path());
     let c = r.changes().unwrap();
@@ -1371,9 +1421,9 @@ fn a_commit_is_sized_before_it_reads() {
 /// takes for one file (two cases, two Unicode forms) are two entries to
 /// git. On Linux they are two files: a commit and a discard of one leave
 /// the other as it was, entry and file (DESIGN, "Commit and discard": what
-/// a Mac does with them is for the launch check). Not on a Mac, where the
-/// test cannot make its files: each pair is one there.
-#[cfg(not(target_os = "macos"))]
+/// a Mac does with them is for the launch check). Not on a Mac nor on
+/// Windows, where the test cannot make its files: a pair is one there.
+#[cfg(not(any(target_os = "macos", windows)))]
 #[test]
 fn names_a_mac_folds_together_are_kept_apart() {
     let t = tempfile::tempdir().unwrap();
@@ -1434,7 +1484,7 @@ fn victim(t: &Path) -> (PathBuf, PathBuf) {
 /// and the other repository's `.git` is as it was.
 fn refused_and_untouched(lib: &Path, other: &Path, why: &dyn Fn(&str) -> bool) {
     let before = snapshot(&other.join(".git"));
-    match find(&lib.canonicalize().unwrap()) {
+    match find(&crate::paths::real(lib).unwrap()) {
         Found::Refused(w) => assert!(why(&w), "{}: {w}", lib.display()),
         Found::Repository(r) => {
             let _ = r.commit(&paths(&["hello.md"]), "notes");
@@ -1495,18 +1545,16 @@ fn a_git_folder_inside_the_library_names_nothing_back() {
             c.set_str("core.worktree", "..").unwrap();
             // (its branch's folder a link into the other's, for good measure)
             fs::remove_dir_all(g.join("refs/heads")).unwrap();
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(other.join(".git/refs/heads"), g.join("refs/heads"))
-                .unwrap();
+            crate::test_system::symlink(other.join(".git/refs/heads"), g.join("refs/heads"));
         } else {
             write(&g.join("HEAD"), "ref: refs/heads/main\n");
             write(
                 &g.join("commondir"),
-                &format!("{}\n", other.join(".git").display()),
+                &format!("{}\n", crate::paths::slashed(&other.join(".git"))),
             );
             write(
                 &g.join("gitdir"),
-                &format!("{}\n", lib.join(".git").display()),
+                &format!("{}\n", crate::paths::slashed(&lib.join(".git"))),
             );
         }
         write(&lib.join(".git"), &format!("gitdir: ./{hidden}\n"));
@@ -1519,15 +1567,14 @@ fn a_git_folder_inside_the_library_names_nothing_back() {
 /// logs), or a log with a second name (a hard link to another's log, to
 /// which a commit appends): refused, saying where, before anything is
 /// read or written; the other repository as it was.
-#[cfg(unix)]
 #[test]
 fn a_link_where_a_commit_writes_is_refused() {
-    use std::os::unix::fs::symlink;
+    use crate::test_system::symlink;
     type Make<'a> = &'a dyn Fn(&Path, &Path);
     let cases: [(&str, Make); 8] = [
         ("refs/heads", &|lib, other| {
             fs::remove_dir_all(lib.join(".git/refs/heads")).unwrap();
-            symlink(other.join(".git/refs/heads"), lib.join(".git/refs/heads")).unwrap();
+            symlink(other.join(".git/refs/heads"), lib.join(".git/refs/heads"));
             write(
                 &lib.join(".git/objects/info/alternates"),
                 &format!("{}\n", other.join(".git/objects").display()),
@@ -1535,11 +1582,11 @@ fn a_link_where_a_commit_writes_is_refused() {
         }),
         ("refs", &|lib, other| {
             fs::remove_dir_all(lib.join(".git/refs")).unwrap();
-            symlink(other.join(".git/refs"), lib.join(".git/refs")).unwrap();
+            symlink(other.join(".git/refs"), lib.join(".git/refs"));
         }),
         ("objects", &|lib, other| {
             fs::rename(lib.join(".git/objects"), lib.join(".git/objects.kept")).unwrap();
-            symlink(other.join(".git/objects"), lib.join(".git/objects")).unwrap();
+            symlink(other.join(".git/objects"), lib.join(".git/objects"));
         }),
         ("objects/", &|lib, other| {
             // (a folder not there yet: the next object's)
@@ -1549,8 +1596,7 @@ fn a_link_where_a_commit_writes_is_refused() {
                     symlink(
                         other.join(".git/objects"),
                         lib.join(".git/objects").join(&h),
-                    )
-                    .unwrap();
+                    );
                 }
             }
         }),
@@ -1559,12 +1605,11 @@ fn a_link_where_a_commit_writes_is_refused() {
             symlink(
                 other.join(".git/refs/heads/main"),
                 lib.join(".git/refs/heads/main"),
-            )
-            .unwrap();
+            );
         }),
         ("logs", &|lib, other| {
             fs::remove_dir_all(lib.join(".git/logs")).unwrap();
-            symlink(other.join(".git/logs"), lib.join(".git/logs")).unwrap();
+            symlink(other.join(".git/logs"), lib.join(".git/logs"));
         }),
         ("logs/HEAD", &|lib, other| {
             fs::remove_file(lib.join(".git/logs/HEAD")).unwrap();
@@ -1601,7 +1646,6 @@ fn a_link_where_a_commit_writes_is_refused() {
 
 /// L, once found: a link made after the library was opened is seen
 /// before the commit writes (`writable`), and nothing is written.
-#[cfg(unix)]
 #[test]
 fn a_link_made_after_opening_stops_the_commit() {
     let t = tempfile::tempdir().unwrap();
@@ -1612,7 +1656,7 @@ fn a_link_made_after_opening_stops_the_commit() {
     write(&lib.join("hello.md"), "# Hello\nmore\n");
     let r = found(&lib);
     fs::remove_dir_all(lib.join(".git/refs/heads")).unwrap();
-    std::os::unix::fs::symlink(other.join(".git/refs/heads"), lib.join(".git/refs/heads")).unwrap();
+    crate::test_system::symlink(other.join(".git/refs/heads"), lib.join(".git/refs/heads"));
     let before = snapshot(&other.join(".git"));
     let why = r.commit(&paths(&["hello.md"]), "notes").unwrap_err();
     assert!(why.contains("(refs/heads)"), "{why}");

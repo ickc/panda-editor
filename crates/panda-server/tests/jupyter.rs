@@ -74,7 +74,19 @@ impl Jupyter {
             std::fs::create_dir(dirs.path().join(d)).unwrap();
         }
         let port = free_port();
-        let child = Command::new(prefix.join("bin/jupyter-server"))
+        let mut server = Command::new(match cfg!(windows) {
+            true => prefix.join("Scripts/jupyter-server.exe"),
+            false => prefix.join("bin/jupyter-server"),
+        });
+        if cfg!(windows) {
+            // (its libraries are found on `PATH`, as the environment's
+            // activation has it)
+            let own = ["", "Library/bin", "Scripts"].map(|d| prefix.join(d));
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let all = own.into_iter().chain(std::env::split_paths(&path));
+            server.env("PATH", std::env::join_paths(all).unwrap());
+        }
+        let child = server
             .args([
                 "--no-browser",
                 &format!("--ServerApp.token={TOKEN}"),

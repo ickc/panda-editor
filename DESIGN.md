@@ -60,7 +60,7 @@ Rules of thumb behind the rest: good use with fewer features, so in doubt a feat
 engine     pandadown (Markdown to HTML, spans), panir (the tree), pandablack (the formatter)   sibling folders
 core       crates/panda-core      library, documents, history, rendering, git: plain synchronous Rust
 carrier    crates/panda-server    HTTP and WebSocket over the core (`panda serve`, `panda open`)
-shells     crates/panda-app (macOS), crates/panda-ios   Tauri around the carrier, on the loopback address
+shells     crates/panda-app (macOS), crates/panda-ios (iOS, Android)   Tauri around the carrier, on the loopback address
 interface  ui/                    TypeScript and CodeMirror 6; speaks only protocol 0
 ```
 
@@ -248,6 +248,11 @@ The core's, each with a test. Code and tests cite them by number.
    With no unsaved edits the document becomes the file's text, as one update from `disk` that replaces only what changed.
    With unsaved edits the two are merged by lines from what the file last held (`merge.rs`): a part changed on one side takes that side's; the same change on both is taken once; parts changed differently, or changes that touch, keep the document's lines and are a conflict, and the file's bytes, whole, go to `NAME (conflict YYYY-MM-DD HH-MM-SS).md` beside it (UTC).
    So every line either side added is in the document or in that file (property tests).
+   *A program that writes in place and slowly* (a copy over a network) empties the file first, and would go on writing into a file that a save had replaced: so the saver writes over a file changed from outside only once it has been still for 1 s, or 10 s if it was left empty (`STILL`, `STILL_EMPTY`).
+   Each state it was seen in meanwhile may leave a conflict file of its own.
+   A file that never is (a log) is not written over: the typing stays in the journal until a save that does not wait.
+   A coordinated library's saves do not wait, since the system has the programs take turns.
+   Known limits: a pause longer than that, a change that begins just as a save does, and the saves that do not wait (the last page left, the server stopping, an operation on the note).
    A removed file's document stays open, and the next edit writes it again.
 7. **No path leaves the library, nor enters a hidden name.**
    No absolute path, no `..`, no symbolic link that resolves outside the root; a part that begins with `.`, or that leads to one through a link, is refused (`outside-library`; 404 over HTTP).
@@ -319,6 +324,69 @@ Each rule has tests; the files named hold most of them.
 **Open.**
 A session token against other programs of the same account for a plain `panda open` or `panda serve`: today the loopback port is trusted to the machine's own programs.
 After a click inside it, a live output can write, never read, the clipboard in WebKit and Firefox; one in an endless loop freezes its tab.
+
+## Windows
+
+The integrity and the security rules hold on Windows by other means, and in the places named here less.
+What only Windows gives is asked for in one small crate, `panda-windows`, the only one here whose `unsafe` calls it.
+
+**Saves.**
+
+- *The replacement*: the temporary is renamed over the note by one call, which NTFS makes whole or not at all.
+  `ReplaceFileW`, made for this, is two renames, with a state in its own documentation where the note has no name.
+  What it would have kept is kept by Panda: the note's attributes, its own access list, its time of creation, its streams (where a download came from), and its encryption by the system.
+- *The folder cannot be flushed*: Windows has no call for it.
+  The renamed file is flushed through a handle held open over the rename, which on NTFS writes the disk's log up to it.
+  What may be lost by a power cut where that is not so (a memory stick with exFAT, a server's share) is the last save's place in the folder: the note is then the one before it, and the journal, in the data folder, has what was typed.
+- *A note another program holds*: a reader such as a virus scanner holds it for a moment, so the rename is tried again for about a second.
+  One held longer is not saved, and the page says to close it there; what is typed stays in the journal and is saved at the next edit.
+- *A read-only note is refused*, in words. On Unix the folder's permission decides, and Panda writes it; Windows' own programs do not.
+- *A new file* is made by a rename that refuses to replace, so nothing made in the same instant is lost.
+
+**Names** (rule 7).
+
+- `a:b` is a stream of `a`, `nul.md` a device, `\` a separator, and `a.md.` another spelling of `a.md`: a part of a path that Windows does not take for one entry of exactly that name is refused before the system is asked (`paths::nameable`).
+  A file with such a name, made by another system, is not listed.
+- A short name (`NOTEOF~1.MD`) and another case are refused by the listing, as everywhere.
+- A junction is a link to a folder. So is any link to another disk.
+- *A link to a server is never followed*, nor is one to another disk: asking Windows what is at `\\server\share` connects to it and offers it the person's name and hashed password.
+  Each link is read, and only then followed (`paths::stays_on_disk`).
+  libgit2, reading `.gitignore` and `.gitattributes`, does not ask this: only a library the person trusts is read by it.
+- Paths are kept without the `\\?\` that Windows puts before a resolved one, so that two are compared in one form; paths over 260 letters work.
+- `/` is what a page, the history and a settings file say on every system.
+
+**The person's alone.**
+
+- The data folder's place, `%LOCALAPPDATA%`, is the person's by its access list.
+  With `--data` in a place others may read or write (another drive's root gives every account both), the folder Panda makes there is made the person's alone.
+  One that was there already is as the person made it.
+  A disk that keeps no access lists (exFAT) cannot: Panda goes on, and the page says that others who use the computer may read its data.
+- The list of trusted libraries, the SSH key and the secret's file are refused when their access lists let others in, as their modes are on Unix.
+  Administrators and the system itself are not counted, as root is not on Unix.
+- *A trusted folder* is known by its disk's number, its own number and its time of creation, so another put in its place is restricted.
+
+**Processes.**
+
+- The Site view's worker, `ssh` and what they start are in a job object, which ends them with Panda, however it ends.
+  None opens a console's window.
+- A program is looked for on `PATH` only, in its absolute folders, never in the current folder or in the library.
+- Ctrl-C, Ctrl-Break, the window closed, the session ended and the computer shut down save first.
+  Windows gives a program about five seconds for the last three. Task Manager's End Task gives none: the journal has what was typed.
+
+**OneDrive**: a file that is online only is listed, and brought to the disk by what reads it, search in the notes' text too.
+
+**Changes by other programs** (rule 6): Windows says when more changed at once than it had room for, but `notify` (8.2) does not pass it on, so 32 changes or more in one gathering are taken for a change of anything, and the whole library is looked at.
+
+**Git.**
+
+- *Line endings*: Git for Windows is installed with `core.autocrlf=true`, which has CRLF in the working tree and LF in a commit.
+  Panda converts as git does (`git/endings.rs`: `text`, `eol`, `crlf`, `core.autocrlf` and `core.eol`), for Commit…, a discard and Sync now.
+  Elsewhere it refuses such a file.
+- A name that Windows does not take, sent by a remote, refuses that Sync whole, as git's checkout does.
+- A file's executable bit is the last commit's (`core.filemode` is false).
+- `ssh` is Windows' own, or Git's; an address like `C:/notes` is a path and no host.
+
+**Not made**: an application, and a build for Windows on ARM.
 
 # The page and the core
 
@@ -769,6 +837,7 @@ The first time it makes `.panda/library.toml`, and `.panda/.gitignore` with `tra
 Without `--tailnet` it serves this machine only.
 With `--tailnet PORT` it asks Tailscale for the machine's name and owner, admits only that login, and serves under a secret path new at each run, which Tailscale adds itself, so that no browser's address holds it.
 Ctrl-C, SIGTERM and SIGHUP save first.
+Started with nothing after its name in a window of its own (a double click on Windows), it says what to type and waits for Enter.
 
 ## Images pasted or dropped
 
@@ -913,13 +982,40 @@ Zoom is WebKit's `pageZoom`, 50 % to 300 %.
 - **Coming back**: the server is asked whether it answers and made again if not (iOS may take a suspended application's listener), at the same port when it can, and every open note is compared with the disk.
 - **Watching** is a file presenter and that check on return; kqueue loses a note once a save has replaced it.
 - **The container's path changes at every install**, so nothing keeps an absolute path to it.
-- Tauri's Xcode project is generated, not kept in the repository.
+- Tauri's Xcode project is generated, not kept in the repository (`scripts/ios-project`), with libiconv added to it: libgit2 calls it, and a static library cannot tell Xcode's link so.
 
 ### Several libraries
 
 A folder picked in Files opens through a plain bookmark kept in the data folder, resolved only when the library is opened (the first may take a second).
 Each library opened keeps its server for the run, about 1 MB each; the one window goes from one to the other.
 One that cannot be reached says so in the switcher, with "Pick it again…".
+
+## The Android application
+
+`crates/panda-ios` again (its name is the first platform's): the iOS application's shape, with less around it.
+
+- **The notes are in the application's own folder** on the shared storage, `Android/data/dev.kolen.panda/files/Documents`, which needs no permission.
+  A computer reads it over USB; Android 11 and later close it to other applications, file managers among them (some find a way in); and **uninstalling Panda removes it**.
+  Obsidian offers the same as its "app storage"; its default, and Markor's, is a shared folder under "All files access".
+  A folder shared with other programs is not offered: the core reads real paths, which would take "All files access" (below).
+- One library, so no switcher, no folder picker and no file opened alone.
+- **No power mode**: its TLS would be an OpenSSL built in, which knows none of the system's certificates.
+  No Site view.
+- **The data folder** (history, journal, settings) is in the application's private folder; the interface is inside the library the activity loads, and is written to the cache when it is not there as built.
+- **Leaving the screen** saves at once; **coming back** asks the server whether it answers and compares the open notes with the disk, as on iOS.
+- **An activity the system ends while keeping the process** (its "Don't keep activities" setting; rarely otherwise) ends Panda, which saves first: Tauri takes its last window closing for the end of the application. The next start opens as usual.
+- **Back** closes the keyboard, then a dialog or a drawer (the activity asks the page), then goes back through the notes visited, then leaves the application, which stays in memory.
+- The web view is kept clear of the system bars, the cutout and the keyboard by the activity's padding.
+- **One permission**, `INTERNET`, which a server on the loopback address takes.
+  Unencrypted HTTP is allowed to `127.0.0.1` alone.
+  The server's secret is made at each start and written nowhere; the web view keeps no cache.
+- **Backup**: a cloud takes the notes alone (it holds 25 MB at most, over which it takes nothing, and the history keeps every earlier text); a transfer to a new device takes the notes and the data folder.
+- Tauri's Gradle project is generated, not kept; the manifest, the activity and the resources in `crates/panda-ios/android` are laid over it (`scripts/android-project`).
+- Android 12 or later.
+
+**A folder of the person's own, not built.**
+The core takes paths, so it means the permission "All files access" (`MANAGE_EXTERNAL_STORAGE`): a switch in the system's settings that gives Panda every file of the shared storage, a folder picker of Panda's own or a path to write, and for Google Play a declaration that the store may refuse.
+The Storage Access Framework gives one folder and no paths: the core's reads, atomic saves and watching would need a second implementation over it, with no rename that replaces.
 
 ## Coordinated reads and saves
 
@@ -1117,7 +1213,7 @@ A shield beside the note's name opens the choice; what is held back says so in i
 **It does not touch** reading, writing, history, search, outputs shown as they are in the file, or figures drawn as pictures by Panda's own library.
 
 **The gate is one place**, `panda_server::trust::Gate`: it reads the list again each time it is asked, so a list changed since, or another folder put at the library's path under a running server, is seen at once.
-Restricting ends what runs.
+Restricting refuses whatever is asked next, and ends the Site view's page and worker and a notebook's connection.
 The page's side is `ui/src/trust.ts`, a courtesy: a request made by hand gets the same refusal (`restricted`).
 
 **Where the decision is kept, and by what.**
@@ -1144,6 +1240,8 @@ A file opened alone is never trusted.
 
 **Threat model.** An untrusted document or folder is held by restricted mode, the sealed frames and the bounds.
 Trusting a library says its code may run as the person's own; what a kernel or a site's filter does then is theirs.
+**Restricting again is not a rescue**: code that was trusted has already had its chance, so how fast trust is taken back defends nothing.
+Known limits, not faults to fix: a cell already running goes on in its Jupyter server, a reconnection to a kernel looks at trust when it ends, and a git sync under way finishes.
 
 ## Power mode: a Jupyter server
 
@@ -1529,8 +1627,12 @@ The folder's own file was `.panda/vault.toml` in early builds: it is read by tha
 ## Testing and the loop
 
 - **`scripts/ci-local [lint] [test] [ui] [licences]`** is what the checks are; it runs on Linux with no network but the package managers'.
-- **`.github/workflows/ci.yml`** runs on GitHub what needs no container: the Rust tests, the Site view's among them, on linux-64, linux-aarch64, osx-64 and osx-arm64; `lint` and `ui` on Linux; clippy on a Mac, with the applications'.
+- **`.github/workflows/ci.yml`** runs on GitHub what needs no container: the Rust tests, the Site view's among them, on linux-64, linux-aarch64, osx-64, osx-arm64 and win-64; `lint` and `ui` on Linux; clippy on Windows, and on a Mac with the applications'.
   The browser tests and the licences stay local. No test there bounds a time on an Intel Mac, whose runners are slow.
+- **`.github/workflows/ios.yml`** builds the iOS application on a Mac when what it is made of changes: for the simulator, where `scripts/ios-smoke` opens it once (it stays up, its server answers, its web view loads the page, a note made and typed into through the server is on the disk with those bytes, and the page shows it at the next launch), and for a device without signing, to know that it links.
+  The build in the simulator has the `bench` feature, whose log is what the check asks. No test there touches the folder picker, another program's folder, or leaving the screen.
+- **`.github/workflows/android.yml`** builds the Android application on Linux when what it is made of changes: an APK for arm64, kept as the run's artifact, and one for x86_64 that `scripts/android-smoke` opens in an emulator: what `ios-smoke` asks, a tap and typing that reach the file, leaving the screen and coming back with the file changed meanwhile, and Back.
+  A picture of each step is kept.
 - **Rust**: unit tests beside the code, the server's over real sockets and files (`crates/panda-server/tests/`), with the crash tests killing a real process between the steps of a save, a commit and a sync.
 - **`ui/tests/`**: the page's modules that need no page, by Node.
 - **`e2e/`** (`scripts/e2e`): Playwright in a container, in WebKit, Chromium and Firefox, against the release build. **WebKit leads**: Safari and the applications are the first readers.
@@ -1539,7 +1641,7 @@ The folder's own file was `.panda/vault.toml` in early builds: it is read by tha
 - **Measurements** are tests run by hand, behind a variable (`TYPING_MEASURE=1`): **a limit is set from one**, just before the slowest engine becomes unusable, not by caution, and the test says where.
 - What a test found that is not evident is a comment where it is mended.
 
-The macOS and iOS applications cannot be built or driven on Linux: what can be plain Rust is in `panda_server::shell`, tested here.
+The macOS and iOS applications cannot be built or driven on Linux: what can be plain Rust is in `panda_server::shell`, tested here, and GitHub's Macs build both and open each once.
 
 ## Deployment
 
@@ -1548,12 +1650,22 @@ The macOS and iOS applications cannot be built or driven on Linux: what can be p
 
 ## Releases
 
-`.github/workflows/release.yml` builds every platform but iOS on GitHub's own machines at each change of the code on main, and puts the files, with `SHA256SUMS` and an attestation of the build, on the pre-release `continuous`, once all of them are built.
+`.github/workflows/release.yml` builds every platform but iOS and Android on GitHub's own machines at each change of the code on main, and puts the files, with `SHA256SUMS` and an attestation of the build, on the pre-release `continuous`, once all of them are built.
 Their names do not change, so an address to one of them keeps working.
 Before a stable version there are no numbered releases.
 
-- **`scripts/pack`** makes `panda` for the platform it runs on: one folder with the program, the page, the Site view's worker and its libpandoc, and the licences, which runs from wherever it is unpacked.
+- **`scripts/pack`** makes `panda` for the platform it runs on: one folder with the program, the page, the Site view's worker and its libpandoc, and the licences, which runs from wherever it is unpacked (a `.zip` on Windows, a `.tar.gz` elsewhere).
   It then tries what it packed, unpacked elsewhere with an empty environment.
+- **Linux has two builds for each processor.**
+  `panda-linux-x86_64` and `-aarch64` are compiled in `manylinux_2_28`, so that they need glibc 2.28 at most (an old floor costs nothing: a program uses the system's glibc).
+  The `-musl` ones are compiled in `musllinux_1_2` and are dynamic programs, since the worker loads libpandoc, a shared library; they run on musl's systems only (Alpine and the like), with its `gmp` and `libstdc++`.
+  `panda` and `panda-site` have mimalloc as their allocator there, musl's own making threads wait for one another; the library crates choose none.
+  The containers have no Node and no pixi: `scripts/build-release` compiles in them, `scripts/pack` packs outside (`PANDA_BUILT=1`), and `scripts/try-release` tries each tarball in plain containers (AlmaLinux 8 and 9, Debian 12, Ubuntu 24.04; Alpine for musl): the glibc floor, the libraries found, a Site view page rendered restricted and trusted, and a certificate that nothing trusts refused.
+- **OpenSSL is built into Linux's programs** (`native-tls`'s `vendored` feature, on in `scripts/build-release` only): RHEL 8 has OpenSSL 1.1 and the others 3, and a program linked to one fails on the other.
+  The certificates trusted are the system's store, found at run time (`/etc/pki`, `/etc/ssl`; `SSL_CERT_FILE` and `SSL_CERT_DIR` override it).
+  Two costs: an update of the system's OpenSSL does not reach Panda, whose releases must follow OpenSSL's; and a system's own TLS policy (RHEL's crypto policies) does not apply, Panda asking for TLS 1.2 or newer itself.
+  It is in `panda` only, never in `panda-site` (`scripts/try-release` checks): the worker loads libpandoc, which holds GPL-2.0-only packages, and OpenSSL's Apache-2.0 does not combine with those.
+  rustls was not taken: `native-tls` stays the one interface, the system's own TLS on macOS, iOS and Windows.
 - **The Mac application**, both builds, is opened once on the machine that built it (`scripts/mac-smoke`).
   It is built for Apple silicon and, the GitHub build only, for Intel Macs, on an Intel runner: two applications, not one universal, each with one libpandoc.
   The store's build is Apple silicon's alone.

@@ -8,10 +8,12 @@
 //! And the key: never in a log (russh's own, every level), an error or a
 //! page's message, in any encoding stored.
 
-#![cfg(all(unix, feature = "own-ssh"))]
+#![cfg(feature = "own-ssh")]
 
 #[path = "../src/git/test_sshd.rs"]
 mod test_sshd;
+#[path = "../src/test_system.rs"]
+mod test_system;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,6 +25,7 @@ use panda_core::git::ssh::{Connect, Limits};
 use panda_core::git::sync::{Failed, SyncError, Synced};
 use panda_core::git::{self, Fallback, Found};
 use test_sshd::{Algos, Serve, Sshd};
+use test_system::posix;
 
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
@@ -65,7 +68,7 @@ struct World {
 impl World {
     fn new(trusted: bool) -> World {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = panda_core::paths::real(dir.path()).unwrap();
         let bare = root.join("remote.git");
         git(
             &root,
@@ -97,7 +100,7 @@ impl World {
             &["clone", "-q", bare.to_str().unwrap(), a.to_str().unwrap()],
         );
         ident(&a, "a");
-        let url = format!("ssh://127.0.0.1:{}{}", sshd.port, bare.display());
+        let url = format!("ssh://127.0.0.1:{}{}", sshd.port, posix(&bare));
         git(&a, &["config", "remote.origin.url", &url]);
         World {
             root,
@@ -239,7 +242,7 @@ fn one_connection_carries_a_whole_sync() {
     let s = case("a sync", || w.sync().unwrap());
     assert_eq!(s.sent, 1);
     assert_eq!(w.remote_head(), git(&w.a, &["rev-parse", "HEAD"]));
-    let bare = w.bare.display();
+    let bare = posix(&w.bare);
     assert_eq!(
         w.log().lines().collect::<Vec<_>>(),
         [
@@ -439,7 +442,7 @@ fn a_handshake_that_never_finishes_is_ended_by_the_connect_bound() {
 /// The person's remote pointed at another port of the loopback (its host
 /// trusted as the test's server's, so that only the peer's fault shows).
 fn point_at(w: &mut World, port: u16) {
-    let url = format!("ssh://127.0.0.1:{port}{}", w.bare.display());
+    let url = format!("ssh://127.0.0.1:{port}{}", posix(&w.bare));
     git(&w.a, &["config", "remote.origin.url", &url]);
 }
 
@@ -687,7 +690,7 @@ fn an_unreachable_host_is_offline_or_not_answering() {
     assert_eq!(e.kind, Failed::NotAnswering, "{}", e.message);
     // a name that is not (`.invalid` never resolves, RFC 6761; the
     // system's resolver answers without the network)
-    let url = format!("ssh://panda.invalid{}", w.bare.display());
+    let url = format!("ssh://panda.invalid{}", posix(&w.bare));
     git(&w.a, &["config", "remote.origin.url", &url]);
     let e = case("a name that is not", || w.sync().unwrap_err());
     assert!(
@@ -876,8 +879,11 @@ fn tree(d: &Path) -> std::collections::BTreeMap<String, (u64, std::time::SystemT
             if m.is_dir() {
                 walk(base, &p, out);
             } else {
-                let rel = p.strip_prefix(base).unwrap().to_string_lossy().into_owned();
-                out.insert(rel, (m.len(), m.modified().unwrap()));
+                let rel = p.strip_prefix(base).unwrap().to_string_lossy();
+                out.insert(
+                    rel.replace(std::path::MAIN_SEPARATOR, "/"),
+                    (m.len(), m.modified().unwrap()),
+                );
             }
         }
     }

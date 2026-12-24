@@ -503,7 +503,6 @@ mod tests {
         assert!(style(&cx, "n.md").is_err());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_configuration_by_a_link_out_is_refused() {
         let outer = tempfile::tempdir().unwrap();
@@ -513,11 +512,10 @@ mod tests {
         )
         .unwrap();
         fs::create_dir(outer.path().join("lib")).unwrap();
-        std::os::unix::fs::symlink(
+        crate::test_system::symlink(
             outer.path().join("evil.yaml"),
             outer.path().join("lib").join(CONFIG),
-        )
-        .unwrap();
+        );
         let lib = Library::open(outer.path().join("lib")).unwrap();
         let cx = cx(&lib);
         let why = style(&cx, "n.md").unwrap_err();
@@ -525,7 +523,6 @@ mod tests {
         assert!(cannot(&cx, "n.md", Kind::Markdown).is_some());
     }
 
-    #[cfg(unix)]
     #[test]
     fn defaults_are_confined_to_the_configurations_folder() {
         let outer = tempfile::tempdir().unwrap();
@@ -534,9 +531,8 @@ mod tests {
         fs::write(outer.path().join("out.yaml"), "wrap: none\n").unwrap();
         fs::write(root.join("up.yaml"), "wrap: none\n").unwrap();
         fs::write(root.join("a/d/ok.yaml"), "wrap: none\n").unwrap();
-        std::os::unix::fs::symlink(outer.path().join("out.yaml"), root.join("a/link.yaml"))
-            .unwrap();
-        std::os::unix::fs::symlink(root.join("up.yaml"), root.join("a/up-link.yaml")).unwrap();
+        crate::test_system::symlink(outer.path().join("out.yaml"), root.join("a/link.yaml"));
+        crate::test_system::symlink(root.join("up.yaml"), root.join("a/up-link.yaml"));
         let lib = Library::open(&root).unwrap();
         let cx = cx(&lib);
         let with = |defaults: &str| {

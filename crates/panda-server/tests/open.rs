@@ -20,7 +20,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 /// `panda open PATH` of its own; it, and the lines it printed until the
 /// address (the address's line included).
 fn spawn_open(path: &Path, data: &Path) -> (Running, Vec<String>) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_panda"))
+    let mut child = stoppable(&mut Command::new(env!("CARGO_BIN_EXE_panda")))
         .args(["open", path.to_str().unwrap()])
         .args(["--data", data.to_str().unwrap(), "--ui", "/nonexistent"])
         .args(["--settings", "/nonexistent/settings.json"])
@@ -61,7 +61,7 @@ async fn a_folder_is_opened_and_its_address_printed() {
     let data = tempfile::tempdir().unwrap();
     std::fs::write(library.path().join("a.md"), "one\n").unwrap();
     let (_running, lines) = spawn_open(library.path(), data.path());
-    let root = library.path().canonicalize().unwrap();
+    let root = panda_core::paths::real(library.path()).unwrap();
     assert_eq!(lines[0], format!("panda: {}", root.display()));
     let (addr, fragment) = address_of(&lines[1]);
     assert!(addr.ip().is_loopback());
@@ -78,7 +78,7 @@ async fn a_folder_is_opened_and_its_address_printed() {
 async fn a_note_is_opened_in_its_library_and_a_closed_terminal_saves_and_stops() {
     let library = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
-    let root = library.path().canonicalize().unwrap();
+    let root = panda_core::paths::real(library.path()).unwrap();
     std::fs::create_dir_all(root.join("sub dir")).unwrap();
     std::fs::write(root.join("sub dir/a b.md"), "one\n").unwrap();
     // no library above the note yet: its own folder is the library
@@ -100,14 +100,17 @@ async fn a_note_is_opened_in_its_library_and_a_closed_terminal_saves_and_stops()
     // the terminal closes (a connection by SSH that drops) before the
     // save's time has come: what was typed is on the disk, and the
     // command ends well
-    let pid = running.0.id().to_string();
+    #[cfg(unix)]
     assert!(
         Command::new("kill")
-            .args(["-HUP", &pid])
+            .args(["-HUP", &running.0.id().to_string()])
             .status()
             .unwrap()
             .success()
     );
+    // (a console's window closing cannot be made up from outside)
+    #[cfg(windows)]
+    running.ask_to_stop();
     let status = tokio::task::spawn_blocking(move || running.0.wait().unwrap())
         .await
         .unwrap();
@@ -208,10 +211,9 @@ async fn nothing_is_answered_outside_the_secret_path() {
 /// the loopback port can send): the secret path from a file of the
 /// person's alone, never from the command line; nothing answered outside
 /// it.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn serve_takes_its_secret_path_from_a_file() {
-    use std::os::unix::fs::PermissionsExt;
+    use common::test_system::{Access, access};
     let library = tempfile::tempdir().unwrap();
     std::fs::write(library.path().join("a.md"), "# Title\n").unwrap();
     let data = tempfile::tempdir().unwrap();
@@ -219,7 +221,7 @@ async fn serve_takes_its_secret_path_from_a_file() {
     let file = keep.path().join("secret");
     let secret = "00112233445566778899aabbccddeeff";
     std::fs::write(&file, format!("{secret}\n")).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    access(&file, Access::Mine);
     let login = ("Tailscale-User-Login", "someone@example.com");
     let host = ("Host", "box.tailnet.ts.net:8443");
     let (server, addr) = spawn_server_with(
@@ -269,12 +271,18 @@ async fn serve_takes_its_secret_path_from_a_file() {
             .output()
             .unwrap()
     };
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    access(&file, Access::OthersRead);
     let o = out(&["--secret-file", file.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&o.stderr).contains("chmod 600"));
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains(if cfg!(windows) {
+            "icacls"
+        } else {
+            "chmod 600"
+        })
+    );
     std::fs::write(&file, "short").unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    access(&file, Access::Mine);
     let o = out(&["--secret-file", file.to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&o.stderr).contains("32 to 128"));

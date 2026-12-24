@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use panda_core::paths::real;
 use panda_core::settings;
 use serde_json::Value;
 
@@ -20,7 +21,7 @@ use serde_json::Value;
 /// settings file); when none is, of its own folder.
 pub fn library_and_note(path: &Path) -> io::Result<(PathBuf, Option<String>)> {
     let named = |e: io::Error| io::Error::other(format!("{}: {e}", path.display()));
-    let path = path.canonicalize().map_err(named)?;
+    let path = real(path).map_err(named)?;
     if path.is_dir() {
         return Ok((path, None));
     }
@@ -203,7 +204,7 @@ mod tests {
     #[test]
     fn a_folder_is_the_library_and_a_file_a_note_of_the_library_above_it() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = panda_core::paths::real(dir.path()).unwrap();
         std::fs::create_dir_all(root.join("notes/sub dir")).unwrap();
         std::fs::write(root.join("notes/sub dir/a b.md"), "x").unwrap();
         std::fs::write(root.join("notes/top.md"), "x").unwrap();

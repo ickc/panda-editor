@@ -5,6 +5,11 @@
 //! is then not answering: said to the pages, every request refused at
 //! once, no second thread stuck, and `panda serve` still ends on SIGTERM.
 //! The budget is a second here (`PANDA_GIT_BUDGET_MS`), ten in use.
+//!
+//! Not on Windows, whose folders hold no named pipe to wait on; the budget
+//! is the same code there.
+
+#![cfg(unix)]
 
 mod common;
 
@@ -73,7 +78,6 @@ fn on_a_pipe(pid: u32) -> usize {
         .count()
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn git_that_never_answers_holds_nothing_else() {
     let top = tempfile::tempdir().unwrap();
@@ -173,13 +177,7 @@ async fn git_that_never_answers_holds_nothing_else() {
 
     // SIGTERM ends `panda serve` all the same
     let t = Instant::now();
-    assert!(
-        std::process::Command::new("kill")
-            .arg(server.0.id().to_string())
-            .status()
-            .unwrap()
-            .success()
-    );
+    server.ask_to_stop();
     loop {
         if server.0.try_wait().unwrap().is_some() {
             break;

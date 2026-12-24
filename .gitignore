@@ -1,4 +1,5 @@
 /target
+/crates/panda-ios/gen
 node_modules/
 dist/
 .pixi/

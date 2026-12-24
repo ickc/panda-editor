@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use common::test_system::{self, posix};
 use common::{Client, Server, spawn_server_env, start_sync};
 use panda_core::git::ssh::Ssh;
 use panda_server::git::SyncBy;
@@ -42,38 +43,29 @@ fn git(dir: &Path, args: &[&str]) -> String {
 fn stand_in(dir: &Path, name: &str, body: &str) -> PathBuf {
     let bin = dir.join(format!("bin-{name}"));
     std::fs::create_dir_all(&bin).unwrap();
-    let p = bin.join("ssh");
-    std::fs::write(
-        &p,
-        format!(
-            "#!/bin/bash\n[ -n \"$PANDA_STAND_IN_PROBE\" ] && exit 0\nprintf '%s\\n' \"$*\" >> '{}'\nfor a; do last=$a; done\n{body}\n",
-            dir.join("ssh.log").display()
+    test_system::script(
+        &bin.join("ssh"),
+        &format!(
+            "printf '%s\\n' \"$*\" >> '{}'\nfor a; do last=$a; done\n{body}\n",
+            posix(&dir.join("ssh.log"))
         ),
     )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-    for _ in 0..200 {
-        match Command::new(&p).env("PANDA_STAND_IN_PROBE", "1").status() {
-            Err(e) if e.raw_os_error() == Some(26) => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            _ => break,
-        }
-    }
-    p
 }
 
 const WORKS: &str = "exec sh -c \"$last\"";
 
+/// The stand-in's environment.
+fn test_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let mut env = test_system::environment();
+    env.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
+    env.push(("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()));
+    env
+}
+
 fn by(program: PathBuf) -> SyncBy {
     SyncBy::System(Some(Ssh {
         program,
-        env: vec![
-            ("PATH".into(), std::env::var_os("PATH").unwrap_or_default()),
-            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-            ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
-        ],
+        env: test_env(),
     }))
 }
 
@@ -387,7 +379,7 @@ async fn nothing_of_sync_runs_where_it_may_not() {
     let ran = std::fs::read_to_string(&log).unwrap();
     let fixed = "-o BatchMode=yes -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes \
                  -o PermitLocalCommand=no -T -o ConnectTimeout=20 -- test";
-    let bare = r.bare.display();
+    let bare = posix(&r.bare);
     for l in ran.lines() {
         assert!(
             l == format!("{fixed} git-upload-pack '{bare}'")
@@ -404,11 +396,16 @@ async fn nothing_of_sync_runs_where_it_may_not() {
 async fn as_a_program_ssh_is_found_on_its_path() {
     let dir = tempfile::tempdir().unwrap();
     let program = stand_in(dir.path(), "ok", WORKS);
-    let path = format!(
-        "{}:{}",
-        program.parent().unwrap().display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
+    let bin = program.parent().unwrap();
+    // (only an `ssh.exe` is looked for on Windows, where a stand-in is a
+    // `.cmd`: Windows' own `ssh`, which finds no host `test`)
+    #[cfg(windows)]
+    std::fs::copy(r"C:\Windows\System32\OpenSSH\ssh.exe", bin.join("ssh.exe")).unwrap();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths([bin.into()].into_iter().chain(std::env::split_paths(&path)))
+        .unwrap()
+        .into_string()
+        .unwrap();
     for flag in [true, false] {
         let library = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
@@ -434,7 +431,10 @@ async fn as_a_program_ssh_is_found_on_its_path() {
         git_event(&mut c, |e| e["state"] == "repository").await;
         other_commits(&r, "b.md", "b\n");
         let a = c.request(json!({"t": "git-sync"})).await;
-        if flag {
+        if flag && cfg!(windows) {
+            let said = a["message"].as_str().unwrap_or_default();
+            assert!(said.contains("resolve hostname"), "{a}");
+        } else if flag {
             assert_eq!(a["t"], "ok", "{a}");
             assert_eq!(
                 std::fs::read_to_string(library.path().join("b.md")).unwrap(),
@@ -450,7 +450,7 @@ async fn as_a_program_ssh_is_found_on_its_path() {
 
 fn linked_at(lib: &Path) -> Remote {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = panda_core::paths::real(dir.path()).unwrap();
     let bare = root.join("remote.git");
     git(
         &root,
@@ -467,7 +467,7 @@ fn linked_at(lib: &Path) -> Remote {
             "remote",
             "add",
             "origin",
-            &format!("ssh://test{}", bare.display()),
+            &format!("ssh://test{}", posix(&bare)),
         ],
     );
     git(lib, &["config", "branch.main.remote", "origin"]);

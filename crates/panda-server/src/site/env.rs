@@ -12,6 +12,8 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use panda_core::paths::real;
+
 /// What was found for a site.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Found {
@@ -45,7 +47,7 @@ pub fn find(library: &Path, site: &Path) -> Found {
             let prefix = folder.join(".pixi").join("envs").join("default");
             // (pixi writes `conda-meta/pixi` when it has installed it)
             return match prefix.join("conda-meta").join("pixi").is_file() {
-                true => Found::Installed(prefix.canonicalize().unwrap_or(prefix)),
+                true => Found::Installed(real(&prefix).unwrap_or(prefix)),
                 false => Found::NotInstalled(folder),
             };
         }
@@ -115,7 +117,9 @@ pub fn programs(prefix: &Path) -> (Vec<PathBuf>, Vec<(OsString, OsString)>) {
             continue;
         };
         for (k, v) in vars {
-            if let (Some(v), false) = (v.as_str(), k.is_empty() || k == "PATH" || k.contains('=')) {
+            // (Windows has one variable by all its spellings)
+            let is_path = k == "PATH" || cfg!(windows) && k.eq_ignore_ascii_case("PATH");
+            if let (Some(v), false) = (v.as_str(), k.is_empty() || is_path || k.contains('=')) {
                 env.push((k.into(), v.into()));
             }
         }
@@ -146,7 +150,7 @@ mod tests {
     #[test]
     fn the_nearest_manifest_within_the_library_decides() {
         let tmp = tempfile::tempdir().unwrap();
-        let lib = tmp.path().canonicalize().unwrap().join("lib");
+        let lib = panda_core::paths::real(tmp.path()).unwrap().join("lib");
         let site = lib.join("a/site");
         fs::create_dir_all(&site).unwrap();
         // nothing: none
@@ -177,7 +181,7 @@ mod tests {
     #[test]
     fn a_pyproject_counts_with_a_pixi_table_only() {
         let tmp = tempfile::tempdir().unwrap();
-        let lib = tmp.path().canonicalize().unwrap();
+        let lib = panda_core::paths::real(tmp.path()).unwrap();
         installed(&lib);
         fs::write(lib.join("pyproject.toml"), "[project]\nname = \"x\"\n").unwrap();
         assert_eq!(find(&lib, &lib), Found::None);
@@ -199,28 +203,32 @@ mod tests {
     /// A detached environment (pixi's `detached-environments`): pixi
     /// leaves `.pixi/envs` a link to where it put it (seen with pixi
     /// 0.84.2), which is followed.
-    #[cfg(unix)]
     #[test]
     fn a_detached_environment_is_found_through_pixis_link() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = panda_core::paths::real(tmp.path()).unwrap();
         let lib = root.join("lib");
         let away = root.join("cache/envs/lib-123/envs");
         fs::create_dir_all(away.join("default/conda-meta")).unwrap();
         fs::write(away.join("default/conda-meta/pixi"), "{}").unwrap();
         fs::create_dir_all(lib.join(".pixi")).unwrap();
         fs::write(lib.join("pixi.toml"), "").unwrap();
-        std::os::unix::fs::symlink(&away, lib.join(".pixi/envs")).unwrap();
+        crate::test_system::symlink(&away, lib.join(".pixi/envs"));
         assert_eq!(find(&lib, &lib), Found::Installed(away.join("default")));
         let (path, env) = programs(&away.join("default"));
-        assert_eq!(path, vec![away.join("default/bin")]);
+        assert_eq!(
+            path[0],
+            match cfg!(windows) {
+                true => away.join("default"),
+                false => away.join("default/bin"),
+            }
+        );
         assert_eq!(env[0].0, "CONDA_PREFIX");
     }
 
     /// The variables an environment's packages declare as data
     /// (`etc/conda/env_vars.d/*.json`), in the files' order; a file that is
     /// not such a map, a value that is not text and `PATH` left out.
-    #[cfg(unix)]
     #[test]
     fn the_variables_an_environment_declares_are_given() {
         let tmp = tempfile::tempdir().unwrap();

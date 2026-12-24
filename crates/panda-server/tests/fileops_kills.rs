@@ -8,8 +8,6 @@
 //! never nowhere, never twice. Every acknowledged edit of the document is
 //! in it, wherever it is.
 
-#![cfg(unix)]
-
 mod common;
 
 use std::collections::BTreeMap;
@@ -142,7 +140,7 @@ impl Model {
 fn scan(dir: &Path) -> BTreeMap<Vec<u8>, Vec<String>> {
     let mut out: BTreeMap<Vec<u8>, Vec<String>> = BTreeMap::new();
     for f in files_under(dir) {
-        let rel = f.to_string_lossy().into_owned();
+        let rel = panda_core::paths::slashed(&f);
         let bytes = std::fs::read(dir.join(&f)).unwrap();
         out.entry(bytes).or_default().push(rel);
     }

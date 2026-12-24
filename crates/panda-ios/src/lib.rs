@@ -1,5 +1,9 @@
-//! Panda for iPhone and iPad (DESIGN, "The iOS application"): the macOS
-//! application's shape again. `panda-server` runs inside the application's
+//! Panda for iPhone and iPad (DESIGN, "The iOS application"), and for
+//! Android (DESIGN, "The Android application"): the macOS application's
+//! shape again. What follows is said of iOS; Android has Panda's own
+//! folder only, so no switcher, picker, bookmark, coordination, presenter
+//! or file opened alone, and what it has of its own is `android`.
+//! `panda-server` runs inside the application's
 //! process (`shell::start`: its own runtime, 127.0.0.1 and a free port, a
 //! secret path made for this run), and one web view shows a server's page.
 //! The page never calls Tauri and is given no command.
@@ -42,6 +46,8 @@
 
 #![deny(unsafe_code)]
 
+#[cfg(target_os = "android")]
+mod android;
 // (a picked folder's reads and saves through the system's file
 // coordination: DESIGN, "Coordinated reads and saves")
 #[cfg(target_os = "ios")]
@@ -63,8 +69,8 @@ mod coordinate {
     }
 }
 
-/// Elsewhere (only so that the crate builds on a desktop): no background
-/// task, no system to give an address to, no file presenter, no picker.
+/// Elsewhere (Android, and a desktop, only so that the crate builds there):
+/// no background task, no file presenter, no picker.
 #[cfg(not(target_os = "ios"))]
 mod ios {
     use std::ffi::c_void;
@@ -74,6 +80,7 @@ mod ios {
         None
     }
     pub fn end(_: Task) {}
+    #[cfg(not(target_os = "android"))]
     pub fn open_in_browser(_: &str) -> bool {
         false
     }
@@ -166,6 +173,8 @@ struct Shell {
     own: PathBuf,
     /// "On My iPhone" or "On My iPad" (read on the main thread at launch).
     on_my: &'static str,
+    /// The person's `settings.json`.
+    settings: Option<PathBuf>,
     /// Each library opened, by its key (Panda's own: [`OWN`]; a picked
     /// folder: its path), until Panda quits or it is forgotten. Its lock is
     /// held only to look one up, add or take one away, never across a
@@ -230,6 +239,45 @@ impl Log {
     fn say(&self, _: &str) {}
 }
 
+/// Where the application keeps what.
+struct Places {
+    own: PathBuf,
+    data: PathBuf,
+    /// The interface's files.
+    ui: PathBuf,
+    settings: Option<PathBuf>,
+}
+
+/// On iOS, in the application's container (HOME).
+#[cfg(not(target_os = "android"))]
+fn places(app: &AppHandle) -> Result<Places, Box<dyn std::error::Error>> {
+    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
+    Ok(Places {
+        own: home.join("Documents"),
+        data: panda_core::settings::default_data_dir().ok_or("no data folder is known here")?,
+        ui: app.path().resource_dir()?.join("ui"),
+        settings: panda_core::user::default_path(),
+    })
+}
+
+#[cfg(target_os = "android")]
+fn places(app: &AppHandle) -> Result<Places, Box<dyn std::error::Error>> {
+    android::places(app)
+}
+
+/// A web address, given to the system's browser. On the main thread.
+#[cfg(not(target_os = "android"))]
+fn browse(_: &AppHandle, address: String) {
+    if !ios::open_in_browser(&address) {
+        eprintln!("panda: the system did not take a web address");
+    }
+}
+
+#[cfg(target_os = "android")]
+fn browse(app: &AppHandle, address: String) {
+    android::open_in_browser(app, address);
+}
+
 /// Tauri's mobile entry point (Xcode's `main` calls it).
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -237,11 +285,12 @@ pub fn run() {
     let began = Instant::now();
     tauri::Builder::default()
         .setup(move |app| {
-            // (HOME is the application's container on iOS)
-            let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
-            let own = home.join("Documents");
-            let data =
-                panda_core::settings::default_data_dir().ok_or("no data folder is known here")?;
+            let Places {
+                own,
+                data,
+                ui,
+                settings,
+            } = places(app.handle())?;
             std::fs::create_dir_all(&own)?;
             std::fs::create_dir_all(&data)?;
             let log = Log {
@@ -263,8 +312,9 @@ pub fn run() {
             let own = std::env::var_os("PANDA_LIBRARY").map_or(own, PathBuf::from);
             let recent = shell::recent(&data);
             let shell = Shell {
-                ui: app.path().resource_dir()?.join("ui"),
+                ui,
                 own,
+                settings,
                 on_my: ios::on_my(),
                 servers: shell::Servers::default(),
                 current: Mutex::new(String::new()),
@@ -339,7 +389,7 @@ fn serve(app: &AppHandle, key: &str) -> Result<(String, String), String> {
         // (the bench's build may be asked for a note to open first)
         #[cfg(feature = "bench")]
         let path =
-            std::env::var_os("PANDA_NOTE").map_or_else(|| shell.own.clone(), |n| shell.own.join(n));
+            bench::note(&shell.data).map_or_else(|| shell.own.clone(), |n| shell.own.join(n));
         #[cfg(not(feature = "bench"))]
         let path = shell.own.clone();
         return start(app, OWN, &path, None);
@@ -424,9 +474,12 @@ fn start(
 ) -> Result<(String, String), String> {
     let shell = app.state::<Shell>();
     let t = Instant::now();
-    let host: Arc<dyn Host> = Arc::new(IosHost {
-        app: app.clone(),
-        key: key.to_string(),
+    // (Android has one library: with no host the page shows no switcher)
+    let host = (!cfg!(target_os = "android")).then(|| {
+        Arc::new(IosHost {
+            app: app.clone(),
+            key: key.to_string(),
+        }) as Arc<dyn Host>
     });
     // a picked folder's reads and saves through the system's file
     // coordination (DESIGN, "Coordinated reads and saves"); Panda's own
@@ -447,13 +500,13 @@ fn start(
             path,
             shell.data.clone(),
             shell.ui.clone(),
-            panda_core::user::default_path(),
+            shell.settings.clone(),
             panda_server::Lone {
                 temporary: coordination_temporary(),
                 copies: shell.own.clone(),
                 copies_name: Some("Panda".into()),
             },
-            Some(host),
+            host,
             coordination.as_ref().map(|(_, c)| c.clone()),
         )
     } else {
@@ -461,8 +514,8 @@ fn start(
             path,
             shell.data.clone(),
             shell.ui.clone(),
-            panda_core::user::default_path(),
-            Some(host),
+            shell.settings.clone(),
+            host,
             coordination.as_ref().map(|(_, c)| c.clone()),
         )
     };
@@ -685,12 +738,24 @@ fn launch(app: &AppHandle) {
     }
 }
 
+/// The window's view controller, which UIKit presents over.
+#[cfg(target_os = "ios")]
+fn controller(webview: &tauri::webview::PlatformWebview) -> *mut std::ffi::c_void {
+    webview.view_controller()
+}
+
+/// Elsewhere there is none, and the stubs of `ios` take none.
+#[cfg(not(target_os = "ios"))]
+fn controller(_: &tauri::webview::PlatformWebview) -> *mut std::ffi::c_void {
+    std::ptr::null_mut()
+}
+
 /// One sentence in an alert over the window (what has no row of the page's
 /// list to be said in: the launch, a folder picked that cannot be opened).
 fn tell(app: &AppHandle, what: String) {
     app.state::<Shell>().log.say(&format!("told: {what}"));
     if let Some(w) = app.get_webview_window("main") {
-        let _ = w.with_webview(move |wv| ios::alert(wv.view_controller(), &what));
+        let _ = w.with_webview(move |wv| ios::alert(controller(&wv), &what));
     }
 }
 
@@ -702,6 +767,7 @@ fn window(app: &AppHandle, url: Url) {
     let (nav, new) = (app.clone(), app.clone());
     let (bases_load, bases_title) = (shell.bases.clone(), shell.bases.clone());
     let (log_load, log_down) = (shell.log.clone(), shell.log.clone());
+    let log_title = shell.log.clone();
     let built = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
         // WebKit's data not kept: no cache of the page's addresses (the
         // secret) or of the library's files in the container
@@ -718,7 +784,11 @@ fn window(app: &AppHandle, url: Url) {
             }
             guard(w, bases_load.clone());
         })
-        .on_document_title_changed(move |w, _| guard(w, bases_title.clone()))
+        .on_document_title_changed(move |w, title| {
+            // (the page names a note here once its scripts have opened it)
+            log_title.say(&format!("title: {title}"));
+            guard(w, bases_title.clone())
+        })
         // (the event record's "Save as a file": no save panel on the phone
         // yet, so no download)
         .on_download(move |_, _| {
@@ -791,12 +861,8 @@ fn route(app: &AppHandle, url: &Url, new_window: bool) -> bool {
             false
         }
         Target::Browser => {
-            let address = url.to_string();
-            let _ = app.run_on_main_thread(move || {
-                if !ios::open_in_browser(&address) {
-                    eprintln!("panda: the system did not take a web address");
-                }
-            });
+            let (to, address) = (app.clone(), url.to_string());
+            let _ = app.run_on_main_thread(move || browse(&to, address));
             false
         }
         Target::Refused => false,
@@ -1045,7 +1111,7 @@ impl Host for IosHost {
             .with_webview(move |wv| {
                 let to = app.clone();
                 let picked: ios::Picked = Box::new(move |r| picked(&to, r));
-                if let Err(e) = ios::pick_folder(wv.view_controller(), at.as_deref(), picked) {
+                if let Err(e) = ios::pick_folder(controller(&wv), at.as_deref(), picked) {
                     tell(&app, format!("The folder picker could not be shown: {e}."));
                 }
             })
@@ -1346,6 +1412,15 @@ mod bench {
                 format!("# Note {i}\n\n{}\n", "Made up. ".repeat(40)),
             );
         }
+    }
+
+    /// The note to open first: `PANDA_NOTE`, or what `bench.note` in the
+    /// data folder says (Android gives an application no environment).
+    pub fn note(data: &Path) -> Option<String> {
+        std::env::var("PANDA_NOTE").ok().or_else(|| {
+            let note = std::fs::read_to_string(data.join("bench.note")).ok()?;
+            Some(note.trim().to_string())
+        })
     }
 
     /// With `PANDA_RESCANS=SECONDS` (a measurement on a phone): the

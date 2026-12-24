@@ -210,8 +210,7 @@ async fn run() -> Result<(), String> {
                 .into(),
         );
     };
-    let name = library
-        .canonicalize()
+    let name = panda_core::paths::real(&library)
         .ok()
         .and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
         .ok_or("which folder?")?;

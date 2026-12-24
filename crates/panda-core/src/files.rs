@@ -20,6 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::kind::{Kind, kind_of};
 use crate::library::{Library, confine, lists, under_dependencies};
 use crate::names;
+use crate::paths;
 use crate::protocol::ErrorCode;
 use crate::save;
 
@@ -242,7 +243,7 @@ impl Library {
                 // one), by its exact name: `SUB` beside `sub` is a new name,
                 // which `clash` refuses, even where the file system would
                 // answer for `sub`
-                let real = next.canonicalize().map_err(|e| OpError::io(rel, &e))?;
+                let real = paths::real_in(self.root(), &next).map_err(|e| OpError::io(rel, &e))?;
                 if !real.starts_with(self.root()) {
                     return Err(OpError::new(
                         ErrorCode::OutsideLibrary,
@@ -374,6 +375,9 @@ impl Library {
                 format!("{TRASH} leads outside the library"),
             )
         };
+        if !paths::stays_on_disk(self.root(), &trash) {
+            return Err(outside());
+        }
         let to_be =
             crate::settings::canonical_to_be(&trash).map_err(|e| OpError::new(ErrorCode::Io, e))?;
         if !to_be.starts_with(self.root()) {
@@ -381,7 +385,7 @@ impl Library {
         }
         self.make_dir(&trash, true)
             .map_err(|e| OpError::io(TRASH, &e))?;
-        let real = trash.canonicalize().map_err(|e| OpError::io(TRASH, &e))?;
+        let real = paths::real_in(self.root(), &trash).map_err(|e| OpError::io(TRASH, &e))?;
         if !real.starts_with(self.root()) {
             return Err(outside());
         }
@@ -408,10 +412,10 @@ impl Library {
                 .map_err(|e| OpError::io(TRASH, &e))?;
         }
         let moved = match self.coordinated() {
-            None => fs::rename(&item.path, &dest),
+            None => save::rename(&item.path, &dest),
             // (a move: the item goes on, in the trash; other programs'
             // references follow it there)
-            Some(c) => c.moving(&item.path, &dest, |from, to| fs::rename(from, to)),
+            Some(c) => c.moving(&item.path, &dest, save::rename),
         };
         moved.map_err(|e| OpError::io(&item.rel, &e))?;
         sync_parent(&item.path);
@@ -443,14 +447,19 @@ impl Library {
         for dir in &t.make {
             match self.make_dir(dir, false) {
                 Ok(()) => sync_parent(dir),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+                // (made by something else meanwhile; not a folder found
+                // there by another of its names, Windows' short one)
+                Err(e)
+                    if e.kind() == io::ErrorKind::AlreadyExists
+                        && dir.is_dir()
+                        && dir.parent().is_some_and(|d| lists(d, &name_of(dir))) => {}
                 Err(e) => return Err(OpError::io(&t.rel, &e)),
             }
         }
         let inside = t
             .path
             .parent()
-            .and_then(|d| d.canonicalize().ok())
+            .and_then(|d| paths::real_in(self.root(), d).ok())
             .is_some_and(|d| d.starts_with(self.root()));
         if inside {
             Ok(())

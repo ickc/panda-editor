@@ -2,6 +2,9 @@
 //! (Rule 3, the journal, is in panda-server's `kills.rs`, and rule 6,
 //! outside changes, in its `outside.rs`.)
 
+#[path = "../src/test_system.rs"]
+mod test_system;
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -233,14 +236,13 @@ fn rule_7_paths_are_confined() {
     fs::write(root.join("notes.txt"), "t").unwrap();
     fs::create_dir(root.join(".hidden")).unwrap();
     fs::write(root.join(".hidden/h.md"), "h").unwrap();
-    #[cfg(unix)]
     {
-        use std::os::unix::fs::symlink;
-        symlink(outside.path().join("secret.md"), root.join("out.md")).unwrap();
-        symlink(outside.path(), root.join("outdir")).unwrap();
-        symlink(root.join("sub/b.md"), root.join("in.md")).unwrap();
-        symlink("../a.md", root.join("sub/rel.md")).unwrap();
-        symlink(root.join("notes.txt"), root.join("txt.md")).unwrap();
+        use test_system::symlink;
+        symlink(outside.path().join("secret.md"), root.join("out.md"));
+        symlink(outside.path(), root.join("outdir"));
+        symlink(root.join("sub/b.md"), root.join("in.md"));
+        symlink("../a.md", root.join("sub/rel.md"));
+        symlink(root.join("notes.txt"), root.join("txt.md"));
     }
     let library = Library::open(root).unwrap();
     let root = library.root().to_path_buf();
@@ -261,7 +263,7 @@ fn rule_7_paths_are_confined() {
             "{bad:?}"
         );
     }
-    let outside_root = outside.path().canonicalize().unwrap();
+    let outside_root = panda_core::paths::real(outside.path()).unwrap();
     let up = format!("{}", outside_root.join("secret.md").display());
     assert!(matches!(library.resolve(&up), Err(PathError::Outside)));
     assert!(matches!(
@@ -276,7 +278,6 @@ fn rule_7_paths_are_confined() {
         library.resolve_markdown("sub/b.md").unwrap(),
         root.join("sub/b.md")
     );
-    #[cfg(unix)]
     {
         assert!(matches!(library.resolve("out.md"), Err(PathError::Outside)));
         assert!(matches!(
@@ -316,13 +317,10 @@ fn rule_7_paths_are_confined() {
         .into_iter()
         .map(|f| f.path)
         .collect();
-    #[cfg(unix)]
     assert_eq!(
         listed,
         ["a.md", "in.md", "notes.txt", "sub/b.md", "sub/rel.md"]
     );
-    #[cfg(not(unix))]
-    assert_eq!(listed, ["a.md", "notes.txt", "sub/b.md"]);
     // hidden: neither opened nor served, as given or through a link,
     // and not a history's name either
     for hidden in [".hidden/h.md", ".hidden", "sub/.x.md"] {
@@ -335,9 +333,8 @@ fn rule_7_paths_are_confined() {
         library.key_of(".panda/trash/a.md"),
         Err(PathError::Hidden)
     ));
-    #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(root.join(".hidden/h.md"), root.join("to-hidden.md")).unwrap();
+        test_system::symlink(root.join(".hidden/h.md"), root.join("to-hidden.md"));
         assert!(matches!(
             library.resolve_markdown("to-hidden.md"),
             Err(PathError::Hidden)

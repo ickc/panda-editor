@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- the page's ground (ui/public/grounds.css) -->
+    <color name="panda_ground">#ffffff</color>
+</resources>

@@ -1,7 +1,8 @@
 # The checks of scripts/ci-local that need no container, on GitHub's own
 # machines: the Rust tests on every platform they run on, the Site view's
-# among them; format, lints and the interface's build and tests on Linux;
-# clippy on a Mac, with the applications'. The browser tests (scripts/e2e)
+# among them (on musl too, in a musllinux container); format, lints and the
+# interface's build and tests on Linux; clippy on Windows, and on a Mac with
+# the applications'. The browser tests (scripts/e2e)
 # and the licences stay local (DESIGN, "Testing and the loop").
 #
 # The sibling repositories are taken at their main, as release.yml takes
@@ -32,6 +33,7 @@ jobs:
           - { os: ubuntu-24.04-arm, platform: linux-aarch64 }
           - { os: macos-15-intel, platform: osx-64 }
           - { os: macos-15, platform: osx-arm64 }
+          - { os: windows-2022, platform: win-64 }
     runs-on: ${{ matrix.os }}
     # (an Intel Mac's runner takes over an hour, with nothing cached)
     timeout-minutes: 150
@@ -41,6 +43,8 @@ jobs:
       PANDA_REQUIRE_JUPYTER: "1"
     defaults:
       run:
+        # (Git's on Windows)
+        shell: bash
         working-directory: panda-editor
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,8 +66,20 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { workspaces: panda-editor, cache-on-failure: true }
       - run: cargo test --workspace --locked --no-fail-fast --features panda-server/own-ssh
+      # (the code for Windows is compiled nowhere else)
+      - name: clippy
+        if: ${{ !cancelled() && matrix.platform == 'win-64' }}
+        run: cargo clippy --workspace --all-targets --locked --features panda-server/own-ssh -- -D warnings
+      # (Git's bash gives what it starts the right to restore files, past
+      # any access list, with which this file's test of a folder that
+      # cannot be written tests nothing)
+      - name: A folder that cannot be written (win-64)
+        if: ${{ !cancelled() && matrix.platform == 'win-64' }}
+        shell: pwsh
+        run: cargo test --locked -p panda-server --features own-ssh --test old_settings
+      # (a shell script of the Mac application's, which Windows never runs)
       - name: The panda command (macOS's, with a made-up `open`)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.platform != 'win-64' }}
         run: sh scripts/panda-command-test.sh
       # the Site view, with libpandoc: as scripts/ci-local's `site`, without
       # its lints, and built for release: a debug build's compiler takes
@@ -76,6 +92,41 @@ jobs:
           time cargo run -q --release --locked -p panda-server --features site --bin panda-site -- --prepare
           cargo test --release --locked --no-fail-fast -p panda-server --features site
           cargo test --release --locked -p panda-server --features site-store --lib site::
+
+  # the tests of `test` on musl (the -musl releases' C library), in the
+  # container those are compiled in, with what is shipped there: OpenSSL built
+  # in, mimalloc in the commands. No Jupyter server is to be had there, so
+  # power mode's tests that need one pass unrun.
+  test-musl:
+    name: test (linux-64-musl)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: panda-editor, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/pandadown, path: pandadown, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/pandablack, path: pandablack, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/parasite, path: parasite, persist-credentials: false }
+      # (fetched outside the container, which has no `gh`)
+      - name: libpandoc
+        working-directory: panda-editor
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIBPANDOC_SUBDIR: linux-64-musl
+        run: bash -c '. scripts/libpandoc.sh'
+      # (the checkout the container's user's own, as a developer's is: the
+      # container runs as root, and libgit2 refuses a repository that touches
+      # another user's folder, which some tests' do; given back afterwards)
+      - name: The tests
+        run: |
+          sudo chown -R 0:0 .
+          trap 'sudo chown -R "$(id -u):$(id -g)" .' EXIT
+          docker run --rm -v "$GITHUB_WORKSPACE:/work" -w /work/panda-editor \
+            quay.io/pypa/musllinux_1_2_x86_64:2026.11.14-1@sha256:c564755a06228cc28fe8383fc5fde4468f6cea91b9d35a38eaf853018bb3b320 \
+            sh -c 'apk add -q git openssh gmp libstdc++ && scripts/container-rust scripts/test-musl'
 
   lint:
     name: lint and interface (linux-64)
@@ -104,10 +155,10 @@ jobs:
         with: { workspaces: panda-editor }
       - run: scripts/ci-local lint ui
 
-  # what only a Mac compiles: the code for macOS, and the applications,
-  # workspaces of their own
+  # what only a Mac compiles: the code for macOS, and the Mac application, a
+  # workspace of its own (the iOS application: ios.yml)
   mac:
-    name: clippy (macOS, iOS)
+    name: clippy (macOS)
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -131,7 +182,6 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
-          rustup target add aarch64-apple-ios
           rustc --version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { workspaces: panda-editor }
@@ -148,6 +198,3 @@ jobs:
           for features in "" github site-store; do
             cargo clippy --all-targets --locked --features "$features" -- -D warnings
           done
-      - name: The iOS application
-        if: ${{ !cancelled() }}
-        run: cd crates/panda-ios && cargo check --locked --target aarch64-apple-ios

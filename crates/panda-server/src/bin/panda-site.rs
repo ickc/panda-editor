@@ -25,6 +25,10 @@
 
 #[path = "../site/env.rs"]
 mod env;
+// (`env.rs`' tests)
+#[cfg(test)]
+#[path = "../../../panda-core/src/test_system.rs"]
+mod test_system;
 #[path = "../site/whole.rs"]
 mod whole;
 #[path = "../site/wire.rs"]
@@ -37,6 +41,11 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 
 use serde_json::{Value, json};
+
+/// musl's allocator makes threads wait for one another.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// A site opened, and its renders' queue (one at a time, in order, apart
 /// from the other answers and from the other sites').
@@ -251,6 +260,13 @@ fn open(
 
 /// The frames' output and input, on descriptors of their own
 /// (close-on-exec, above 2); 1 made standard error's and 0 /dev/null's.
+#[cfg(windows)]
+fn frames() -> io::Result<(File, File)> {
+    panda_windows::apart()
+}
+
+/// (On Windows the same with handles, and `NUL`.)
+#[cfg(unix)]
 fn frames() -> io::Result<(File, File)> {
     use rustix::io::fcntl_dupfd_cloexec;
     let out = fcntl_dupfd_cloexec(io::stdout(), 3)?;
@@ -273,10 +289,14 @@ fn send(out: &Mutex<File>, head: Value, body: &[u8]) -> io::Result<()> {
 
 /// The end: the worker's process group (a trusted site's filters) killed
 /// with it, when the server made it a group of its own; then the worker.
+/// (On Windows the server's job ends the filters once the worker has.)
 fn end() -> ! {
-    let pid = rustix::process::getpid();
-    if rustix::process::getpgrp() == pid {
-        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    #[cfg(unix)]
+    {
+        let pid = rustix::process::getpid();
+        if rustix::process::getpgrp() == pid {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
     }
     std::process::exit(0)
 }

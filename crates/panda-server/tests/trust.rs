@@ -141,10 +141,9 @@ async fn only_the_library_itself_is_trusted() {
     drop(state);
 
     // a link to the library is the library
-    #[cfg(unix)]
     {
         let link = top.path().join("link");
-        std::os::unix::fs::symlink(&lib, &link).unwrap();
+        test_system::symlink(&lib, &link);
         let state = library(&link, &data);
         assert!(trusted(&state), "a link to it");
         drop(state);
@@ -170,7 +169,6 @@ async fn only_the_library_itself_is_trusted() {
     assert!(trusted(&state), "moved back");
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_folder_swapped_in_while_the_server_runs_is_restricted_at_once() {
     let top = tempfile::tempdir().unwrap();
@@ -185,7 +183,7 @@ async fn a_folder_swapped_in_while_the_server_runs_is_restricted_at_once() {
     let other = top.path().join("other");
     make_library(&other);
     std::fs::rename(&lib, top.path().join("away")).unwrap();
-    std::os::unix::fs::symlink(&other, &lib).unwrap();
+    test_system::symlink(&other, &lib);
     assert!(state.docs.shared().check_trust().is_err());
 }
 
@@ -255,8 +253,12 @@ async fn every_page_of_the_library_learns_of_a_change() {
     assert_eq!(b.event("trust").await["trusted"], true);
     let r = b.request(json!({"t": "trust", "trusted": false})).await;
     assert_eq!(r["t"], "ok");
-    assert_eq!(a.event("trust").await["trusted"], false);
-    assert_eq!(b.event("trust").await["trusted"], false);
+    // (a page may be told the same twice: by the change, and by what read
+    // the list in the same moment)
+    for c in [&mut a, &mut b] {
+        c.wait(|m| m["t"] == "trust" && m.get("id").is_none() && m["trusted"] == false)
+            .await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

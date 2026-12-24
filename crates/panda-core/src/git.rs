@@ -47,6 +47,7 @@ use git2::{
 use serde::{Deserialize, Serialize};
 
 use crate::library;
+use crate::paths;
 
 /// What a library is, to git.
 pub enum Found {
@@ -82,7 +83,7 @@ fn linked(what: &Path) -> String {
         "This repository’s git folder has a link where a commit writes ({}): a commit would \
          write through it, outside this repository. Panda neither reads nor changes it here; use \
          git.",
-        what.display()
+        paths::slashed(what)
     )
 }
 
@@ -152,7 +153,7 @@ pub fn find(root: &Path) -> Found {
     };
     // the working tree must be the folder whose `.git` was found: a
     // `core.worktree` naming another would have libgit2 walk it
-    match (workdir.canonicalize(), holder.canonicalize()) {
+    match (paths::real(workdir), paths::real(&holder)) {
         (Ok(w), Ok(h)) if w == h => {}
         _ => return Found::Refused(WORKTREE.to_string()),
     }
@@ -212,7 +213,7 @@ fn own_gitdir(holder: &Path, repo: &Repository) -> bool {
     let Ok(m) = fs::symlink_metadata(&dot) else {
         return false;
     };
-    let canon = |p: &Path| p.canonicalize().ok();
+    let canon = |p: &Path| paths::real(p).ok();
     let (Some(gitdir), Some(common), Some(tree)) =
         (canon(repo.path()), canon(repo.commondir()), canon(holder))
     else {
@@ -290,14 +291,22 @@ pub(crate) fn confined(gitdir: &Path, common: &Path, repo: &Repository) -> Resul
             if m.file_type().is_symlink() {
                 return Err(linked(at.strip_prefix(base).unwrap_or(&at)));
             }
-            #[cfg(unix)]
-            if appended && i + 1 == parts.len() && std::os::unix::fs::MetadataExt::nlink(&m) > 1 {
+            if appended && i + 1 == parts.len() && names_of(&at, &m) > 1 {
                 return Err(linked(at.strip_prefix(base).unwrap_or(&at)));
             }
-            let _ = (i, appended);
         }
     }
     Ok(())
+}
+
+/// How many names the file `at` has (hard links): in its metadata `m`, but
+/// asked of the file on Windows.
+#[allow(unused_variables)]
+fn names_of(at: &Path, m: &fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    return std::os::unix::fs::MetadataExt::nlink(m);
+    #[cfg(windows)]
+    panda_windows::identity_at(at).map_or(1, |i| i.links.into())
 }
 
 /// A sparse checkout's index (`None` when no entry has the
@@ -1156,6 +1165,7 @@ pub struct Log {
     pub next: Option<Cursor>,
 }
 
+mod endings;
 #[cfg(feature = "own-ssh")]
 pub mod hosts;
 #[cfg(feature = "own-ssh")]

@@ -10,6 +10,7 @@ use std::time::UNIX_EPOCH;
 
 use crate::coordinated::{Coordinated, Seen};
 use crate::kind::{DEPENDENCY_FOLDERS, Kind, kind_of};
+use crate::paths;
 use crate::protocol::{ErrorCode, FileEntry};
 
 /// What [`Library::list`] finds.
@@ -127,7 +128,12 @@ fn confine_listed(root: &Path, rel: &str) -> Result<PathBuf, PathError> {
     if !is_plain(rel) {
         return Err(PathError::Outside);
     }
-    let path = root.join(rel).canonicalize().map_err(|e| match e.kind() {
+    let path = root.join(rel);
+    // (a link to a server is refused before it is followed)
+    if !paths::stays_on_disk(root, &path) {
+        return Err(PathError::Outside);
+    }
+    let path = paths::real(&path).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound => PathError::NotFound,
         _ => PathError::Io(e),
     })?;
@@ -148,12 +154,14 @@ pub fn lists(dir: &Path, name: &str) -> bool {
 }
 
 /// Whether `rel` is a path with `/` whose every part is one plain name, as
-/// this system reads it (on Windows that also refuses `C:`): not absolute,
-/// no empty part, no `.` or `..`, no `\`.
+/// this system reads it (on Windows that also refuses `C:`, a stream, a
+/// device, a name with a full stop at its end: `paths::nameable`): not
+/// absolute, no empty part, no `.` or `..`, no `\`.
 fn is_plain(rel: &str) -> bool {
     let plain = |part: &str| {
         let mut c = Path::new(part).components();
         matches!((c.next(), c.next()), (Some(Component::Normal(n)), None) if n == part)
+            && paths::nameable(part)
     };
     !rel.is_empty() && !rel.contains(['\\', '\0']) && rel.split('/').all(plain)
 }
@@ -209,7 +217,7 @@ pub fn read_capped(file: &Path) -> io::Result<Vec<u8>> {
 /// file and not a link.
 fn own_still(path: &Path) -> Result<(), PathError> {
     let dir = path.parent().ok_or(PathError::Outside)?;
-    match dir.canonicalize() {
+    match paths::real(dir) {
         Ok(real) if real == dir => {}
         Ok(_) => return Err(PathError::Outside),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(PathError::NotFound),
@@ -248,7 +256,7 @@ pub fn is_markdown(name: &str) -> bool {
 
 impl Library {
     pub fn open(root: impl AsRef<Path>) -> io::Result<Library> {
-        let root = root.as_ref().canonicalize()?;
+        let root = paths::real(root.as_ref())?;
         if !root.is_dir() {
             return Err(io::Error::new(io::ErrorKind::NotADirectory, "not a folder"));
         }
@@ -270,7 +278,7 @@ impl Library {
     /// is not UTF-8 or of no kind (`kind::kind_of`), is refused, as a
     /// library's list would not show it.
     pub fn open_lone(file: impl AsRef<Path>) -> io::Result<Library> {
-        let file = file.as_ref().canonicalize()?;
+        let file = paths::real(file.as_ref())?;
         if !file.is_file() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file"));
         }
@@ -339,8 +347,8 @@ impl Library {
                 })?;
             let dir = file
                 .parent()
-                .ok_or_else(|| refused(format!("{}: no folder", file.display())))?
-                .canonicalize()?;
+                .ok_or_else(|| refused(format!("{}: no folder", file.display())))?;
+            let dir = paths::real(dir)?;
             if dir.starts_with(&self.root) {
                 return Err(refused(format!("{}: inside the library", file.display())));
             }
@@ -533,7 +541,7 @@ impl Library {
             return Err(PathError::NotFound);
         }
         let path = self.root.join(name);
-        match path.canonicalize() {
+        match paths::real_in(&self.root, &path) {
             Ok(real) if real == path => {}
             Ok(_) => return Err(PathError::Outside),
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(PathError::NotFound),
@@ -674,7 +682,7 @@ impl Library {
                 _ => {}
             }
         }
-        match file.canonicalize() {
+        match paths::real_in(&self.root, file) {
             Ok(real) if !real.starts_with(&self.root) => Err(outside()),
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -721,12 +729,15 @@ impl Library {
         if let Some(why) = self.alone("write anywhere else") {
             return Err(io::Error::other(why));
         }
+        if !paths::stays_on_disk(&self.root, dir) {
+            return Err(io::Error::other("the folder is not inside the library"));
+        }
         let to_be = crate::settings::canonical_to_be(dir).map_err(io::Error::other)?;
         if !to_be.starts_with(&self.root) {
             return Err(io::Error::other("the folder is not inside the library"));
         }
         fs::create_dir_all(dir)?;
-        if !dir.canonicalize()?.starts_with(&self.root) {
+        if !paths::real_in(&self.root, dir)?.starts_with(&self.root) {
             return Err(io::Error::other("the folder is not inside the library"));
         }
         Ok(())
@@ -1038,7 +1049,7 @@ impl Library {
         let entries: Vec<fs::DirEntry> = fs::read_dir(dir)?.flatten().collect();
         // (after the names are read: a swap for a link while they were
         // read is caught too)
-        if dir.canonicalize()? != dir {
+        if paths::real_in(&self.root, dir)? != dir {
             return Ok(None);
         }
         let mut read = Read {
@@ -1165,7 +1176,7 @@ mod tests {
             .unwrap()
             .with_own(&[data.join("settings.json"), data.join("keymap.json")])
             .unwrap();
-        let data = data.canonicalize().unwrap();
+        let data = crate::paths::real(&data).unwrap();
         (d, lib, data)
     }
 
@@ -1237,7 +1248,7 @@ mod tests {
         let settings = data.join("settings.json");
         // a link in its place (to another file of the folder): refused
         fs::remove_file(&settings).unwrap();
-        std::os::unix::fs::symlink(data.join("recent.json"), &settings).unwrap();
+        crate::test_system::symlink(data.join("recent.json"), &settings);
         assert!(matches!(
             lib.resolve("settings.json"),
             Err(PathError::Outside)
@@ -1261,7 +1272,7 @@ mod tests {
         // its folder replaced by a link to another: refused
         let moved = d.path().join("moved");
         fs::rename(&data, &moved).unwrap();
-        std::os::unix::fs::symlink(&moved, &data).unwrap();
+        crate::test_system::symlink(&moved, &data);
         assert!(matches!(
             lib.resolve("settings.json"),
             Err(PathError::Outside)
@@ -1272,7 +1283,7 @@ mod tests {
     #[test]
     fn a_file_of_the_root_by_an_own_name_is_not_shown() {
         let (d, lib, data) = with_own();
-        let drafts = d.path().join("drafts").canonicalize().unwrap();
+        let drafts = crate::paths::real(&d.path().join("drafts")).unwrap();
         fs::write(drafts.join("settings.json"), "the drafts'\n").unwrap();
         fs::write(drafts.join("keymap.json"), "the drafts'\n").unwrap();
         let names: Vec<String> = lib
@@ -1320,7 +1331,7 @@ mod tests {
         fs::write(root.join("settings.json"), "{}").unwrap();
         assert_eq!(
             lib().resolve("settings.json").unwrap(),
-            root.canonicalize().unwrap().join("settings.json")
+            crate::paths::real(&root).unwrap().join("settings.json")
         );
         assert!(!lib().is_own("settings.json"));
         // a file opened alone shows nothing else
@@ -1339,14 +1350,8 @@ mod tests {
         fs::write(dir.join("a b.md"), "# A\n").unwrap();
         fs::write(dir.join("other.md"), "other\n").unwrap();
         fs::write(dir.join("img.png"), "png").unwrap();
-        let root = dir.canonicalize().unwrap();
-        #[cfg(unix)]
-        let mode = |m: u32| {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&dir, fs::Permissions::from_mode(m)).unwrap();
-        };
-        #[cfg(unix)]
-        mode(0o300);
+        let root = crate::paths::real(&dir).unwrap();
+        crate::test_system::access(&dir, crate::test_system::Access::Unlisted);
         let v = Library::open_lone(dir.join("a b.md")).unwrap();
         assert_eq!(v.lone(), Some("a b.md"));
         assert_eq!(v.root(), root);
@@ -1379,8 +1384,7 @@ mod tests {
         let e = v.make_folder(&root.join("sub")).unwrap_err();
         assert!(e.to_string().contains("open on its own"), "{e}");
         assert!(v.alone("make a note").unwrap().ends_with("to make a note."));
-        #[cfg(unix)]
-        mode(0o700);
+        crate::test_system::access(&dir, crate::test_system::Access::Mine);
         assert!(!root.join("sub").exists());
         // removed: not listed, not found; back: there again
         fs::remove_file(root.join("a b.md")).unwrap();
@@ -1388,9 +1392,8 @@ mod tests {
         assert!(!v.has("a b.md"));
         assert!(matches!(v.resolve("a b.md"), Err(PathError::NotFound)));
         // a link put in its place is not followed, even to its folder
-        #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(root.join("other.md"), root.join("a b.md")).unwrap();
+            crate::test_system::symlink(root.join("other.md"), root.join("a b.md"));
             assert!(matches!(v.resolve("a b.md"), Err(PathError::Outside)));
         }
         // and a plain library answers as before
@@ -1433,10 +1436,9 @@ mod tests {
     /// "Listed"): the hostile cases. Each file
     /// listed is inside, whatever links are in the way; the size and time
     /// listed are the file's own, not a link's.
-    #[cfg(unix)]
     #[test]
     fn a_listing_never_follows_a_link_out() {
-        use std::os::unix::fs::symlink;
+        use crate::test_system::symlink;
         let d = tempfile::tempdir().unwrap();
         let out = d.path().join("out");
         fs::create_dir_all(out.join("deep")).unwrap();
@@ -1452,15 +1454,15 @@ mod tests {
         // a link to a file outside, to a folder outside, inside to inside
         // (a file, a folder, relative), a link to a link (inside, then
         // out), into a hidden folder, and a dangling one
-        symlink(out.join("secret.md"), root.join("out.md")).unwrap();
-        symlink(&out, root.join("outdir")).unwrap();
-        symlink(root.join("sub/b.md"), root.join("in.md")).unwrap();
-        symlink(root.join("sub"), root.join("insub")).unwrap();
-        symlink("../a.md", root.join("sub/rel.md")).unwrap();
-        symlink(root.join("in.md"), root.join("chain.md")).unwrap();
-        symlink(root.join("out.md"), root.join("chain-out.md")).unwrap();
-        symlink(root.join(".hidden/h.md"), root.join("to-hidden.md")).unwrap();
-        symlink(root.join("none.md"), root.join("dangling.md")).unwrap();
+        symlink(out.join("secret.md"), root.join("out.md"));
+        symlink(&out, root.join("outdir"));
+        symlink(root.join("sub/b.md"), root.join("in.md"));
+        symlink(root.join("sub"), root.join("insub"));
+        symlink("../a.md", root.join("sub/rel.md"));
+        symlink(root.join("in.md"), root.join("chain.md"));
+        symlink(root.join("out.md"), root.join("chain-out.md"));
+        symlink(root.join(".hidden/h.md"), root.join("to-hidden.md"));
+        symlink(root.join("none.md"), root.join("dangling.md"));
         let lib = Library::open(&root).unwrap();
         let (files, folders) = listed(&lib);
         assert_eq!(
@@ -1489,7 +1491,7 @@ mod tests {
         // a folder replaced by a link out between two listings: neither it
         // nor anything under it, by the listing or by list_under
         fs::rename(root.join("sub"), d.path().join("sub-moved")).unwrap();
-        symlink(&out, root.join("sub")).unwrap();
+        symlink(&out, root.join("sub"));
         let (files, folders) = listed(&lib);
         assert_eq!(files, ["a.md"]);
         assert!(folders.is_empty());
@@ -1497,7 +1499,7 @@ mod tests {
         assert!(lib.list_under("sub/secret.md").files.is_empty());
         // a file replaced by a link out: not listed
         fs::remove_file(root.join("a.md")).unwrap();
-        symlink(out.join("secret.md"), root.join("a.md")).unwrap();
+        symlink(out.join("secret.md"), root.join("a.md"));
         assert!(listed(&lib).0.is_empty());
 
         // a folder walked by a path that is no longer its real one (as when
@@ -1515,7 +1517,7 @@ mod tests {
         // the library's own folder replaced by a link: an error, nothing
         // listed (before, the folders of where it led were)
         fs::rename(&root, d.path().join("lib-moved")).unwrap();
-        symlink(&out, &root).unwrap();
+        symlink(&out, &root);
         assert!(lib.list().is_err());
         assert!(lib.list_under("deep").files.is_empty());
     }
@@ -1634,10 +1636,9 @@ mod tests {
     /// The hostile cases of `a_listing_never_follows_a_link_out` by parts,
     /// eight threads: no part has anything from outside, and the library's
     /// own folder replaced by a link is an error with no part.
-    #[cfg(unix)]
     #[test]
     fn a_listing_in_parts_never_follows_a_link_out() {
-        use std::os::unix::fs::symlink;
+        use crate::test_system::symlink;
         let d = tempfile::tempdir().unwrap();
         let out = d.path().join("out");
         fs::create_dir_all(out.join("deep")).unwrap();
@@ -1647,10 +1648,10 @@ mod tests {
         fs::create_dir_all(root.join("sub/inner")).unwrap();
         fs::write(root.join("a.md"), "a").unwrap();
         fs::write(root.join("sub/inner/c.md"), "c").unwrap();
-        symlink(out.join("secret.md"), root.join("out.md")).unwrap();
-        symlink(&out, root.join("outdir")).unwrap();
-        symlink(&out, root.join("sub/inner/outdir")).unwrap();
-        symlink(root.join("a.md"), root.join("sub/in.md")).unwrap();
+        symlink(out.join("secret.md"), root.join("out.md"));
+        symlink(&out, root.join("outdir"));
+        symlink(&out, root.join("sub/inner/outdir"));
+        symlink(root.join("a.md"), root.join("sub/in.md"));
         let lib = Library::open(&root).unwrap();
         let mut parts = Vec::new();
         let whole = lib.list_in_parts(8, &mut |p| parts.push(p)).unwrap();
@@ -1667,7 +1668,7 @@ mod tests {
         }
         // the folder of a part swapped for a link out: nothing of it
         fs::rename(root.join("sub"), d.path().join("sub-moved")).unwrap();
-        symlink(&out, root.join("sub")).unwrap();
+        symlink(&out, root.join("sub"));
         let mut parts = Vec::new();
         let whole = lib.list_in_parts(8, &mut |p| parts.push(p)).unwrap();
         assert_eq!(whole.files.len(), 1);
@@ -1675,7 +1676,7 @@ mod tests {
         assert_eq!(parts.len(), 1);
         // the library's own folder: an error, no part
         fs::rename(&root, d.path().join("lib-moved")).unwrap();
-        symlink(&out, &root).unwrap();
+        symlink(&out, &root);
         let mut parts = Vec::new();
         assert!(lib.list_in_parts(8, &mut |p| parts.push(p)).is_err());
         assert!(parts.is_empty());
