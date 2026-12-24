@@ -1,8 +1,9 @@
 {
-  "about": "The macOS application's menu bar, written once (DESIGN, \"The menu bar\"): crates/panda-server/src/menubar.rs reads it at build time and the application builds its menus from it; ui/src/appevent.ts reads it for the page's commands the application may ask for. An item is \"-\" (a separator), {\"system\": NAME} (macOS's own item), {\"app\": NAME, \"title\": ...} (the application's own action), {\"command\": NAME, \"title\": ...} (the page's command, told to the page by the one fixed line), or {\"submenu\": TITLE, \"items\": [...]}. A key is written as in keymap.json; a command's is its default key on a Mac. A command's state (DESIGN, \"Menus that say their state\"; ui/src/menustate.ts): \"when\", what it needs to act (else greyed in the menus, absent from the command list); a switch says it is on by a tick (\"tick\": true) or by its words, \"on\" being its title when on (Show/Hide), never both (tests: ui/tests/appevent.test.mjs, ui/tests/menustate.test.mjs, e2e/tests/appevent.spec.ts, e2e/tests/menustate.spec.ts, menubar.rs's).",
+  "about": "The desktop applications' menus, written once (DESIGN, \"The menu bar\"): crates/panda-server/src/menubar.rs reads it at build time and the application builds its menus from it; ui/src/appevent.ts reads it for the page's commands the application may ask for. An item is \"-\" (a separator), {\"system\": NAME} (the system's own item), {\"app\": NAME, \"title\": ...} (the application's own action), {\"command\": NAME, \"title\": ...} (the page's command, told to the page by the one fixed line), or {\"submenu\": TITLE, \"items\": [...]}. \"for\", on a menu or an item that is no command, names the systems that have it (mac, windows, linux; else all). A key is written as in keymap.json; a command's is its default key on a Mac, and \"other_key\" the one elsewhere where that is another. A command's state (DESIGN, \"Menus that say their state\"; ui/src/menustate.ts): \"when\", what it needs to act (else greyed in the menus, absent from the command list); a switch says it is on by a tick (\"tick\": true) or by its words, \"on\" being its title when on (Show/Hide), never both (tests: ui/tests/appevent.test.mjs, ui/tests/menustate.test.mjs, e2e/tests/appevent.spec.ts, e2e/tests/menustate.spec.ts, menubar.rs's).",
   "menus": [
     {
       "title": "Panda",
+      "for": ["mac"],
       "items": [
         { "system": "about" },
         "-",
@@ -43,26 +44,33 @@
         { "command": "files.move", "title": "Move To…", "when": ["writable-library", "file-chosen"] },
         { "command": "files.remove", "title": "Remove…", "when": ["writable-library", "file-chosen"] },
         "-",
-        { "app": "show-drafts", "title": "Show Drafts in Finder" }
+        { "app": "show-drafts", "title": "Show Drafts in Finder", "for": ["mac"] },
+        { "app": "show-drafts", "title": "Show Drafts in File Explorer", "for": ["windows"] },
+        { "app": "show-drafts", "title": "Show Drafts in File Manager", "for": ["linux"] },
+        { "separator": true, "for": ["windows", "linux"] },
+        { "app": "settings", "title": "Settings…", "key": "secondary-,", "for": ["windows", "linux"] },
+        { "separator": true, "for": ["windows", "linux"] },
+        { "app": "quit", "title": "Exit", "for": ["windows"] },
+        { "app": "quit", "title": "Quit", "key": "secondary-q", "for": ["linux"] }
       ]
     },
     {
       "title": "Edit",
       "items": [
         { "command": "edit.undo", "title": "Undo", "key": "secondary-z", "when": ["undoable"] },
-        { "command": "edit.redo", "title": "Redo", "key": "secondary-shift-z", "when": ["redoable"] },
+        { "command": "edit.redo", "title": "Redo", "key": "secondary-shift-z", "other_key": "ctrl-y", "when": ["redoable"] },
         "-",
         { "system": "cut" },
         { "system": "copy" },
         { "system": "paste" },
-        { "system": "paste_plain", "title": "Paste and Match Style", "key": "secondary-alt-shift-v" },
+        { "system": "paste_plain", "title": "Paste and Match Style", "key": "secondary-alt-shift-v", "for": ["mac", "linux"] },
         { "system": "select_all" },
         "-",
         {
           "submenu": "Find",
           "items": [
             { "command": "find.open", "title": "Find…", "key": "secondary-f", "when": ["note"] },
-            { "command": "find.replace", "title": "Find and Replace…", "key": "secondary-alt-f", "when": ["note"] },
+            { "command": "find.replace", "title": "Find and Replace…", "key": "secondary-alt-f", "other_key": "ctrl-h", "when": ["note"] },
             { "command": "find.next", "title": "Find Next", "key": "secondary-g", "when": ["note"] },
             { "command": "find.previous", "title": "Find Previous", "key": "secondary-shift-g", "when": ["note"] },
             "-",
@@ -130,11 +138,13 @@
         { "app": "zoom-out", "title": "Zoom Out", "key": "secondary--" },
         { "app": "actual-size", "title": "Actual Size", "key": "secondary-0" },
         "-",
-        { "system": "fullscreen" }
+        { "system": "fullscreen", "for": ["mac"] },
+        { "app": "full-screen", "title": "Full Screen", "key": "f11", "for": ["windows", "linux"] }
       ]
     },
     {
       "title": "Window",
+      "for": ["mac"],
       "items": [
         { "system": "minimize" },
         { "system": "zoom" },
@@ -153,7 +163,9 @@
         { "app": "help", "title": "Panda Help" },
         { "app": "try", "title": "Try Panda on a Copy" },
         "-",
-        { "command": "commands.show", "title": "Show Every Command", "key": "secondary-shift-p" }
+        { "command": "commands.show", "title": "Show Every Command", "key": "secondary-shift-p" },
+        { "separator": true, "for": ["windows", "linux"] },
+        { "app": "about", "title": "About Panda", "for": ["windows", "linux"] }
       ]
     }
   ]

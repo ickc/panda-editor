@@ -4,6 +4,10 @@
 # - `app`: Panda.app for Apple silicon, both builds (DESIGN, "Two builds"),
 #   and for Intel Macs the GitHub build, each opened once where it was
 #   built (scripts/mac-smoke);
+# - `desktop`: Panda, the application, for Windows and Linux, packed by
+#   scripts/pack-app and opened once: Windows' where it was built
+#   (scripts/windows-smoke.ps1), Linux's in plain containers of the systems it
+#   is for (scripts/try-app);
 # - `server`: `panda`, which serves a library to a browser, for Linux, macOS
 #   and Windows, packed by scripts/pack, which tries macOS's and Windows';
 #   Linux's are compiled in the containers of their C libraries
@@ -22,7 +26,7 @@ on:
     branches: [main]
     paths-ignore: [README.md, BUILDING.md, STATUS.md, DESIGN.md, LICENSE.md, e2e/**, .github/workflows/manual.yml, .github/workflows/ci.yml]
   pull_request:
-    paths: [crates/panda-app/**, scripts/mac-smoke, scripts/pack, scripts/build-release, scripts/container-rust, scripts/try-release, scripts/try-release.mjs, scripts/try-container, scripts/notices, scripts/libpandoc.sh, .cargo/**, .github/workflows/release.yml]
+    paths: [crates/panda-app/**, scripts/mac-smoke, scripts/pack-app, scripts/try-app, scripts/try-app-inside, scripts/linux-smoke, scripts/windows-smoke.ps1, scripts/pack, scripts/build-release, scripts/container-rust, scripts/try-release, scripts/try-release.mjs, scripts/try-container, scripts/notices, scripts/libpandoc.sh, .cargo/**, .github/workflows/release.yml]
   workflow_dispatch:
 
 permissions:
@@ -124,6 +128,81 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-app-${{ matrix.flavour }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # Linux's on Ubuntu 22.04, the oldest system with the WebKitGTK it needs
+  # (4.1), so that it runs on that and what is newer
+  desktop:
+    name: Panda (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2022, platform: windows-x86_64 }
+          - { os: ubuntu-22.04, platform: linux-x86_64 }
+          - { os: ubuntu-22.04-arm, platform: linux-aarch64 }
+    env:
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: panda-editor
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: panda-editor, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/pandadown, path: pandadown, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/pandablack, path: pandablack, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/parasite, path: parasite, persist-credentials: false }
+      # cargo-about, for the licences (scripts/notices)
+      - uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
+        with: { manifest-path: panda-editor/pixi.toml, locked: true }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: WebKitGTK
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libssl-dev
+      - name: The page
+        run: cd ui && npm ci && npm run build
+      - name: Pack
+        run: scripts/pack-app "$RUNNER_TEMP/out"
+      - name: Opened once (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/windows-smoke.ps1 "$env:RUNNER_TEMP/out/Panda-windows-x86_64-setup.exe" "$env:RUNNER_TEMP/smoke"
+      - name: Opened once in plain containers (Linux)
+        if: runner.os == 'Linux'
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          failed=
+          for kind in deb rpm; do
+            scripts/try-app "$RUNNER_TEMP/out/Panda-$PLATFORM.$kind" "$RUNNER_TEMP/smoke" || failed=1
+          done
+          [ -z "$failed" ]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: smoke-desktop-${{ matrix.platform }}
+          path: |
+            ${{ runner.temp }}/smoke/**/*.png
+            ${{ runner.temp }}/smoke/**/*.log
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-desktop-${{ matrix.platform }}
           path: ${{ runner.temp }}/out/*
           if-no-files-found: error
           retention-days: 7
@@ -230,7 +309,7 @@ jobs:
   # (no checkout): the files, with the checksums made where they were built,
   # and an attestation of where that was.
   publish:
-    needs: [app, server]
+    needs: [app, desktop, server]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -245,12 +324,15 @@ jobs:
         run: |
           cat -- *.sha256 > SHA256SUMS
           sha256sum -c SHA256SUMS
-          test "$(wc -l < SHA256SUMS)" -eq 10
+          test "$(wc -l < SHA256SUMS)" -eq 15
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
             *.tar.gz
             *.zip
+            *.exe
+            *.deb
+            *.rpm
             SHA256SUMS
       # SHA256SUMS last: while the files are being replaced, a download
       # checked against it fails rather than passes
@@ -278,7 +360,7 @@ jobs:
           EOF
           gh release view continuous > /dev/null 2>&1 ||
             gh release create continuous --prerelease --title "Panda, the newest build" --target "$GITHUB_SHA" --notes-file notes.md
-          gh release upload continuous --clobber -- *.tar.gz *.zip
+          gh release upload continuous --clobber -- *.tar.gz *.zip *.exe *.deb *.rpm
           gh release upload continuous SHA256SUMS --clobber
           gh api -X PATCH "repos/$GH_REPO/git/refs/tags/continuous" -f sha="$GITHUB_SHA" -F force=true > /dev/null
           gh release edit continuous --title "Panda, the newest build" --notes-file notes.md

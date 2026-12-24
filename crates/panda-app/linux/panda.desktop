@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name={{name}}
+GenericName=Markdown Editor
+Comment={{comment}}
+Exec={{exec}} %F
+Icon={{icon}}
+StartupWMClass={{exec}}
+Terminal=false
+Categories=Office;TextEditor;
+Keywords=markdown;notes;pandoc;
+MimeType=text/markdown;

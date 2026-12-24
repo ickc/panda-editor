@@ -4,7 +4,7 @@ title: Keys and menus
 
 <!-- Made by scripts/manual-keys.mjs from Panda's own tables: do not edit it by hand. -->
 
-Every command Panda has, with the keys it comes with, and the menus of the Mac application.
+Every command Panda has, with the keys it comes with, and the menus of the desktop applications.
 This page is made from Panda's own lists, so it says what the program does.
 
 To find a command by its name, open the command list (Shift-Cmd-P on a Mac, Ctrl-Shift-P or F1 elsewhere) and type a few of its words.
@@ -19,7 +19,7 @@ Two keys with a space between them are pressed one after the other.
 
 The **Apple keyboard** column is for a Mac, an iPad with a keyboard, and any keyboard on an Apple device.
 The **other keyboard** column is for Linux and Windows.
-A key marked “(app)” works in Panda's applications for the Mac, the iPhone and the iPad, and not in a web browser, which keeps that key for itself.
+A key marked “(app)” works in Panda's applications, and not in a web browser, which keeps that key for itself.
 
 Keys you do not see here are left to the system.
 On a Mac, the text keys every Mac application has keep their meaning: Ctrl-A and Ctrl-E go to the start and the end of the line, Ctrl-K deletes to its end and Ctrl-Y puts back what was deleted.
@@ -139,6 +139,20 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 - Panda Help
 - Try Panda on a Copy
 - Show Every Command (Shift-Cmd-P)
+
+## The menus on Windows and Linux
+
+Each window has its own: the Mac's File, Edit, Format, View and Help, their items' keys those of the other keyboard below.
+Alt with the letter underlined in a menu's title opens it, and so do F10 and the arrows.
+There is no Panda menu and no Window menu; these items are only there:
+
+- File > Show Drafts in File Explorer, on Windows
+- File > Show Drafts in File Manager, on Linux
+- File > Settings… (Ctrl-,)
+- File > Exit, on Windows
+- File > Quit (Ctrl-Q), on Linux
+- View > Full Screen (F11)
+- Help > About Panda
 
 ## Every command
 
@@ -399,7 +413,7 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 |---|---|---|---|
 | Trust this library |  |  | `library.trust` |
 | Restrict this library |  |  | `library.restrict` |
-| Switch library… | Ctrl-R (app) |  | `library.switch` |
+| Switch library… | Ctrl-R (app) | Ctrl-R (app) | `library.switch` |
 | Open Panda’s manual (Panda Help) |  |  | `library.manual` |
 
 ### The command list
@@ -418,24 +432,24 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 
 | Command | Apple keyboard | Other keyboard | Name |
 |---|---|---|---|
-| Tab: open a file in a new tab… | Cmd-T (app) |  | `tab.new` |
-| Tab: close this tab | Cmd-W (app) |  | `tab.close` |
+| Tab: open a file in a new tab… | Cmd-T (app) | Ctrl-T (app) | `tab.new` |
+| Tab: close this tab | Cmd-W (app) | Ctrl-W (app) | `tab.close` |
 | Tab: keep this tab open |  |  | `tab.keep` |
-| Tab: the next tab | Ctrl-Tab (app), Shift-Cmd-] (app) |  | `tab.next` |
-| Tab: the tab before | Ctrl-Shift-Tab (app), Shift-Cmd-[ (app) |  | `tab.previous` |
+| Tab: the next tab | Ctrl-Tab (app), Shift-Cmd-] (app) | Ctrl-Tab (app), Ctrl-Shift-] (app) | `tab.next` |
+| Tab: the tab before | Ctrl-Shift-Tab (app), Shift-Cmd-[ (app) | Ctrl-Shift-Tab (app), Ctrl-Shift-[ (app) | `tab.previous` |
 | Tab: move this tab left |  |  | `tab.move_left` |
 | Tab: move this tab right |  |  | `tab.move_right` |
-| Tab: reopen the tab closed last | Shift-Cmd-T (app) |  | `tab.reopen` |
-| Tab: the first tab | Ctrl-1, Cmd-1 (app) |  | `tab.show_1` |
-| Tab: the second tab | Ctrl-2, Cmd-2 (app) |  | `tab.show_2` |
-| Tab: the third tab | Ctrl-3, Cmd-3 (app) |  | `tab.show_3` |
-| Tab: the fourth tab | Ctrl-4, Cmd-4 (app) |  | `tab.show_4` |
-| Tab: the fifth tab | Ctrl-5, Cmd-5 (app) |  | `tab.show_5` |
-| Tab: the sixth tab | Ctrl-6, Cmd-6 (app) |  | `tab.show_6` |
-| Tab: the seventh tab | Ctrl-7, Cmd-7 (app) |  | `tab.show_7` |
-| Tab: the eighth tab | Ctrl-8, Cmd-8 (app) |  | `tab.show_8` |
+| Tab: reopen the tab closed last | Shift-Cmd-T (app) | Ctrl-Shift-T (app) | `tab.reopen` |
+| Tab: the first tab | Ctrl-1, Cmd-1 (app) | Ctrl-1 (app) | `tab.show_1` |
+| Tab: the second tab | Ctrl-2, Cmd-2 (app) | Ctrl-2 (app) | `tab.show_2` |
+| Tab: the third tab | Ctrl-3, Cmd-3 (app) | Ctrl-3 (app) | `tab.show_3` |
+| Tab: the fourth tab | Ctrl-4, Cmd-4 (app) | Ctrl-4 (app) | `tab.show_4` |
+| Tab: the fifth tab | Ctrl-5, Cmd-5 (app) | Ctrl-5 (app) | `tab.show_5` |
+| Tab: the sixth tab | Ctrl-6, Cmd-6 (app) | Ctrl-6 (app) | `tab.show_6` |
+| Tab: the seventh tab | Ctrl-7, Cmd-7 (app) | Ctrl-7 (app) | `tab.show_7` |
+| Tab: the eighth tab | Ctrl-8, Cmd-8 (app) | Ctrl-8 (app) | `tab.show_8` |
 | Tab: the ninth tab | Ctrl-9 |  | `tab.show_9` |
-| Tab: the last tab | Cmd-9 (app) |  | `tab.show_last` |
+| Tab: the last tab | Cmd-9 (app) | Ctrl-9 (app) | `tab.show_last` |
 
 ### Telling us about a problem
 

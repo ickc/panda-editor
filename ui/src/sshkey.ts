@@ -81,7 +81,7 @@ export class SshKey {
   notOffered(): string {
     // (the server's words, `git::NO_OWN_KEY`: true in the server build and
     // in the application alike)
-    return "Panda’s own SSH key is not used for this library: only the Mac application syncs with it, in a trusted git repository not opened read only.";
+    return "Panda’s own SSH key is not used for this library: only the desktop application syncs with it, in a trusted git repository not opened read only.";
   }
 
   commands(): Record<string, () => boolean> {

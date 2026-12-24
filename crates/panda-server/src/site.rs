@@ -234,13 +234,15 @@ pub trait Opener: Send + Sync {
 }
 
 /// The worker's program: `panda-site` beside this one (the macOS
-/// application's `Contents/MacOS`, the dev server's build folder).
+/// application's `Contents/MacOS`, the dev server's build folder), or in
+/// `/usr/lib/Panda` of a `/usr/bin/panda-app` (Linux's application).
 fn worker_beside() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let w = exe
-        .parent()?
-        .join(format!("panda-site{}", std::env::consts::EXE_SUFFIX));
-    w.is_file().then_some(w)
+    let dir = exe.parent()?;
+    let name = format!("panda-site{}", std::env::consts::EXE_SUFFIX);
+    [dir.join(&name), dir.join("../lib/Panda").join(&name)]
+        .into_iter()
+        .find(|w| w.is_file())
 }
 
 /// Where a trusted worker's `PATH` comes from, when the program around the

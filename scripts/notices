@@ -6,6 +6,8 @@
 #                                   this runs on (scripts/pack)
 #   scripts/notices mac OUTPUT      the Mac application (and its worker),
 #                                   for Apple silicon and Intel alike
+#   scripts/notices desktop OUTPUT  the application (and its worker) for
+#                                   Windows or Linux, whichever this is
 #
 # By cargo-about, from pixi.toml: about.toml has the licences accepted (a
 # crate with another fails the run), about.hbs the text. It reads the
@@ -19,7 +21,7 @@
 # The page's JavaScript has its own (`ui/dist/third-party-licences.txt`), and
 # so have libgit2 (crates/panda-core/licences) and libpandoc (its release).
 set -euo pipefail
-usage="usage: scripts/notices server|mac OUTPUT"
+usage="usage: scripts/notices server|mac|desktop OUTPUT"
 [ $# -eq 2 ] || { echo "$usage" >&2; exit 2; }
 mkdir -p "$(dirname "$2")"
 out=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
@@ -32,6 +34,7 @@ server)
     what=(--target "$target" -m crates/panda-server/Cargo.toml --features "$features")
     ;;
 mac) what=(--target aarch64-apple-darwin --target x86_64-apple-darwin -m crates/panda-app/Cargo.toml --all-features) ;;
+desktop) what=(--target "$(rustc -vV | sed -n 's/^host: //p')" -m crates/panda-app/Cargo.toml --features site) ;;
 *) echo "$usage" >&2; exit 2 ;;
 esac
 # (cargo's metadata names the crates of every platform; a build fetches its

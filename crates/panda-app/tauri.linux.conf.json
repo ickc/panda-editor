@@ -1,0 +1,40 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": [
+      "deb",
+      "rpm"
+    ],
+    "publisher": "Kolen Cheung",
+    "homepage": "https://github.com/ickc/panda-editor",
+    "license": "GPL-2.0-or-later",
+    "resources": {
+      "bin/panda": null,
+      "site/": "./"
+    },
+    "linux": {
+      "deb": {
+        "section": "editors",
+        "desktopTemplate": "linux/panda.desktop",
+        "depends": [
+          "libssl3",
+          "libgmp10",
+          "zlib1g",
+          "libstdc++6"
+        ]
+      },
+      "rpm": {
+        "desktopTemplate": "linux/panda.desktop",
+        "depends": [
+          "libwebkit2gtk-4.1.so.0()(64bit)",
+          "libgtk-3.so.0()(64bit)",
+          "libssl.so.3()(64bit)",
+          "libgmp.so.10()(64bit)",
+          "libz.so.1()(64bit)",
+          "libstdc++.so.6()(64bit)"
+        ]
+      }
+    },
+    "longDescription": "Panda edits a folder of Markdown notes in a window, with a preview, their history and pandoc's reading of the text."
+  }
+}

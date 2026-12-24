@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# The desktop application packed for the system this runs on, Windows or
+# Linux (DESIGN, "The Windows and Linux applications"; the Mac's is made by
+# release.yml with crates/panda-app/site.sh):
+#
+#     scripts/pack-app OUT
+#
+# makes OUT/Panda-linux-x86_64.deb and .rpm (or -aarch64), or
+# OUT/Panda-windows-x86_64-setup.exe, each with its .sha256. Built from this
+# checkout and the sibling folders as they are; the page (ui/dist) is built
+# before.
+#
+# What the application carries beside its page is put in
+# crates/panda-app/site/, laid out as it is installed: the Site view's worker
+# panda-site, the libpandoc it alone loads (lib/, on Windows pandoc.dll
+# beside it), libpandoc.wasm, and the licences. The worker is a program of its
+# own: OpenSSL, which the application uses, is not in it (DESIGN,
+# "Releases").
+#
+# libpandoc is found or fetched by scripts/libpandoc.sh. CARGO_TARGET_DIR is
+# honoured. TAURI_CLI is the version of Tauri's command, as release.yml has it,
+# which npx fetches. PANDA_NOTICES names a file scripts/notices made (for a
+# machine without pixi).
+set -euo pipefail
+[ $# -eq 1 ] || { echo "usage: scripts/pack-app OUT" >&2; exit 2; }
+mkdir -p "$1"
+out=$(cd "$1" && pwd)
+cd "$(dirname "$0")/.."
+exe=
+case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) name=Panda-linux-x86_64 kinds=(deb rpm) ;;
+    Linux-aarch64) name=Panda-linux-aarch64 kinds=(deb rpm) ;;
+    MINGW64_NT-*-x86_64 | MSYS_NT-*-x86_64)
+        name=Panda-windows-x86_64 kinds=(nsis) exe=.exe
+        # the C runtime in the programs: a fresh Windows has no vcruntime140.dll
+        export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS='-C target-feature=+crt-static'
+        ;;
+    *) echo "pack-app: no application for $(uname -sm)" >&2; exit 1 ;;
+esac
+: "${TAURI_CLI:?the version of the command of Tauri, as .github/workflows/release.yml has it}"
+[ -f ui/dist/index.html ] || { echo "pack-app: build the page first (ui: npm ci && npm run build)" >&2; exit 1; }
+[ -f ui/dist/third-party-licences.txt ] || { echo "pack-app: the page's licence texts are missing" >&2; exit 1; }
+
+# shellcheck source=SCRIPTDIR/libpandoc.sh
+. scripts/libpandoc.sh
+target=${CARGO_TARGET_DIR:-$PWD/target}
+export CARGO_TARGET_DIR=$target
+# (relative to the worker, wherever it is installed)
+export LIBPANDOC_RPATH="\$ORIGIN/lib"
+cargo build --release --locked -p panda-server --bin panda-site --features site
+if grep -q -a 'OpenSSL 3\.' "$target/release/panda-site$exe"; then
+    echo "pack-app: OpenSSL is in panda-site" >&2
+    exit 1
+fi
+
+site=crates/panda-app/site
+rm -rf crates/panda-app/site
+mkdir -p "$site/licences/libpandoc"
+cp "$target/release/panda-site$exe" "$site/"
+if [ -n "$exe" ]; then
+    cp "$LIBPANDOC_PREFIX/bin/pandoc.dll" "$site/"
+else
+    # (under the name the worker asks for: the packages copy what a link names)
+    mkdir "$site/lib"
+    cp -L "$LIBPANDOC_PREFIX"/lib/libpandoc.so.? "$site/lib/"
+    cp -R "$LIBPANDOC_PREFIX/lib/libpandoc" "$site/lib/"
+fi
+cp "$LIBPANDOC_WASM" "$site/libpandoc.wasm"
+cp "$LIBPANDOC_PREFIX/COPYING.md" "$LIBPANDOC_PREFIX/THIRD-PARTY-NOTICES" "$site/licences/libpandoc/"
+cp "$(dirname "$LIBPANDOC_WASM")/libpandoc-wasm-THIRD-PARTY-NOTICES.txt" \
+    "$site/licences/libpandoc/THIRD-PARTY-NOTICES-wasm.txt"
+if [ -n "${PANDA_NOTICES:-}" ]; then
+    cp "$PANDA_NOTICES" "$site/licences/third-party-licences.txt"
+else
+    scripts/notices desktop "$site/licences/third-party-licences.txt"
+fi
+chmod -R u+w "$site"
+
+# The version with the commit's time after it on Linux: `apt install` takes a
+# package of the same version for the one it has. (Windows' installer asks.)
+args=(--features site --bundles "$(IFS=,; echo "${kinds[*]}")")
+if [ -z "$exe" ]; then
+    version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/panda-app/Cargo.toml | head -1)
+    when=$(TZ=UTC0 git show -s --format=%cd --date=format-local:%Y%m%d%H%M HEAD)
+    printf '{"version": "%s+%s"}\n' "$version" "$when" >"$target/version.conf.json"
+    args+=(--config "$target/version.conf.json")
+fi
+cd crates/panda-app
+rm -rf "$target/release/bundle"
+npx --yes "@tauri-apps/cli@$TAURI_CLI" build "${args[@]}" -- --locked
+for kind in "${kinds[@]}"; do
+    case "$kind" in
+        nsis) made=("$target"/release/bundle/nsis/*-setup.exe) file=$name-setup.exe ;;
+        *) made=("$target/release/bundle/$kind"/*."$kind") file=$name.$kind ;;
+    esac
+    [ ${#made[@]} -eq 1 ] && [ -f "${made[0]}" ] || { echo "pack-app: made ${made[*]}" >&2; exit 1; }
+    cp "${made[0]}" "$out/$file"
+    # (without the mark of a binary file that Windows' sha256sum writes)
+    (cd "$out" && sha256sum "$file" | sed 's/ \*/  /' >"$file.sha256" && cat "$file.sha256" && ls -l "$file")
+done

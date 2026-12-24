@@ -1244,7 +1244,7 @@ function runCommand(name: string): boolean {
       return false;
     }
     if (!switcher.offers(name)) {
-      status.say(name === "library.manual" ? "Panda’s manual opens from the Mac application’s Help menu." : "This page serves one library: there is no other to switch to here.");
+      status.say(name === "library.manual" ? "Panda’s manual opens from the desktop application’s Help menu." : "This page serves one library: there is no other to switch to here.");
       return false;
     }
     if (!power.offers(name)) {
