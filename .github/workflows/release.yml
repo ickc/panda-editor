@@ -183,10 +183,17 @@ jobs:
       - name: Pack
         run: scripts/pack-app "$RUNNER_TEMP/out"
       # (the machine's own agent asks for `wsl` twice a minute, and until WSL
-      # is updated that opens a terminal in front, which takes the keys)
+      # is updated that opens a terminal in front, which takes the keys.
+      # `wsl` updates only from a console of its own; if it does not, the
+      # opening check judges)
       - name: No offer of WSL's over the screen
         if: matrix.platform == 'windows-aarch64'
-        run: wsl.exe --update --web-download
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $wsl = Start-Process wsl.exe '--update --web-download' -PassThru -WindowStyle Hidden
+          if ($wsl.WaitForExit(180000)) { "wsl ended with $($wsl.ExitCode)" }
+          else { 'wsl was not updated in three minutes'; $wsl | Stop-Process -Force }
       - name: Opened once (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
