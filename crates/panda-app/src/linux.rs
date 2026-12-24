@@ -9,7 +9,7 @@ use panda_server::menubar::{self, Item, Key};
 use tauri::menu::{MenuItem, Submenu};
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Manager, WebviewWindow, Wry};
-use webkit2gtk::WebViewExt;
+use webkit2gtk::{SettingsExt, WebContextExt, WebViewExt};
 
 use crate::Action;
 
@@ -88,9 +88,24 @@ pub fn edit(app: &AppHandle, command: &'static str) {
     }
 }
 
-/// The page had the key first: it is asked for nothing here.
+/// The page had the key first: its keymap says nothing here.
 pub fn keymap(_: &AppHandle) -> Vec<KeyBlock> {
     Vec::new()
+}
+
+/// Paste and Match Style, by its key in the menus' table: WebKit's own
+/// paste, before the page, which WebKitGTK gives no way to read the
+/// clipboard. (A key the person's keymap has is the page's.)
+fn paste_plain(app: &AppHandle, pressed: &Key) -> bool {
+    let is_it = menubar::menus()
+        .iter()
+        .flat_map(|m| &m.items)
+        .any(|i| matches!(i, Item::System { name, key: Some(k), .. } if name == "paste_plain" && k.same_elsewhere(pressed)));
+    if !is_it || menubar::gives(&super::person_keymap(app), pressed) {
+        return false;
+    }
+    edit(app, "PasteAsPlainText");
+    true
 }
 
 /// The keys shown in the window's menus, and those the page left (WebKitGTK
@@ -109,7 +124,38 @@ pub fn dress(window: &WebviewWindow) {
             show_keys(&menu.items, &top);
         }
     }
+    let _ = window.with_webview(|v| {
+        // a link of the preview is opened by the page, told of the click by
+        // the preview's frame: no click of the page's own, without which
+        // WebKitGTK (unlike the Mac's) opens nothing. Where it goes is
+        // `route`'s to say either way
+        if let Some(settings) = WebViewExt::settings(&v.inner()) {
+            settings.set_javascript_can_open_windows_automatically(true);
+        }
+        // Edit > Check Spelling While Typing: the page says where, WebKitGTK
+        // checks only when told to and in which languages (the session's; one
+        // with no dictionary installed checks nothing)
+        if let Some(context) = v.inner().context() {
+            let languages = gtk::glib::language_names();
+            let languages: Vec<&str> = languages
+                .iter()
+                .map(|l| l.as_str())
+                .filter(|l| !l.contains('.') && *l != "C" && *l != "POSIX")
+                .collect();
+            context.set_spell_checking_languages(&languages);
+            context.set_spell_checking_enabled(true);
+        }
+    });
     let app = window.app_handle().clone();
+    let before = app.clone();
+    gtk_window.connect_key_press_event(move |_, e| {
+        let taken = key_of(e).is_some_and(|k| paste_plain(&before, &k));
+        if taken {
+            gtk::glib::Propagation::Stop
+        } else {
+            gtk::glib::Propagation::Proceed
+        }
+    });
     // (after every other handler, so only for a key nobody took)
     gtk_window.connect_local("key-press-event", true, move |values| {
         let taken = values

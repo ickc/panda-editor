@@ -47,6 +47,10 @@ target=${CARGO_TARGET_DIR:-$PWD/target}
 export CARGO_TARGET_DIR=$target
 # (relative to the worker, wherever it is installed)
 export LIBPANDOC_RPATH="\$ORIGIN/lib"
+# (libpandoc.so for aarch64 names a symbol of GCC 13's libstdc++ that nothing
+# calls or loads, which the linker asks of this system's all the same: as in
+# release.yml's containers)
+export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS='-C link-arg=-Wl,--allow-shlib-undefined'
 cargo build --release --locked -p panda-server --bin panda-site --features site
 if grep -q -a 'OpenSSL 3\.' "$target/release/panda-site$exe"; then
     echo "pack-app: OpenSSL is in panda-site" >&2

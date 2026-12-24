@@ -24,7 +24,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SC_KEYMENU, WM_SYSCOMMAND};
 use windows::core::Interface;
 
-use crate::{Action, Shell};
+use crate::Action;
 
 pub fn home() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE").map(PathBuf::from)
@@ -85,13 +85,7 @@ pub fn edit(app: &AppHandle, command: &'static str) {
 /// The person's keymap: WebView2 asks the application before the page, so a
 /// key the person gave a command is left to the page here.
 pub fn keymap(app: &AppHandle) -> Vec<KeyBlock> {
-    let shell = app.state::<Shell>();
-    let file = shell
-        .settings
-        .as_deref()
-        .map(|s| s.with_file_name(panda_core::keymap::FILE_NAME));
-    file.map(|f| panda_core::keymap::read(&f, &[]).blocks)
-        .unwrap_or_default()
+    super::person_keymap(app)
 }
 
 /// The browser's own keys off (Ctrl-F, Ctrl-P, F5: the page has them), and

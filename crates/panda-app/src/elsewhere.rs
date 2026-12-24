@@ -267,6 +267,17 @@ fn pressed(app: &AppHandle, key: &Key, again: bool) -> bool {
     true
 }
 
+/// The person's own keys (`keymap.json`, beside the settings file).
+fn person_keymap(app: &AppHandle) -> Vec<panda_core::keymap::KeyBlock> {
+    let shell = app.state::<Shell>();
+    let file = shell
+        .settings
+        .as_deref()
+        .map(|s| s.with_file_name(panda_core::keymap::FILE_NAME));
+    file.map(|f| panda_core::keymap::read(&f, &[]).blocks)
+        .unwrap_or_default()
+}
+
 /// The window the person is in: the one with the focus, else the library's
 /// that came to the front last.
 pub fn current(app: &AppHandle) -> Option<WebviewWindow> {

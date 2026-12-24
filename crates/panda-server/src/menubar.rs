@@ -248,7 +248,7 @@ impl Key {
     }
 
     /// Whether the two are one key on Windows and Linux.
-    fn same_elsewhere(&self, other: &Key) -> bool {
+    pub fn same_elsewhere(&self, other: &Key) -> bool {
         self.equivalent == other.equivalent
             && self.control() == other.control()
             && self.alt == other.alt
@@ -287,16 +287,20 @@ impl Key {
     }
 }
 
+/// Whether the person's `keymap` gives the key `pressed` a command.
+pub fn gives(keymap: &[KeyBlock], pressed: &Key) -> bool {
+    keymap
+        .iter()
+        .flat_map(|b| &b.bindings)
+        .any(|(k, command)| command.is_some() && key(k).is_some_and(|k| k.same_elsewhere(pressed)))
+}
+
 /// The application's action whose key was `pressed` in a window of
 /// Windows or Linux, where no menu takes keys itself: the page has them
 /// first (DESIGN, "The menu bar"). `keymap` is the person's: a key it
 /// gives a command is the page's.
 pub fn action_of(pressed: &Key, keymap: &[KeyBlock]) -> Option<&'static str> {
-    let theirs = keymap
-        .iter()
-        .flat_map(|b| &b.bindings)
-        .any(|(k, command)| command.is_some() && key(k).is_some_and(|k| k.same_elsewhere(pressed)));
-    if theirs {
+    if gives(keymap, pressed) {
         return None;
     }
     menus().iter().flat_map(|m| &m.items).find_map(|i| match i {

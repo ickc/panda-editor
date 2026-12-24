@@ -1364,6 +1364,11 @@ fn open_window(app: &AppHandle, root: &Path, note: Option<&str>) -> Option<Webvi
         .on_download(move |_, event| download(&down_app, &base_down, &downloads, event));
     #[cfg(target_os = "macos")]
     let builder = builder.tabbing_identifier(TABS);
+    // (the page reads the clipboard for Paste and Match Style, when the
+    // person asks for it; a Mac's key for that, and Linux's in `linux.rs`,
+    // is the web view's own paste)
+    #[cfg(windows)]
+    let builder = builder.enable_clipboard_access();
     match builder.build() {
         Ok(window) => {
             #[cfg(target_os = "macos")]
@@ -1836,6 +1841,15 @@ fn save_as(app: &AppHandle, label: &str) {
     let mut dialog = file_dialog(app)
         .set_title("Save the note")
         .set_file_name(&name);
+    // (a Mac's panel remembers its folder)
+    #[cfg(not(target_os = "macos"))]
+    if let Some(there) = match kind_of(app, label) {
+        Some(Kind::Folder) => root.join(&note).parent().map(Path::to_path_buf),
+        Some(Kind::Lone) => root.parent().map(Path::to_path_buf),
+        _ => None,
+    } {
+        dialog = dialog.set_directory(there);
+    }
     // its own extension kept (a note's, a file of code's)
     if let Some((what, ext)) = shell::save_filter(&name) {
         dialog = dialog.add_filter(what, &[ext.as_str()]);
