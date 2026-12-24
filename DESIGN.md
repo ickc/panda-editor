@@ -386,7 +386,12 @@ What only Windows gives is asked for in one small crate, `panda-windows`, the on
 - A file's executable bit is the last commit's (`core.filemode` is false).
 - `ssh` is Windows' own, or Git's; an address like `C:/notes` is a path and no host.
 
-**The application** is in "The Windows and Linux applications". **Not made**: a build for Windows on ARM.
+**On ARM** (Windows 11) `panda.exe` and the application are native, and the Site view's worker is x86_64's with x86_64's libpandoc, which Windows runs emulated: GHC, pandoc's compiler, has no release for Windows on ARM.
+The two talk over pipes, so neither has to know.
+The native side is built with the server's half of the Site view alone (`site-view`), which needs no libpandoc (`worker_target` in `scripts/libpandoc.sh`).
+Measured on GitHub's machines of 4 processors, ARM beside x86_64: pandoc compiled for the computer in 144 to 152 s against 46 to 73 s; the first restricted page after that in 1.5 s against 0.5 s; a page after a change in 0.70 s against 0.61 s, 0.5 s of it the pause in typing. The limits are the same (`SITE_PREPARE_TIME`, `SITE_OPEN_TIME`, `SITE_TIME`).
+
+**The application** is in "The Windows and Linux applications".
 
 # The page and the core
 
@@ -1673,7 +1678,7 @@ The folder's own file was `.panda/vault.toml` in early builds: it is read by tha
 ## Testing and the loop
 
 - **`scripts/ci-local [lint] [test] [ui] [licences]`** is what the checks are; it runs on Linux with no network but the package managers'.
-- **`.github/workflows/ci.yml`** runs on GitHub what needs no container: the Rust tests, the Site view's among them, on linux-64, linux-aarch64, osx-64, osx-arm64 and win-64; `lint` and `ui` on Linux; clippy on Windows and on a Mac, with the applications' of each, and the Linux application's.
+- **`.github/workflows/ci.yml`** runs on GitHub what needs no container: the Rust tests, the Site view's among them, on linux-64, linux-aarch64, osx-64, osx-arm64, win-64 and win-arm64 (there with the worker of x86_64); `lint` and `ui` on Linux; clippy on Windows and on a Mac, with the applications' of each, and the Linux application's.
   The browser tests and the licences stay local. No test there bounds a time on an Intel Mac, whose runners are slow.
 - **`.github/workflows/ios.yml`** builds the iOS application on a Mac when what it is made of changes: for the simulator, where `scripts/ios-smoke` opens it once (it stays up, its server answers, its web view loads the page, a note made and typed into through the server is on the disk with those bytes, and the page shows it at the next launch), and for a device without signing, to know that it links.
   The build in the simulator has the `bench` feature, whose log is what the check asks. No test there touches the folder picker, another program's folder, or leaving the screen.
@@ -1715,7 +1720,7 @@ Before a stable version there are no numbered releases.
 - **The Mac application**, both builds, is opened once on the machine that built it (`scripts/mac-smoke`).
   It is built for Apple silicon and, the GitHub build only, for Intel Macs, on an Intel runner: two applications, not one universal, each with one libpandoc.
   The store's build is Apple silicon's alone.
-- **The Windows and Linux applications** are packed by `scripts/pack-app`, installed and opened once: the installer on the machine that built it (`scripts/windows-smoke.ps1`), the packages in plain containers of the systems they are for, under Xvfb (`scripts/try-app`).
+- **The Windows and Linux applications** are packed by `scripts/pack-app`, installed and opened once: each installer on the machine that built it (`scripts/windows-smoke.ps1`), the packages in plain containers of the systems they are for, under Xvfb (`scripts/try-app`).
   They are asked what the Mac's is (`scripts/mac-smoke`): the page answers, a folder and a file given open, a second start joins the first, quitting ends it.
   The applications use the system's OpenSSL on Linux; the worker has none, as above.
 - **The job that writes the release runs no code of the repository's.**

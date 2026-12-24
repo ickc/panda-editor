@@ -12,13 +12,13 @@ Names of commands, keys, settings and the protocol between the page and the core
 | macOS, the App Store's build | builds and runs in the App Sandbox; not submitted |
 | iOS and iPadOS, the application | works on a phone and in the simulator; built and opened once in a simulator on GitHub; built from source only; little tested on an iPad |
 | Windows 10 and 11 (x86-64), the application | new: built, installed and opened once on GitHub's Windows Server at each change, not yet used on a person's computer; not signed, so SmartScreen warns of its installer |
+| Windows 11 on ARM, the application | new: as the one above, on GitHub's Windows 11; the Site view's worker is x86-64's, emulated by Windows |
 | Linux (x86-64 and ARM), the application | new: opened at each change on Ubuntu 22.04 and 24.04, Debian 12 and 13 and Fedora, on a display with no graphics card; not yet used day to day |
 | Linux (x86-64 and ARM), `panda` in a browser | works, on glibc 2.28 or newer; the platform most tests run on |
 | Alpine and other musl systems (x86-64 and ARM), `panda` in a browser | works; the releases are tried on Alpine, the tests run on x86-64 (those of power mode that need a Jupyter server do not) |
 | macOS 15 or later (Apple silicon and Intel), `panda` in a browser | works |
-| Windows (x86-64), `panda` in a browser | works; its Rust tests run on each change, no browser test does |
+| Windows (x86-64 and ARM), `panda` in a browser | works; its Rust tests run on each change, no browser test does |
 | Android 12 or later, the application | built and opened in an emulator on GitHub, not tried on a phone; an APK signed for debugging, from a run's artifact or built from source |
-| Windows on ARM | not made |
 
 The page is tested in WebKit, Chromium and Firefox.
 
@@ -53,4 +53,4 @@ The page is tested in WebKit, Chromium and Firefox.
 ## Checks
 
 `scripts/ci-local` runs them all: format and lints, the citations of DESIGN.md, the Rust and interface tests, the licences, and the end-to-end tests in the three engines.
-GitHub runs the Rust tests on Linux (x86-64 and ARM, and musl on x86-64), macOS (Apple silicon and Intel) and Windows (x86-64), and the lints (`.github/workflows/ci.yml`). It opens the iOS application once in a simulator when its code changes (`ios.yml`), and the Android application in an emulator (`android.yml`).
+GitHub runs the Rust tests on Linux (x86-64 and ARM, and musl on x86-64), macOS (Apple silicon and Intel) and Windows (x86-64 and ARM), and the lints (`.github/workflows/ci.yml`). It opens the iOS application once in a simulator when its code changes (`ios.yml`), and the Android application in an emulator (`android.yml`).

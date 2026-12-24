@@ -32,6 +32,7 @@ works, and on which platforms.
 | **Mac** with Apple silicon | [Panda.app](https://github.com/ickc/panda-editor/releases/download/continuous/Panda-macos-arm64.zip) |
 | **Mac** with an Intel processor | [Panda.app](https://github.com/ickc/panda-editor/releases/download/continuous/Panda-macos-x86_64.zip) |
 | **Windows** 10 or 11 (Intel or AMD) | [Panda's installer](https://github.com/ickc/panda-editor/releases/download/continuous/Panda-windows-x86_64-setup.exe) |
+| **Windows** 11 on ARM (Snapdragon) | [Panda's installer](https://github.com/ickc/panda-editor/releases/download/continuous/Panda-windows-aarch64-setup.exe) |
 | **Ubuntu, Debian** (x86-64) | [Panda-linux-x86_64.deb](https://github.com/ickc/panda-editor/releases/download/continuous/Panda-linux-x86_64.deb) |
 | **Ubuntu, Debian** (ARM) | [Panda-linux-aarch64.deb](https://github.com/ickc/panda-editor/releases/download/continuous/Panda-linux-aarch64.deb) |
 | **Fedora** (x86-64) | [Panda-linux-x86_64.rpm](https://github.com/ickc/panda-editor/releases/download/continuous/Panda-linux-x86_64.rpm) |
@@ -49,7 +50,9 @@ Settings > Privacy & Security.
 know it: the browser may hold it back ("isn't commonly downloaded": choose
 Keep), and a blue box then says "Windows protected your PC". Choose More info,
 then Run anyway. It installs Panda for you alone and asks for no
-administrator.
+administrator. Which Windows you have is in Settings > System > About, "System
+type": "ARM-based processor" takes the one for ARM. (The other one runs there
+too, slower.)
 
 **On Linux**, install the package with the system's own command, which also
 fetches what it needs:
@@ -75,6 +78,7 @@ computer without a screen, or a system the application is not made for.
 | **Alpine** and other musl systems (x86-64) | [panda-linux-x86_64-musl.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-linux-x86_64-musl.tar.gz) |
 | **Alpine** and other musl systems (ARM) | [panda-linux-aarch64-musl.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-linux-aarch64-musl.tar.gz) |
 | **Windows** (Intel or AMD) | [panda-windows-x86_64.zip](https://github.com/ickc/panda-editor/releases/download/continuous/panda-windows-x86_64.zip) |
+| **Windows** 11 on ARM | [panda-windows-aarch64.zip](https://github.com/ickc/panda-editor/releases/download/continuous/panda-windows-aarch64.zip) |
 | **Mac** (Apple silicon) | [panda-macos-arm64.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-macos-arm64.tar.gz) |
 | **Mac** (Intel) | [panda-macos-x86_64.tar.gz](https://github.com/ickc/panda-editor/releases/download/continuous/panda-macos-x86_64.tar.gz) |
 
@@ -95,7 +99,7 @@ musl, and run nowhere else; they need two of the system's libraries
 (`apk add gmp libstdc++`). Everywhere else take the ones above.
 
 **On Windows**, extract the `.zip` (right-click it,
-Extract All), open the folder `panda-windows-x86_64` in it, right-click there
+Extract All), open the folder in it (`panda-windows-x86_64`), right-click there
 and choose Open in Terminal, then:
 
 ```powershell
