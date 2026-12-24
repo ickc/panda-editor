@@ -80,8 +80,10 @@ function Picture([string] $Name, [int] $After = 1) {
 }
 # What comes to the front unasked on GitHub's Windows 11 and takes the keys:
 # a new account's privacy settings (WWAHost), then the Start menu, and a
-# terminal with WSL's offer to update itself (release.yml ends those).
+# terminal with WSL's offer to update itself (release.yml ends those). Not on
+# a person's computer, whose terminal it would be.
 function Unasked([string[]] $Names) {
+    if (-not $env:GITHUB_ACTIONS) { return }
     $them = Get-Process $Names -ErrorAction SilentlyContinue
     if ($them) { $them | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3 }
 }
