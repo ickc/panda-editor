@@ -1564,8 +1564,11 @@ One worker a library, not a site: pandoc's wasm module is loaded once a process.
 
 ### Preparing
 
-A restricted library's pandoc runs as wasm, which has to be compiled for the machine once: several gigabytes of memory and 10 to 60 s, whatever the settings.
-So `panda-site --prepare` does it in a process of its own before the first restricted worker, at the first restricted Site view and never before, stopped at 180 s, and the page says so.
+A restricted library's pandoc runs as wasm, which has to be compiled for the machine once: 7 to 9 GB of memory and 12 s to some minutes, whatever the settings.
+So `panda-site --prepare` does it in a process of its own before the first restricted worker, at the first restricted Site view and never before, and the page says so.
+It is stopped at 10 minutes (`SITE_PREPARE_TIME`), about twice the slowest measured (270 s, a busy Mac), since one stopped keeps nothing.
+Stopped or failed, the view says why, and it is tried again when Panda is started next: a worker started without it would compile the same over in the page's own time, at every page.
+On Windows `panda-site` has mimalloc as its allocator: with the system's the compilation's threads wait for one another, 180 to 370 s on 4 processors where mimalloc's take 41 s (87 s on one).
 A bundle may ship the module compiled.
 
 ### A site's environment
@@ -1702,7 +1705,7 @@ Before a stable version there are no numbered releases.
 - **Linux has two builds for each processor.**
   `panda-linux-x86_64` and `-aarch64` are compiled in `manylinux_2_28`, so that they need glibc 2.28 at most (an old floor costs nothing: a program uses the system's glibc).
   The `-musl` ones are compiled in `musllinux_1_2` and are dynamic programs, since the worker loads libpandoc, a shared library; they run on musl's systems only (Alpine and the like), with its `gmp` and `libstdc++`.
-  `panda` and `panda-site` have mimalloc as their allocator there, musl's own making threads wait for one another; the library crates choose none.
+  `panda` and `panda-site` have mimalloc as their allocator there, musl's own making threads wait for one another (`panda-site` on Windows too, "Preparing"); the library crates choose none.
   The containers have no Node and no pixi: `scripts/build-release` compiles in them, `scripts/pack` packs outside (`PANDA_BUILT=1`), and `scripts/try-release` tries each tarball in plain containers (AlmaLinux 8 and 9, Debian 12, Ubuntu 24.04; Alpine for musl): the glibc floor, the libraries found, a Site view page rendered restricted and trusted, and a certificate that nothing trusts refused.
 - **OpenSSL is built into Linux's programs** (`native-tls`'s `vendored` feature, on in `scripts/build-release` only): RHEL 8 has OpenSSL 1.1 and the others 3, and a program linked to one fails on the other.
   The certificates trusted are the system's store, found at run time (`/etc/pki`, `/etc/ssl`; `SSL_CERT_FILE` and `SSL_CERT_DIR` override it).

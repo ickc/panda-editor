@@ -62,9 +62,10 @@ sha2 = { workspace = true, optional = true }
 # site/env.rs)
 toml = { workspace = true, optional = true }
 
-# musl's allocator makes threads wait for one another: mimalloc instead, in
-# the commands, never in the library (the applications are built for no musl)
-[target.'cfg(target_env = "musl")'.dependencies]
+# musl's allocator makes threads wait for one another, and Windows' too:
+# mimalloc instead, in the commands (on Windows in `panda-site` alone), never
+# in the library
+[target.'cfg(any(target_env = "musl", windows))'.dependencies]
 mimalloc = "0.1"
 
 # (the worker's process group ended with it; its frames kept apart from

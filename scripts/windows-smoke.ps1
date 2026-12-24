@@ -63,11 +63,12 @@ function Check([string] $Name, [scriptblock] $That) {
 }
 # true as soon as $That is, within $Seconds
 function Within([int] $Seconds, [scriptblock] $That) {
-    for ($n = 0; $n -lt $Seconds * 2; $n++) {
+    $until = (Get-Date).AddSeconds($Seconds)
+    while ($true) {
         if (& $That) { return $true }
+        if ((Get-Date) -gt $until) { return $false }
         Start-Sleep -Milliseconds 500
     }
-    return $false
 }
 function Picture([string] $Name, [int] $After = 1) {
     Start-Sleep -Seconds $After
@@ -128,7 +129,7 @@ $alone = Join-Path $Out 'alone.md'
 Set-Content $alone 'Alone.'
 
 $script:panda = Start-Process $app "`"$library`"" -PassThru
-Check 'a window of it on the screen, titled by its library' { Within 90 { Titled 'library · Panda$' } }
+Check 'a window of it on the screen, titled by its library' { Within 180 { Titled 'library · Panda$' } }
 $ports = { Get-NetTCPConnection -State Listen -OwningProcess $script:panda.Id -ErrorAction SilentlyContinue }
 Check 'its server on the loopback address only' {
     $found = & $ports
@@ -171,8 +172,13 @@ Key '%v'
 Key '{DOWN}'
 Key '{DOWN}'
 Key '{ENTER}'
-# (pandoc's wasm is compiled first, which takes a slow machine minutes)
-Check "the Site view's worker at work" { Within 400 { Worker 'library' } }
+# (pandoc's wasm is compiled first, which takes a slow machine minutes; no
+# worker starts where that was stopped, at site.rs's SITE_PREPARE_TIME)
+Check "the Site view's program at work" { Within 60 { Worker '' } }
+Picture 'preparing' 3
+$began = Get-Date
+Check "the Site view's worker at work" { Within 660 { Worker 'library' } }
+Write-Host "     after $([int]((Get-Date) - $began).TotalSeconds) s"
 Check 'its page made' { Within 120 { Rested } }
 Picture 'site' 3
 $third = Start-Process $app "`"$alone`"" -PassThru
@@ -191,7 +197,7 @@ Check 'it ends with its last window' { $script:panda.WaitForExit(20000) }
 Check 'and its worker with it' { Within 20 { -not (Worker '') } }
 
 $script:panda = Start-Process $app -PassThru
-Check 'started with nothing named, it shows what it showed last' { Within 60 { Titled 'Panda$' } }
+Check 'started with nothing named, it shows what it showed last' { Within 180 { Titled 'Panda$' } }
 Picture 'again' 3
 Get-Process -Id $script:panda.Id | ForEach-Object { $_.CloseMainWindow() } | Out-Null
 Check 'it ends when its window is closed' { $script:panda.WaitForExit(20000) }

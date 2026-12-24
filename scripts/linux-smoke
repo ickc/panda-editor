@@ -55,7 +55,7 @@ rested() { # at rest for a few seconds: the page is made
     local before
     before=$(spent)
     sleep 4
-    [ "$(spent)" = "$before" ]
+    [ "${before:-0}" -gt 0 ] && [ "$(spent)" = "$before" ]
 }
 ports() { ss -ltnpH | awk -v p="pid=$pid," 'index($0, p) { print $4 }'; }
 loopback() { local p; p=$(ports); [ -n "$p" ] && ! grep -qv '^127\.0\.0\.1:' <<<"$p"; }
@@ -78,7 +78,7 @@ printf 'Alone.\n' >"$out/alone.md"
 
 "$app" "$library" >"$out/panda.log" 2>&1 &
 pid=$!
-check "a window of it on the screen, titled by its library" within 60 titled 'library · Panda$'
+check "a window of it on the screen, titled by its library" within 180 titled 'library · Panda$'
 check "its server on the loopback address only" within 20 loopback
 check "nothing answered without the secret" closed
 check "the folder in the recent list" within 20 listed
@@ -102,8 +102,10 @@ key alt+v
 key Down
 key Down
 key Return
-# (pandoc's wasm is compiled first, which takes a slow machine minutes)
-check "the Site view's worker at work" within 400 worker
+# (pandoc's wasm is compiled first, which takes a slow machine minutes; no
+# worker starts where that was stopped, at site.rs's SITE_PREPARE_TIME)
+picture preparing 3
+check "the Site view's worker at work" within 660 worker
 check "its page made" within 120 rested
 picture site 3
 timeout 30 "$app" "$out/alone.md" >>"$out/panda.log" 2>&1
@@ -122,7 +124,7 @@ check "it ends with its last window" within 20 gone
 check "and its worker with it" within 20 workless
 "$app" >>"$out/panda.log" 2>&1 &
 pid=$!
-check "started with nothing named, it shows what it showed last" within 60 windows 1
+check "started with nothing named, it shows what it showed last" within 180 windows 1
 picture again 3
 kill -TERM "$pid"
 check "it quits when asked to" within 20 gone

@@ -42,8 +42,10 @@ use std::sync::{Arc, Mutex, mpsc};
 
 use serde_json::{Value, json};
 
-/// musl's allocator makes threads wait for one another.
-#[cfg(target_env = "musl")]
+/// musl's allocator makes threads wait for one another, and so does
+/// Windows': libpandoc.wasm compiles there in 41 s with this one, and in 180
+/// to 370 s with the system's (4 processors).
+#[cfg(any(target_env = "musl", windows))]
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 

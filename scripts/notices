@@ -15,9 +15,9 @@
 # lock gives the same file on any machine: the Mac's is made on Linux too.
 # Each ends with the web assets compiled into para (the Site view), by
 # their licence files in the sibling folder `parasite`.
-# `panda` for Linux also has OpenSSL built in, and for musl mimalloc: the C
-# sources of those two have licences of their own, which cargo-about does not
-# read (a build dependency's, and a `-sys` crate's).
+# `panda` for Linux also has OpenSSL built in, and for musl and Windows
+# mimalloc: the C sources of those two have licences of their own, which
+# cargo-about does not read (a build dependency's, and a `-sys` crate's).
 # The page's JavaScript has its own (`ui/dist/third-party-licences.txt`), and
 # so have libgit2 (crates/panda-core/licences) and libpandoc (its release).
 set -euo pipefail
@@ -59,12 +59,13 @@ if [ "$1" = server ]; then
     *-linux-*) vendored "OpenSSL (Apache-2.0), built into panda (not into panda-site)" openssl-src openssl/LICENSE.txt >>"$out" ;;
     esac
     case "$target" in
-    *-musl) vendored "mimalloc (MIT), the memory allocator of the musl builds" libmimalloc-sys c_src/mimalloc/v3/LICENSE >>"$out" ;;
+    *-musl | *-windows-*) vendored "mimalloc (MIT), the memory allocator" libmimalloc-sys c_src/mimalloc/v3/LICENSE >>"$out" ;;
     esac
 fi
 # (webview2-com-sys carries Microsoft's library without its licence)
 case "$1-$(uname -s)" in
 desktop-MINGW* | desktop-MSYS*)
+    vendored "mimalloc (MIT), the memory allocator of the Site view's program" libmimalloc-sys c_src/mimalloc/v3/LICENSE >>"$out"
     {
         printf '\n\nWebView2 loader (BSD-3-Clause), of the WebView2 SDK, built into the application\n'
         printf -- '------------------------------------------------------------------------\n\n'

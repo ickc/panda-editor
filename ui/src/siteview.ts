@@ -80,8 +80,8 @@ export const RESTRICTED =
 
 /** Said while a restricted library's Site view is prepared (DESIGN, "The
  * Site view", "Preparing"): pandoc's wasm compiled for this computer, once,
- * 12 to 55 s as measured. */
-export const PREPARING = "Preparing the Site view for restricted libraries: pandoc is compiled for this computer, once (it can take a minute)…";
+ * 12 s to 4.5 minutes as measured. */
+export const PREPARING = "Preparing the Site view for restricted libraries: pandoc is compiled for this computer, once (it can take some minutes)…";
 
 /** How long an address of the frame's is waited for before the next one is
  * set all the same, in ms (a page's own files may take longer). */
