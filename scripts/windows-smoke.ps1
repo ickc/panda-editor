@@ -94,6 +94,9 @@ function Kept {
 function Worker([string] $For) {
     Get-CimInstance Win32_Process -Filter "Name = 'panda-site.exe'" | Where-Object CommandLine -like "*$For*"
 }
+# (the processor's time it has had: the same after a few seconds, the page is made)
+function Spent { (Worker 'library' | Measure-Object -Sum { $_.KernelModeTime + $_.UserModeTime }).Sum }
+function Rested { $before = Spent; Start-Sleep -Seconds 4; $before -gt 0 -and (Spent) -eq $before }
 
 $own = Join-Path $env:LOCALAPPDATA 'dev.kolen.panda'
 $program = Join-Path $env:LOCALAPPDATA 'Panda'
@@ -170,7 +173,8 @@ Key '{DOWN}'
 Key '{ENTER}'
 # (pandoc's wasm is compiled first, which takes a slow machine minutes)
 Check "the Site view's worker at work" { Within 400 { Worker 'library' } }
-Picture 'site' 15
+Check 'its page made' { Within 120 { Rested } }
+Picture 'site' 3
 $third = Start-Process $app "`"$alone`"" -PassThru
 Check 'a file alone has its own window' { Within 30 { Titled 'alone\.md · Panda$' } }
 Picture 'alone' 3

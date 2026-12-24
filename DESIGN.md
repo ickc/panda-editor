@@ -60,7 +60,7 @@ Rules of thumb behind the rest: good use with fewer features, so in doubt a feat
 engine     pandadown (Markdown to HTML, spans), panir (the tree), pandablack (the formatter)   sibling folders
 core       crates/panda-core      library, documents, history, rendering, git: plain synchronous Rust
 carrier    crates/panda-server    HTTP and WebSocket over the core (`panda serve`, `panda open`)
-shells     crates/panda-app (macOS), crates/panda-ios (iOS, Android)   Tauri around the carrier, on the loopback address
+shells     crates/panda-app (macOS, Windows, Linux), crates/panda-ios (iOS, Android)   Tauri around the carrier, on the loopback address
 interface  ui/                    TypeScript and CodeMirror 6; speaks only protocol 0
 ```
 

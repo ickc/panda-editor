@@ -41,10 +41,11 @@ TAURI_CLI=2.12.6 scripts/pack-app OUT    # Tauri's command, fetched by npx
 ```
 
 Windows needs what `panda` needs; Linux the headers of WebKitGTK 4.1, GTK 3 and
-OpenSSL (`libwebkit2gtk-4.1-dev libgtk-3-dev libssl-dev` on Ubuntu). Both need `pixi`, for the licences, and GitHub's `gh`,
-which fetches libpandoc. `scripts/try-app PACKAGE OUT` installs a Linux package
-in plain containers and opens it there, with pictures; `scripts/windows-smoke.ps1`
-does it on a Windows that may be changed.
+OpenSSL (`libwebkit2gtk-4.1-dev libgtk-3-dev libssl-dev` on Ubuntu). Both need
+`pixi`, for the licences, and GitHub's `gh`, which fetches libpandoc.
+`scripts/try-app PACKAGE OUT` installs a Linux package in plain containers and
+opens it there, with pictures; `scripts/windows-smoke.ps1` does it on a Windows
+that may be changed.
 
 Apple's are built on a Mac, with Xcode and Tauri's command
 (`cargo install tauri-cli`):

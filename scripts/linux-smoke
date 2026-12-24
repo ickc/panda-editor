@@ -47,6 +47,16 @@ gone() { ! running; }
 # (the Site view's: a program of Panda's own)
 worker() { [ -n "$(grep -a -l '[p]anda-site.*library' /proc/[0-9]*/cmdline 2>/dev/null)" ]; }
 workless() { ! worker; }
+spent() { # the processor's time it has had
+    awk '{ n += $14 + $15 } END { print n }' \
+        $(grep -a -l '[p]anda-site.*library' /proc/[0-9]*/cmdline 2>/dev/null | sed 's/cmdline/stat/') </dev/null
+}
+rested() { # at rest for a few seconds: the page is made
+    local before
+    before=$(spent)
+    sleep 4
+    [ "$(spent)" = "$before" ]
+}
 ports() { ss -ltnpH | awk -v p="pid=$pid," 'index($0, p) { print $4 }'; }
 loopback() { local p; p=$(ports); [ -n "$p" ] && ! grep -qv '^127\.0\.0\.1:' <<<"$p"; }
 closed() { [ "$(curl -s -o /dev/null -w '%{http_code}' "http://$(ports | head -1)/")" = 404 ]; }
@@ -94,7 +104,8 @@ key Down
 key Return
 # (pandoc's wasm is compiled first, which takes a slow machine minutes)
 check "the Site view's worker at work" within 400 worker
-picture site 8
+check "its page made" within 120 rested
+picture site 3
 timeout 30 "$app" "$out/alone.md" >>"$out/panda.log" 2>&1
 check "a file alone has its own window" within 20 titled 'alone.md · Panda$'
 picture alone 2
