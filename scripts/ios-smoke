@@ -73,7 +73,8 @@ closed() {
 
 check "it starts" launch
 check "its server starts" within 120 said " address http://127.0.0.1:"
-check "its web view loads the page" within 60 said " page loaded"
+# (69 s seen on a busy machine, 25 s of them WebKit starting its processes)
+check "its web view loads the page" within 180 said " page loaded"
 check "its server answers with the page" answers
 check "nothing answered without the secret" closed
 
