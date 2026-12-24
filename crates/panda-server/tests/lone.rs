@@ -197,14 +197,6 @@ async fn until_text(c: &mut Client, want: &str) {
     assert_eq!(fetched["text"], want);
 }
 
-/// Writes `bytes` over `file` as another program's atomic save does: a
-/// temporary beside it renamed over it.
-fn replace_from_outside(file: &Path, bytes: &str) {
-    let tmp = file.with_file_name("outside.tmp");
-    std::fs::write(&tmp, bytes).unwrap();
-    std::fs::rename(&tmp, file).unwrap();
-}
-
 #[tokio::test]
 async fn typing_is_saved_through_pandas_own_folder_and_nothing_is_made_beside() {
     let s = start_alone(Duration::from_millis(50), |_| {}).await;
@@ -298,7 +290,7 @@ async fn a_conflict_is_kept_in_pandas_folder_for_copies_and_the_page_is_told() {
         "updates": [{"client": "c", "changes": insert(TEXT.len(), at, "mine ")}]}))
         .await;
     let theirs = TEXT.replace("one", "theirs");
-    std::fs::write(s.file(), &theirs).unwrap();
+    replace_from_outside(&s.file(), &theirs);
     let e = c.event("conflict").await;
     assert_eq!(e["folder"], "Drafts", "{e}");
     let copy = e["copy"].as_str().unwrap();

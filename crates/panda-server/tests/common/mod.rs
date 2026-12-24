@@ -461,6 +461,15 @@ impl Client {
     }
 }
 
+/// Writes `bytes` over `file` as another program's atomic save does: a
+/// temporary beside it renamed over it. (`std::fs::write` empties the file
+/// first, and a slow machine's watcher may tell of it empty.)
+pub fn replace_from_outside(file: &Path, bytes: &str) {
+    let tmp = file.with_file_name("outside.tmp");
+    std::fs::write(&tmp, bytes).unwrap();
+    std::fs::rename(&tmp, file).unwrap();
+}
+
 pub fn insert(len: usize, at: usize, text: &str) -> Value {
     json!([at, [0, text], len - at])
 }
