@@ -1,8 +1,8 @@
-// For scripts/ios-smoke: a note made and then typed into over a running
+// For scripts/ios-smoke and scripts/android-smoke: a note made and then typed into over a running
 // server's WebSocket, as the page does it (DESIGN, "The interface between
 // `ui/` and the core").
 //
-//   node scripts/ios-smoke.mjs ADDRESS NOTE EXPECTED
+//   node scripts/smoke-note.mjs ADDRESS NOTE EXPECTED
 //
 // ADDRESS is the server's, with its secret; NOTE, a name that is not there
 // yet; EXPECTED gets the bytes the note's file must then hold.

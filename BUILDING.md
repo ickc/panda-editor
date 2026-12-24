@@ -1,7 +1,7 @@
 # Building Panda
 
-There is a macOS application, an iOS application, and `panda`, a program that
-serves a folder to a browser on the same machine. The last one is the
+There are applications for macOS, iOS and Android, and `panda`, a program
+that serves a folder to a browser on the same machine. The last one is the
 quickest to build, on Linux, macOS and Windows.
 
 It needs Rust 1.97, Node 22 or later and npm, and three repositories beside
@@ -47,6 +47,22 @@ GitHub does both when the iOS application's code changes
 (`.github/workflows/ios.yml`), and opens the simulator's with
 `scripts/ios-smoke`, built with `--features bench`.
 
+**The Android application** is built on Linux or a Mac, with Android's SDK and
+NDK (`ANDROID_HOME`, `NDK_HOME`), Java 17 (`JAVA_HOME`), Tauri's command and
+`rustup target add aarch64-linux-android`, after the interface:
+
+```sh
+scripts/android-project                    # Tauri's project, with Panda's files
+cd crates/panda-ios && cargo tauri android build --debug --apk --target aarch64
+```
+
+The APK is under `gen/android/app/build/outputs/apk/universal/debug/`, signed
+with the debug key of the machine that built it: an APK from another machine
+does not install over it, and removing Panda to install it **removes its
+notes**. GitHub builds it when its code changes, keeps it as the run's artifact
+`android-apk` and opens its x86_64 twin in an emulator
+(`.github/workflows/android.yml`).
+
 DESIGN.md, "Two builds", says what the macOS application's two builds may
 do, and `crates/panda-app/site.sh` stages the Site view's parts.
 
@@ -57,7 +73,8 @@ do, and `crates/panda-app/site.sh` stages the Site view's parts.
   through pandadown, notebooks, tables, git.
 - `crates/panda-server`: `panda`, and the server the applications hold:
   HTTP and a WebSocket over the core.
-- `crates/panda-app`, `crates/panda-ios`: the applications, on Tauri 2.
+- `crates/panda-app`, `crates/panda-ios` (iOS and Android): the
+  applications, on Tauri 2.
 - `crates/panda-keychain`, `crates/panda-gitmem` and `crates/panda-windows`
   hold the few calls that need `unsafe`.
 - `ui/`: the interface: strict TypeScript, CodeMirror 6 and MathJax 4, with
@@ -78,7 +95,8 @@ sends `/ws` and `/library` to a `panda serve` on port 7263.
 
 GitHub runs the Rust tests on Linux (glibc and musl), macOS and Windows, and the lints, at each change
 (`.github/workflows/ci.yml`), and builds the iOS application and opens it in
-a simulator when its code changes (`ios.yml`); the browser tests and the
+a simulator when its code changes (`ios.yml`), and likewise the Android
+application in an emulator (`android.yml`); the browser tests and the
 licences are run here.
 
 The tests need `podman`, with the image

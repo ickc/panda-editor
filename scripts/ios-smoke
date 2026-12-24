@@ -78,7 +78,7 @@ check "its server answers with the page" answers
 check "nothing answered without the secret" closed
 
 note=ci-note.md
-check "a note made and typed into through it" node "$here/ios-smoke.mjs" "$(address)" "$note" "$out/expected.md"
+check "a note made and typed into through it" node "$here/smoke-note.mjs" "$(address)" "$note" "$out/expected.md"
 check "the note on its disk, those bytes" cmp "$out/expected.md" "$data/Documents/$note"
 sleep 10
 check "it is still up" up

@@ -79,7 +79,8 @@ Windows may say that it protected your PC: More info, then Run anyway.
 
 These are the newest builds, made by GitHub from each change
 ([all of them, with checksums](https://github.com/ickc/panda-editor/releases/tag/continuous)).
-The iPhone and iPad application is built from source for now.
+The iPhone and iPad application is built from source for now, and the Android
+one too, or taken from a run of GitHub's (BUILDING.md).
 
 ## Read more
 

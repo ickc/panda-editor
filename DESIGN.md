@@ -60,7 +60,7 @@ Rules of thumb behind the rest: good use with fewer features, so in doubt a feat
 engine     pandadown (Markdown to HTML, spans), panir (the tree), pandablack (the formatter)   sibling folders
 core       crates/panda-core      library, documents, history, rendering, git: plain synchronous Rust
 carrier    crates/panda-server    HTTP and WebSocket over the core (`panda serve`, `panda open`)
-shells     crates/panda-app (macOS), crates/panda-ios   Tauri around the carrier, on the loopback address
+shells     crates/panda-app (macOS), crates/panda-ios (iOS, Android)   Tauri around the carrier, on the loopback address
 interface  ui/                    TypeScript and CodeMirror 6; speaks only protocol 0
 ```
 
@@ -985,6 +985,33 @@ A folder picked in Files opens through a plain bookmark kept in the data folder,
 Each library opened keeps its server for the run, about 1 MB each; the one window goes from one to the other.
 One that cannot be reached says so in the switcher, with "Pick it again…".
 
+## The Android application
+
+`crates/panda-ios` again (its name is the first platform's): the iOS application's shape, with less around it.
+
+- **The notes are in the application's own folder** on the shared storage, `Android/data/dev.kolen.panda/files/Documents`, which needs no permission.
+  A computer reads it over USB; Android 11 and later close it to other applications, file managers among them (some find a way in); and **uninstalling Panda removes it**.
+  Obsidian offers the same as its "app storage"; its default, and Markor's, is a shared folder under "All files access".
+  A folder shared with other programs is not offered: the core reads real paths, which would take "All files access" (below).
+- One library, so no switcher, no folder picker and no file opened alone.
+- **No power mode**: its TLS would be an OpenSSL built in, which knows none of the system's certificates.
+  No Site view.
+- **The data folder** (history, journal, settings) is in the application's private folder; the interface is inside the library the activity loads, and is written to the cache when it is not there as built.
+- **Leaving the screen** saves at once; **coming back** asks the server whether it answers and compares the open notes with the disk, as on iOS.
+- **An activity the system ends while keeping the process** (its "Don't keep activities" setting; rarely otherwise) ends Panda, which saves first: Tauri takes its last window closing for the end of the application. The next start opens as usual.
+- **Back** closes the keyboard, then a dialog or a drawer (the activity asks the page), then goes back through the notes visited, then leaves the application, which stays in memory.
+- The web view is kept clear of the system bars, the cutout and the keyboard by the activity's padding.
+- **One permission**, `INTERNET`, which a server on the loopback address takes.
+  Unencrypted HTTP is allowed to `127.0.0.1` alone.
+  The server's secret is made at each start and written nowhere; the web view keeps no cache.
+- **Backup**: a cloud takes the notes alone (it holds 25 MB at most, over which it takes nothing, and the history keeps every earlier text); a transfer to a new device takes the notes and the data folder.
+- Tauri's Gradle project is generated, not kept; the manifest, the activity and the resources in `crates/panda-ios/android` are laid over it (`scripts/android-project`).
+- Android 12 or later.
+
+**A folder of the person's own, not built.**
+The core takes paths, so it means the permission "All files access" (`MANAGE_EXTERNAL_STORAGE`): a switch in the system's settings that gives Panda every file of the shared storage, a folder picker of Panda's own or a path to write, and for Google Play a declaration that the store may refuse.
+The Storage Access Framework gives one folder and no paths: the core's reads, atomic saves and watching would need a second implementation over it, with no rename that replaces.
+
 ## Coordinated reads and saves
 
 In a folder that another program may be moving (iCloud Drive, another application's folder), reads, saves, renames and removals go through `NSFileCoordinator`, by a trait the application gives the core (`coordinated.rs`); elsewhere they are plain.
@@ -1599,6 +1626,8 @@ The folder's own file was `.panda/vault.toml` in early builds: it is read by tha
   The browser tests and the licences stay local. No test there bounds a time on an Intel Mac, whose runners are slow.
 - **`.github/workflows/ios.yml`** builds the iOS application on a Mac when what it is made of changes: for the simulator, where `scripts/ios-smoke` opens it once (it stays up, its server answers, its web view loads the page, a note made and typed into through the server is on the disk with those bytes, and the page shows it at the next launch), and for a device without signing, to know that it links.
   The build in the simulator has the `bench` feature, whose log is what the check asks. No test there touches the folder picker, another program's folder, or leaving the screen.
+- **`.github/workflows/android.yml`** builds the Android application on Linux when what it is made of changes: an APK for arm64, kept as the run's artifact, and one for x86_64 that `scripts/android-smoke` opens in an emulator: what `ios-smoke` asks, a tap and typing that reach the file, leaving the screen and coming back with the file changed meanwhile, and Back.
+  A picture of each step is kept.
 - **Rust**: unit tests beside the code, the server's over real sockets and files (`crates/panda-server/tests/`), with the crash tests killing a real process between the steps of a save, a commit and a sync.
 - **`ui/tests/`**: the page's modules that need no page, by Node.
 - **`e2e/`** (`scripts/e2e`): Playwright in a container, in WebKit, Chromium and Firefox, against the release build. **WebKit leads**: Safari and the applications are the first readers.
@@ -1616,7 +1645,7 @@ The macOS and iOS applications cannot be built or driven on Linux: what can be p
 
 ## Releases
 
-`.github/workflows/release.yml` builds every platform but iOS on GitHub's own machines at each change of the code on main, and puts the files, with `SHA256SUMS` and an attestation of the build, on the pre-release `continuous`, once all of them are built.
+`.github/workflows/release.yml` builds every platform but iOS and Android on GitHub's own machines at each change of the code on main, and puts the files, with `SHA256SUMS` and an attestation of the build, on the pre-release `continuous`, once all of them are built.
 Their names do not change, so an address to one of them keeps working.
 Before a stable version there are no numbered releases.
 

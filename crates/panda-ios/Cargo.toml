@@ -1,6 +1,6 @@
 [package]
 name = "panda-ios"
-description = "Panda for iPhone and iPad: a web view around panda-server, which runs inside it (DESIGN, \"The iOS application\")"
+description = "Panda for iPhone, iPad and Android: a web view around panda-server, which runs inside it (DESIGN, \"The iOS application\")"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.97"
@@ -16,9 +16,10 @@ repository = "https://github.com/ickc/panda-editor"
 
 [lib]
 name = "panda_ios"
-# a static library for Xcode's link (Tauri's generated iOS project), an
-# rlib for `src/main.rs`, which only lets the crate build on a desktop
-crate-type = ["staticlib", "rlib"]
+# a static library for Xcode's link (Tauri's generated iOS project), a
+# shared one for Android's (loaded by the activity), an rlib for
+# `src/main.rs`, which only lets the crate build on a desktop
+crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
 # The bench's build (a script drives it in the simulator): what the
@@ -31,11 +32,20 @@ bench = []
 tauri-build = { version = "2.5", default-features = false }
 
 [dependencies]
-panda-server = { path = "../panda-server" }
+panda-server = { path = "../panda-server", default-features = false }
 panda-core = { path = "../panda-core" }
 # no default features: no `dynamic-acl` (capabilities added at run time);
 # `webview-data-url` for the window that says why the server did not start
 tauri = { version = "2.12", default-features = false, features = ["wry", "webview-data-url"] }
+
+# Power mode (panda-server's default) is not in the Android application:
+# its TLS would be an OpenSSL built in, with no certificates of the system's
+[target.'cfg(not(target_os = "android"))'.dependencies]
+panda-server = { path = "../panda-server" }
+
+# (a web address given to the system; wry's own version)
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2 = "0.6"

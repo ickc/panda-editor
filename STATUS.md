@@ -15,7 +15,8 @@ Names of commands, keys, settings and the protocol between the page and the core
 | Alpine and other musl systems (x86-64 and ARM), `panda` in a browser | works; the releases are tried on Alpine, the tests run on x86-64 (those of power mode that need a Jupyter server do not) |
 | macOS 15 or later (Apple silicon and Intel), `panda` in a browser | works |
 | Windows (x86-64), `panda` in a browser | works; its Rust tests run on each change, no browser test does |
-| Android, and an application on Linux or Windows | not made |
+| Android 12 or later, the application | built and opened in an emulator on GitHub, not tried on a phone; an APK signed for debugging, from a run's artifact or built from source |
+| an application on Linux or Windows | not made |
 
 The page is tested in WebKit, Chromium and Firefox.
 
@@ -44,9 +45,10 @@ The page is tested in WebKit, Chromium and Firefox.
 - **Settings are files**, `settings.json` and `keymap.json`: Panda's menu has the text's size and light or dark, the rest is typed.
 - **The trash is not emptied by Panda.**
 - **The App Store's build runs no program**: no filter that is a program, and no `git` or `ssh` of the system's.
-- **The Site view** is not on iOS.
+- **The Site view** is not on iOS or Android.
+- **Android** has one library, its own folder, which uninstalling removes; no power mode.
 
 ## Checks
 
 `scripts/ci-local` runs them all: format and lints, the citations of DESIGN.md, the Rust and interface tests, the licences, and the end-to-end tests in the three engines.
-GitHub runs the Rust tests on Linux (x86-64 and ARM, and musl on x86-64), macOS (Apple silicon and Intel) and Windows (x86-64), and the lints (`.github/workflows/ci.yml`). It opens the iOS application once in a simulator when its code changes (`ios.yml`).
+GitHub runs the Rust tests on Linux (x86-64 and ARM, and musl on x86-64), macOS (Apple silicon and Intel) and Windows (x86-64), and the lints (`.github/workflows/ci.yml`). It opens the iOS application once in a simulator when its code changes (`ios.yml`), and the Android application in an emulator (`android.yml`).

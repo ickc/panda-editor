@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# A first look at the Android application on a device or an emulator that
+# `adb` sees, with Node 22 or later:
+#
+#   scripts/android-smoke APK OUT
+#
+# APK is a debuggable build with `--features bench`, whose bench.log says the
+# server's address (with its secret), "page loaded", the page's title, and
+# what happens on leaving the screen and coming back. This installs and opens
+# it, and checks: it starts and stays up, its server answers with the page and
+# answers nothing without the secret, a note written and typed into through it
+# is in its Documents with those bytes, opened again on that note its page
+# shows it, a tap and typing reach the file, leaving the screen and coming
+# back (with the file changed meanwhile) do what they should, and Back from
+# the first page leaves it running. OUT gets pictures of the screen and the
+# logs. "ok" and "FAIL" lines; ends with status 1 after any FAIL. For CI
+# (.github/workflows/android.yml). The application is left installed.
+set -uo pipefail
+apk=${1:?usage: scripts/android-smoke APK OUT}
+out=${2:?usage: scripts/android-smoke APK OUT}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+here=$(cd "$(dirname "$0")" && pwd)
+id=dev.kolen.panda
+documents=/sdcard/Android/data/$id/files/Documents
+fails=0
+check() { # NAME COMMAND...
+    local name=$1
+    shift
+    if "$@" >>"$out/checks.log" 2>&1; then echo "ok   $name"; else echo "FAIL $name"; fails=$((fails + 1)); fi
+}
+within() { # SECONDS COMMAND...: true as soon as the command is
+    local end=$((SECONDS + $1))
+    shift
+    while [ "$SECONDS" -lt "$end" ]; do
+        "$@" && return 0
+        sleep 1
+    done
+    return 1
+}
+# the application's private folder (a debuggable build's)
+private() { adb shell run-as "$id" "$@"; }
+log() { private cat panda/bench.log 2>/dev/null; }
+said() { log | grep -qF -- "$1"; }
+times() { log | grep -cF -- "$1"; }
+more() { [ "$(times "$1")" -gt "$2" ]; } # said more often than before
+pid() { adb shell pidof "$id" | tr -d '\r'; }
+up() { [ -n "$pid" ] && [ "$(pid)" = "$pid" ]; }
+front() { adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -q "$id"; }
+behind() { ! front; }
+keyboard() { adb shell dumpsys input_method | grep -q 'mInputShown=true'; }
+picture() { adb exec-out screencap -p >"$out/$1.png"; }
+open() { adb shell am start -W -n "$id/.MainActivity"; }
+note_bytes() { adb exec-out cat "$documents/$note" >"$out/on-disk.md"; }
+same() { note_bytes && cmp "$out/expected.md" "$out/on-disk.md"; }
+holds() { note_bytes && grep -qF -- "$1" "$out/on-disk.md"; }
+
+check "it installs" adb install -r "$apk"
+adb logcat -c
+check "it starts" open
+check "its server starts" within 120 said " address http://127.0.0.1:"
+check "its web view loads the page" within 60 said " page loaded"
+pid=$(pid)
+# the address of the newest start (each has a port and a secret of its own),
+# forwarded to this machine
+forward() {
+    address=$(log | sed -n 's/.* address \(http:[^ #]*\).*/\1/p' | tail -1 | tr -d '\r')
+    port=$(sed 's|^http://[^:]*:\([0-9]*\)/.*|\1|' <<<"$address")
+    adb forward "tcp:$port" "tcp:$port" >>"$out/checks.log"
+}
+forward
+answers() { curl -sf --max-time 10 "$address" | grep -qi '<title>Panda</title>'; }
+closed() { [ "$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/")" = 404 ]; }
+check "its server answers with the page" answers
+check "nothing answered without the secret" closed
+sleep 5
+picture started
+
+note=ci-note.md
+check "a note made and typed into through it" node "$here/smoke-note.mjs" "$address" "$note" "$out/expected.md"
+check "the note on its disk, those bytes" same
+sleep 5
+check "it is still up" up
+
+# opened again, on the note
+adb shell am force-stop "$id"
+private mv panda/bench.log panda/bench-first.log
+private sh -c "'echo $note > panda/bench.note'"
+check "it starts again" open
+check "its page shows the note" within 120 said " title: $note · Panda"
+pid=$(pid)
+sleep 8
+check "the note unchanged by being shown" same
+picture note
+
+# a tap in the text, and typing by the system's keys
+size=$(adb shell wm size | sed -n 's/.*: \([0-9]*\)x\([0-9]*\).*/\1 \2/p' | tail -1)
+read -r width height <<<"$size"
+adb shell input tap $((width / 2)) $((height / 2))
+check "a tap in the text brings the keyboard" within 20 keyboard
+sleep 3
+adb shell input text Tapped
+check "what is typed reaches the file" within 30 holds Tapped
+sleep 2
+picture keyboard
+
+# Back closes the keyboard first, as everywhere
+adb shell input keyevent KEYCODE_BACK
+sleep 3
+check "Back closes the keyboard, the application stays" front
+
+flushes=$(times " suspended: flushed")
+adb shell input keyevent KEYCODE_HOME
+check "leaving the screen saves at once" within 30 more " suspended: flushed" "$flushes"
+adb shell "echo 'Written by another program.' >>$documents/$note"
+rechecks=$(times " back: rechecked")
+check "it comes back" open
+check "coming back looks at the notes again" within 30 more " back: rechecked" "$rechecks"
+sleep 5
+check "the change from outside kept" holds "Written by another program."
+check "the typing kept" holds Tapped
+picture back
+
+# Back closes what is open, then leaves the application, which is there on
+# return. (The keyboard may have come back with the application.)
+close_keyboard() {
+    keyboard || return 0
+    adb shell input keyevent KEYCODE_BACK
+    within 10 no_keyboard
+}
+no_keyboard() { ! keyboard; }
+check "the keyboard closed" close_keyboard
+sleep 2
+# (the Files button, on this emulator's screen)
+adb shell input tap $((width * 19 / 100)) $((height * 83 / 1000))
+sleep 3
+picture drawer
+adb shell input keyevent KEYCODE_BACK
+sleep 3
+check "Back closes the drawer, the application stays" front
+picture drawer-closed
+adb shell input keyevent KEYCODE_BACK
+check "Back from the note leaves the application" within 20 behind
+check "it stays in memory" up
+check "it comes back again" open
+sleep 5
+check "it is in front" front
+picture again
+
+# its activity ended with the process kept (Android does so seldom): Tauri
+# ends the application with it, which saves first; the next start is whole
+stops=$(times " stopped")
+check "its activity is ended" adb shell am start -W --activity-clear-task -n "$id/.MainActivity"
+check "the application stops, having saved" within 60 more " stopped" "$stops"
+sleep 5
+loads=$(times " page loaded")
+check "it starts again after that" open
+check "the page is loaded again" within 60 more " page loaded" "$loads"
+sleep 5
+forward
+check "its server answers" answers
+picture remade
+
+# the process ended by the system while away, as for want of memory
+close_keyboard
+adb shell input keyevent KEYCODE_HOME
+sleep 3
+adb shell am kill "$id"
+sleep 3
+loads=$(times " page loaded")
+check "it starts after the system ended it" open
+check "the page is loaded" within 60 more " page loaded" "$loads"
+sleep 5
+forward
+check "its server answers" answers
+check "the note still as it was left" holds "Written by another program."
+picture restored
+
+log >"$out/bench.log"
+private cat panda/bench-first.log >"$out/bench-first.log"
+adb logcat -b crash -d >"$out/crash.log"
+no_crash() { ! grep -q "$id" "$out/crash.log"; }
+check "no crash" no_crash
+if [ "$fails" -gt 0 ]; then
+    adb logcat -d -t 2000 >"$out/logcat.log"
+    cat "$out/checks.log"
+    for f in "$out"/bench*.log "$out/crash.log"; do
+        echo "--- $f"
+        tail -n 60 "$f"
+    done
+    grep -i -E "panda|tauri|AndroidRuntime|chromium" "$out/logcat.log" | tail -n 80
+fi
+exit $((fails > 0))

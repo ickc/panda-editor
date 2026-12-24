@@ -14,10 +14,13 @@ on:
       # (of the Mac application, the iOS one takes the icons alone)
       - "!crates/panda-app/**"
       - crates/panda-app/icons/**
+      - "!crates/panda-ios/android/**"
+      - "!crates/panda-ios/tauri.android.conf.json"
       - ui/**
       - "!ui/tests/**"
       - Cargo.toml
       - scripts/ios-*
+      - scripts/smoke-note.mjs
       - .github/workflows/ios.yml
   pull_request:
     paths: *paths
