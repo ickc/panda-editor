@@ -105,6 +105,10 @@ $app = Join-Path $program 'panda-app.exe'
 $classes = 'HKCU:\Software\Classes'
 $before = (Get-ItemProperty -ErrorAction SilentlyContinue "$classes\.md").'(default)'
 
+# (Windows 11 asks a new account for its privacy settings, over everything and
+# taking the keys)
+Get-Process WWAHost -ErrorAction SilentlyContinue | Stop-Process -Force
+
 $p = Start-Process $Setup '/S' -PassThru -Wait
 Check 'installed for the person alone' { $p.ExitCode -eq 0 -and (Test-Path $app) }
 Check 'offered for Markdown files' {

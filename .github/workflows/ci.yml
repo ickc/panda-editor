@@ -103,7 +103,10 @@ jobs:
           . scripts/libpandoc.sh
           rustup target add "$worker_target"
           cargo build --release --locked -p panda-server --features site --bin panda-site --target "$worker_target"
-          PANDA_SITE=$(cygpath -m "$PWD/target/$worker_target/release/panda-site.exe")
+          # (beside `panda`, as it is installed)
+          mkdir -p target/release
+          cp "target/$worker_target/release/panda-site.exe" target/release/
+          PANDA_SITE=$(cygpath -m "$PWD/target/release/panda-site.exe")
           export PANDA_SITE
           time "$PANDA_SITE" --prepare
           cargo test --release --locked --no-fail-fast -p panda-server --features site-view
