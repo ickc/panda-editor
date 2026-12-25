@@ -59,11 +59,25 @@ function shellBlock() {
   return { bindings };
 }
 
+/** The applications' keys of a file's place on a system, out of shell.rs's
+ * `place_keys`, as `shellBlock`: `manager` is its file manager's name
+ * there. */
+function placeBlock(manager) {
+  const rust = readFileSync(at("crates/panda-server/src/shell.rs"), "utf8");
+  const body = rust.match(/pub fn place_keys\(manager: Option<FileManager>\) -> Vec<KeyBlock> \{([\s\S]*?)\n\}/);
+  if (body === null) throw new Error("shell.rs: `pub fn place_keys` not found");
+  const arm = body[1].split(/\n\s*Some\(/).find((a) => a.split("=>")[0].includes(`FileManager::${manager}`));
+  const bindings = Object.fromEntries([...(arm ?? "").split("],")[0].matchAll(/\("([^"]+)", "([^"]+)"\)/g)].map((m) => [m[1], m[2]]));
+  if (Object.keys(bindings).length === 0) throw new Error(`shell.rs: no binding found in \`place_keys\` for ${manager}`);
+  return { bindings };
+}
+
 // every command is accepted by the resolver (the page's own are given by
 // main.ts, which cannot be imported here: they are TITLES' names)
 const app = Object.fromEntries(Object.keys(TITLES).map((n) => [n, () => true]));
 const shell = shellBlock();
-for (const [key, command] of Object.entries(shell.bindings)) {
+const [finder, explorer, otherManager] = ["Finder", "Explorer", "Other"].map(placeBlock);
+for (const [key, command] of [shell, finder, explorer, otherManager].flatMap((b) => Object.entries(b.bindings))) {
   if (command !== null && !(command in TITLES)) throw new Error(`shell.rs binds ${key} to ${command}, which has no title`);
 }
 
@@ -77,15 +91,20 @@ function keysFor(apple, blocks) {
 }
 const mac = keysFor(true, defaults(true));
 const other = keysFor(false, defaults(false));
-const macApp = keysFor(true, [...defaults(true), shell]);
-const otherApp = keysFor(false, [...defaults(false), shell]);
+const macApp = keysFor(true, [...defaults(true), shell, finder]);
+const windowsApp = keysFor(false, [...defaults(false), shell, explorer]);
+const linuxApp = keysFor(false, [...defaults(false), shell, otherManager]);
 
 /** The keys of `name` in a cell: those of every page, then those only the
- * applications add, marked. */
-function cell(name, page, inApp = page) {
+ * applications add, marked (and by the system, where it is one's). */
+function cell(name, page, inApp, inOther = inApp) {
   const everywhere = page.get(name) ?? [];
-  const added = (inApp.get(name) ?? []).filter((k) => !everywhere.includes(k));
-  const shown = [...everywhere.map((k) => `${k}`), ...added.map((k) => `${k} (app)`)];
+  const [one, two] = [inApp, inOther].map((app) => (app.get(name) ?? []).filter((k) => !everywhere.includes(k)));
+  const shown = [
+    ...everywhere,
+    ...one.map((k) => (two.includes(k) ? `${k} (app)` : `${k} (app, on Windows)`)),
+    ...two.filter((k) => !one.includes(k)).map((k) => `${k} (app, on Linux)`),
+  ];
   return shown.length === 0 ? "" : shown.join(", ");
 }
 
@@ -234,7 +253,7 @@ lines.push("");
 lines.push(
   "The **Apple keyboard** column is for a Mac, an iPad with a keyboard, and any keyboard on an Apple device.",
   "The **other keyboard** column is for Linux and Windows.",
-  "A key marked “(app)” works in Panda's applications, and not in a web browser, which keeps that key for itself.",
+  "A key marked “(app)” works in Panda's applications, and not in a web browser, which keeps that key for itself or cannot do the thing.",
 );
 lines.push("");
 lines.push(
@@ -275,7 +294,7 @@ for (const [space, names] of groups) {
   lines.push("| Command | Apple keyboard | Other keyboard | Name |");
   lines.push("|---|---|---|---|");
   for (const name of names) {
-    lines.push(`| ${esc(TITLES[name])} | ${esc(cell(name, mac, macApp))} | ${esc(cell(name, other, otherApp))} | \`${name}\` |`);
+    lines.push(`| ${esc(TITLES[name])} | ${esc(cell(name, mac, macApp))} | ${esc(cell(name, other, windowsApp, linuxApp))} | \`${name}\` |`);
   }
   lines.push("");
 }

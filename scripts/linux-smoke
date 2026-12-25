@@ -7,12 +7,12 @@
 # asks what scripts/mac-smoke asks of the Mac's, and what Linux adds: a
 # window of it comes on the screen, its server listens on the loopback
 # address only and answers nothing without its secret, the folder is in the
-# recent list, a second start hands its file to the first, the menus open and
-# take their keys, the Site view shows, nothing on the disk holds the server's secret, and it ends
+# recent list, a second start hands its file to the first, a file is shown in
+# its folder and its path copied, the menus open and take their keys, the Site view shows, nothing on the disk holds the server's secret, and it ends
 # with its last window. OUT gets pictures of the screen and the application's
 # log. "ok" and "FAIL" lines; ends with status 1 after any FAIL. In a home of
 # its own; for the containers of scripts/try-app, or by hand under Xvfb.
-# Needs xdotool, ImageMagick's import, ss and curl.
+# Needs xdotool, xclip, dbus-monitor, ImageMagick's import, ss and curl.
 set -uo pipefail
 app=${1:?usage: scripts/linux-smoke PANDA_APP OUT}
 out=${2:?usage: scripts/linux-smoke PANDA_APP OUT}
@@ -70,6 +70,19 @@ offered() { # Panda is among a Markdown file's programs, and took nothing over
         ! grep 'Panda.desktop' <<<"$(gio mime text/plain; gio mime inode/directory)"
 }
 
+# (a program for folders, which writes what it is given: a file manager that
+# does not answer on the bus)
+mkdir -p "$HOME/.local/share/applications" "$HOME/.config"
+printf '#!/bin/sh\nprintf "%%s\\n" "$1" >>"%s/opened"\n' "$out" >"$HOME/folders"
+chmod +x "$HOME/folders"
+printf '[Desktop Entry]\nType=Application\nName=Folders\nExec=%s/folders %%u\nMimeType=inode/directory;\n' "$HOME" \
+    >"$HOME/.local/share/applications/folders.desktop"
+printf '[Default Applications]\ninode/directory=folders.desktop\n' >"$HOME/.config/mimeapps.list"
+rm -f "$out/opened"
+copied() { [ "$(timeout 5 xclip -o -selection clipboard)" = "$1" ]; }
+asked() { grep -q -F "string \"file://$library/note.md\"" "$out/bus.log"; }
+opened() { [ "$(sed 's|^file://||' "$out/opened")" = "$library" ]; }
+
 library=$out/library
 mkdir -p "$library"
 printf '# A note\n\nSome *text*, and $x^2$.\n' >"$library/note.md"
@@ -97,6 +110,17 @@ check "Ctrl+W closes the tab, then the window" within 20 windows 1
 check "a second start ends" test $? = 0
 check "its note shown by the first" within 20 titled 'note.md · library · Panda$'
 picture note 2
+key ctrl+alt+c
+check "Ctrl+Alt+C copies its path" within 10 copied "$library/note.md"
+key ctrl+alt+shift+c
+check "Ctrl+Alt+Shift+C copies its path in the library" within 10 copied note.md
+dbus-monitor "interface='org.freedesktop.FileManager1'" >"$out/bus.log" 2>&1 &
+monitor=$!
+sleep 1
+key ctrl+alt+r
+check "Ctrl+Alt+R asks the file manager for it, selected" within 10 asked
+check "with none that answers, its folder is opened" within 20 opened
+kill "$monitor"
 # (View > Site View, the menu's third)
 key alt+v
 key Down

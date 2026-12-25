@@ -7,7 +7,8 @@
 # are offered to it and what opens them is left alone, a window of it comes on
 # the screen, its server listens on the loopback address only and answers
 # nothing without its secret, the folder is in the recent list, the menus open
-# and take their keys, the Site view shows, a second start hands its file to the first, it ends with
+# and take their keys, the Site view shows, a second start hands its file to the first, a file is
+# shown in File Explorer and its path copied, it ends with
 # its last window, nothing on the disk holds the server's secret, and the
 # uninstaller takes the program away and leaves the person's drafts. OUT gets
 # pictures of the screen. "ok" and "FAIL" lines; ends with status 1 after any
@@ -178,6 +179,20 @@ Pop-Location
 Check 'a second start ends' { $second.WaitForExit(30000) }
 Check 'its note shown by the first' { Within 20 { Titled 'note\.md · library · Panda$' } }
 Picture 'note' 3
+$note = Join-Path $library 'note.md'
+Key '+%c'
+Check 'Shift+Alt+C copies its path' { Within 10 { (Get-Clipboard -Raw) -eq $note } }
+# (File Explorer's windows, each with what is selected in it)
+$folders = { (New-Object -ComObject Shell.Application).Windows() }
+Key '+%r'
+Check 'Shift+Alt+R shows it selected in File Explorer' {
+    Within 30 { & $folders | Where-Object { @($_.Document.SelectedItems() | ForEach-Object Path) -contains $note } }
+}
+Picture 'explorer' 2
+& $folders | ForEach-Object { $_.Quit() }
+Start-Sleep -Seconds 2
+(New-Object -ComObject WScript.Shell).AppActivate($script:panda.Id) | Out-Null
+Said 'after File Explorer'
 # (View > Site View, the menu's third)
 Key '%v'
 Key '{DOWN}'
