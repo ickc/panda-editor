@@ -277,6 +277,9 @@ test("the tree's menu: a right click, the menu key, and ⋯", async ({ page }, i
   await page.keyboard.press("Home");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
+  // (a file's place on the computer, of which a browser has this one)
+  await expect(menuItem(page, "Copy Relative Path")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
   await expect(menuItem(page, "Rename")).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(menu).toHaveCount(0);
