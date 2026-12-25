@@ -11,6 +11,7 @@ pub mod kernel;
 pub mod manual;
 pub mod menubar;
 pub mod open;
+mod owner;
 #[cfg(feature = "remote")]
 pub mod remote;
 pub mod shell;
@@ -242,7 +243,7 @@ pub struct AppState {
     pub(crate) application: bool,
     _user_watcher: Option<user::Watcher>,
     /// Held for the server's life: one server per library and data folder.
-    _lock: Option<File>,
+    _lock: Option<Lock>,
     /// What tells of other programs' changes (the system, or on iOS the
     /// application: `watch`); none when the library is not watched.
     watcher: Option<watch::Watcher>,
@@ -257,29 +258,54 @@ pub struct AppState {
 
 /// Locks the library's folder in the data folder, so that a second server on
 /// the same library and data folder does not share its journal. (The lock
-/// goes with the process, however it ends.)
-fn lock_folder(dir: &Path) -> std::io::Result<Option<File>> {
-    let file = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join("lock"))?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        // (the one error of this kind: `remote::connect` waits for the lock)
-        Err(std::fs::TryLockError::WouldBlock) => Err(std::io::Error::new(
+/// goes with the process, however it ends. On a network's file system,
+/// where a lock may reach no other computer, a record beside it: `owner`.)
+fn lock_folder(dir: &Path) -> std::io::Result<Option<Lock>> {
+    // (the one error of this kind: `remote::connect` waits for the lock)
+    let taken = || {
+        std::io::Error::new(
             std::io::ErrorKind::ResourceBusy,
             format!(
                 "another panda serves this library with the data folder {}",
                 dir.display()
             ),
-        )),
+        )
+    };
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("lock"))?;
+    let file = match file.try_lock() {
+        Ok(()) => Some(file),
+        Err(std::fs::TryLockError::WouldBlock) => return Err(taken()),
         // a file system without locks: go on, unprotected
         Err(std::fs::TryLockError::Error(e)) => {
             eprintln!("panda: {} cannot be locked ({e})", dir.display());
-            Ok(None)
+            None
         }
-    }
+    };
+    let owner = match panda_core::paths::on_network(dir) {
+        true => match owner::Owner::take(dir) {
+            Ok(owner) => Some(owner.ok_or_else(taken)?),
+            Err(e) => {
+                eprintln!("panda: {} cannot be marked in use ({e})", dir.display());
+                None
+            }
+        },
+        false => None,
+    };
+    Ok(Some(Lock {
+        _owner: owner,
+        _file: file,
+    }))
+}
+
+/// A data folder that is one server's ([`lock_folder`]).
+struct Lock {
+    // (let go of before the lock is)
+    _owner: Option<owner::Owner>,
+    _file: Option<File>,
 }
 
 impl AppState {

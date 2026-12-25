@@ -165,6 +165,43 @@ pub fn stays_on_disk(root: &Path, path: &Path) -> bool {
     true
 }
 
+/// Whether `path` is on a network's file system, which other computers may
+/// have too (a cluster's home folders). One that is not known here is taken
+/// for a disk of this computer's.
+pub fn on_network(path: &Path) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        // (`statfs(2)`'s numbers; those not there, from each one's own
+        // documentation)
+        const NETWORKS: &[u32] = &[
+            0x6969,      // NFS
+            0xff53_4d42, // SMB (cifs)
+            0xfe53_4d42, // SMB 2 and later
+            0x0bd0_0bd0, // Lustre
+            0x4750_4653, // GPFS (IBM Storage Scale)
+            0x1983_0326, // BeeGFS
+            0x00c3_6400, // Ceph
+            0x5346_414f, // AFS (OpenAFS and the kernel's)
+            0x6b41_4653, // AFS
+            0x0102_1997, // 9P
+            0x6573_5546, // FUSE: sshfs, GlusterFS and the like
+        ];
+        // (the type's width is the architecture's; the number is of 32 bits)
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        rustix::fs::statfs(path).is_ok_and(|s| NETWORKS.contains(&(s.f_type as u32)))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        const MNT_LOCAL: u32 = 0x1000;
+        rustix::fs::statfs(path).is_ok_and(|s| s.f_flags & MNT_LOCAL == 0)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// `path` as text with `/` between its names, for a library's own paths.
 pub fn slashed(path: &Path) -> String {
     let text = path.to_string_lossy();
