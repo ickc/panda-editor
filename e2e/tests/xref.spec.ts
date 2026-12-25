@@ -1,5 +1,5 @@
 // Numbers and cross-references in the preview (DESIGN, "Cross-references"):
-// the core sends no number, the page counts (xref.ts) and MathJax numbers
+// the core sends no number, the page counts (pandoc-xref's xref.js) and MathJax numbers
 // the equations; a reference reads as pandoc-xref writes it, and follows
 // what is typed; no block is made again for its number.
 
@@ -98,6 +98,16 @@ test("a reference goes to what it names", async ({ page }, info) => {
   await expect(f.locator("#fig\\:far")).not.toBeInViewport();
   await f.locator(".xref-to summary").click();
   await expect(f.locator("#fig\\:far")).toBeInViewport();
+});
+
+test("a note of a site whose parasite.toml has pandoc-xref is numbered", async ({ page }, info) => {
+  const dir = `t/${info.project.name}-xref-site`;
+  writeDoc(`${dir}/meta.yaml`, "xref: {within: section}\n");
+  writeDoc(`${dir}/parasite.toml`, '[read]\nmetadata-file = "meta.yaml"\nfilters = [{ external = "pandoc-xref" }]\n');
+  const text = "# One\n\n![A](a.png){#fig:a}\n\nSee @fig:a.\n";
+  writeDoc(`${dir}/notes/n.md`, text);
+  await openDoc(page, `${dir}/notes/n.md`, text);
+  await expect.poll(async () => (await shown(page, "body > p"))[0]).toBe("See Figure 1.1.");
 });
 
 test("a note that does not ask for it is read as before", async ({ page }, info) => {

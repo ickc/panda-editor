@@ -440,39 +440,6 @@ pre.nb-error {
   max-width: 100%;
 }
 
-/* numbers and cross-references (xref.ts): a citation as a reference when
-   what it cites is in the document, as it was written otherwise; images
-   beside each other; the end of a proof */
-.xref-is,
-.xref-found > .xref-as {
-  display: none;
-}
-.xref-found > .xref-is {
-  display: inline;
-}
-.xref-row {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: flex-end;
-}
-/* (a listing's code, an algorithm's text; the caption stays centred) */
-figure[data-xref]:not([data-xref="figure"]),
-figure pre {
-  text-align: start;
-}
-figure[data-xref] > figcaption {
-  text-align: center;
-}
-.xref-row > figure {
-  box-sizing: border-box;
-  margin: 0;
-  padding: 0 0.5%;
-}
-.amsthm-qed {
-  float: right;
-}
-
 /* the block the editor's cursor is in (follow.ts): a thin bar in the
    margin beside it, which takes no room (the first shadow, the page's
    colour, makes the gap) */

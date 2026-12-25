@@ -151,6 +151,25 @@ function liveFrame(): Plugin {
   };
 }
 
+/** `xref.css`: what the preview's numbers and references look like, from
+ * pandoc-xref, whose script counts them (DESIGN, "Cross-references"). */
+function crossReferences(): Plugin {
+  const css = (): string => readFileSync(join(import.meta.dirname, "../../pandoc-xref/preview/xref.css"), "utf8");
+  return {
+    name: "cross-references",
+    generateBundle() {
+      this.emitFile({ type: "asset", fileName: "xref.css", source: css() });
+    },
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if (req.url !== "/xref.css") return next();
+        res.setHeader("Content-Type", "text/css; charset=utf-8");
+        res.end(css());
+      });
+    },
+  };
+}
+
 /** Writes `dist/shipped.json`: the folders (as `node_modules/...`, the
  * lock file's keys) of the packages whose code is in the built page, for
  * scripts/check-js-licences.mjs. What a package lists as dependencies but
@@ -224,7 +243,7 @@ export default defineConfig({
   // every address relative to the page's own, so that it works under a
   // secret path too (the macOS application's window: src/address.ts)
   base: "./",
-  plugins: [figureFrame(), liveFrame(), shippedPackages()],
+  plugins: [figureFrame(), liveFrame(), crossReferences(), shippedPackages()],
   resolve: {
     alias: [
       // MathJax's SVG output imports its default font through this name:

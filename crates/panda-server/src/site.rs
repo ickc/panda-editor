@@ -176,29 +176,7 @@ fn too_slow(stopped: bool, limit: Duration) -> String {
     }
 }
 
-/// The name of a para site's config, in its folder.
-pub const CONFIG: &str = "parasite.toml";
-
-/// The para site a library's file is in: the nearest folder at or above
-/// it, within the library, that holds `parasite.toml`, as a path from the
-/// library's root (`""`: the root). `None` for a file opened alone or one
-/// outside the root (the person's own files).
-pub fn site_of(library: &Library, file: &Path) -> Option<String> {
-    if library.lone().is_some() {
-        return None;
-    }
-    let root = library.root();
-    let rel = file.strip_prefix(root).ok()?;
-    let mut dir = rel.parent();
-    while let Some(d) = dir {
-        if root.join(d).join(CONFIG).is_file() {
-            let names: Option<Vec<&str>> = d.components().map(|c| c.as_os_str().to_str()).collect();
-            return Some(names?.join("/"));
-        }
-        dir = d.parent();
-    }
-    None
-}
+pub use panda_core::site::{CONFIG, site_of};
 
 /// What a page of the site asks for by its address (parasite's `Resource`).
 pub enum Resource {

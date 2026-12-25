@@ -25,7 +25,7 @@ export interface Formula {
   tex: string;
   display: boolean;
   /** The equation it is, if it is numbered within a heading: its
-   * `data-xref-prefix` is what comes before its number (xref.ts). */
+   * `data-xref-prefix` is what comes before its number (pandoc-xref's xref.js). */
   equation: HTMLElement | null;
   /** What it was last typeset with, and what that gave (`Typesetter`):
    * a formula kept in a block typeset again (an item of a list changed)

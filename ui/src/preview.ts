@@ -52,7 +52,7 @@ import { CodeColourer } from "./codepreview";
 import { showFigure } from "./figureload";
 import { FIGURE_TITLE, type LiveTarget, SCRIPTS_RESTRICTED, SCRIPTS_TRUSTED } from "./live";
 import { blockOf, blockWith, type Block, type Formula, Typesetter } from "./typesetter";
-import { CrossReferences } from "./xref";
+import { CrossReferences } from "../../../pandoc-xref/preview/xref.js";
 import { onMathFont } from "./mathload";
 
 export interface LinkClick {

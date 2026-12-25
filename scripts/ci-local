@@ -63,7 +63,7 @@ ui_() {
     node --experimental-strip-types --test ui/tests/siunitx.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/typography.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/rendering.test.mjs >/dev/null
-    node --experimental-strip-types --test ui/tests/xref.test.mjs >/dev/null
+    node --test ../pandoc-xref/tests/preview.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/spans.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/keys.test.mjs >/dev/null
     # what the formatting commands write at lines' beginnings (lists.ts)
