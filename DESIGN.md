@@ -320,6 +320,7 @@ Each rule has tests; the files named hold most of them.
 - **A page cannot make Panda write to a repository** unless the process was started with `--git` or is an application's; otherwise `.git` is unchanged byte for byte by any request. (`git_write.rs`)
 - **A site's page** is shown in a sealed frame under a capability's address, and made by a worker process that can be killed ("The Site view").
 - **The library switcher's channel** is the one way the page asks something of the application around the server: a few requests, after `hello`, each library named by a token made for the run, never by a path.
+  A file's place is asked on it too, by the file's path in the library, which the library checks before the application hears of it ("A file's place on the computer").
 
 **Open.**
 A session token against other programs of the same account for a plain `panda open` or `panda serve`: today the loopback port is trusted to the machine's own programs.
@@ -908,6 +909,28 @@ The library's name at the top of the files opens the list of the person's librar
 - A switch waits until everything typed is confirmed.
 
 `crates/panda-server/examples/switcher_host.rs` is **the test host**: a made-up application for the browsers' tests.
+
+## A file's place on the computer
+
+The files' menu and the command list show the chosen note or folder in the system's file manager, copy its path, and copy its path in the library: VS Code's three, in its order and its words on each system (Reveal in Finder, Reveal in File Explorer, Open Containing Folder).
+
+- **Offered only where it means something**, and absent elsewhere, not greyed: `hello`'s `places` says what the host can do (`Host::file_manager`), never the browser's name.
+  A desktop application has all three.
+  A page in a browser has the path in the library alone: its server may be on another computer.
+  A phone's application has none.
+- **The page is not told where the library is.**
+  It asks by the path in the library (`reveal`, `copy-path`), and the application itself fills the clipboard.
+  In a browser the page copies the path it has.
+- **The path is checked by the code every request goes through** (`Library::place`): outside the library, by `..` or by a link, it is refused before the application hears of it.
+  A link is shown where the link is, not where it leads.
+- **The file is never opened**, and no command line is made of a name.
+  macOS: `activateFileViewerSelectingURLs`, which Show Drafts in Finder uses too.
+  Windows: `SHOpenFolderAndSelectItems`.
+  Linux: `ShowItems` of `org.freedesktop.FileManager1` on the session's bus, the address percent-encoded; where no file manager answers, the folder that holds the file is opened, as Show Drafts opens one.
+- **Nothing in the library is run or changed**, so a restricted or a read-only library has them too.
+- **The path in the library** is copied with the system's separator (`\` on Windows), VS Code's default.
+- **The keys are VS Code's**, in the applications only (`shell::place_keys`): a browser has keys of its own there.
+  On Windows VS Code's for the path in the library begins with Ctrl-K, which makes a link here: none.
 
 ## The manual
 

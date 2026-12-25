@@ -27,7 +27,7 @@ The page is tested in WebKit, Chromium and Firefox.
 | Part | What it does |
 | --- | --- |
 | Starting | a copy of the manual to try things on (`panda try`), and a start screen while no note is open |
-| Files | a folder as a library, or one file alone; new, rename, move and remove, with the links to a note kept right; a trash, never an unlink |
+| Files | a folder as a library, or one file alone; new, rename, move and remove, with the links to a note kept right; a trash, never an unlink; shown in Finder, File Explorer or the file manager, and their paths copied |
 | Safety | atomic saves; typing on the disk before it is acknowledged; a change made by another program followed or merged; every version kept in a history, restored from the page, and exported to Git |
 | Editing | the text styled by the reader that makes the preview; markup hidden and formulas, images, task boxes drawn in place; several cursors; images pasted or dropped; HTML pasted as Markdown; spelling, with the system's checker; keys that can be changed |
 | Preview | pandoc's HTML, with formulas and coloured code, scrolled with the text; no document's code runs in it |
