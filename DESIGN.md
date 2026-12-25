@@ -112,6 +112,7 @@ A file that cannot be read or has no valid `id` is said and left as it is; then,
 
 **The data folder** is `--data DIR`, by default `$XDG_DATA_HOME/panda` or `~/.local/share/panda` on Linux, `~/Library/Application Support/panda` on macOS, `%LOCALAPPDATA%\panda` on Windows.
 The history is `DIR/ID/history.sqlite`, beside a `lock` that one server holds for its life: a second server on the same library and data folder is refused.
+A library's folder there (`DIR/ID`) holds its notes' text, so it is made the person's alone (mode 0700), one that was open to others too; the data folder is, when Panda makes it.
 **A data folder inside the library, a library inside the data folder, or one folder for both is refused** at start, after links are followed and before anything is made.
 A data folder that cannot be used for another reason does not stop the server: history and journal are kept in memory for that run, and the person is told what that costs.
 
