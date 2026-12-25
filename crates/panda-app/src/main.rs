@@ -1142,7 +1142,8 @@ fn open_libraries(app: &AppHandle) -> Vec<(PathBuf, LibraryKind)> {
                 Kind::Folder => LibraryKind::Folder,
                 Kind::Drafts => LibraryKind::Panda,
                 Kind::Lone => LibraryKind::File,
-                Kind::Manual | Kind::Remote(_) => LibraryKind::Folder,
+                Kind::Manual => LibraryKind::Folder,
+                Kind::Remote(_) => LibraryKind::Remote,
             };
             (root.clone(), kind)
         })
@@ -1172,6 +1173,10 @@ fn switch_to(app: &AppHandle, key: &str) -> Result<(), String> {
         .map_or_else(|| key.to_string(), |n| n.to_string_lossy().into_owned());
     if lock(&shell.servers).contains_key(&path) {
         show(app, &path, None);
+        return Ok(());
+    }
+    if panda_server::remote::is_remote(key) {
+        remote::again(app, key);
         return Ok(());
     }
     let entry = lock(&shell.recent).iter().find(|r| r.path == path).cloned();
@@ -1205,6 +1210,11 @@ fn forget_library(app: &AppHandle, key: &str) -> Result<(), String> {
     let path = PathBuf::from(key);
     if lock(&shell.servers).contains_key(&path) {
         return Err("A library a window shows is not forgotten: close its window first.".into());
+    }
+    if panda_server::remote::is_remote(key) {
+        let done = panda_server::remote::forget(&shell.data, key);
+        remote::listed(app);
+        return done.map_err(|e| format!("It could not be forgotten: {e}."));
     }
     if !lock(&shell.recent).iter().any(|r| r.path == path) {
         return Err("It is no longer in the recent list.".into());
@@ -1570,7 +1580,15 @@ fn menu_event(app: &AppHandle, id: &str) {
                     .filter(|e| open.contains(&e.path))
                     .cloned()
                     .collect();
+                for key in remote::kept(&shell) {
+                    if !open.contains(&PathBuf::from(&key)) {
+                        let _ = panda_server::remote::forget(&shell.data, &key);
+                    }
+                }
                 set_recent(app, kept);
+                remote::listed(app);
+            } else if let Some(key) = id.strip_prefix("recent-ssh:") {
+                let _ = switch_to(app, &format!("ssh:{key}"));
             } else if let Some(i) = id.strip_prefix("recent-").and_then(|i| i.parse().ok()) {
                 let entry = lock(&app.state::<Shell>().recent).get::<usize>(i).cloned();
                 if let Some(entry) = entry {
@@ -1978,9 +1996,14 @@ fn fill_recent_menu(app: &AppHandle) -> tauri::Result<()> {
         .build(app)?;
         menu.append(&item)?;
     }
+    let remote = remote::kept(&shell);
+    for key in &remote {
+        let item = MenuItemBuilder::with_id(format!("recent-{key}"), key.replace('&', "&&"));
+        menu.append(&item.build(app)?)?;
+    }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     let clear = MenuItemBuilder::with_id("recent-clear", "Clear Menu")
-        .enabled(!list.is_empty())
+        .enabled(!list.is_empty() || !remote.is_empty())
         .build(app)?;
     menu.append(&clear)?;
     Ok(())

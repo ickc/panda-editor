@@ -32,6 +32,8 @@ export const NAMES = [
   // a note iCloud Drive has not downloaded (DESIGN, "Coordinated reads and
   // saves")
   "cloud-download",
+  // a library of another computer (switcher.ts)
+  "server",
   // the status line: typing on the disk, on its way there (status.ts)
   "circle-check",
   "circle-dashed",

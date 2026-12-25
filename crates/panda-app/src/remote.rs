@@ -8,20 +8,41 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock};
 
 use panda_server::remote::{Events, Setup};
 use panda_server::shell::{self, Target};
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
+use crate::switcher::MacHost;
 use crate::{Kind, Server, Shell, front, guard, kind_of, lock, show, tell};
 
 /// What one near end tells the application, by its number.
 struct Told {
     app: AppHandle,
     id: u32,
+    /// What its library's page asks of the application.
+    host: Arc<MacHost>,
+    /// Its address, once it runs.
+    base: Arc<OnceLock<String>>,
+}
+
+/// The other computers' libraries the person connected to, by their keys,
+/// the latest first.
+pub fn kept(shell: &Shell) -> Vec<String> {
+    match crate::SANDBOXED {
+        true => Vec::new(),
+        false => panda_server::remote::kept(&shell.data),
+    }
+}
+
+/// That list has changed: Open Recent shows it. On the main thread.
+pub fn listed(app: &AppHandle) {
+    if let Err(e) = crate::fill_recent_menu(app) {
+        eprintln!("panda: the menu of recent folders: {e}");
+    }
 }
 
 impl Told {
@@ -46,6 +67,9 @@ impl Events for Told {
 
     fn opened(&self, key: &str, note: Option<String>) {
         let key = PathBuf::from(key);
+        if let Some(base) = self.base.get() {
+            self.host.serves(&key, base);
+        }
         self.main(move |app, id| opened(app, id, key, note));
     }
 
@@ -83,7 +107,21 @@ pub fn open(app: &AppHandle) {
         window(app, id);
         return;
     }
+    start(app, None);
+}
+
+/// The library of `key` ([`kept`]), which no window shows, opened again: its
+/// small window says that it connects, and asks what `ssh` asks. On the main
+/// thread.
+pub fn again(app: &AppHandle, key: &str) {
+    start(app, Some(key.to_string()));
+}
+
+fn start(app: &AppHandle, connect: Option<String>) {
+    let shell = app.state::<Shell>();
     let id = shell.count.fetch_add(1, Ordering::SeqCst);
+    let host = Arc::new(MacHost::new(app));
+    let base = Arc::new(OnceLock::new());
     let started = std::env::current_exe()
         .map_err(|e| e.to_string())
         .and_then(|askpass| {
@@ -93,15 +131,20 @@ pub fn open(app: &AppHandle) {
                 settings: shell.settings.clone(),
                 path: Box::new(path),
                 askpass,
+                host: Some(host.clone()),
+                connect,
                 events: Arc::new(Told {
                     app: app.clone(),
                     id,
+                    host,
+                    base: base.clone(),
                 }),
             })
             .map_err(|e| e.to_string())
         });
     match started {
         Ok(running) => {
+            let _ = base.set(running.base().to_string());
             lock(&shell.bases).push(running.base().to_string());
             lock(&shell.connecting).insert(id, running);
             window(app, id);
@@ -126,6 +169,13 @@ fn opened(app: &AppHandle, id: u32, key: PathBuf, note: Option<String>) {
     let Some(running) = lock(&shell.connecting).remove(&id) else {
         return;
     };
+    // (opened twice at once: the first one's window is the library's)
+    if lock(&shell.servers).contains_key(&key) {
+        running.stop();
+        show(app, &key, note.as_deref());
+        return;
+    }
+    listed(app);
     let kind = Kind::Remote(id);
     lock(&shell.servers).insert(key.clone(), Server { running, kind });
     show(app, &key, note.as_deref());

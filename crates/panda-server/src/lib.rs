@@ -517,15 +517,16 @@ impl AppState {
             data_dir.as_deref().map(|d| d.join(git::JOURNAL_FILE)),
         ));
         let user_watcher = match user.path() {
-            Some(_) => match user::watch(user.clone(), docs.clone()) {
-                Ok(w) => Some(w),
-                Err(e) => {
-                    eprintln!(
-                        "panda: the settings file is not watched ({e}): it is read at the next start"
-                    );
-                    None
-                }
-            },
+            Some(_) => {
+                let (d, own) = (docs.clone(), docs.clone());
+                let tell = move |m: &panda_core::Message| d.shared().tell_all(m);
+                // (the file open as a document, which the macOS application's
+                // Drafts shows, `Library::with_own`, follows a change made by
+                // another program)
+                user::watch(user.clone(), tell, move || own.own_touched())
+                    .inspect_err(|e| eprintln!("{}", user::unwatched(e)))
+                    .ok()
+            }
             None => None,
         };
         let instance = docs.shared().instance();

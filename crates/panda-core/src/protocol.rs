@@ -421,6 +421,10 @@ pub enum Request {
         id: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         library: Option<String>,
+        /// A folder of another computer: where to connect is asked instead
+        /// (`hello`'s `remote`; DESIGN, "A library over SSH").
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        remote: bool,
     },
     /// Takes the library of `library` (a token) off the list.
     Forget {
@@ -1022,6 +1026,10 @@ pub enum Answer {
         /// library switcher"): the page then offers the switcher.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         libraries: bool,
+        /// It opens folders of other computers too (`open-folder`'s
+        /// `remote`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        remote: bool,
         /// The application opens Panda's manual (`manual`; added
         /// 2026-12-02): the page offers its command.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1365,13 +1373,15 @@ impl FileManager {
 }
 
 /// What a library of the switcher's list is: a folder, Panda's own folder
-/// (the Mac's Drafts, iOS's folder of Panda's own), or a file opened alone.
+/// (the Mac's Drafts, iOS's folder of Panda's own), a file opened alone, or
+/// a folder of another computer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LibraryKind {
     Folder,
     Panda,
     File,
+    Remote,
 }
 
 /// What is shown under a notebook's code cell (`styled`'s `cells`).

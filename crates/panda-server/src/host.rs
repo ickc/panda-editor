@@ -29,7 +29,9 @@ use std::collections::HashMap;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use panda_core::protocol::{ErrorCode, FileManager, LibraryKind, LibraryRow, Places};
+use panda_core::protocol::{
+    Answer, ErrorCode, FileManager, LibraryKind, LibraryRow, Places, Request,
+};
 use panda_core::{Library, PathError, settings};
 
 use crate::docs::Refusal;
@@ -75,6 +77,16 @@ pub trait Host: Send + Sync + 'static {
     /// What the person picks is the application's business (it opens it
     /// as File > Open Folder… does). `Err`: one sentence.
     fn open_folder(&self, key: Option<&str>) -> Result<(), String>;
+    /// Whether the application opens folders of other computers
+    /// ([`Host::open_remote`]). None by default.
+    fn has_remote(&self) -> bool {
+        false
+    }
+    /// Asks where to connect, as File > Open Remote… does. `Err`: one
+    /// sentence.
+    fn open_remote(&self) -> Result<(), String> {
+        Err(NO_REMOTE.into())
+    }
     /// Takes the library of `key` off the list (its history stays in the
     /// data folder). `Err`: one sentence.
     fn forget(&self, key: &str) -> Result<(), String>;
@@ -132,6 +144,9 @@ pub trait Host: Send + Sync + 'static {
     fn engine(&self, _shown: bool) {}
 }
 
+/// Why no other computer's folder is opened where the application opens none.
+pub const NO_REMOTE: &str = "This Panda opens no folder of another computer.";
+
 /// Why the menus' state is not taken where the application has no menus.
 pub const NO_MENUS: &str = "No menus here follow the page.";
 
@@ -159,6 +174,21 @@ pub(crate) fn places(switcher: Option<&Switcher>) -> Option<Places> {
             separator: manager.separator(),
         }),
     }
+}
+
+/// Whether `request` is answered by the application alone
+/// ([`Switcher::answer`]), whatever the library.
+pub(crate) fn is_the_applications(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Libraries { .. }
+            | Request::Switch { .. }
+            | Request::OpenFolder { .. }
+            | Request::Forget { .. }
+            | Request::SettingsFile { .. }
+            | Request::Manual { .. }
+            | Request::Menus { .. }
+    )
 }
 
 /// A row of the list the page was given last.
@@ -265,6 +295,37 @@ impl Switcher {
         self.host
             .open_folder(key.as_deref())
             .map_err(|why| (ErrorCode::Unreachable, why))
+    }
+
+    /// Whether the application opens folders of other computers.
+    pub(crate) fn has_remote(&self) -> bool {
+        self.host.has_remote()
+    }
+
+    /// The application's answer to a request of the page that is its alone
+    /// ([`is_the_applications`]): nothing of the library is in it, so the
+    /// near end of a library over SSH answers it too.
+    pub(crate) fn answer(&self, request: Request) -> Result<Answer, Refusal> {
+        let done = |()| Answer::Done {};
+        match request {
+            Request::Libraries { .. } => {
+                self.list().map(|libraries| Answer::Libraries { libraries })
+            }
+            Request::Switch { library, .. } => self.switch(&library).map(done),
+            Request::OpenFolder { remote: true, .. } => self
+                .host
+                .open_remote()
+                .map(done)
+                .map_err(|why| (ErrorCode::Unreachable, why)),
+            Request::OpenFolder { library, .. } => self.open_folder(library.as_deref()).map(done),
+            Request::Forget { library, .. } => self
+                .forget(&library)
+                .map(|libraries| Answer::Libraries { libraries }),
+            Request::SettingsFile { .. } => self.settings().map(done),
+            Request::Manual { .. } => self.manual().map(done),
+            Request::Menus { off, on, .. } => self.menus(off, on).map(done),
+            _ => Err((ErrorCode::BadRequest, "not the application's".to_string())),
+        }
     }
 
     /// Whether the application opens the manual.

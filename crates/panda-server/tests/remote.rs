@@ -79,9 +79,10 @@ impl Two {
                 "PATH",
                 format!("{}:/usr/bin:/bin", self.at("bin").display()),
             )
-            // (never the person's settings file)
+            // (never the person's settings file, nor their data folder)
             .env("HOME", self.at("here"))
             .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_DATA_HOME")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -334,6 +335,133 @@ fn what_cannot_be_opened_there_is_said_here() {
     assert_eq!(out.status.code(), Some(2));
 }
 
+/// The settings, the keys and what a page remembers of this device are this
+/// computer's; the library's tabs, the other's (DESIGN, "A library over SSH",
+/// "Whose settings").
+#[tokio::test(flavor = "multi_thread")]
+async fn the_settings_and_the_keys_are_this_computers() {
+    let two = Two::new("there");
+    // (a file of each computer: what only the other one's says is not seen)
+    let folder = |of: &str, mac: &str, linux: &str| {
+        let folder = two.at(of).join(if cfg!(target_os = "macos") {
+            mac
+        } else {
+            linux
+        });
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    };
+    let mac = "Library/Application Support/panda";
+    let here = folder("here", mac, ".config/panda");
+    let there = folder("there", mac, ".config/panda");
+    let person = r#""git": {"name": "Me Here", "email": "me@here.example"}"#;
+    std::fs::write(
+        here.join("settings.json"),
+        format!(r#"{{"write": {{"size": 20}}, {person}}}"#),
+    )
+    .unwrap();
+    std::fs::write(
+        here.join("keymap.json"),
+        r#"[{"bindings": {"f7": "note.quick_open"}}]"#,
+    )
+    .unwrap();
+    let theirs = r#"{"write": {"size": 30}, "indent": 8, "nonsense": 1}"#;
+    std::fs::write(there.join("settings.json"), theirs).unwrap();
+    std::fs::write(there.join("keymap.json"), r#"[{"bindings": {"f8": null}}]"#).unwrap();
+    let git = |args: &[&str]| {
+        let mut c = Command::new("git");
+        c.args(args).current_dir(two.at("there/notes"));
+        c.env("HOME", two.at("there"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("XDG_CONFIG_HOME");
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+
+    let near = two.open(&["ssh://box/~/notes", "--git"]);
+    let mut c = near.page().await;
+    let hello = c
+        .request(json!({"t": "hello", "protocol": 0, "client": "c"}))
+        .await;
+    let settings = &hello["settings"];
+    let file = here.join("settings.json");
+    assert_eq!(settings["file"], file.to_str().unwrap());
+    assert_eq!(settings["write"]["size"], 20);
+    assert_eq!(settings["indent"], 4, "{settings}");
+    let keys = settings["keymap"].to_string();
+    assert!(keys.contains("f7") && !keys.contains("f8"), "{keys}");
+    assert!(hello["settings-notes"].as_array().is_none_or(Vec::is_empty));
+    assert_eq!(hello["library"], "notes");
+    // (no application is around the command)
+    assert_eq!(hello["libraries"], false);
+    let no = c.request(json!({"t": "libraries"})).await;
+    assert_eq!(
+        (&no["t"], &no["code"]),
+        (&json!("error"), &json!("no-libraries"))
+    );
+
+    // chosen in the page: written here, and every page follows
+    let mut other = near.page().await;
+    let done = c.request(json!({"t": "look", "look": "larger"})).await;
+    assert_eq!(done["t"], "ok", "{done}");
+    let told = other.event("settings").await;
+    assert_eq!(told["settings"]["write"]["size"], 21, "{told}");
+    assert!(std::fs::read_to_string(&file).unwrap().contains("21"));
+    // saved there: nothing to a page; saved here: every page
+    std::fs::write(there.join("settings.json"), r#"{"write": {"size": 31}}"#).unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mine = format!(r#"{{"write": {{"size": 22}}, {person}}}"#);
+    std::fs::write(&file, mine).unwrap();
+    let told = other.event("settings").await;
+    assert_eq!(told["settings"]["write"]["size"], 22, "{told}");
+
+    // remembered: this device's here, the library's there, and where its
+    // Jupyter server is
+    for (key, value) in [
+        ("left", "hidden"),
+        ("jupyter", "http://127.0.0.1:8888"),
+        ("last", "a b.md"),
+    ] {
+        let r = json!({"t": "remember", "key": key, "value": value});
+        let done = c.request(r).await;
+        assert_eq!(done["t"], "ok", "{key}: {done}");
+    }
+    let data = |of: &str| {
+        let mac = "Library/Application Support/panda";
+        let linux = ".local/share/panda";
+        two.at(of).join(if cfg!(target_os = "macos") {
+            mac
+        } else {
+            linux
+        })
+    };
+    let device = |of: &str| std::fs::read_to_string(data(of).join("memory.json")).unwrap();
+    assert!(device("here").contains("hidden") && !device("here").contains("jupyter"));
+    assert!(device("there").contains("8888") && !device("there").contains("hidden"));
+    let mut again = near.page().await;
+    let hello = again
+        .request(json!({"t": "hello", "protocol": 0, "client": "d"}))
+        .await;
+    let all = json!({"left": "hidden", "jupyter": "http://127.0.0.1:8888", "last": "a b.md"});
+    assert_eq!(hello["memory"], all);
+
+    // the commit is the person's, where git there names no one
+    c.trust().await;
+    let done = c
+        .request(json!({"t": "git-commit", "paths": ["a b.md"], "message": "One"}))
+        .await;
+    assert_eq!(done["t"], "ok", "{done}");
+    assert_eq!(
+        git(&["log", "--format=%an <%ae>"]),
+        "Me Here <me@here.example>\n"
+    );
+    // the other computer's own file is as it was
+    let kept = std::fs::read_to_string(there.join("settings.json")).unwrap();
+    assert_eq!(kept, r#"{"write": {"size": 31}}"#);
+}
+
 /// Panda missing there is fetched from its releases (a stand-in `curl`),
 /// checked, kept, and found the next time; never where the person says no.
 #[test]
@@ -412,6 +540,10 @@ struct Window {
 
 impl Window {
     fn new(two: &Two) -> Window {
+        Window::with(two, &[])
+    }
+
+    fn with(two: &Two, args: &[&str]) -> Window {
         // (built with the tests, beside the programs)
         let program = Path::new(PANDA).with_file_name("examples/remote_window");
         assert!(
@@ -423,6 +555,7 @@ impl Window {
             .arg(two.at("data"))
             .arg("--ui")
             .arg(two.at("ui"))
+            .args(args)
             .env("PATH", format!("{}:/usr/bin:/bin", two.at("bin").display()))
             .env("HOME", two.at("here"))
             .stdin(Stdio::null())
@@ -612,6 +745,83 @@ there"#;
     let mut c = Client::connect_under(w.addr, &w.secret).await;
     let opened = c.request(json!({"t": "open", "path": "a b.md"})).await;
     assert_eq!(opened["text"], "one\ntwo\n");
+}
+
+/// The application around the window is this computer's: its switcher, which
+/// lists the libraries of both and opens one of the other's again; nothing
+/// of it goes over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_librarys_page_has_this_computers_application() {
+    // (what goes over, written down)
+    let two = Two::new("tee \"$D/over\" | there");
+    let w = Window::new(&two);
+    let open = json!({"host": "me@box", "path": "notes", "jump": ""});
+    w.post("open", open.clone()).await;
+    w.until(|s| s["phase"] == "open").await;
+    let mut c = Client::connect_under(w.addr, &w.secret).await;
+    let hello = c
+        .request(json!({"t": "hello", "protocol": 0, "client": "c"}))
+        .await;
+    for has in ["libraries", "remote", "settings-file", "menus"] {
+        assert_eq!(hello[has], true, "{has}");
+    }
+    // (the application's own keys)
+    assert!(
+        hello["settings"]["keymap"]
+            .to_string()
+            .contains("library.switch")
+    );
+    // no file manager here shows a file of there
+    assert!(
+        hello["places"]["file-manager"].is_null(),
+        "{}",
+        hello["places"]
+    );
+    let said = |what: &str| loop {
+        let l = w.said.recv_timeout(Duration::from_secs(20)).unwrap();
+        if l == what {
+            return;
+        }
+        assert!(!l.starts_with("switch"), "{l}");
+    };
+    let listed = c.request(json!({"t": "libraries"})).await;
+    let rows = listed["libraries"].as_array().unwrap();
+    let row = |i: usize| {
+        let r = &rows[i];
+        let s = |k: &str| r[k].as_str().unwrap().to_string();
+        (s("name"), s("place"), s("kind"), r["current"] == true)
+    };
+    let far = "ssh://me@box/~/notes".to_string();
+    assert_eq!(row(0), ("notes".into(), far.clone(), "remote".into(), true));
+    assert_eq!(row(1).0, "Of here");
+    let to = rows[1]["token"].clone();
+    c.request(json!({"t": "switch", "library": to})).await;
+    said("switch /here/Of here");
+    c.request(json!({"t": "open-folder", "remote": true})).await;
+    said("open-remote");
+    c.request(json!({"t": "settings-file"})).await;
+    said("settings");
+    let done = c.request(json!({"t": "menus", "off": [], "on": []})).await;
+    assert_eq!(done["t"], "ok", "{done}");
+    said("menus");
+    typed(&mut c, "two").await;
+    drop(c);
+    drop(w);
+
+    // from the list: connected to at once, with nothing chosen again
+    let w = Window::with(&two, &["--connect", &far]);
+    w.until(|s| s["phase"] == "open").await;
+    let mut c = Client::connect_under(w.addr, &w.secret).await;
+    let opened = c.request(json!({"t": "open", "path": "a b.md"})).await;
+    assert_eq!(opened["text"], "one\ntwo\n");
+    drop(c);
+    drop(w);
+    // refused: the form has where it was to go
+    two.ssh("echo 'me@box: Permission denied (password).' >&2; exit 255");
+    let w = Window::with(&two, &["--connect", &far]);
+    let s = w.until(|s| s["phase"] == "form").await;
+    assert_eq!(s["to"], open);
+    assert!(s["why"].as_str().unwrap().contains("Permission denied"));
 }
 
 /// The library held by a Panda whose connection was lost without a word is

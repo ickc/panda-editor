@@ -219,8 +219,10 @@ surl="$surl/$secret/"
 
 # A library of another computer (DESIGN, "A library over SSH"; the same
 # e2e/tests/secretpath.spec.ts): both ends here, the `ssh` between them a
-# stand-in that runs the command it is given with a home folder of its own.
-mkdir -p "$work/remote/bin" "$work/remote/home/.local/bin"
+# stand-in that runs the command it is given with a home folder of its own
+# (and this end with one of its own too: never the person's settings, nor
+# what their page remembers).
+mkdir -p "$work/remote/here" "$work/remote/bin" "$work/remote/home/.local/bin"
 cp -R e2e/library "$work/remote/home/library"
 ln -s "$(realpath "$panda")" "$work/remote/home/.local/bin/panda"
 cat >"$work/remote/bin/ssh" <<SSH
@@ -229,7 +231,8 @@ for last; do :; done
 exec env -i HOME='$work/remote/home' PATH=/usr/bin:/bin sh -c "\$last"
 SSH
 chmod +x "$work/remote/bin/ssh"
-PATH="$work/remote/bin:$PATH" "$panda" open ssh://box/~/library --ui ui/dist \
+env -u XDG_CONFIG_HOME -u XDG_DATA_HOME HOME="$work/remote/here" PATH="$work/remote/bin:$PATH" \
+    "$panda" open ssh://box/~/library --ui ui/dist \
     </dev/null >"$work/remote/log" 2>&1 &
 remote_server=$!
 remote_url=""
@@ -265,7 +268,8 @@ p=\$("\$SSH_ASKPASS" "(me@box) Password: ") || exit 255
 exec env -i HOME='$d/home' PATH=/usr/bin:/bin sh -c "\$last"
 SSH
     chmod +x "$d/bin/ssh"
-    PATH="$d/bin:$PATH" "$remote_window" --data "$d/data" --ui ui/dist >"$d/log" 2>&1 &
+    echo '{"write": {"size": 21}}' >"$d/settings.json"
+    PATH="$d/bin:$PATH" "$remote_window" --data "$d/data" --settings "$d/settings.json" --ui ui/dist >"$d/log" 2>&1 &
     remote_windows+=("$!")
     for _ in $(seq 100); do
         grep -q '^at ' "$d/log" && break

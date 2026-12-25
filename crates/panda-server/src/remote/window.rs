@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -24,6 +24,8 @@ use axum::response::{IntoResponse, Response};
 use panda_core::{save, settings, user};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
+
+use crate::host::Host;
 
 use super::{Ask, Link, Near, NoLink, Remote, Target, clean, host_of, lock};
 
@@ -68,6 +70,10 @@ pub struct Setup {
     pub path: Box<dyn Fn() -> Option<OsString> + Send + Sync>,
     /// The program that is [`askpass`] when it is started so.
     pub askpass: PathBuf,
+    /// What the application does for the library's page.
+    pub host: Option<Arc<dyn Host>>,
+    /// The key ([`kept`]) of the library to connect to at once.
+    pub connect: Option<String>,
     pub events: Arc<dyn Events>,
 }
 
@@ -91,6 +97,8 @@ struct Shown {
     /// `form`, `connecting`, `open` or `lost`.
     phase: &'static str,
     host: String,
+    /// Where the person connects, for the form.
+    to: Choice,
     why: Option<String>,
     said: Vec<String>,
     /// What `ssh` asks, the oldest first: one at a time is shown.
@@ -132,10 +140,22 @@ impl Drop for Asked<'_> {
 impl Window {
     pub(crate) fn new(setup: Setup, port: u16) -> io::Result<(Window, Acts)> {
         let (acts, taken) = mpsc::channel(4);
+        let first = setup.connect.as_ref().and_then(|key| {
+            let mut all = choices(&setup.data).into_iter();
+            all.find(|c| c.key().as_ref() == Some(key))
+        });
         let shown = Shown {
-            phase: "form",
+            phase: if first.is_some() {
+                "connecting"
+            } else {
+                "form"
+            },
+            to: first.clone().unwrap_or_default(),
             ..Shown::default()
         };
+        if let Some(first) = first {
+            let _ = acts.try_send(Act::Connect(first));
+        }
         let window = Window {
             setup,
             port,
@@ -252,10 +272,11 @@ impl Window {
             "version": s.version,
             "phase": s.phase,
             "host": s.host,
+            "to": written(&s.to),
             "why": s.why,
             "said": s.said,
             "asked": asked,
-            "kept": kept(&self.setup.data).iter().map(written).collect::<Vec<_>>(),
+            "kept": choices(&self.setup.data).iter().map(written).collect::<Vec<_>>(),
         });
         let json = [(header::CONTENT_TYPE, "application/json")];
         (json, state.to_string()).into_response()
@@ -295,20 +316,7 @@ impl Window {
     // ---- the connection ----
 
     fn remote(&self, choice: &Choice) -> Result<Remote, String> {
-        let host = choice.host.strip_prefix("ssh://").unwrap_or(&choice.host);
-        let at = host_of(host).ok_or(
-            "The computer is written HOST, USER@HOST or USER@HOST:PORT, or by its name in ~/.ssh/config.",
-        )?;
-        // (a path that begins nowhere begins in the home folder, where `ssh`
-        // begins)
-        let path = match choice.path.as_str() {
-            p if p.starts_with('/') || p == "~" || p.starts_with("~/") => p.to_string(),
-            "" => return Err("Which folder there? ~ is your home folder.".into()),
-            p => format!("~/{p}"),
-        };
-        if path == "/" || path.chars().any(char::is_control) {
-            return Err("That is not a folder Panda opens.".into());
-        }
+        let target = choice.target()?;
         let jump = match choice.jump.as_str() {
             "" => None,
             j => Some(super::jump(j).map_err(|_| {
@@ -318,7 +326,7 @@ impl Window {
         let read = |file: &PathBuf| user::read(file, &user::UserSettings::default()).settings;
         let settings = self.setup.settings.as_ref().map(read).unwrap_or_default();
         Ok(Remote {
-            target: Target { at, path },
+            target,
             jump,
             program: None,
             install: settings.remote.install,
@@ -333,6 +341,7 @@ impl Window {
         remote: &Remote,
         path: &Option<OsString>,
         acts: &mut Acts,
+        near: &Near,
     ) -> Option<Result<Link, NoLink>> {
         self.show(|s| {
             s.phase = "connecting";
@@ -341,7 +350,7 @@ impl Window {
             s.said.clear();
         });
         let done = tokio::select! {
-            done = remote.link(path.as_deref(), Ask::Page(self)) => Some(done),
+            done = remote.link(path.as_deref(), Ask::Page(self), &near.own) => Some(done),
             () = acts.cancelled() => None,
         };
         // (`ssh` is gone: whatever it still asks is answered by nothing)
@@ -357,6 +366,7 @@ impl Window {
             let Some(choice) = acts.connect().await else {
                 return;
             };
+            self.show(|s| s.to = choice.clone());
             let remote = match self.remote(&choice) {
                 Ok(remote) => remote,
                 Err(why) => {
@@ -364,7 +374,7 @@ impl Window {
                     continue;
                 }
             };
-            if self.setup.events.is_open(&key_of(&remote)) {
+            if self.setup.events.is_open(&key_of(&remote.target)) {
                 self.phase("form", None);
                 continue;
             }
@@ -374,7 +384,7 @@ impl Window {
                 let asked = tokio::task::spawn_blocking(move || (this.setup.path)()).await;
                 path = asked.ok().flatten().or_else(|| std::env::var_os("PATH"));
             }
-            match self.connect(&remote, &path, &mut acts).await {
+            match self.connect(&remote, &path, &mut acts, near).await {
                 Some(Ok(link)) => {
                     keep(&self.setup.data, choice);
                     break (remote, link);
@@ -385,7 +395,7 @@ impl Window {
         };
         let events = &self.setup.events;
         *lock(&near.send) = Some(link.pipe.send.clone());
-        events.opened(&key_of(&remote), link.pipe.note.clone());
+        events.opened(&key_of(&remote.target), link.pipe.note.clone());
         loop {
             *lock(&near.send) = Some(link.pipe.send.clone());
             self.phase("open", None);
@@ -395,7 +405,7 @@ impl Window {
             // (`ssh` ended with it)
             drop(link);
             self.phase("lost", None);
-            link = match remote.by_itself(path.as_deref()).await {
+            link = match remote.by_itself(path.as_deref(), &near.own).await {
                 Ok(link) => link,
                 Err(why) => {
                     self.phase("lost", Some(why));
@@ -404,7 +414,7 @@ impl Window {
                         if acts.connect().await.is_none() {
                             return;
                         }
-                        match self.connect(&remote, &path, &mut acts).await {
+                        match self.connect(&remote, &path, &mut acts, near).await {
                             Some(Ok(link)) => break link,
                             Some(Err(no)) => self.phase("lost", Some(no.why)),
                             None => self.phase("lost", None),
@@ -439,8 +449,8 @@ impl Acts {
 }
 
 /// The library's name for the application: the address `panda open` takes.
-fn key_of(remote: &Remote) -> String {
-    let at = &remote.target.at;
+fn key_of(target: &Target) -> String {
+    let at = &target.at;
     let user = at.user.as_ref().map(|u| format!("{u}@"));
     let port = at.port.map(|p| format!(":{p}"));
     format!(
@@ -448,11 +458,7 @@ fn key_of(remote: &Remote) -> String {
         user.unwrap_or_default(),
         at.host,
         port.unwrap_or_default(),
-        remote
-            .target
-            .path
-            .trim_start_matches('/')
-            .trim_end_matches('/')
+        target.path.trim_start_matches('/').trim_end_matches('/')
     )
 }
 
@@ -478,12 +484,49 @@ fn unkept(mut res: Response) -> Response {
 
 // ---- the computers connected to ----
 
+impl Choice {
+    fn target(&self) -> Result<Target, String> {
+        let host = self.host.strip_prefix("ssh://").unwrap_or(&self.host);
+        let at = host_of(host).ok_or(
+            "The computer is written HOST, USER@HOST or USER@HOST:PORT, or by its name in ~/.ssh/config.",
+        )?;
+        // (a path that begins nowhere begins in the home folder, where `ssh`
+        // begins)
+        let path = match self.path.as_str() {
+            p if p.starts_with('/') || p == "~" || p.starts_with("~/") => p.to_string(),
+            "" => return Err("Which folder there? ~ is your home folder.".into()),
+            p => format!("~/{p}"),
+        };
+        if path == "/" || path.chars().any(char::is_control) {
+            return Err("That is not a folder Panda opens.".into());
+        }
+        Ok(Target { at, path })
+    }
+
+    fn key(&self) -> Option<String> {
+        self.target().ok().map(|t| key_of(&t))
+    }
+}
+
+/// The libraries of other computers connected to, the latest first, each by
+/// its key: the address `panda open` takes.
+pub fn kept(data: &Path) -> Vec<String> {
+    choices(data).iter().filter_map(Choice::key).collect()
+}
+
+/// Takes the library of `key` off that list.
+pub fn forget(data: &Path, key: &str) -> io::Result<()> {
+    let mut all = choices(data);
+    all.retain(|c| c.key().as_deref() != Some(key));
+    write(data, &all)
+}
+
 fn written(c: &Choice) -> Value {
     json!({ "host": c.host, "path": c.path, "jump": c.jump })
 }
 
 /// The last ones, the latest first; none when they cannot be read.
-fn kept(data: &std::path::Path) -> Vec<Choice> {
+fn choices(data: &Path) -> Vec<Choice> {
     let text = std::fs::read_to_string(data.join(FILE)).unwrap_or_default();
     let v: Value = serde_json::from_str(&text).unwrap_or_default();
     let read = |c: &Value| {
@@ -497,18 +540,22 @@ fn kept(data: &std::path::Path) -> Vec<Choice> {
     all.iter().filter_map(read).take(KEPT).collect()
 }
 
-fn keep(data: &std::path::Path, choice: Choice) {
-    let mut all = kept(data);
-    all.retain(|c| *c != choice);
+fn keep(data: &Path, choice: Choice) {
+    let mut all = choices(data);
+    let key = choice.key();
+    all.retain(|c| c.key() != key);
     all.insert(0, choice);
     all.truncate(KEPT);
+    if let Err(e) = write(data, &all) {
+        eprintln!("panda: {}: {e}", data.join(FILE).display());
+    }
+}
+
+fn write(data: &Path, all: &[Choice]) -> io::Result<()> {
     let v = json!({ "computers": all.iter().map(written).collect::<Vec<_>>() });
     let file = data.join(FILE);
-    let done = std::fs::create_dir_all(data)
-        .and_then(|()| save::write_atomic_via(&file, format!("{v:#}\n").as_bytes(), data));
-    if let Err(e) = done {
-        eprintln!("panda: {}: {e}", file.display());
-    }
+    std::fs::create_dir_all(data)?;
+    save::write_atomic_via(&file, format!("{v:#}\n").as_bytes(), data)
 }
 
 // ---- the program `ssh` asks through ----
@@ -558,7 +605,7 @@ mod tests {
     fn the_computers_connected_to_are_kept_the_latest_first() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
-        assert!(kept(&data).is_empty());
+        assert!(choices(&data).is_empty());
         let c = |n: usize| Choice {
             host: format!("me@box{n}"),
             path: "~/notes".into(),
@@ -567,12 +614,24 @@ mod tests {
         for n in [1, 2, 1] {
             keep(&data, c(n));
         }
-        assert_eq!(kept(&data), [c(1), c(2)]);
+        assert_eq!(choices(&data), [c(1), c(2)]);
+        // (one library, however it is written)
+        let same = Choice {
+            path: "notes/".into(),
+            jump: "gate".into(),
+            ..c(2)
+        };
+        keep(&data, same.clone());
+        assert_eq!(choices(&data), [same, c(1)]);
+        let keys = ["ssh://me@box2/~/notes", "ssh://me@box1/~/notes"];
+        assert_eq!(kept(&data), keys);
+        forget(&data, keys[0]).unwrap();
+        assert_eq!(choices(&data), [c(1)]);
         for n in 0..20 {
             keep(&data, c(n));
         }
-        assert_eq!(kept(&data).len(), KEPT);
+        assert_eq!(choices(&data).len(), KEPT);
         std::fs::write(data.join(FILE), "{").unwrap();
-        assert!(kept(&data).is_empty());
+        assert!(choices(&data).is_empty());
     }
 }

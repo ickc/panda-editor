@@ -151,6 +151,7 @@ impl Host for MacHost {
             self.root.get().map(PathBuf::as_path),
             &open,
             &recent,
+            &crate::remote::kept(&shell),
             &shell.home,
         )
     }
@@ -171,6 +172,17 @@ impl Host for MacHost {
         self.app
             .run_on_main_thread(move || choose_folder_at(&app, at))
             .map_err(|e| format!("Panda could not show the folder dialog: {e}"))
+    }
+
+    fn has_remote(&self) -> bool {
+        !crate::SANDBOXED
+    }
+
+    fn open_remote(&self) -> Result<(), String> {
+        self.on_main(|app| {
+            crate::remote::open(app);
+            Ok(())
+        })
     }
 
     fn forget(&self, key: &str) -> Result<(), String> {

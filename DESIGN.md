@@ -870,7 +870,7 @@ Keys, passwords, codes, known hosts, jump hosts and encryption are `ssh`'s, as s
 browser ─ HTTP/1.1, loopback, a secret path ─ panda open ═ ssh ═ panda connect ─ the library
 ```
 
-- **The far end is the ordinary server.** The library, its history, its trust, its settings, its git and its Jupyter server are the other computer's.
+- **The far end is the ordinary server.** The library, its own settings, its history, its trust, its git and its Jupyter server are the other computer's.
   It opens no port, and serves this one connection.
 - **The path is never in a command line.** `ssh` is asked for one command, `panda connect`; which folder is said over the connection.
   So any name of a folder will do, and a key can be allowed that command alone: `restrict,command="panda connect"`.
@@ -895,6 +895,19 @@ browser ─ HTTP/1.1, loopback, a secret path ─ panda open ═ ssh ═ panda c
 - The other computer fetches it itself, with `curl` or `wget`; one without a way out has it installed by hand.
 - It is not brought up to date by itself: when the two are too different to talk, they say so, and the folder is removed by hand.
 
+### Whose settings
+
+**The person's settings and keys are those of the computer they sit at**, as in VS Code and Zed.
+The library's own (`.panda/library.toml`) come with it.
+
+- The page has one WebSocket and speaks as to any server; **the near end reads its messages** (`remote/page.rs`) and answers itself what is this computer's: the settings and the keymap, changed or watched; what the page remembers on this device; and what the application does (the library switcher, the settings file, the manual, the menus' state).
+  `hello`'s answer is given this computer's values on its way back.
+- **None of it goes over**: the other computer learns no name of a library here, and can ask nothing of the application.
+- The library's tabs and last note stay with the library, and so does the address of its Jupyter server, which the other computer connects to.
+- One thing is sent: the name and address for commits (`git` in the settings), used there where git names no one.
+- The other computer's `settings.json` and `keymap.json` are not read for the page.
+  Neither VS Code's nor Zed's settings of the other computer, over the person's, have a counterpart: Panda has no setting that a computer would need its own value of.
+
 ### In the applications
 
 File > Open Remote… (`remote/window.rs`; `crates/panda-app/src/remote.rs`), on Windows, Linux and the Mac's GitHub build.
@@ -905,10 +918,11 @@ File > Open Remote… (`remote/window.rs`; `crates/panda-app/src/remote.rs`), on
 - **`ssh` asks through its `SSH_ASKPASS`**, which is the application's own program started again (`askpass`).
   It hands the question to the near end, under a secret that opens nothing else, and prints the answer.
   An answer is kept nowhere, and a question ends with its `ssh`.
-- **What is kept** is where the person connected: the last ten computers, folders and jump hosts (`remote.json`). The next launch opens none of them by itself: it might ask for a code.
+- **What is kept** is where the person connected: the last ten computers, folders and jump hosts (`remote.json`).
+  They are in the library switcher and in Open Recent by their addresses, `ssh://box/~/notes`, in the switcher with an icon of their own; chosen, the small window connects at once.
+  The next launch opens none of them by itself: it might ask for a code.
 - **Not in the App Store build**, whose sandbox lets it start no `ssh`: the item is not in its menus.
-- The other computer's settings and keymap are the window's, with the application's own keys added.
-  The library switcher, the greyed and ticked menu items and Save As… do not reach a library there yet.
+- Save As… does not reach a library there yet, and the file manager and the path on the computer are not offered there: the files are not on this one.
 
 ## Images pasted or dropped
 

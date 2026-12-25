@@ -15,8 +15,6 @@ use panda_core::protocol::Settings;
 use panda_core::user::{self, Loaded, UserSettings};
 use tokio::sync::mpsc;
 
-use crate::docs::Docs;
-
 /// How long changes are gathered before the file is read: an editor's save
 /// is several events.
 const GATHER: Duration = Duration::from_millis(50);
@@ -36,6 +34,10 @@ pub struct UserFile {
     /// The keys of a window around the server (`Config::shell_keys`), put
     /// before the person's.
     shell_keys: Vec<keymap::KeyBlock>,
+    /// Who commits by the settings of the computer the person sits at, when
+    /// it is another one (`remote`).
+    #[cfg(feature = "remote")]
+    pub(crate) guest: std::sync::OnceLock<user::GitPerson>,
 }
 
 impl UserFile {
@@ -58,6 +60,8 @@ impl UserFile {
             path,
             loaded: Mutex::new((loaded, keys)),
             shell_keys,
+            #[cfg(feature = "remote")]
+            guest: std::sync::OnceLock::new(),
         }
     }
 
@@ -68,6 +72,10 @@ impl UserFile {
     /// Who commits where git names no one (the file's `git`), as read
     /// last: the person's file only, never a page's word.
     pub fn git_person(&self) -> Option<user::GitPerson> {
+        #[cfg(feature = "remote")]
+        if let Some(guest) = self.guest.get() {
+            return Some(guest.clone());
+        }
         let loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
         loaded.0.settings.git.clone()
     }
@@ -159,14 +167,24 @@ fn notes_of((settings, keys): &(Loaded, keymap::Loaded)) -> Vec<String> {
     settings.notes.iter().chain(&keys.notes).cloned().collect()
 }
 
+/// What is said when the files' folder cannot be watched.
+pub fn unwatched(why: &str) -> String {
+    format!("panda: the settings file is not watched ({why}): it is read at the next start")
+}
+
 pub struct Watcher {
     _inner: notify::RecommendedWatcher,
 }
 
-/// Watches the files' folder and tells every page when either changed. The
-/// folder is made when it is not there (a first start), so that a file put
-/// in it later is read; why it cannot be watched is returned.
-pub fn watch(file: Arc<UserFile>, docs: Arc<Docs>) -> Result<Watcher, String> {
+/// Watches the files' folder; `tell` is given what every page is to know
+/// when either changed, and `touched` is called at each change. The folder
+/// is made when it is not there (a first start), so that a file put in it
+/// later is read; why it cannot be watched is returned.
+pub fn watch(
+    file: Arc<UserFile>,
+    tell: impl Fn(&Message) + Send + Sync + 'static,
+    touched: impl Fn() + Send + Sync + 'static,
+) -> Result<Watcher, String> {
     let path = file.path().ok_or("no settings file")?;
     let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(format!("{} is not a file’s path", path.display()));
@@ -197,11 +215,16 @@ pub fn watch(file: Arc<UserFile>, docs: Arc<Docs>) -> Result<Watcher, String> {
     inner
         .watch(folder, RecursiveMode::NonRecursive)
         .map_err(|e| format!("{}: {e}", folder.display()))?;
-    tokio::spawn(run(rx, file, docs));
+    tokio::spawn(run(rx, file, tell, Arc::new(touched)));
     Ok(Watcher { _inner: inner })
 }
 
-async fn run(mut rx: mpsc::UnboundedReceiver<()>, file: Arc<UserFile>, docs: Arc<Docs>) {
+async fn run(
+    mut rx: mpsc::UnboundedReceiver<()>,
+    file: Arc<UserFile>,
+    tell: impl Fn(&Message),
+    touched: Arc<impl Fn() + Send + Sync + 'static>,
+) {
     // what is said about the file, held until it has stayed so for `HOLD`
     // (a file being typed in Panda is saved at each pause: DESIGN, "The
     // person's settings file"); values that are good again go at once
@@ -211,7 +234,7 @@ async fn run(mut rx: mpsc::UnboundedReceiver<()>, file: Arc<UserFile>, docs: Arc
             Some(_) => match tokio::time::timeout(HOLD, rx.recv()).await {
                 Err(_) => {
                     if let Some(m) = held.take() {
-                        docs.shared().tell_all(&m);
+                        tell(&m);
                     }
                     continue;
                 }
@@ -230,13 +253,11 @@ async fn run(mut rx: mpsc::UnboundedReceiver<()>, file: Arc<UserFile>, docs: Arc
                 Message::Settings { notes, .. } if !notes.is_empty() => held = Some(m),
                 _ => {
                     held = None;
-                    docs.shared().tell_all(&m);
+                    tell(&m);
                 }
             }
         }
-        // the file open as a document (the macOS application's Drafts shows
-        // it: `Library::with_own`) follows a change made by another program
-        let d = docs.clone();
-        let _ = tokio::task::spawn_blocking(move || d.own_touched()).await;
+        let touched = touched.clone();
+        let _ = tokio::task::spawn_blocking(move || touched()).await;
     }
 }

@@ -65,4 +65,19 @@ test("a library of another computer is opened from its page", async ({ page }, i
   // the library, where the application's own window opens it
   await page.goto(url.replace("connect.html", "#there.md"));
   await expect.poll(() => editorText(page)).toBe("Of the other computer.\n");
+
+  // it is a window of this computer: its settings, and its libraries in the
+  // switcher, the other computer's told apart
+  await expect(page.locator(".cm-content")).toHaveCSS("font-size", "21px");
+  await page.keyboard.press("Control+r");
+  const menu = page.getByRole("menu", { name: "Libraries" });
+  const here = menu.getByRole("menuitemradio", { name: /^notes/ });
+  await expect(here).toContainText("ssh://me@box/~/notes");
+  await expect(here.locator('[data-icon="server"]')).toHaveCount(1);
+  const log = at.replace(/url$/, "log");
+  await menu.getByText("Of here").click();
+  await expect.poll(() => fs.readFileSync(log, "utf8")).toContain("switch /here/Of here");
+  await page.keyboard.press("Control+r");
+  await menu.getByText("Open a folder on another computer…").click();
+  await expect.poll(() => fs.readFileSync(log, "utf8")).toContain("open-remote");
 });

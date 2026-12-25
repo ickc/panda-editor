@@ -23,11 +23,10 @@ function why(section, text) {
   p.hidden = !text;
 }
 
-function connect(c) {
+function fill(c) {
   at("host").value = c.host;
   at("path").value = c.path;
   at("jump").value = c.jump;
-  void post("open", c);
 }
 
 function kept(all) {
@@ -36,7 +35,7 @@ function kept(all) {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = `${c.host}  ${c.path}${c.jump ? `  (through ${c.jump})` : ""}`;
-    button.addEventListener("click", () => connect(c));
+    button.addEventListener("click", () => void post("open", c));
     row.append(button);
     return row;
   });
@@ -74,6 +73,7 @@ function show(s) {
   phase = s.phase;
   if (phase === "form") {
     kept(s.kept);
+    if (s.to.host !== "") fill(s.to);
     at("host").focus();
   }
   if (phase === "lost") at("again").focus();

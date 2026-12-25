@@ -11,13 +11,14 @@
 //! ```
 //!
 //! - **The far end** is the ordinary server ([`crate::router`]): the
-//!   library, its history, its trust and its settings are that computer's.
+//!   library, its history and its trust are that computer's.
 //! - **The near end** serves the page from its own files, never the other
 //!   computer's, and hands on only the requests that are a library's
 //!   ([`is_library`]). What comes back is given as data of a stranger: only
 //!   the headers named here ([`ANSWER_HEADERS`]), and always in a sandbox
 //!   with no origin ([`SEALED`]). No cookie goes over (a browser sends
-//!   127.0.0.1's to every port of it, another program's too).
+//!   127.0.0.1's to every port of it, another program's too). The person's
+//!   settings, keys and libraries are this computer's (`page`).
 //! - **A connection that is lost** is made again without asking anything
 //!   where `ssh` can; where it cannot (a code to type), only when the person
 //!   says so: a computer's guards may shut out who fails to sign in again
@@ -32,7 +33,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::{Request, State};
+use axum::extract::{FromRequestParts, Request, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Router, http};
@@ -41,17 +42,19 @@ use hyper::ext::Protocol;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use panda_core::git::ssh::{Address, address, clean, find_program};
 use panda_core::settings;
+use panda_core::user::{GitPerson, UserSettings};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::task::JoinSet;
-use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 
 use crate::{AppState, Interface, frame_sent_itself, headers_of_every_answer, is_loopback_host};
 
+mod page;
 mod window;
+pub(crate) use page::Own;
 pub(crate) use window::Window;
-pub use window::{Events, Setup, askpass};
+pub use window::{Events, Setup, askpass, forget, kept};
 
 /// What the far end says first, before its line of JSON: what the other
 /// computer's shell printed at its start comes before it, and is skipped.
@@ -174,8 +177,7 @@ pub struct Remote {
     pub install: bool,
     /// `--git`: Panda may write to the repository there.
     pub git: bool,
-    /// The page is in a window of the application's, which has keys of its
-    /// own.
+    /// The page is in a window of the application's.
     pub application: bool,
 }
 
@@ -261,7 +263,17 @@ pub struct Asked {
     /// The folder or the note, `~` made the home folder.
     pub path: PathBuf,
     pub git: bool,
-    pub application: bool,
+    /// Who commits where git names no one, by the person's own settings.
+    pub person: Option<GitPerson>,
+}
+
+impl Asked {
+    /// The library opened, for this person.
+    pub fn is_for(&self, state: &AppState) {
+        if let Some(person) = &self.person {
+            let _ = state.user.guest.set(person.clone());
+        }
+    }
 }
 
 /// `panda connect`: says it is there, is told which library, opens it by
@@ -339,8 +351,15 @@ fn asked(line: &str) -> Result<Asked, String> {
     Ok(Asked {
         path,
         git: v["git"] == true,
-        application: v["application"] == true,
+        person: person(&v["person"]),
     })
+}
+
+/// Read as the settings file's `git` is, by its rules.
+fn person(v: &Value) -> Option<GitPerson> {
+    let file = json!({ "git": v }).to_string();
+    let read = panda_core::user::parse(&file, &UserSettings::default());
+    read.settings.git
 }
 
 fn different(here: &str, theirs: &Value) -> String {
@@ -512,7 +531,8 @@ impl Remote {
     }
 
     /// `path`: where `ssh` is looked for.
-    async fn link(&self, path: Option<&OsStr>, ask: Ask<'_>) -> Result<Link, NoLink> {
+    /// `own`: whose the page is.
+    async fn link(&self, path: Option<&OsStr>, ask: Ask<'_>, own: &Own) -> Result<Link, NoLink> {
         let ssh = find_program(path)
             .ok_or_else(|| NoLink::person("no `ssh` was found on this computer"))?;
         let mut command = Command::new(&ssh);
@@ -566,7 +586,7 @@ impl Remote {
         let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(NoLink::person("`ssh` could not be started"));
         };
-        let agreed = self.agree(input, BufReader::new(output));
+        let agreed = self.agree(input, BufReader::new(output), own);
         tokio::pin!(agreed);
         let agreed = tokio::select! {
             agreed = &mut agreed => agreed,
@@ -592,6 +612,7 @@ impl Remote {
         &self,
         mut input: ChildStdin,
         mut output: BufReader<ChildStdout>,
+        own: &Own,
     ) -> Result<Option<Pipe>, Option<NoLink>> {
         let ended = |_| None;
         let mut left = LINE_MAX;
@@ -613,7 +634,7 @@ impl Remote {
             "version": env!("CARGO_PKG_VERSION"),
             "path": self.target.path,
             "git": self.git,
-            "application": self.application,
+            "person": own.git_person().map(|p| json!({ "name": p.name, "email": p.email })),
         });
         say(&mut input, &ask.to_string()).await.map_err(ended)?;
         let Some(answer) = line(&mut output, LINE_MAX).await.map_err(ended)? else {
@@ -653,13 +674,21 @@ impl Remote {
 
 /// `panda open ssh://…`: connects (`ssh` asks what it must on the terminal),
 /// prints the address to open, and serves until it is told to stop.
-pub async fn open(remote: Remote, ui: PathBuf, port: u16) -> io::Result<()> {
+/// `settings`, `data`: the person's, on this computer.
+pub async fn open(
+    remote: Remote,
+    ui: PathBuf,
+    port: u16,
+    settings: Option<PathBuf>,
+    data: Option<PathBuf>,
+) -> io::Result<()> {
     let path = std::env::var_os("PATH");
     // the loopback address only (DESIGN, "Security rules")
     let listener =
         tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).await?;
     let local = listener.local_addr()?;
-    let near = Arc::new(Near::new(ui, None)?);
+    let own = Own::new(settings, data.as_deref(), Vec::new(), None);
+    let near = Arc::new(Near::new(ui, own, None)?);
     let stop = crate::stopped();
     tokio::pin!(stop);
     let mut link = None;
@@ -683,7 +712,7 @@ async fn keep(
     kept: &mut Option<Link>,
 ) -> io::Result<()> {
     let host = remote.host();
-    let first = remote.link(path, Ask::Terminal).await;
+    let first = remote.link(path, Ask::Terminal, &near.own).await;
     let link = kept.insert(first.map_err(|no| io::Error::other(no.why))?);
     println!("panda: {host}:{}", link.pipe.library);
     println!(
@@ -705,7 +734,7 @@ async fn keep(
         // (`ssh` ended with it)
         *kept = None;
         println!("panda: the connection to {host} was lost; what is typed stays in the page");
-        *kept = Some(again(remote, path).await?);
+        *kept = Some(again(remote, path, &near.own).await?);
         println!("panda: connected again");
     }
 }
@@ -713,11 +742,12 @@ async fn keep(
 impl Remote {
     /// The connection made again without asking anything; or why that is of
     /// no use.
-    async fn by_itself(&self, path: Option<&OsStr>) -> Result<Link, String> {
+    async fn by_itself(&self, path: Option<&OsStr>, own: &Own) -> Result<Link, String> {
         let mut wait = TRY_FIRST;
         let held_until = tokio::time::Instant::now() + HELD_AGAIN;
         loop {
-            match tokio::time::timeout(AGAIN_WITHIN, self.link(path, Ask::Nobody)).await {
+            let again = self.link(path, Ask::Nobody, own);
+            match tokio::time::timeout(AGAIN_WITHIN, again).await {
                 Ok(Ok(link)) => return Ok(link),
                 Ok(Err(no)) if no.held && tokio::time::Instant::now() < held_until => {}
                 Ok(Err(no)) if no.person => return Err(no.why),
@@ -730,8 +760,8 @@ impl Remote {
 }
 
 /// The connection made again: by itself, or once the person says so.
-async fn again(remote: &Remote, path: Option<&OsStr>) -> io::Result<Link> {
-    let mut why = match remote.by_itself(path).await {
+async fn again(remote: &Remote, path: Option<&OsStr>, own: &Own) -> io::Result<Link> {
+    let mut why = match remote.by_itself(path, own).await {
         Ok(link) => return Ok(link),
         Err(why) => why,
     };
@@ -746,7 +776,7 @@ async fn again(remote: &Remote, path: Option<&OsStr>) -> io::Result<Link> {
         if !matches!(read.await, Ok(Ok(n)) if n > 0) {
             return Err(io::Error::other(why));
         }
-        match remote.link(path, Ask::Terminal).await {
+        match remote.link(path, Ask::Terminal, own).await {
             Ok(link) => return Ok(link),
             Err(no) => why = no.why,
         }
@@ -764,6 +794,8 @@ pub(crate) struct Near {
     ui: Interface,
     /// The connection's, while there is one.
     send: Mutex<Option<SendRequest<Body>>>,
+    /// What of the pages is this computer's.
+    own: Arc<Own>,
     /// The application's window, which asks what the terminal does for the
     /// command.
     pub(crate) window: Option<Arc<Window>>,
@@ -865,25 +897,31 @@ fn only(from: &HeaderMap, names: &[&'static str]) -> HeaderMap {
 }
 
 impl Near {
-    pub(crate) fn new(ui: PathBuf, window: Option<Arc<Window>>) -> io::Result<Near> {
+    pub(crate) fn new(ui: PathBuf, own: Own, window: Option<Arc<Window>>) -> io::Result<Near> {
         Ok(Near {
             secret: settings::random_id()?,
             ui: Interface::new(ui),
             send: Mutex::new(None),
+            own: Arc::new(own),
             window,
         })
     }
 
     /// `req` answered by the other computer.
-    async fn over(&self, mut req: Request) -> Response {
+    async fn over(&self, req: Request) -> Response {
         let none = || (StatusCode::BAD_GATEWAY, "not connected\n").into_response();
         let Some(mut send) = lock(&self.send).clone() else {
             return none();
         };
-        let key = req.headers().get(header::SEC_WEBSOCKET_KEY).cloned();
-        let socket = key.filter(|_| req.uri().path() == "/ws" && req.method() == Method::GET);
-        let browser = socket.as_ref().map(|_| hyper::upgrade::on(&mut req));
-        let Some(over) = request(req, socket.is_some()) else {
+        let (mut parts, body) = req.into_parts();
+        let socket = match parts.uri.path() {
+            "/ws" => match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+                Ok(socket) => Some(socket),
+                Err(no) => return no.into_response(),
+            },
+            _ => None,
+        };
+        let Some(over) = request(Request::from_parts(parts, body), socket.is_some()) else {
             return StatusCode::BAD_REQUEST.into_response();
         };
         if send.ready().await.is_err() {
@@ -892,26 +930,16 @@ impl Near {
         let Ok(mut res) = send.send_request(over).await else {
             return none();
         };
-        if let (Some(key), Some(browser)) = (socket, browser)
+        if let Some(socket) = socket
             && res.status() == StatusCode::OK
         {
             let far = hyper::upgrade::on(&mut res);
-            tokio::spawn(async move {
-                if let (Ok(browser), Ok(far)) = (browser.await, far.await) {
-                    let (mut a, mut b) = (TokioIo::new(browser), TokioIo::new(far));
-                    let _ = tokio::io::copy_bidirectional(&mut a, &mut b).await;
+            let own = self.own.clone();
+            return socket.on_upgrade(async move |browser| {
+                if let Ok(far) = far.await {
+                    page::carry(own, browser, far).await;
                 }
             });
-            let accept = derive_accept_key(key.as_bytes());
-            return (
-                StatusCode::SWITCHING_PROTOCOLS,
-                [
-                    (header::CONNECTION, "upgrade"),
-                    (header::UPGRADE, "websocket"),
-                    (header::SEC_WEBSOCKET_ACCEPT, accept.as_str()),
-                ],
-            )
-                .into_response();
         }
         let (parts, body) = res.into_parts();
         let mut res = Response::new(Body::new(body));

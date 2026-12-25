@@ -10,7 +10,7 @@
 
 use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use panda_core::history::History;
@@ -153,7 +153,7 @@ struct ExportArgs {
 enum Args {
     Open(OpenArgs),
     #[cfg(feature = "remote")]
-    OpenRemote(remote::Remote, PathBuf, u16),
+    OpenRemote(remote::Remote, PathBuf, u16, Option<PathBuf>),
     #[cfg(feature = "remote")]
     Connect(ConnectArgs),
     Serve(ServeArgs),
@@ -267,18 +267,19 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         && let Some(url) = library.as_ref().and_then(|l| l.to_str())
         && remote::is_remote(url)
     {
-        if tailnet.is_some() || data.is_some() || settings.is_some() {
+        if tailnet.is_some() || data.is_some() {
             return Err(
-                "--tailnet, --data and --settings are not for a library of another computer: \
-                 its history and its settings are there"
+                "--tailnet and --data are not for a library of another computer: its history is \
+                 there"
                     .into(),
             );
         }
+        let settings = settings.or_else(user::default_path);
         let remote = remote::Remote {
             target: remote::target(url)?,
             jump: jump.as_deref().map(remote::jump).transpose()?,
             program: remote_panda.as_deref().map(remote::program).transpose()?,
-            install: remote_install.unwrap_or_else(installs),
+            install: remote_install.unwrap_or_else(|| installs(settings.as_deref())),
             git,
             application: false,
         };
@@ -286,6 +287,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             remote,
             ui.unwrap_or_else(default_ui),
             port,
+            settings,
         ));
     }
     if jump.is_some() || remote_panda.is_some() || remote_install.is_some() {
@@ -377,7 +379,9 @@ async fn run() -> ExitCode {
     let done = match args {
         Args::Open(args) => open_path(args).await,
         #[cfg(feature = "remote")]
-        Args::OpenRemote(remote, ui, port) => remote::open(remote, ui, port).await,
+        Args::OpenRemote(remote, ui, port, settings) => {
+            remote::open(remote, ui, port, settings, settings::default_data_dir()).await
+        }
         #[cfg(feature = "remote")]
         Args::Connect(args) => connect(args).await,
         Args::Serve(args) => serve(args).await,
@@ -451,12 +455,12 @@ async fn serve(args: ServeArgs) -> std::io::Result<()> {
 
 /// The settings' `remote.install` (what is wrong in the file is said).
 #[cfg(feature = "remote")]
-fn installs() -> bool {
+fn installs(settings: Option<&Path>) -> bool {
     let defaults = user::UserSettings::default();
-    let Some(path) = user::default_path() else {
+    let Some(path) = settings else {
         return defaults.remote.install;
     };
-    let loaded = user::read(&path, &defaults);
+    let loaded = user::read(path, &defaults);
     for n in &loaded.notes {
         eprintln!("panda: {n}");
     }
@@ -503,11 +507,10 @@ async fn connect(args: ConnectArgs) -> std::io::Result<()> {
         let (library, note) = open::library_and_note(&asked.path)?;
         // (the page is the other computer's: none is served from here)
         let ui = PathBuf::from("/nonexistent");
-        let mut config = opened(library, data.clone(), ui, args.settings.clone(), asked.git);
-        if asked.application {
-            config.shell_keys = panda_server::shell::keys(false);
-        }
-        Ok((AppState::new(config)?, note))
+        let config = opened(library, data.clone(), ui, args.settings.clone(), asked.git);
+        let state = AppState::new(config)?;
+        asked.is_for(&state);
+        Ok((state, note))
     })
     .await?;
     // what is not on disk yet goes there before the process ends

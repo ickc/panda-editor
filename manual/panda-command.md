@@ -39,9 +39,12 @@ If Panda is not installed there, it is fetched from its releases the first time 
 To have it never do that, put `"remote": { "install": false }` in [your settings](settings.md), or add `--remote-install false`.
 Your own `ssh` makes the connection, so your keys and your `~/.ssh/config` work as they do in a terminal, and it asks in the terminal for a password or a code.
 
-The applications for Windows, Linux and the Mac have the same in **File > Open Remote…**, and ask for the password or the code in a window (the one from the App Store does not have it: macOS does not let it start `ssh`).
+The applications for Windows, Linux and the Mac have the same in **File > Open Remote…**, and ask for the password or the code in a window.
+The folders you opened there are in the list of libraries and in **File > Open Recent**.
+The Mac's application from the App Store does not have it: macOS does not let it start `ssh`.
 
-The notes, their history and the settings stay on the other computer.
+The notes and their history stay on the other computer.
+Your settings and keys are the ones of the computer you sit at.
 When the connection is lost, what you type stays in the page, and is saved once Panda has connected again.
 Where a password or a code is needed for that, Panda waits for you to press Enter in the terminal, or Connect again in its window.
 

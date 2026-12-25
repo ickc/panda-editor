@@ -246,7 +246,7 @@ export type Request =
    * `no-libraries` from a server with no application around it. */
   | { t: "libraries" }
   | { t: "switch"; library: string }
-  | { t: "open-folder"; library?: string }
+  | { t: "open-folder"; library?: string; remote?: boolean }
   | { t: "forget"; library: string }
   /** Panda's manual, shown by the application (added 2026-12-02; DESIGN,
    * "The manual"): offered when `hello` says `manual`. */
@@ -277,8 +277,9 @@ export interface LibraryRow {
   name: string;
   /** Where it is, in the application's words; absent when it does not say. */
   place?: string;
-  /** A folder, Panda's own folder (the Mac's Drafts), a file opened alone. */
-  kind: "folder" | "panda" | "file";
+  /** A folder, Panda's own folder (the Mac's Drafts), a file opened alone,
+   * a folder of another computer. */
+  kind: "folder" | "panda" | "file" | "remote";
   /** The library this page shows. */
   current?: boolean;
   /** A window of the application shows it. */
@@ -448,6 +449,8 @@ export interface HelloAnswer {
   /** An application around the server switches libraries (added
    * 2026-12-01; switcher.ts); absent, the page shows the name only. */
   libraries?: boolean;
+  /** It opens folders of other computers too (`open-folder`'s `remote`). */
+  remote?: boolean;
   /** The application opens Panda's manual (added 2026-12-02): the page
    * offers its command. */
   manual?: boolean;
