@@ -426,9 +426,10 @@ mod tests {
     fn a_rejection_names_the_line() {
         let (_d, lib) = library();
         let cx = cx(&lib);
-        // emphasis inside emphasis that opens mid-word: pandadown's pfm
-        // writer cannot write it (pandablack's own example), on its line
-        let text = "x\n\no*b***b*o*\n";
+        // an example list in a footnote's definition, inside another list:
+        // pandadown's pfm writer cannot write it (pandablack's own example),
+        // on its line
+        let text = "x\n\n- (@) a\n\n  [^1]: (@) n\n\n- (@) b\n\nT[^1].\n";
         match format(&cx, "a.md", Kind::Markdown, text, 0) {
             Err(Refused::Rejected(m)) => assert_eq!(
                 m,

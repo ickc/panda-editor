@@ -147,8 +147,9 @@ test("typing while it formats is kept: an edit it touches is left out", async ({
 
 test("a rejection says the line, and changes nothing", async ({ page }, info) => {
   const name = docName(info, "fmt-rejected");
-  // emphasis inside emphasis that opens mid-word, which the writer cannot write
-  const text = "x\n\no*b***b*o*\n";
+  // an example list in a footnote's definition, inside another list, which
+  // the writer cannot write
+  const text = "x\n\n- (@) a\n\n  [^1]: (@) n\n\n- (@) b\n\nT[^1].\n";
   writeDoc(name, text);
   await openDoc(page, name, text);
   await page.locator(".cm-content").click();
