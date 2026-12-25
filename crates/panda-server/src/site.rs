@@ -1,5 +1,6 @@
-//! The Site view (DESIGN.md, "The Site view"): a note of a para site shown
-//! as para builds its page, beside the preview, in a sealed frame. Built
+//! The Site view (DESIGN.md, "The Site view"): a note or a notebook of a
+//! para site shown as para builds its page, beside the preview, in a sealed
+//! frame. Built
 //! only with the `site` feature. para and libpandoc run in a worker, a
 //! program of its own (`panda-site`, beside `panda`; [`wire`]): this
 //! process never links them.
@@ -25,6 +26,9 @@
 //!   each view waiting and the older dropped, a result already overtaken
 //!   dropped, a render past [`SITE_TIME`] stopped (its worker killed) and
 //!   said in words; the first page of a worker may take [`SITE_OPEN_TIME`].
+//!   **A notebook's** is the page the last build of the whole site made of
+//!   its file ([`Slot::built_page`]): asked for when a build ends, never
+//!   for typing.
 //! - **Preparing** ([`Opener::prepare`]): before a restricted library's
 //!   first worker, libpandoc.wasm compiled for this user if it is not
 //!   (`panda-site --prepare`, a process of its own, once per server), said
@@ -113,6 +117,47 @@ pub const SITE_BUILD_TIME: Duration = Duration::from_secs(600);
 
 /// The most a page sent to a page may be, as for the preview.
 pub const SITE_MAX: usize = RENDERED_MAX;
+
+/// What the person is told of a build past the limit.
+fn build_too_slow(limit: Duration) -> String {
+    format!(
+        "building the site took longer than {} s and was stopped (a filter of it may be stuck); \
+         save its parasite.toml to try again",
+        limit.as_secs()
+    )
+}
+
+/// What the person is told of a page of `len` bytes, past [`SITE_MAX`].
+fn too_large(len: u64) -> String {
+    format!(
+        "The site’s page is too large to show ({} MB, up to {} MB).",
+        len >> 20,
+        SITE_MAX >> 20
+    )
+}
+
+/// What a build said of the page of `source` at `url` (para's words: a line
+/// a page, named by its source or by its file in the output, and pandoc's
+/// own lines under it, which start with a space or a `/` as no page's does).
+fn failure_of(failed: &str, source: &Path, url: &str) -> Option<String> {
+    let source = source.to_str()?.replace('\\', "/");
+    let file = match url.is_empty() || url.ends_with('/') {
+        true => format!("{url}index.html"),
+        false => url.to_string(),
+    };
+    let mut lines = failed.lines();
+    let first = lines.by_ref().find_map(|l| {
+        [source.as_str(), &file]
+            .iter()
+            .find_map(|name| l.strip_prefix(name)?.strip_prefix(": "))
+    })?;
+    let more = lines
+        .take_while(|l| l.starts_with([' ', '/']))
+        .map(str::trim)
+        .filter(|l| *l != "|");
+    let all: Vec<&str> = std::iter::once(first).chain(more.take(2)).collect();
+    Some(all.join(" "))
+}
 
 /// What the person is told of a render past the limit: stopped, or (a
 /// worker's first page) still awaited.
@@ -774,6 +819,8 @@ struct SlotState {
     /// Its build passed the limit: none is started until its config is
     /// saved.
     build_stopped: bool,
+    /// What its last build could not make, in para's words.
+    failed: Option<String>,
     /// Counts the saves, for the pause after the last.
     saves: u64,
 }
@@ -785,11 +832,12 @@ struct Opened {
     open: u64,
 }
 
-/// A page to make: a view's text of a version.
+/// A page to make: a view's text of a version (none for a notebook: the
+/// page of its file, as built).
 struct Job {
     view: Arc<View>,
     version: u64,
-    text: String,
+    text: Option<String>,
     source: PathBuf,
 }
 
@@ -799,13 +847,14 @@ struct Made {
     version: u64,
     trusted: bool,
     url: String,
-    page: Result<String, String>,
+    /// None: the site's build, not ended yet, makes it, and asks again.
+    page: Option<Result<String, String>>,
     warnings: Option<Vec<String>>,
     /// It failed as its worker ended.
     lost: bool,
 }
 
-/// A connection's Site view of one note.
+/// A connection's Site view of one note or notebook.
 pub struct View {
     sites: Weak<Sites>,
     conn: ConnId,
@@ -983,11 +1032,8 @@ impl Sites {
         doc: Arc<Doc>,
     ) -> Result<(ViewHandle, String), Refusal> {
         let refuse = |why: &str| Err((ErrorCode::Site, why.to_string()));
-        if doc.kind() != Kind::Markdown {
-            return refuse(
-                "The Site view shows notes: a notebook’s or another file’s page is not shown \
-                 there yet.",
-            );
+        if !matches!(doc.kind(), Kind::Markdown | Kind::Notebook) {
+            return refuse("The Site view shows the pages of notes and notebooks only.");
         }
         let Some(rel) = site_of(&self.shared.library, &doc.file()) else {
             return refuse(
@@ -1046,12 +1092,13 @@ impl Sites {
             has: AtomicU64::new(u64::MAX),
         });
         lock(&self.caps).insert(token, view.clone());
+        // (open already, for another view: what another program changed
+        // meanwhile; begun before the page is asked for, so that a new
+        // notebook's waits for it)
+        view.slot.build(self);
         if let Some(h) = lock(&self.runtime).clone() {
             h.spawn(view.clone().follow());
         }
-        // (open already, for another view: what another program changed
-        // meanwhile)
-        view.slot.build(self);
         Ok((ViewHandle(view), rel))
     }
 
@@ -1265,8 +1312,20 @@ impl Slot {
         let (slot, sites2) = (self.clone(), sites.clone());
         sites.spawn(async move {
             tokio::time::sleep(pause).await;
-            if lock(&slot.state).saves == turn {
-                slot.build(&sites2);
+            let open = {
+                let s = lock(&slot.state);
+                if s.saves != turn {
+                    return;
+                }
+                s.opened.is_some()
+            };
+            if open {
+                return slot.build(&sites2);
+            }
+            // (its worker was ended: a notebook's page opens it again, as a
+            // note's next text does)
+            for v in sites2.views_of(&slot).into_iter().filter(|v| v.as_saved()) {
+                sites2.spawn_blocking(move || v.ask(true));
             }
         });
     }
@@ -1312,6 +1371,12 @@ impl Slot {
                 // (closed or ended meanwhile: this build says nothing of
                 // the site as opened since)
                 let now = s.opened.as_ref().is_some_and(|o| o.open == opened.open);
+                if let (true, Ok(Ok(r))) = (now, &result) {
+                    s.failed = match r {
+                        Ok(b) => b.failed.clone(),
+                        Err(e) => Some(e.clone()),
+                    };
+                }
                 (now, std::mem::take(&mut s.build_again))
             };
             let told = match result {
@@ -1320,27 +1385,34 @@ impl Slot {
                     if let Some(o) = sites.opener() {
                         o.stop();
                     }
-                    Some(Err(format!(
-                        "building the site took longer than {} s and was stopped (a filter of \
-                         it may be stuck); save its parasite.toml to try again",
-                        limit.as_secs()
-                    )))
+                    Some(Err(build_too_slow(limit)))
                 }
                 Ok(Ok(r)) if now && opened.pages.alive() => Some(r),
                 // (its worker ended: the next page opens the site again)
                 Ok(_) => None,
             };
             if let Some(r) = told {
-                slot.built.send_replace(opened.open);
                 let (changed, failed) = match r {
                     Ok(b) => (b.changed, b.failed),
                     Err(e) => (false, Some(e)),
                 };
+                {
+                    // (`built_page` tells under this lock that a build is
+                    // awaited, so before what is told here)
+                    let _s = lock(&slot.state);
+                    slot.built.send_replace(opened.open);
+                }
                 for v in sites.views_of(&slot) {
                     v.built(false, changed, failed.as_deref());
-                    if changed {
+                    if changed || v.as_saved() {
                         sites.spawn_blocking(move || v.ask_built());
                     }
+                }
+            } else if !opened.pages.alive() && opened.trusted == slot.shared_trust(&sites) {
+                // (no typing opens the site again for a notebook's page:
+                // once here, then said)
+                for v in sites.views_of(&slot).into_iter().filter(|v| v.as_saved()) {
+                    sites.spawn_blocking(move || v.build_lost());
                 }
             }
             if again {
@@ -1455,6 +1527,20 @@ impl Slot {
     /// with the library's trust now if it is not open with it.
     fn render(&self, sites: &Arc<Sites>, opened: Option<Opened>, job: Job) -> Made {
         let trusted = sites.shared.trust_now().0.trusted;
+        // (a notebook's page: nothing is built until the config is saved,
+        // so the site is not opened for it)
+        if job.text.is_none() && lock(&self.state).build_stopped {
+            let limit = lock(&sites.build_limits).1;
+            return Made {
+                view: job.view.clone(),
+                version: job.version,
+                trusted,
+                url: String::new(),
+                page: Some(Err(build_too_slow(limit))),
+                warnings: None,
+                lost: false,
+            };
+        }
         let opened = match opened.filter(|o| o.trusted == trusted && o.pages.alive()) {
             Some(o) => o,
             None => {
@@ -1500,7 +1586,7 @@ impl Slot {
                             version: job.version,
                             trusted,
                             url: String::new(),
-                            page: Err(why),
+                            page: Some(Err(why)),
                             warnings: None,
                             lost: false,
                         };
@@ -1508,20 +1594,24 @@ impl Slot {
                 }
             }
         };
-        let warnings = (job.view.told.swap(opened.open, Ordering::SeqCst) != opened.open)
-            .then(|| opened.pages.warnings());
         let url = opened.pages.page_url(&job.source).unwrap_or_default();
-        let page = opened
-            .pages
-            .preview(&job.source, &job.text)
-            .map(|b| String::from_utf8_lossy(&b).into_owned());
-        {
+        let page = match &job.text {
+            Some(text) => Some(
+                (opened.pages.preview(&job.source, text))
+                    .map(|b| String::from_utf8_lossy(&b).into_owned()),
+            ),
+            None => self.built_page(&opened, &job, &url),
+        };
+        let warnings = (page.is_some()
+            && job.view.told.swap(opened.open, Ordering::SeqCst) != opened.open)
+            .then(|| opened.pages.warnings());
+        if page.is_some() {
             let mut s = lock(&self.state);
             if s.opened.as_ref().is_some_and(|o| o.open == opened.open) {
                 s.rendered = true;
             }
         }
-        let lost = page.is_err() && !opened.pages.alive();
+        let lost = matches!(page, Some(Err(_))) && !opened.pages.alive();
         Made {
             view: job.view.clone(),
             version: job.version,
@@ -1531,6 +1621,72 @@ impl Slot {
             warnings,
             lost,
         }
+    }
+
+    /// The page the last build made of `job`'s source, at `url`, or why
+    /// there is none; `None` while a build that may make it is to come (the
+    /// view told so; that build's end asks again).
+    fn built_page(&self, opened: &Opened, job: &Job, url: &str) -> Option<Result<String, String>> {
+        // (told under the lock below, so before that build's end is; the
+        // name first, since a save holds the document's lock and takes the
+        // slot's)
+        let path = job.view.path();
+        let wait = || {
+            if let Some(path) = path.clone() {
+                job.view.tx.send(&Message::SiteBuilt {
+                    path,
+                    building: true,
+                    changed: false,
+                    failed: None,
+                });
+            }
+            None
+        };
+        let failed = {
+            let s = lock(&self.state);
+            if *self.built.borrow() != opened.open {
+                return wait();
+            }
+            s.failed.clone()
+        };
+        // (a source the config leaves out has no address: not the front
+        // page's, which is `""` too)
+        let named = opened.pages.page_url(&job.source).is_some();
+        if let Some(why) = (failed.as_deref())
+            .filter(|_| named)
+            .and_then(|f| failure_of(f, &job.source, url))
+        {
+            return Some(Err(why));
+        }
+        let file = opened.pages.output(url).filter(|f| named && is_html(f));
+        // (a new notebook's page may be in the build that runs now)
+        if file.is_none() {
+            let s = lock(&self.state);
+            if s.building {
+                return wait();
+            }
+        }
+        Some(match (file, failed) {
+            (Some(f), _) => match f.metadata() {
+                Ok(m) if m.len() > SITE_MAX as u64 => Err(too_large(m.len())),
+                _ => std::fs::read(&f)
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .map_err(|e| e.to_string()),
+            },
+            (None, None) if named => {
+                Err("the site does not publish this notebook: it is a draft.".into())
+            }
+            // (the build ended early, or said something of other pages)
+            (None, Some(why)) if named => Err(format!(
+                "it is a draft, or the site’s build failed before it ({}).",
+                why.lines().next().unwrap_or_default()
+            )),
+            (None, _) => Err(
+                "the site does not publish this notebook: parasite.toml leaves it out (a \
+                 collection takes notebooks when its ext names “.ipynb”)."
+                    .into(),
+            ),
+        })
     }
 
     /// The site as opened now, if with `trusted`.
@@ -1595,8 +1751,17 @@ impl View {
         });
     }
 
+    /// Whether its page is the built one of the file as saved: a
+    /// notebook's, whose text here is not what para reads.
+    fn as_saved(&self) -> bool {
+        self.doc.kind() == Kind::Notebook
+    }
+
     /// Hands the text now to a render; unless `again`, only when it is not
-    /// the version asked for last.
+    /// the version asked for last. A notebook's text is not handed on: the
+    /// built page is asked for (`again`), or, its text changed, the site
+    /// built if the file changed with it (another program's save; the
+    /// editor's own has asked already).
     fn ask(self: &Arc<View>, again: bool) {
         if self.ended.load(Ordering::SeqCst) {
             return;
@@ -1604,11 +1769,21 @@ impl View {
         let Some(sites) = self.sites.upgrade() else {
             return;
         };
-        let Some((version, text)) = self.doc.text_now() else {
+        let now = match self.as_saved() {
+            true => self.doc.saved_now().map(|(v, unsaved)| (v, None, unsaved)),
+            false => self.doc.text_now().map(|(v, t)| (v, Some(t), false)),
+        };
+        let Some((version, text, unsaved)) = now else {
             return self.send(0, |m| {
                 m.failed = Some("The note was closed.".into());
             });
         };
+        if text.is_none() && !again {
+            if !unsaved {
+                self.slot.build_later(&sites);
+            }
+            return;
+        }
         if !again && self.asked.swap(version, Ordering::SeqCst) == version {
             return;
         }
@@ -1637,9 +1812,23 @@ impl View {
     /// The page again after a build, for what it shows of the others; not
     /// while the note is being typed in, since the pause's page follows.
     fn ask_built(self: &Arc<View>) {
+        if self.as_saved() {
+            return self.ask(true);
+        }
         let now = self.doc.text_now().map(|t| t.0);
         if now == Some(self.asked.load(Ordering::SeqCst)) {
             self.ask(true);
+        }
+    }
+
+    /// The site's worker ended while it built: asked again, once, then said.
+    fn build_lost(self: &Arc<View>) {
+        let version = self.doc.saved_now().map_or(0, |s| s.0);
+        match self.retry(version) {
+            true => self.ask(true),
+            false => self.send(version, |m| {
+                m.failed = Some("the site’s worker ended while it built the site.".into());
+            }),
         }
     }
 
@@ -1737,13 +1926,10 @@ impl View {
         }
         let version = made.version;
         let warnings = made.warnings;
-        match made.page {
+        let Some(page) = made.page else { return };
+        match page {
             Ok(html) if html.len() > SITE_MAX => self.send(version, |m| {
-                m.failed = Some(format!(
-                    "The site’s page is too large to show ({} MB, up to {} MB).",
-                    html.len() >> 20,
-                    SITE_MAX >> 20
-                ));
+                m.failed = Some(too_large(html.len() as u64));
                 m.warnings = warnings;
             }),
             Ok(html) => {
@@ -2308,6 +2494,18 @@ mod tests {
         ] {
             assert_eq!(clean_url(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_pages_failure_is_found_by_its_source_or_its_file() {
+        let said = "posts/a.md: bad\nposts/book/index.html: no filter: x\nposts/b.ipynb: worse\n\
+                    /stdin:2:8: open\n  |\n2 | x\nposts/d.md: bad";
+        let of = |source: &str, url: &str| failure_of(said, Path::new(source), url);
+        let is = |why: &str| Some(why.to_string());
+        assert_eq!(of("posts/book.ipynb", "posts/book/"), is("no filter: x"));
+        assert_eq!(of("posts/b.ipynb", "b/"), is("worse /stdin:2:8: open"));
+        assert_eq!(of("posts/c.ipynb", "c/"), None);
+        assert_eq!(of("b.ipynb", ""), None);
     }
 
     #[test]
