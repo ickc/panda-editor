@@ -1339,7 +1339,7 @@ impl Interface {
             rel => rel,
         };
         let csp = match rel {
-            "index.html" => Some(PAGE_CSP),
+            "index.html" | "connect.html" => Some(PAGE_CSP),
             "preview.html" => Some(PREVIEW_CSP),
             rel if is_figure_frame(rel) => Some(FRAME_CSP),
             rel if is_live_frame(rel) => Some(LIVE_CSP),

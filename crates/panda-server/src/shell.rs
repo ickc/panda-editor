@@ -170,6 +170,10 @@ pub fn start_drafts(
         ))
     })?;
     let library = real(folder).map_err(StartError::Folder)?;
+    // (at the first launch nothing has made the settings' folder)
+    if let Some(folder) = settings.as_deref().and_then(Path::parent) {
+        std::fs::create_dir_all(folder).map_err(StartError::Folder)?;
+    }
     let own = settings.as_ref().map(|s| Own {
         files: own_files(s),
         temporary,
@@ -580,6 +584,56 @@ fn untitled(n: usize) -> String {
     } else {
         format!("Untitled {n}.md")
     }
+}
+
+/// The page of "Open Remote…", under a [`Running::base`] of
+/// [`start_remote`]'s.
+#[cfg(feature = "remote")]
+pub const CONNECT_PAGE: &str = "connect.html";
+
+/// "Open Remote…" (DESIGN, "A library over SSH", "In the applications"): the
+/// near end of a library of another computer, with its page
+/// ([`CONNECT_PAGE`]) to ask which; `setup.events` hears when it is open.
+/// The library is the other computer's: what needs it here
+/// ([`Running::new_note`] and the like) says that it is not.
+#[cfg(feature = "remote")]
+pub fn start_remote(setup: crate::remote::Setup) -> Result<Running, StartError> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .thread_name("panda-remote")
+        .build()
+        .map_err(StartError::Server)?;
+    let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let listener = runtime
+        .block_on(tokio::net::TcpListener::bind(at))
+        .map_err(StartError::Server)?;
+    let port = listener.local_addr().map_err(StartError::Server)?.port();
+    let ui = setup.ui.clone();
+    let near = crate::remote::Window::new(setup, port).and_then(|(window, acts)| {
+        Ok((crate::remote::Near::new(ui, Some(Arc::new(window)))?, acts))
+    });
+    let (near, acts) = near.map_err(StartError::Server)?;
+    let near = Arc::new(near);
+    let base = format!("http://127.0.0.1:{port}/{}/", near.secret);
+    let kept = near.clone();
+    runtime.spawn(async move {
+        if let Some(window) = &kept.window {
+            window.run(&kept, acts).await;
+        }
+    });
+    let serving = runtime.spawn(crate::remote::serve(listener, near));
+    Ok(Running {
+        base,
+        fragment: String::new(),
+        library: PathBuf::new(),
+        lone: false,
+        drafts: false,
+        port,
+        serving: Mutex::new(Some(serving)),
+        state: None,
+        runtime: Some(runtime),
+    })
 }
 
 impl Running {

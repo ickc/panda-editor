@@ -1,0 +1,578 @@
+//! "Open Remote…" of the desktop applications (DESIGN, "A library over SSH",
+//! "In the applications"): the near end with a page of its own in the
+//! terminal's place, `connect.html`, shown in a small window: where to
+//! connect, what `ssh` asks (a password, a code, a new host's key), why not.
+//!
+//! The page asks [`Window::answer`] for the state ([`Shown`]) and says what
+//! the person chose. `ssh` asks through its `SSH_ASKPASS`: the application's
+//! own program started again ([`askpass`]), which hands the question to this
+//! server, under a secret of its own, and prints the answer. An answer is
+//! kept nowhere.
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::{Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use panda_core::{save, settings, user};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot, watch};
+
+use super::{Ask, Link, Near, NoLink, Remote, Target, clean, host_of, lock};
+
+/// The variable that makes [`askpass`] of a start of the application: where
+/// it asks, `PORT/SECRET`.
+const ASKPASS: &str = "PANDA_ASKPASS";
+
+/// The computers connected to, in the data folder: what the page offers.
+const FILE: &str = "remote.json";
+const KEPT: usize = 10;
+
+/// The largest answer or question read.
+const BODY_MAX: usize = 64 << 10;
+
+/// How many of `ssh`'s lines are shown.
+const LINES: usize = 50;
+
+/// The page's question for a new state is answered after this long without
+/// one.
+const STATE_WITHIN: Duration = Duration::from_secs(20);
+
+/// What the application does for the near end. Called from its threads.
+pub trait Events: Send + Sync {
+    /// Whether the library of `key` ([`key_of`]) is open already; its window
+    /// comes to the front, and this one is done with.
+    fn is_open(&self, key: &str) -> bool;
+    /// The library is open: its window, on `note`.
+    fn opened(&self, key: &str, note: Option<String>);
+    /// The person is asked something: the page is to be seen.
+    fn asks(&self);
+    /// Connected: the page has nothing to say.
+    fn settled(&self);
+}
+
+/// What [`crate::shell::start_remote`] is given.
+pub struct Setup {
+    pub ui: PathBuf,
+    pub data: PathBuf,
+    pub settings: Option<PathBuf>,
+    /// The `PATH` that `ssh`, and what its configuration starts, are found
+    /// on, when it is not this process's.
+    pub path: Box<dyn Fn() -> Option<OsString> + Send + Sync>,
+    /// The program that is [`askpass`] when it is started so.
+    pub askpass: PathBuf,
+    pub events: Arc<dyn Events>,
+}
+
+/// What the person chose in the page.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Choice {
+    host: String,
+    path: String,
+    jump: String,
+}
+
+enum Act {
+    Connect(Choice),
+    Cancel,
+}
+
+/// What the page shows.
+#[derive(Clone, Default)]
+struct Shown {
+    version: u64,
+    /// `form`, `connecting`, `open` or `lost`.
+    phase: &'static str,
+    host: String,
+    why: Option<String>,
+    said: Vec<String>,
+    /// What `ssh` asks, the oldest first: one at a time is shown.
+    asked: Vec<Question>,
+}
+
+#[derive(Clone)]
+struct Question {
+    id: u64,
+    text: String,
+    /// `secret`, `yes` (yes or no) or `note` (nothing to answer: a key to
+    /// touch).
+    kind: &'static str,
+}
+
+pub(crate) struct Window {
+    setup: Setup,
+    port: u16,
+    /// The askpass's way in: not the page's, so that what `ssh` is told
+    /// opens nothing else.
+    secret: String,
+    shown: watch::Sender<Shown>,
+    acts: mpsc::Sender<Act>,
+    answers: Mutex<HashMap<u64, oneshot::Sender<String>>>,
+    next: AtomicU64,
+}
+
+/// A question that is over, however it ends: answered, `ssh` gone, or the
+/// application closing.
+struct Asked<'a>(&'a Window, u64);
+
+impl Drop for Asked<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.answers).remove(&self.1);
+        self.0.show(|s| s.asked.retain(|q| q.id != self.1));
+    }
+}
+
+impl Window {
+    pub(crate) fn new(setup: Setup, port: u16) -> io::Result<(Window, Acts)> {
+        let (acts, taken) = mpsc::channel(4);
+        let shown = Shown {
+            phase: "form",
+            ..Shown::default()
+        };
+        let window = Window {
+            setup,
+            port,
+            secret: settings::random_id()?,
+            shown: watch::Sender::new(shown),
+            acts,
+            answers: Mutex::default(),
+            next: AtomicU64::new(1),
+        };
+        Ok((window, Acts(taken)))
+    }
+
+    fn show(&self, change: impl FnOnce(&mut Shown)) {
+        self.shown.send_modify(|s| {
+            change(s);
+            s.version += 1;
+        });
+    }
+
+    fn phase(&self, phase: &'static str, why: Option<String>) {
+        self.show(|s| {
+            s.phase = phase;
+            s.why = why;
+        });
+    }
+
+    /// A line of `ssh`'s, or of the other computer's.
+    pub(super) fn said(&self, line: &str) {
+        let line = clean(line, 300);
+        if !line.trim().is_empty() {
+            self.show(|s| {
+                if s.said.len() < LINES {
+                    s.said.push(line);
+                }
+            });
+        }
+    }
+
+    /// What makes `ssh` ask here.
+    pub(super) fn environment(&self) -> Vec<(&'static str, OsString)> {
+        let mut v = vec![
+            ("SSH_ASKPASS", self.setup.askpass.clone().into_os_string()),
+            // (OpenSSH 8.4 and later: with or without a terminal)
+            ("SSH_ASKPASS_REQUIRE", "force".into()),
+            (ASKPASS, format!("{}/{}", self.port, self.secret).into()),
+        ];
+        // (before 8.4 it asks so only where there seems to be a screen)
+        if std::env::var_os("DISPLAY").is_none() {
+            v.push(("DISPLAY", "panda".into()));
+        }
+        v
+    }
+
+    // ---- the page and the askpass ----
+
+    /// A request under the page's secret path, `None` when it is not this
+    /// page's.
+    pub(super) async fn answer(&self, req: &mut Request) -> Option<Response> {
+        let path = req.uri().path().strip_prefix("/connect/")?.to_string();
+        let res = match (req.method(), path.as_str()) {
+            (&Method::GET, "state") => {
+                let seen = req.uri().query().and_then(|q| q.parse().ok());
+                self.state(seen).await
+            }
+            (&Method::POST, "open") => match body(req).await {
+                Some(v) => {
+                    let text = |k: &str| v[k].as_str().unwrap_or_default().trim().to_string();
+                    self.act(Act::Connect(Choice {
+                        host: text("host"),
+                        path: text("path"),
+                        jump: text("jump"),
+                    }))
+                }
+                None => StatusCode::BAD_REQUEST.into_response(),
+            },
+            (&Method::POST, "cancel") => self.act(Act::Cancel),
+            (&Method::POST, "answer") => match body(req).await {
+                Some(v) => {
+                    let to = v["id"]
+                        .as_u64()
+                        .and_then(|id| lock(&self.answers).remove(&id));
+                    if let (Some(to), Some(text)) = (to, v["text"].as_str()) {
+                        let _ = to.send(text.lines().next().unwrap_or_default().to_string());
+                    }
+                    StatusCode::NO_CONTENT.into_response()
+                }
+                None => StatusCode::BAD_REQUEST.into_response(),
+            },
+            _ => StatusCode::NOT_FOUND.into_response(),
+        };
+        Some(unkept(res))
+    }
+
+    fn act(&self, act: Act) -> Response {
+        match self.acts.try_send(act) {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(_) => StatusCode::CONFLICT.into_response(),
+        }
+    }
+
+    /// The state, once it is another than the one `seen`.
+    async fn state(&self, seen: Option<u64>) -> Response {
+        let mut shown = self.shown.subscribe();
+        let new = shown.wait_for(|s| Some(s.version) != seen);
+        let s = match tokio::time::timeout(STATE_WITHIN, new).await {
+            Ok(Ok(s)) => s.clone(),
+            _ => self.shown.borrow().clone(),
+        };
+        let asked = s
+            .asked
+            .first()
+            .map(|q| json!({ "id": q.id, "text": q.text, "kind": q.kind }));
+        let state = json!({
+            "version": s.version,
+            "phase": s.phase,
+            "host": s.host,
+            "why": s.why,
+            "said": s.said,
+            "asked": asked,
+            "kept": kept(&self.setup.data).iter().map(written).collect::<Vec<_>>(),
+        });
+        let json = [(header::CONTENT_TYPE, "application/json")];
+        (json, state.to_string()).into_response()
+    }
+
+    /// The askpass's request (`/SECRET/ask`): answered once the person has.
+    pub(super) async fn askpass(&self, req: &mut Request) -> Option<Response> {
+        let uri = crate::under(&self.secret, req.uri())?;
+        if uri.path() != "/ask" || req.method() != Method::POST {
+            return Some(StatusCode::NOT_FOUND.into_response());
+        }
+        let Some(v) = body(req).await else {
+            return Some(StatusCode::BAD_REQUEST.into_response());
+        };
+        if self.shown.borrow().phase != "connecting" {
+            return Some(StatusCode::GONE.into_response());
+        }
+        let text = asked_text(v["text"].as_str().unwrap_or_default());
+        let kind = match v["hint"].as_str() {
+            Some("none") => "note",
+            Some("confirm") => "yes",
+            _ if text.contains("(yes/no") => "yes",
+            _ => "secret",
+        };
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (to, answered) = oneshot::channel();
+        lock(&self.answers).insert(id, to);
+        let _over = Asked(self, id);
+        self.show(|s| s.asked.push(Question { id, text, kind }));
+        self.setup.events.asks();
+        Some(unkept(match answered.await {
+            Ok(answer) => answer.into_response(),
+            Err(_) => StatusCode::GONE.into_response(),
+        }))
+    }
+
+    // ---- the connection ----
+
+    fn remote(&self, choice: &Choice) -> Result<Remote, String> {
+        let host = choice.host.strip_prefix("ssh://").unwrap_or(&choice.host);
+        let at = host_of(host).ok_or(
+            "The computer is written HOST, USER@HOST or USER@HOST:PORT, or by its name in ~/.ssh/config.",
+        )?;
+        // (a path that begins nowhere begins in the home folder, where `ssh`
+        // begins)
+        let path = match choice.path.as_str() {
+            p if p.starts_with('/') || p == "~" || p.starts_with("~/") => p.to_string(),
+            "" => return Err("Which folder there? ~ is your home folder.".into()),
+            p => format!("~/{p}"),
+        };
+        if path == "/" || path.chars().any(char::is_control) {
+            return Err("That is not a folder Panda opens.".into());
+        }
+        let jump = match choice.jump.as_str() {
+            "" => None,
+            j => Some(super::jump(j).map_err(|_| {
+                "The computer to go through is written HOST, USER@HOST or USER@HOST:PORT; several with commas."
+            })?),
+        };
+        let read = |file: &PathBuf| user::read(file, &user::UserSettings::default()).settings;
+        let settings = self.setup.settings.as_ref().map(read).unwrap_or_default();
+        Ok(Remote {
+            target: Target { at, path },
+            jump,
+            program: None,
+            install: settings.remote.install,
+            git: true,
+            application: true,
+        })
+    }
+
+    /// A connection the person asked for, who may cancel it (`None`).
+    async fn connect(
+        &self,
+        remote: &Remote,
+        path: &Option<OsString>,
+        acts: &mut Acts,
+    ) -> Option<Result<Link, NoLink>> {
+        self.show(|s| {
+            s.phase = "connecting";
+            s.host = remote.host().to_string();
+            s.why = None;
+            s.said.clear();
+        });
+        let done = tokio::select! {
+            done = remote.link(path.as_deref(), Ask::Page(self)) => Some(done),
+            () = acts.cancelled() => None,
+        };
+        // (`ssh` is gone: whatever it still asks is answered by nothing)
+        lock(&self.answers).clear();
+        self.show(|s| s.asked.clear());
+        done
+    }
+
+    /// Connects where the page says, then keeps the connection.
+    pub(crate) async fn run(self: &Arc<Self>, near: &Near, mut acts: Acts) {
+        let mut path = None;
+        let (remote, mut link) = loop {
+            let Some(choice) = acts.connect().await else {
+                return;
+            };
+            let remote = match self.remote(&choice) {
+                Ok(remote) => remote,
+                Err(why) => {
+                    self.phase("form", Some(why));
+                    continue;
+                }
+            };
+            if self.setup.events.is_open(&key_of(&remote)) {
+                self.phase("form", None);
+                continue;
+            }
+            if path.is_none() {
+                self.phase("connecting", None);
+                let this = self.clone();
+                let asked = tokio::task::spawn_blocking(move || (this.setup.path)()).await;
+                path = asked.ok().flatten().or_else(|| std::env::var_os("PATH"));
+            }
+            match self.connect(&remote, &path, &mut acts).await {
+                Some(Ok(link)) => {
+                    keep(&self.setup.data, choice);
+                    break (remote, link);
+                }
+                Some(Err(no)) => self.phase("form", Some(no.why)),
+                None => self.phase("form", None),
+            }
+        };
+        let events = &self.setup.events;
+        *lock(&near.send) = Some(link.pipe.send.clone());
+        events.opened(&key_of(&remote), link.pipe.note.clone());
+        loop {
+            *lock(&near.send) = Some(link.pipe.send.clone());
+            self.phase("open", None);
+            events.settled();
+            let _ = (&mut link.pipe.ended).await;
+            *lock(&near.send) = None;
+            // (`ssh` ended with it)
+            drop(link);
+            self.phase("lost", None);
+            link = match remote.by_itself(path.as_deref()).await {
+                Ok(link) => link,
+                Err(why) => {
+                    self.phase("lost", Some(why));
+                    events.asks();
+                    loop {
+                        if acts.connect().await.is_none() {
+                            return;
+                        }
+                        match self.connect(&remote, &path, &mut acts).await {
+                            Some(Ok(link)) => break link,
+                            Some(Err(no)) => self.phase("lost", Some(no.why)),
+                            None => self.phase("lost", None),
+                        }
+                    }
+                }
+            };
+        }
+    }
+}
+
+/// What the page asked for, in turn.
+pub(crate) struct Acts(mpsc::Receiver<Act>);
+
+impl Acts {
+    async fn connect(&mut self) -> Option<Choice> {
+        loop {
+            if let Act::Connect(choice) = self.0.recv().await? {
+                return Some(choice);
+            }
+        }
+    }
+
+    async fn cancelled(&mut self) {
+        while let Some(act) = self.0.recv().await {
+            if matches!(act, Act::Cancel) {
+                return;
+            }
+        }
+        std::future::pending().await
+    }
+}
+
+/// The library's name for the application: the address `panda open` takes.
+fn key_of(remote: &Remote) -> String {
+    let at = &remote.target.at;
+    let user = at.user.as_ref().map(|u| format!("{u}@"));
+    let port = at.port.map(|p| format!(":{p}"));
+    format!(
+        "ssh://{}{}{}/{}",
+        user.unwrap_or_default(),
+        at.host,
+        port.unwrap_or_default(),
+        remote
+            .target
+            .path
+            .trim_start_matches('/')
+            .trim_end_matches('/')
+    )
+}
+
+/// A question as it is shown: `ssh`'s words and the other computer's, the
+/// lines kept.
+fn asked_text(text: &str) -> String {
+    let lines = text.lines().map(|l| clean(l, 300));
+    let lines: Vec<String> = lines.take(LINES).collect();
+    lines.join("\n").trim().to_string()
+}
+
+async fn body(req: &mut Request) -> Option<Value> {
+    let body = std::mem::replace(req.body_mut(), Body::empty());
+    let bytes = axum::body::to_bytes(body, BODY_MAX).await.ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn unkept(mut res: Response) -> Response {
+    let no_store = header::HeaderValue::from_static("no-store");
+    res.headers_mut().insert(header::CACHE_CONTROL, no_store);
+    res
+}
+
+// ---- the computers connected to ----
+
+fn written(c: &Choice) -> Value {
+    json!({ "host": c.host, "path": c.path, "jump": c.jump })
+}
+
+/// The last ones, the latest first; none when they cannot be read.
+fn kept(data: &std::path::Path) -> Vec<Choice> {
+    let text = std::fs::read_to_string(data.join(FILE)).unwrap_or_default();
+    let v: Value = serde_json::from_str(&text).unwrap_or_default();
+    let read = |c: &Value| {
+        Some(Choice {
+            host: c["host"].as_str()?.to_string(),
+            path: c["path"].as_str()?.to_string(),
+            jump: c["jump"].as_str().unwrap_or_default().to_string(),
+        })
+    };
+    let all = v["computers"].as_array().cloned().unwrap_or_default();
+    all.iter().filter_map(read).take(KEPT).collect()
+}
+
+fn keep(data: &std::path::Path, choice: Choice) {
+    let mut all = kept(data);
+    all.retain(|c| *c != choice);
+    all.insert(0, choice);
+    all.truncate(KEPT);
+    let v = json!({ "computers": all.iter().map(written).collect::<Vec<_>>() });
+    let file = data.join(FILE);
+    let done = std::fs::create_dir_all(data)
+        .and_then(|()| save::write_atomic_via(&file, format!("{v:#}\n").as_bytes(), data));
+    if let Err(e) = done {
+        eprintln!("panda: {}: {e}", file.display());
+    }
+}
+
+// ---- the program `ssh` asks through ----
+
+/// When this process was started by `ssh` to ask something ([`ASKPASS`]):
+/// asks the application, prints the answer, and says how to end. An
+/// application's `main` calls it before anything else.
+pub fn askpass() -> Option<i32> {
+    let at = std::env::var(ASKPASS).ok()?;
+    let text = std::env::args().nth(1).unwrap_or_default();
+    let hint = std::env::var("SSH_ASKPASS_PROMPT").unwrap_or_default();
+    Some(match ask(&at, &text, &hint) {
+        Some(answer) => {
+            println!("{answer}");
+            // (`confirm`: the status is the answer)
+            i32::from(hint == "confirm" && answer != "yes")
+        }
+        None => 1,
+    })
+}
+
+fn ask(at: &str, text: &str, hint: &str) -> Option<String> {
+    use std::io::{Read, Write};
+    let (port, secret) = at.split_once('/')?;
+    let to = (std::net::Ipv4Addr::LOCALHOST, port.parse().ok()?);
+    let mut tcp = std::net::TcpStream::connect(to).ok()?;
+    let body = json!({ "text": text, "hint": hint }).to_string();
+    write!(
+        tcp,
+        "POST /{secret}/ask HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .ok()?;
+    // (for as long as the person takes)
+    let mut answer = String::new();
+    tcp.read_to_string(&mut answer).ok()?;
+    let (head, body) = answer.split_once("\r\n\r\n")?;
+    head.starts_with("HTTP/1.1 200 ").then(|| body.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_computers_connected_to_are_kept_the_latest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        assert!(kept(&data).is_empty());
+        let c = |n: usize| Choice {
+            host: format!("me@box{n}"),
+            path: "~/notes".into(),
+            jump: String::new(),
+        };
+        for n in [1, 2, 1] {
+            keep(&data, c(n));
+        }
+        assert_eq!(kept(&data), [c(1), c(2)]);
+        for n in 0..20 {
+            keep(&data, c(n));
+        }
+        assert_eq!(kept(&data).len(), KEPT);
+        std::fs::write(data.join(FILE), "{").unwrap();
+        assert!(kept(&data).is_empty());
+    }
+}

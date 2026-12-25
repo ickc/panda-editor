@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en" data-ground="paper">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Open Remote</title>
+    <link rel="stylesheet" href="grounds.css" />
+    <link rel="stylesheet" href="connect.css" />
+    <script src="connect.js" defer></script>
+  </head>
+  <body>
+    <!-- "Open Remote…" of the desktop applications (DESIGN, "A library over
+         SSH", "In the applications"). connect.js shows one of the three. -->
+    <form id="form" hidden autocomplete="off">
+      <h1>Open a folder on another computer</h1>
+      <p class="muted">Over SSH, with your own <code>ssh</code>, its keys and its settings.</p>
+      <label>Computer
+        <input id="host" name="host" required spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="me@box, or a name in ~/.ssh/config" />
+      </label>
+      <label>Folder there
+        <input id="path" name="path" required spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="~/notes" />
+      </label>
+      <label>Go through <span class="muted">(optional: a computer to connect to first)</span>
+        <input id="jump" name="jump" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="me@gate" />
+      </label>
+      <p class="why" role="alert" hidden></p>
+      <div class="buttons"><button type="submit" class="chosen">Connect</button></div>
+      <section id="kept" hidden>
+        <h2>Opened before</h2>
+        <ul></ul>
+      </section>
+    </form>
+
+    <section id="busy" hidden>
+      <h1 id="doing" role="status"></h1>
+      <form id="asked" hidden autocomplete="off">
+        <p id="question"></p>
+        <input id="answer" type="password" aria-labelledby="question" autocomplete="off" spellcheck="false" />
+        <label id="seen"><input id="see" type="checkbox" /> Show what I type</label>
+        <div class="buttons">
+          <button id="no" type="button">Cancel</button>
+          <button id="yes" type="submit" class="chosen">Continue</button>
+        </div>
+      </form>
+      <pre id="said" class="muted" aria-live="polite"></pre>
+      <div class="buttons"><button id="cancel" type="button">Cancel</button></div>
+    </section>
+
+    <section id="lost" hidden>
+      <h1>The connection was lost</h1>
+      <p>What you typed is kept in the note’s window, and is saved once you connect again.</p>
+      <p class="why" role="alert" hidden></p>
+      <div class="buttons"><button id="again" type="button" class="chosen">Connect again</button></div>
+    </section>
+  </body>
+</html>

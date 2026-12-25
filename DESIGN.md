@@ -130,7 +130,7 @@ A cluster's login computers share one home folder, over NFS, Lustre or the like,
   Tried on two computers with one NFS home and no locks: one stood still, the other took over, and when the first went on it wrote what it had held back over the other's database, which was damaged.
   With `journal_mode = TRUNCATE` each commit is whole on the server at once, and the same trial leaves the database sound.
 - **What it costs**: a key's time to its journal is 6 ms there for 4 ms with WAL, on a file server of the same machine.
-- **After a computer stops dead**, the library opens on another in 30 s, or in about 95 s with NFS 4's locks, which the server keeps for a dead computer for 90 s. What was typed and acknowledged is there.
+- **After a computer stops dead**, the library opens on another in 30 s, or in 95 s to two minutes with NFS 4's locks, which the server keeps for a dead computer for 90 s (`HELD_AGAIN`). What was typed and acknowledged is there.
 - **A change made from another computer** is not told by the system: it is seen when the note is opened, and merged when it is saved.
 
 ## The history database
@@ -895,7 +895,20 @@ browser ─ HTTP/1.1, loopback, a secret path ─ panda open ═ ssh ═ panda c
 - The other computer fetches it itself, with `curl` or `wget`; one without a way out has it installed by hand.
 - It is not brought up to date by itself: when the two are too different to talk, they say so, and the folder is removed by hand.
 
-The applications do not offer this yet.
+### In the applications
+
+File > Open Remote… (`remote/window.rs`; `crates/panda-app/src/remote.rs`), on Windows, Linux and the Mac's GitHub build.
+
+- The near end runs in the application, and the library has a window as any other, named as VS Code names one: `notes [SSH: box]`.
+- **A small window stands in for the terminal** (`connect.html`, served by the near end itself): where to connect, what `ssh` asks, `ssh`'s own words when it fails.
+  It comes back when a lost connection cannot be made again without the person; closed, File > Open Remote… in the library's window brings it back.
+- **`ssh` asks through its `SSH_ASKPASS`**, which is the application's own program started again (`askpass`).
+  It hands the question to the near end, under a secret that opens nothing else, and prints the answer.
+  An answer is kept nowhere, and a question ends with its `ssh`.
+- **What is kept** is where the person connected: the last ten computers, folders and jump hosts (`remote.json`). The next launch opens none of them by itself: it might ask for a code.
+- **Not in the App Store build**, whose sandbox lets it start no `ssh`: the item is not in its menus.
+- The other computer's settings and keymap are the window's, with the application's own keys added.
+  The library switcher, the greyed and ticked menu items and Save As… do not reach a library there yet.
 
 ## Images pasted or dropped
 

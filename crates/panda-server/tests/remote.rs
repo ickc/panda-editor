@@ -399,6 +399,221 @@ fn panda_is_fetched_where_it_is_missing() {
     assert_eq!(fetched(), "");
 }
 
+// ---- "Open Remote…" of the applications ----
+
+/// The near end with its window's page, as an application starts it
+/// (`examples/remote_window.rs`).
+struct Window {
+    _child: Running,
+    addr: SocketAddr,
+    secret: String,
+    said: std::sync::mpsc::Receiver<String>,
+}
+
+impl Window {
+    fn new(two: &Two) -> Window {
+        // (built with the tests, beside the programs)
+        let program = Path::new(PANDA).with_file_name("examples/remote_window");
+        assert!(
+            program.is_file(),
+            "`cargo build -p panda-server --example remote_window` first (`cargo test` does)"
+        );
+        let mut child = Command::new(program)
+            .arg("--data")
+            .arg(two.at("data"))
+            .arg("--ui")
+            .arg(two.at("ui"))
+            .env("PATH", format!("{}:/usr/bin:/bin", two.at("bin").display()))
+            .env("HOME", two.at("here"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        let child = Running(child);
+        let (tx, said) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for l in out.lines().map_while(Result::ok) {
+                let _ = tx.send(l);
+            }
+        });
+        let at = said.recv_timeout(Duration::from_secs(20)).unwrap();
+        let rest = at.strip_prefix("at http://").unwrap();
+        let (addr, rest) = rest.split_once('/').unwrap();
+        Window {
+            _child: child,
+            addr: addr.parse().unwrap(),
+            secret: rest.strip_suffix("/connect.html").unwrap().to_string(),
+            said,
+        }
+    }
+
+    async fn state(&self) -> serde_json::Value {
+        let path = format!("/{}/connect/state", self.secret);
+        let (status, body) = http_get(self.addr, &path, &[]).await;
+        assert_eq!(status, 200, "{body}");
+        serde_json::from_str(body.rsplit_once("\r\n").unwrap().1).unwrap()
+    }
+
+    /// The state, once `holds` of it.
+    async fn until(&self, holds: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let s = self.state().await;
+            if holds(&s) {
+                return s;
+            }
+            assert!(Instant::now() < until, "{s}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn post(&self, what: &str, body: serde_json::Value) {
+        let path = format!("/{}/connect/{what}", self.secret);
+        let body = body.to_string();
+        let (status, said) = http_post(self.addr, &path, &[], body.as_bytes(), false).await;
+        assert_eq!(status, 204, "{said}");
+    }
+
+    /// The next question, answered.
+    async fn answer(&self, with: &str) -> String {
+        let s = self.until(|s| !s["asked"].is_null()).await;
+        let id = s["asked"]["id"].clone();
+        self.post("answer", json!({"id": id, "text": with})).await;
+        self.until(|s| s["asked"]["id"] != id).await;
+        format!(
+            "{}: {}",
+            s["asked"]["kind"].as_str().unwrap(),
+            s["asked"]["text"].as_str().unwrap()
+        )
+    }
+
+    fn says(&self, what: &str) {
+        let l = self.said.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(l, what);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_applications_window_asks_what_ssh_asks() {
+    // (as `ssh` asks: a new host's key, then a password, by the program it
+    // is given)
+    let asks = r#"[ "$SSH_ASKPASS_REQUIRE" = force ] || exit 9
+echo "Welcome to box" >&2
+k=$("$SSH_ASKPASS" "The authenticity of host 'box' can't be established.
+Are you sure you want to continue connecting (yes/no/[fingerprint])? ") || exit 255
+[ "$k" = yes ] || { echo "Host key verification failed." >&2; exit 255; }
+p=$("$SSH_ASKPASS" "(me@box) Password: ") || exit 255
+[ "$p" = "it's a \$ecret " ] || { echo "me@box: Permission denied (password)." >&2; exit 255; }
+there"#;
+    let two = Two::new(asks);
+    let w = Window::new(&two);
+    let s = w.state().await;
+    assert_eq!((&s["phase"], &s["kept"]), (&json!("form"), &json!([])));
+    let page = http_get(w.addr, &format!("/{}/connect.html", w.secret), &[]).await;
+    assert_eq!(page.0, 404, "(the test's interface has none)");
+    // what is no computer, and no folder, is said before any `ssh`
+    for (host, path) in [
+        ("-oProxyCommand=x", "x"),
+        ("a b", "x"),
+        ("box", ""),
+        ("box", "/"),
+    ] {
+        let seen = w.state().await["version"].clone();
+        w.post("open", json!({"host": host, "path": path})).await;
+        let s = w.until(|s| s["version"] != seen).await;
+        assert!(s["why"].is_string(), "{host}: {s}");
+    }
+    assert!(!two.at("args").exists());
+
+    let open = json!({"host": "me@box", "path": "notes", "jump": "gate"});
+    // a wrong password: said, and the form again
+    w.post("open", open.clone()).await;
+    let asked = w.answer("yes").await;
+    assert!(asked.starts_with("yes: The authenticity"), "{asked}");
+    assert!(asked.contains("established.\nAre you sure"), "{asked}");
+    let asked = w.answer("wrong").await;
+    assert_eq!(asked, "secret: (me@box) Password:");
+    let s = w.until(|s| s["phase"] == "form").await;
+    assert!(
+        s["why"].as_str().unwrap().contains("Permission denied"),
+        "{s}"
+    );
+    assert_eq!(s["kept"], json!([]));
+    // given up at a question: nothing of it is left running
+    w.post("open", open.clone()).await;
+    w.until(|s| !s["asked"].is_null()).await;
+    let pid = std::fs::read_to_string(two.at("pid")).unwrap();
+    w.post("cancel", json!({})).await;
+    let s = w.until(|s| s["phase"] == "form").await;
+    assert!(s["why"].is_null() && s["asked"].is_null(), "{s}");
+    wait_for("`ssh` ended", || {
+        let there = Command::new("kill").args(["-0", pid.trim()]).output();
+        !there.unwrap().status.success()
+    });
+    // right
+    w.post("open", open.clone()).await;
+    w.answer("yes").await;
+    w.answer("it's a $ecret ").await;
+    let s = w.until(|s| s["phase"] == "open").await;
+    assert_eq!(s["said"], json!(["Welcome to box"]));
+    assert_eq!(s["kept"], json!([open]));
+    let mut events: Vec<String> = Vec::new();
+    while events.last().is_none_or(|l| l != "settled") {
+        events.push(w.said.recv_timeout(Duration::from_secs(20)).unwrap());
+    }
+    assert!(
+        events.contains(&"opened ssh://me@box/~/notes ".to_string()),
+        "{events:?}"
+    );
+    let args = std::fs::read_to_string(two.at("args")).unwrap();
+    assert!(args.contains("-J gate -l me -- box "), "{args}");
+    // no answer is written anywhere
+    let kept = std::fs::read_to_string(two.at("data/remote.json")).unwrap();
+    assert!(!kept.contains("ecret"), "{kept}");
+    // the library's page, at the same address, with the application's keys
+    let mut c = Client::connect_under(w.addr, &w.secret).await;
+    typed(&mut c, "two").await;
+    let note = two.at("there/notes/a b.md");
+    wait_for("saved", || {
+        std::fs::read_to_string(&note).unwrap() == "one\ntwo\n"
+    });
+    // no other way in: the program's own secret is not the page's
+    let ask = format!("/{}/ask", w.secret);
+    let (status, _) = http_post(w.addr, &ask, &[], b"{}", false).await;
+    assert_eq!(status, 405);
+
+    // lost, and refused without a question: the person is asked, once
+    two.ssh(&format!(
+        "case \"$*\" in *BatchMode=yes*) echo 'me@box: Permission denied (password).' >&2; exit 255;; esac\n{asks}"
+    ));
+    let pid = std::fs::read_to_string(two.at("pid")).unwrap();
+    let killed = Command::new("kill").args(["-KILL", pid.trim()]).status();
+    assert!(killed.unwrap().success());
+    w.says("asks");
+    let s = w.until(|s| s["phase"] == "lost").await;
+    assert!(
+        s["why"].as_str().unwrap().contains("Permission denied"),
+        "{s}"
+    );
+    let tries = || {
+        std::fs::read_to_string(two.at("args"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    let before = tries();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(tries(), before);
+    w.post("open", json!({})).await;
+    w.answer("yes").await;
+    w.answer("it's a $ecret ").await;
+    w.until(|s| s["phase"] == "open").await;
+    let mut c = Client::connect_under(w.addr, &w.secret).await;
+    let opened = c.request(json!({"t": "open", "path": "a b.md"})).await;
+    assert_eq!(opened["text"], "one\ntwo\n");
+}
+
 /// The library held by a Panda whose connection was lost without a word is
 /// waited for, not refused.
 #[tokio::test(flavor = "multi_thread")]
@@ -552,4 +767,34 @@ async fn through_openssh_and_a_jump_host() {
     std::fs::write(two.at("known"), &gate_key).unwrap();
     let said = two.refused(&[&url, "--jump", &jump]);
     assert!(said.contains("Host key verification failed"), "{said}");
+
+    // the application's window asks what `ssh` itself does: each new host's
+    // key, and the key's passphrase for each
+    std::fs::remove_file(two.at("known")).unwrap();
+    let config = std::fs::read_to_string(two.at("config")).unwrap();
+    let config = config.replace("StrictHostKeyChecking yes", "StrictHostKeyChecking ask");
+    std::fs::write(two.at("config"), config).unwrap();
+    let locked = Command::new("ssh-keygen")
+        .args(["-q", "-p", "-P", "", "-N", "a phrase", "-f"])
+        .arg(two.at("key"))
+        .status();
+    assert!(locked.unwrap().success());
+    let w = Window::new(&two);
+    let open = json!({
+        "host": format!("127.0.0.1:{}", inner.port),
+        "path": format!("{d}/there/notes"),
+        "jump": jump,
+    });
+    w.post("open", open).await;
+    for port in [gate.port, inner.port] {
+        let asked = w.answer("yes").await;
+        assert!(asked.starts_with("yes: "), "{asked}");
+        assert!(asked.contains(&format!("[127.0.0.1]:{port}")), "{asked}");
+        let asked = w.answer("a phrase").await;
+        assert!(asked.starts_with("secret: Enter passphrase"), "{asked}");
+    }
+    w.until(|s| s["phase"] == "open").await;
+    let mut c = Client::connect_under(w.addr, &w.secret).await;
+    let opened = c.request(json!({"t": "open", "path": "a b.md"})).await;
+    assert_eq!(opened["text"], "one\ntwo\nthree\n");
 }

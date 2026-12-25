@@ -22,6 +22,7 @@ mod elsewhere;
 mod keychain;
 #[cfg(target_os = "macos")]
 mod macos;
+mod remote;
 mod switcher;
 
 #[cfg(not(target_os = "macos"))]
@@ -37,14 +38,11 @@ compile_error!("the launch check's build (`bench`) is the Mac's");
 ))]
 compile_error!("elsewhere than on a Mac the build is one: `--features site`");
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-#[cfg(any(
-    target_os = "macos",
-    all(feature = "site", target_os = "linux")
-))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::time::Duration;
 
 use panda_core::protocol::LibraryKind;
@@ -84,6 +82,9 @@ enum Kind {
     /// Panda's manual, laid out from the program in Panda's own folder and
     /// served read only (DESIGN, "The manual").
     Manual,
+    /// A library of another computer, by its near end's number (`remote`);
+    /// its server's key is its address, `ssh://HOST/PATH`.
+    Remote(u32),
 }
 
 struct Server {
@@ -145,6 +146,10 @@ struct Shell {
     /// What the system gave before that.
     pending: Mutex<Vec<PathBuf>>,
     count: AtomicU32,
+    /// "Open Remote…" (`remote`): the near ends that have no library yet,
+    /// and those that ask the person something, by their number.
+    connecting: Mutex<HashMap<u32, Running>>,
+    asking: Mutex<HashSet<u32>>,
     /// Downloads under way: the address, and where it is kept until the
     /// person says where it goes.
     downloads: Arc<Mutex<HashMap<String, PathBuf>>>,
@@ -289,7 +294,7 @@ fn carry_over(home: &Path, places: &Places) -> Option<String> {
 /// zsh, on Linux sh), as a login and interactive one, asked to say it between two marks (what the
 /// shell's files print around it is left), 10 s at most. `None`: Panda's
 /// own `PATH`.
-#[cfg(any(feature = "github", all(feature = "site", target_os = "linux")))]
+#[cfg(any(feature = "github", target_os = "linux"))]
 fn login_path() -> Option<std::ffi::OsString> {
     use std::io::Read;
     use std::os::unix::ffi::OsStringExt;
@@ -335,6 +340,15 @@ fn login_path() -> Option<std::ffi::OsString> {
 }
 
 fn main() {
+    // (started by `ssh` to ask the person something: DESIGN, "A library over
+    // SSH", "In the applications")
+    if let Some(status) = panda_server::remote::askpass() {
+        std::process::exit(status);
+    }
+    if SANDBOXED {
+        // (its sandbox lets it start no `ssh`)
+        menubar::leave_out("open-remote");
+    }
     #[cfg(target_os = "macos")]
     let (home, places) = {
         let home = std::env::var_os("HOME")
@@ -422,6 +436,8 @@ fn main() {
         ready: AtomicBool::new(false),
         pending: Mutex::new(Vec::new()),
         count: AtomicU32::new(0),
+        connecting: Mutex::new(HashMap::new()),
+        asking: Mutex::new(HashSet::new()),
         downloads: Arc::new(Mutex::new(HashMap::new())),
         menu_actions: Mutex::new(HashMap::new()),
         menu_states: Mutex::new(HashMap::new()),
@@ -543,6 +559,7 @@ fn main() {
                 for s in servers {
                     s.running.stop();
                 }
+                lock(&shell.connecting).clear();
                 system::let_go_all();
             }
             _ => {}
@@ -797,6 +814,8 @@ fn server_for(
         )?,
         Kind::Folder => shell::start(&root, data, ui, settings, hosted)?,
         Kind::Manual => shell::start_manual(&root, data, ui, settings, hosted)?,
+        // (another computer's folder is no path here: `remote`)
+        Kind::Remote(_) => return Err(StartError::Folder(std::io::ErrorKind::NotFound.into())),
     };
     host.serves(running.library(), running.base());
     // (the address holds the secret: said only by a build with the `bench`
@@ -1123,7 +1142,7 @@ fn open_libraries(app: &AppHandle) -> Vec<(PathBuf, LibraryKind)> {
                 Kind::Folder => LibraryKind::Folder,
                 Kind::Drafts => LibraryKind::Panda,
                 Kind::Lone => LibraryKind::File,
-                Kind::Manual => LibraryKind::Folder,
+                Kind::Manual | Kind::Remote(_) => LibraryKind::Folder,
             };
             (root.clone(), kind)
         })
@@ -1304,11 +1323,13 @@ fn key_file_window(app: &AppHandle) -> Option<WebviewWindow> {
 /// The name a library's native tab shows (elsewhere, its windows' titles):
 /// the folder's, "Drafts", a file opened alone's.
 fn library_name(app: &AppHandle, root: &Path) -> String {
-    if lock(&app.state::<Shell>().servers)
+    let kind = lock(&app.state::<Shell>().servers)
         .get(root)
-        .is_some_and(|s| s.kind == Kind::Drafts)
-    {
-        return "Drafts".into();
+        .map(|s| s.kind);
+    match kind {
+        Some(Kind::Drafts) => return "Drafts".into(),
+        Some(Kind::Remote(_)) => return remote::name(root),
+        _ => {}
     }
     root.file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -1435,6 +1456,7 @@ fn closed(app: &AppHandle, label: &str) {
     #[cfg(feature = "bench")]
     eprintln!("bench: closed {label}");
     let shell = app.state::<Shell>();
+    remote::closed(app, label);
     lock(&shell.file_windows).remove(label);
     let Some(win) = lock(&shell.windows).remove(label) else {
         return;
@@ -1617,6 +1639,7 @@ fn app_action(app: &AppHandle, name: &str) {
         "close-window" => close_window(app),
         "open" => choose_file(app),
         "open-folder" => choose_folder(app),
+        "open-remote" => remote::open(app),
         "save" => {
             // a draft asks where it goes; a placed note is saved as it is
             // typed: nothing to do. The person's own files the Drafts
@@ -1831,6 +1854,15 @@ fn save_as(app: &AppHandle, label: &str) {
         );
         return;
     };
+    if matches!(kind_of(app, label), Some(Kind::Remote(_))) {
+        tell(
+            app,
+            "This note is on another computer, where it is saved as you type. Save As… does not \
+             reach there yet: copy its text into a new note instead."
+                .into(),
+        );
+        return;
+    }
     let name = note.rsplit('/').next().unwrap_or(&note).to_string();
     // (said before the panel shows: the launch check reads that Save in
     // the settings file's tab raises none)

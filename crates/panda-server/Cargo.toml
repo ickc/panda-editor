@@ -168,5 +168,10 @@ tokio = { workspace = true, features = ["process", "io-util"] }
 name = "own_ssh_host"
 required-features = ["own-ssh"]
 
+# The desktop applications' "Open Remote…" without its window (the tests')
+[[example]]
+name = "remote_window"
+required-features = ["remote"]
+
 [lints]
 workspace = true

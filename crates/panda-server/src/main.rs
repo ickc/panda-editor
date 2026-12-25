@@ -153,7 +153,7 @@ struct ExportArgs {
 enum Args {
     Open(OpenArgs),
     #[cfg(feature = "remote")]
-    OpenRemote(remote::Remote),
+    OpenRemote(remote::Remote, PathBuf, u16),
     #[cfg(feature = "remote")]
     Connect(ConnectArgs),
     Serve(ServeArgs),
@@ -274,15 +274,19 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
                     .into(),
             );
         }
-        return Ok(Args::OpenRemote(remote::Remote {
+        let remote = remote::Remote {
             target: remote::target(url)?,
             jump: jump.as_deref().map(remote::jump).transpose()?,
             program: remote_panda.as_deref().map(remote::program).transpose()?,
             install: remote_install.unwrap_or_else(installs),
             git,
-            ui: ui.unwrap_or_else(default_ui),
+            application: false,
+        };
+        return Ok(Args::OpenRemote(
+            remote,
+            ui.unwrap_or_else(default_ui),
             port,
-        }));
+        ));
     }
     if jump.is_some() || remote_panda.is_some() || remote_install.is_some() {
         return Err("--jump, --remote-panda and --remote-install go with ssh://HOST/PATH".into());
@@ -373,7 +377,7 @@ async fn run() -> ExitCode {
     let done = match args {
         Args::Open(args) => open_path(args).await,
         #[cfg(feature = "remote")]
-        Args::OpenRemote(remote) => remote::open(remote).await,
+        Args::OpenRemote(remote, ui, port) => remote::open(remote, ui, port).await,
         #[cfg(feature = "remote")]
         Args::Connect(args) => connect(args).await,
         Args::Serve(args) => serve(args).await,
@@ -499,7 +503,10 @@ async fn connect(args: ConnectArgs) -> std::io::Result<()> {
         let (library, note) = open::library_and_note(&asked.path)?;
         // (the page is the other computer's: none is served from here)
         let ui = PathBuf::from("/nonexistent");
-        let config = opened(library, data.clone(), ui, args.settings.clone(), asked.git);
+        let mut config = opened(library, data.clone(), ui, args.settings.clone(), asked.git);
+        if asked.application {
+            config.shell_keys = panda_server::shell::keys(false);
+        }
         Ok((AppState::new(config)?, note))
     })
     .await?;
