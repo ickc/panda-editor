@@ -194,7 +194,7 @@ impl Own {
     /// made to be read otherwise here than there: nothing of one whose kind
     /// and id are not plain (a name twice, a number that is no id), nor of an
     /// answer to what never went over.
-    fn from_there(&self, text: &str, sent: &mut Sent) -> Option<String> {
+    fn given(&self, text: &str, sent: &mut Sent) -> Option<String> {
         let Head { t, id } = head(text)?;
         if t == "settings" {
             return None;
@@ -275,7 +275,7 @@ pub(super) async fn carry(own: Arc<Own>, page: WebSocket, far: hyper::upgrade::U
                 Over::Close(_) => break,
                 _ => continue,
             };
-            let Some(text) = own.from_there(&text, &mut lock(&sent)) else {
+            let Some(text) = own.given(&text, &mut lock(&sent)) else {
                 continue;
             };
             if tx.send(text).await.is_err() {
@@ -347,7 +347,7 @@ mod tests {
             ids: [1, 2].into(),
             hello: Some(1),
         };
-        let given = |text: &str| own.from_there(text, &mut asked());
+        let page = |text: &str| own.given(text, &mut asked());
         for text in [
             r#"{"t":"settings","settings":{"write":{"size":31}}}"#,
             // (read otherwise by the page: the last name counts there)
@@ -362,27 +362,27 @@ mod tests {
             "[]x",
             "",
         ] {
-            assert_eq!(given(text), None, "{text}");
+            assert_eq!(page(text), None, "{text}");
         }
         let deep = format!(
             r#"{{"t":"ok","id":1,"x":{}{}}}"#,
             "[".repeat(200),
             "]".repeat(200)
         );
-        assert_eq!(given(&deep), None);
+        assert_eq!(page(&deep), None);
         for text in [
             r#"{"t":"ok","id":2,"text":"one"}"#,
             r#"{"t":"error","id":1,"code":"io","message":"no"}"#,
             r#"{"t":"saved","path":"a.md","version":3}"#,
         ] {
-            assert_eq!(given(text).as_deref(), Some(text));
+            assert_eq!(page(text).as_deref(), Some(text));
         }
         // an answer is given once, and `hello`'s with this computer's values
         let mut sent = asked();
         let hello = r#"{"t":"ok","id":1,"settings":{"write":{"size":31}},"libraries":true}"#;
-        let v: Value = serde_json::from_str(&own.from_there(hello, &mut sent).unwrap()).unwrap();
+        let v: Value = serde_json::from_str(&own.given(hello, &mut sent).unwrap()).unwrap();
         assert_eq!(v["libraries"], false);
         assert_ne!(v["settings"]["write"]["size"], 31);
-        assert_eq!(own.from_there(hello, &mut sent), None);
+        assert_eq!(own.given(hello, &mut sent), None);
     }
 }
