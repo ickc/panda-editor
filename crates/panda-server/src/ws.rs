@@ -326,6 +326,7 @@ impl Conn {
                         .switcher
                         .as_ref()
                         .is_some_and(|s| s.has_settings()),
+                    places: crate::host::places(self.state.switcher.as_ref()),
                     menus: self
                         .state
                         .switcher
@@ -860,6 +861,27 @@ impl Conn {
             Request::Manual { id } => {
                 self.hosted(id, move |s| s.manual(), |()| Answer::Done {})
                     .await;
+            }
+            // a file's place on the computer (DESIGN, "A file's place on
+            // the computer"): the path checked by the library, then the
+            // application's to show or copy
+            Request::Reveal { id, path } => {
+                let docs = self.state.docs.clone();
+                self.hosted(
+                    id,
+                    move |s| s.reveal(docs.library(), &path),
+                    |()| Answer::Done {},
+                )
+                .await;
+            }
+            Request::CopyPath { id, path, relative } => {
+                let docs = self.state.docs.clone();
+                self.hosted(
+                    id,
+                    move |s| s.copy_path(docs.library(), &path, relative),
+                    |()| Answer::Done {},
+                )
+                .await;
             }
             // what the page's menus say now (DESIGN, "Menus that say their
             // state"): names of the menu bar's table only

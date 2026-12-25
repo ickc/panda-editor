@@ -15,7 +15,10 @@
 //!   its library is in the list the host gave last.
 //! - **Nothing the page sends reaches the host but a token's key**, and
 //!   for the menus, names the menu bar's table has (`menubar::menu_state`).
-//!   No address, path or free text from the page is passed on.
+//!   No address or free text from the page is passed on. For a file's
+//!   place (DESIGN, "A file's place on the computer") the page names a note
+//!   or a folder of its library, and the host is given the path that the
+//!   library made of it once it was checked (`Library::place`).
 //! - **Only what the host allows.** A library is forgotten only when the
 //!   host said it can be, and never the current one; a switch to the
 //!   current library asks nothing of the host.
@@ -23,10 +26,11 @@
 //!   every request does (`ws.rs`, the `Origin` check in `lib.rs`).
 
 use std::collections::HashMap;
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use panda_core::protocol::{ErrorCode, LibraryKind, LibraryRow};
-use panda_core::settings;
+use panda_core::protocol::{ErrorCode, FileManager, LibraryKind, LibraryRow, Places};
+use panda_core::{Library, PathError, settings};
 
 use crate::docs::Refusal;
 
@@ -93,6 +97,22 @@ pub trait Host: Send + Sync + 'static {
     fn manual(&self) -> Result<(), String> {
         Err(NO_MANUAL.to_string())
     }
+    /// The file manager the application shows a file in ([`Host::reveal`]),
+    /// where it can: the page then offers that, and to copy a path
+    /// ([`Host::copy`]). None by default (a phone's application).
+    fn file_manager(&self) -> Option<FileManager> {
+        None
+    }
+    /// Shows `path`, a file or a folder that is there, selected in its
+    /// folder in the file manager. Never opens or runs it. `Err`: one
+    /// sentence.
+    fn reveal(&self, _path: &Path) -> Result<(), String> {
+        Err(NO_FILE_MANAGER.to_string())
+    }
+    /// Puts `text`, a path, on the clipboard. `Err`: one sentence.
+    fn copy(&self, _text: &str) -> Result<(), String> {
+        Err(NO_FILE_MANAGER.to_string())
+    }
     /// Whether the application has menus that say the page's state
     /// (DESIGN, "Menus that say their state"): the page then tells it
     /// ([`Host::menus`]). None by default.
@@ -120,6 +140,26 @@ pub const NO_SETTINGS: &str = "Panda opens its settings file in the desktop appl
 
 /// Why the manual is not opened where the application has none.
 pub const NO_MANUAL: &str = "Panda’s manual opens from the desktop application’s Help menu.";
+
+/// Why a file is not shown in its folder where the application cannot.
+pub const NO_FILE_MANAGER: &str = "A file is shown in its folder by the desktop application only.";
+
+/// What the page can do with a file's place (`hello`'s `places`; DESIGN,
+/// "A file's place on the computer"): with an application around the
+/// server, what that application does; in a browser, whose server may be on
+/// another computer, only what needs no more than the page has.
+pub(crate) fn places(switcher: Option<&Switcher>) -> Option<Places> {
+    match switcher {
+        None => Some(Places {
+            file_manager: None,
+            separator: MAIN_SEPARATOR,
+        }),
+        Some(s) => s.host.file_manager().map(|manager| Places {
+            file_manager: Some(manager),
+            separator: manager.separator(),
+        }),
+    }
+}
 
 /// A row of the list the page was given last.
 #[derive(Clone, Debug)]
@@ -251,6 +291,53 @@ impl Switcher {
             return Err((ErrorCode::NoLibraries, NO_SETTINGS.to_string()));
         }
         self.host.settings().map_err(|why| (ErrorCode::Io, why))
+    }
+
+    /// The place of the note or the folder `rel` of `library`, checked,
+    /// where the application has a file manager.
+    fn place(&self, library: &Library, rel: &str) -> Result<(FileManager, PathBuf), Refusal> {
+        let manager = self
+            .host
+            .file_manager()
+            .ok_or_else(|| (ErrorCode::NoLibraries, NO_FILE_MANAGER.to_string()))?;
+        let path = library.place(rel).map_err(|e| {
+            let why = match &e {
+                PathError::NotFound => format!("{rel} is not there any more."),
+                e => format!("{rel}: {e}"),
+            };
+            (e.code(), why)
+        })?;
+        Ok((manager, path))
+    }
+
+    /// The note or the folder `rel` of `library`, shown by the application
+    /// in its folder.
+    pub(crate) fn reveal(&self, library: &Library, rel: &str) -> Result<(), Refusal> {
+        let (_, path) = self.place(library, rel)?;
+        self.host.reveal(&path).map_err(|why| (ErrorCode::Io, why))
+    }
+
+    /// The path of the note or the folder `rel` of `library`, put on the
+    /// clipboard by the application: its path in the library (`relative`)
+    /// as the system writes one, or the whole.
+    pub(crate) fn copy_path(
+        &self,
+        library: &Library,
+        rel: &str,
+        relative: bool,
+    ) -> Result<(), Refusal> {
+        let (manager, path) = self.place(library, rel)?;
+        let text = if relative {
+            rel.replace('/', &manager.separator().to_string())
+        } else {
+            path.to_str()
+                .ok_or_else(|| {
+                    let why = "The library’s path is not text, so it cannot be copied.";
+                    (ErrorCode::Io, why.to_string())
+                })?
+                .to_string()
+        };
+        self.host.copy(&text).map_err(|why| (ErrorCode::Io, why))
     }
 
     /// Whether the application's menus follow the page's state.
