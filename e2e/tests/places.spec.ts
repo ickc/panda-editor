@@ -55,7 +55,7 @@ async function open(page: Page, project: string): Promise<void> {
   const { url, library } = own(project);
   fs.mkdirSync(path.join(library, FOLDER), { recursive: true });
   fs.writeFileSync(path.join(library, NOTE), "# A note\n");
-  await page.goto(`${url}/${hrefOf(NOTE)}`);
+  await page.goto(`${url}${hrefOf(NOTE)}`);
   await expect.poll(() => editorDoc(page)).toBe("# A note\n");
   await expect(item(page, NOTE)).toBeVisible();
 }
@@ -184,7 +184,7 @@ test("in a browser: the path in the library alone, which the page copies; no key
   const all = await labels(page);
   expect(all.filter((l) => /Reveal|Path|Containing/.test(l))).toEqual(["Copy Relative Path"]);
   // (no key: the browser's own, and Safari's)
-  await expect(menuItem(page, "Copy Relative Path").locator(".keys")).toHaveCount(0);
+  await expect(menuItem(page, "Copy Relative Path").locator(".keys")).toHaveText("");
   await menuItem(page, "Copy Relative Path").click();
   await expect(said(page)).toHaveText(`Copied: ${note}`);
   // what is on the clipboard, by pasting it
