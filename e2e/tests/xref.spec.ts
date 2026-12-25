@@ -7,7 +7,7 @@ import { expect, type Page } from "@playwright/test";
 
 import { docName, hrefOf, openDoc, preview, test, writeDoc } from "./helpers";
 
-const body = `Refs: @fig:a; [see @fig:two, left]; @fig:r; [-@tbl:t]; @eq:b; [@eq:rows]; \\eqref{eq:b}; @thm; @sec:two; [the link to @fig:a](#fig:a); @fig:nowhere; [@fig:a; @key].
+const body = `Refs: @fig:a; [see @fig:two, left]; @fig:r; [-@tbl:t]; @eq:b; [@eq:rows]; @eq:raw; \\eqref{eq:b}; @thm; @sec:two; [the link to @fig:a](#fig:a); @fig:nowhere; [@fig:a; @key].
 
 ![One](a.png){#fig:a}
 
@@ -32,6 +32,8 @@ Both.
 
 $$\\begin{align} c &= d \\label{eq:rows} \\\\ e &= f \\end{align}$$
 
+\\begin{align} g &= h \\label{eq:raw} \\end{align}
+
 ::: {#thm .Theorem}
 True.
 :::
@@ -53,13 +55,13 @@ async function shown(page: Page, selector: string): Promise<string[]> {
 }
 
 const refs = (figure: string, two: string) =>
-  `Refs: Figure ${figure}; (see Figure ${two}, left); Figure ${two}b; 1.1; Equation (1.1); (Equation (1.2)); (1.1); Theorem 1.1; ` +
+  `Refs: Figure ${figure}; (see Figure ${two}, left); Figure ${two}b; 1.1; Equation (1.1); (Equation (1.2)); Equation (1.4); (1.1); Theorem 1.1; ` +
   `Section 1; the link to Figure ${figure}; @fig:nowhere; [@fig:a; @key].`;
 
 test("numbers and references are the page's to count", async ({ page }, info) => {
   const name = docName(info, "xref");
   writeDoc(name, head + body);
-  await openDoc(page, name, head + body);
+  await page.goto(hrefOf(name));
   const first = async () => (await shown(page, "body > p"))[0];
   await expect.poll(first).toBe(refs("0.1", "1.1"));
   expect(await shown(page, "figcaption, caption")).toEqual(["Figure 0.1: One", "(a) Left", "(b) Right", "Figure 1.1: Both.", "Table 1.1: Table"]);
@@ -83,7 +85,7 @@ test("numbers and references are the page's to count", async ({ page }, info) =>
   expect(made).toEqual(["figure"]);
   await page.keyboard.insertText("# New\n\n");
   await expect.poll(first).toBe(
-    refs("1.1", "2.1").replace("; 1.1;", "; 2.1;").replace("Equation (1.1)", "Equation (2.1)").replace("(1.2)", "(2.2)").replace("; (1.1)", "; (2.1)").replace("Theorem 1.1", "Theorem 2.1").replace("Section 1", "Section 2"),
+    refs("1.1", "2.1").replace("; 1.1;", "; 2.1;").replace("Equation (1.1)", "Equation (2.1)").replace("(1.2)", "(2.2)").replace("(1.4)", "(2.4)").replace("; (1.1)", "; (2.1)").replace("Theorem 1.1", "Theorem 2.1").replace("Section 1", "Section 2"),
   );
 });
 

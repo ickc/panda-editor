@@ -623,6 +623,7 @@ This is before the page is painted, so no wrong number is seen, and outside the 
 
 - **Equations** go to MathJax as `equation` with a `\label`, and MathJax numbers them.
   `xref.ts` says what comes before a number (`2.`), the typesetter starts its count again where that changes, and the references are written when the labels are known; until then they show `?`.
+- **An equation in raw TeX** (`\begin{align}`) is counted too: MathJax numbers it, in the same count.
 - **A citation** is sent twice, as it was written and with places for the names and numbers, and the style sheet shows one: the second when every id in it is in the note.
 - The counting is pandoc-xref's, written a second time: `ui/tests/xref.test.mjs` has its rules, and `e2e/tests/xref.spec.ts` a document of every kind.
 - It costs a key 4 ms in a note of 2,500 blocks and 18 ms in one of 10,000 with 3,000 references (Chromium).
