@@ -34,7 +34,9 @@ fn script(file: &Path, text: &str) {
 
 impl Two {
     /// `ssh`: the stand-in's body, after `ARGS` is written down and `$last`
-    /// is the command asked for.
+    /// is the command asked for; `there` becomes that command (`exec`, which
+    /// some shells do of themselves and dash does not), so that killing the
+    /// stand-in ends the far end, as the end of `ssh` does.
     fn new(ssh: &str) -> Two {
         let two = Two {
             dir: tempfile::tempdir().unwrap(),
@@ -59,7 +61,7 @@ impl Two {
         let head = format!(
             "D='{d}'\nprintf '%s\\n' \"$*\" >> \"$D/args\"\nfor last; do :; done\n\
              echo $$ > \"$D/pid\"\n\
-             there() {{ exec env -i HOME=\"$D/there\" PATH=/usr/bin:/bin sh -c \"$last\"; }}\n"
+             there() {{ exec env -i HOME=\"$D/there\" PATH=/usr/bin:/bin sh -c \"exec $last\"; }}\n"
         );
         // (written whole, then put in place: a try may be starting it)
         script(&self.at("bin/ssh.new"), &format!("{head}{body}"));
