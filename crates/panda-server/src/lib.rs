@@ -295,17 +295,25 @@ fn lock_folder(dir: &Path) -> std::io::Result<Option<Lock>> {
         },
         false => None,
     };
-    Ok(Some(Lock {
-        _owner: owner,
-        _file: file,
-    }))
+    Ok(Some(Lock { owner, file }))
 }
 
 /// A data folder that is one server's ([`lock_folder`]).
 struct Lock {
-    // (let go of before the lock is)
-    _owner: Option<owner::Owner>,
-    _file: Option<File>,
+    owner: Option<owner::Owner>,
+    file: Option<File>,
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // (let go of before the lock is)
+        self.owner = None;
+        // said, not left to the file's closing: a process that this one is
+        // starting has the file too, until its program runs
+        if let Some(file) = &self.file {
+            let _ = file.unlock();
+        }
+    }
 }
 
 impl AppState {
@@ -1378,5 +1386,22 @@ impl Interface {
             }
             Err(e) => refusal(&e),
         }
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+
+    #[test]
+    fn a_librarys_lock_ends_with_its_server_whatever_still_has_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = lock_folder(dir.path()).unwrap().unwrap();
+        // (as a process this one starts has it, until its program runs)
+        let childs = lock.file.as_ref().unwrap().try_clone().unwrap();
+        assert!(lock_folder(dir.path()).is_err());
+        drop(lock);
+        assert!(lock_folder(dir.path()).is_ok());
+        drop(childs);
     }
 }
