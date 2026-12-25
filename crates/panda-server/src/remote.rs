@@ -141,7 +141,8 @@ pub fn target(url: &str) -> Result<Target, String> {
 /// `[USER@]HOST[:PORT]` by the rule of a repository's address (never an
 /// option of `ssh`'s).
 fn host_of(host: &str) -> Option<Address> {
-    address(&format!("ssh://{host}/x")).ok()
+    // (what follows a slash would be the path, which is not looked at)
+    (!host.contains('/')).then(|| address(&format!("ssh://{host}/x")).ok())?
 }
 
 /// `%XX` decoded, as Git does; as it is when that is not a text.
@@ -548,8 +549,17 @@ impl Remote {
         if let Some(path) = path {
             command.env("PATH", path);
         }
-        if let Ask::Page(window) = ask {
-            command.envs(window.environment());
+        match ask {
+            Ask::Page(window) => {
+                command.envs(window.environment());
+            }
+            // (`BatchMode` does not reach the `ssh` that `ssh` starts for a
+            // jump host: what it asks is answered by nothing)
+            Ask::Nobody => {
+                command.env("SSH_ASKPASS", "false");
+                command.env("SSH_ASKPASS_REQUIRE", "force");
+            }
+            Ask::Terminal => {}
         }
         // (no console window beside the application's)
         #[cfg(windows)]
@@ -883,8 +893,14 @@ const ANSWER_HEADERS: &[&str] = &[
 
 /// A policy added to the answer's own (a browser holds a page to both): a
 /// page that comes over has no origin, whatever the other computer says, so
-/// it is never one of this machine's.
-const SEALED: HeaderValue = HeaderValue::from_static("sandbox allow-scripts");
+/// it is never one of this machine's. Nor does it run a script, but in the
+/// Site view, whose address holds no secret.
+fn sealed(path: &str) -> HeaderValue {
+    HeaderValue::from_static(match path.starts_with("/site/") {
+        true => "sandbox allow-scripts",
+        false => "sandbox",
+    })
+}
 
 fn only(from: &HeaderMap, names: &[&'static str]) -> HeaderMap {
     let mut to = HeaderMap::new();
@@ -914,6 +930,12 @@ impl Near {
             return none();
         };
         let (mut parts, body) = req.into_parts();
+        // (this computer's part of the page is asked through it: for the
+        // page alone, never for what the other computer had it show)
+        if parts.uri.path() == "/ws" && !crate::same_origin(&parts.headers) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        let sealed = sealed(parts.uri.path());
         let socket = match parts.uri.path() {
             "/ws" => match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
                 Ok(socket) => Some(socket),
@@ -946,7 +968,7 @@ impl Near {
         *res.status_mut() = parts.status;
         *res.headers_mut() = only(&parts.headers, ANSWER_HEADERS);
         res.headers_mut()
-            .append(header::CONTENT_SECURITY_POLICY, SEALED);
+            .append(header::CONTENT_SECURITY_POLICY, sealed);
         res
     }
 }
@@ -1054,7 +1076,15 @@ mod tests {
         for bad in ["", "-x", "a b", "$(x)", "a;b", "a'b"] {
             assert!(program(bad).is_err(), "{bad}");
         }
-        for bad in ["", "-oProxyCommand=x", "a,,b", "a b", "a,-J"] {
+        for bad in [
+            "",
+            "-oProxyCommand=x",
+            "a,,b",
+            "a b",
+            "a,-J",
+            "x/;touch x;@gate",
+            "gate/",
+        ] {
             assert!(jump(bad).is_err(), "{bad}");
         }
     }

@@ -11,6 +11,7 @@
 //! comes back, `hello`'s answer is given this computer's values, and the
 //! other one's settings are left out.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -38,8 +39,8 @@ use crate::user::{self, UserFile};
 const OVER_MAX: usize = 512 << 20;
 
 /// The messages on their way to the page before the connection is read no
-/// further.
-const WAITING: usize = 32;
+/// further: one, since each may be as large as that.
+const WAITING: usize = 1;
 
 /// This computer's part of the pages of one near end.
 pub(crate) struct Own {
@@ -79,6 +80,14 @@ struct Head {
 
 fn head(text: &str) -> Option<Head> {
     serde_json::from_str(text).ok()
+}
+
+/// The page's requests that went over, by their ids, and which of them is
+/// `hello`.
+#[derive(Default)]
+struct Sent {
+    ids: HashSet<u64>,
+    hello: Option<u64>,
 }
 
 /// The requests that may be this computer's to answer.
@@ -181,6 +190,29 @@ impl Own {
         }
     }
 
+    /// What the page is given of the other computer's message, which may be
+    /// made to be read otherwise here than there: nothing of one whose kind
+    /// and id are not plain (a name twice, a number that is no id), nor of an
+    /// answer to what never went over.
+    fn from_there(&self, text: &str, sent: &mut Sent) -> Option<String> {
+        let Head { t, id } = head(text)?;
+        if t == "settings" {
+            return None;
+        }
+        if let Some(id) = id {
+            if !sent.ids.remove(&id) {
+                return None;
+            }
+            if sent.hello == Some(id) {
+                sent.hello = None;
+                if t == "ok" {
+                    return self.hello(text);
+                }
+            }
+        }
+        Some(text.to_string())
+    }
+
     /// `hello`'s answer with what is this computer's in the other one's
     /// place.
     fn hello(&self, text: &str) -> Option<String> {
@@ -223,8 +255,7 @@ pub(super) async fn carry(own: Arc<Own>, page: WebSocket, far: hyper::upgrade::U
     let (mut to_page, mut from_page) = page.split();
     let (tx, mut rx) = mpsc::channel::<String>(WAITING);
     let mut told = own.pages.page();
-    // the `hello` whose answer is awaited
-    let hello = Mutex::new(None);
+    let sent = Mutex::new(Sent::default());
     let answers = async {
         loop {
             let text = tokio::select! {
@@ -244,13 +275,8 @@ pub(super) async fn carry(own: Arc<Own>, page: WebSocket, far: hyper::upgrade::U
                 Over::Close(_) => break,
                 _ => continue,
             };
-            let text = match head(&text) {
-                Some(Head { t, .. }) if t == "settings" => continue,
-                Some(Head { t, id }) if t == "ok" && id.is_some() && id == *lock(&hello) => {
-                    *lock(&hello) = None;
-                    own.hello(&text).unwrap_or_else(|| text.to_string())
-                }
-                _ => text.to_string(),
+            let Some(text) = own.from_there(&text, &mut lock(&sent)) else {
+                continue;
             };
             if tx.send(text).await.is_err() {
                 break;
@@ -273,10 +299,12 @@ pub(super) async fn carry(own: Arc<Own>, page: WebSocket, far: hyper::upgrade::U
             };
             let answer = match own.mine(&text) {
                 None => {
-                    if let Some(Head { t, id }) = head(&text)
-                        && t == "hello"
-                    {
-                        *lock(&hello) = id;
+                    if let Some(Head { t, id: Some(id) }) = head(&text) {
+                        let mut sent = lock(&sent);
+                        sent.ids.insert(id);
+                        if t == "hello" {
+                            sent.hello = Some(id);
+                        }
                     }
                     let over = Utf8Bytes::from(text.as_str());
                     if to_far.send(Over::Text(over)).await.is_err() {
@@ -305,5 +333,56 @@ pub(super) async fn carry(own: Arc<Own>, page: WebSocket, far: hyper::upgrade::U
         () = answers => {}
         () = comes => {}
         () = goes => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_other_computer_gives_no_settings_and_no_answer_unasked() {
+        let own = Own::new(None, None, Vec::new(), None);
+        let asked = || Sent {
+            ids: [1, 2].into(),
+            hello: Some(1),
+        };
+        let given = |text: &str| own.from_there(text, &mut asked());
+        for text in [
+            r#"{"t":"settings","settings":{"write":{"size":31}}}"#,
+            // (read otherwise by the page: the last name counts there)
+            r#"{"t":"x","t":"settings","settings":{"write":{"size":31}}}"#,
+            r#"{"t":"x","\u0074":"settings"}"#,
+            r#"{"t":"error","t":"ok","id":1,"settings":{}}"#,
+            r#"{"t":"ok","id":7,"id":1,"settings":{}}"#,
+            r#"{"t":"ok","id":1.0,"settings":{}}"#,
+            r#"{"t":"ok","id":1e0,"settings":{}}"#,
+            r#"{"t":"ok","id":"1"}"#,
+            r#"{"t":"ok","id":3,"libraries":[]}"#,
+            "[]x",
+            "",
+        ] {
+            assert_eq!(given(text), None, "{text}");
+        }
+        let deep = format!(
+            r#"{{"t":"ok","id":1,"x":{}{}}}"#,
+            "[".repeat(200),
+            "]".repeat(200)
+        );
+        assert_eq!(given(&deep), None);
+        for text in [
+            r#"{"t":"ok","id":2,"text":"one"}"#,
+            r#"{"t":"error","id":1,"code":"io","message":"no"}"#,
+            r#"{"t":"saved","path":"a.md","version":3}"#,
+        ] {
+            assert_eq!(given(text).as_deref(), Some(text));
+        }
+        // an answer is given once, and `hello`'s with this computer's values
+        let mut sent = asked();
+        let hello = r#"{"t":"ok","id":1,"settings":{"write":{"size":31}},"libraries":true}"#;
+        let v: Value = serde_json::from_str(&own.from_there(hello, &mut sent).unwrap()).unwrap();
+        assert_eq!(v["libraries"], false);
+        assert_ne!(v["settings"]["write"]["size"], 31);
+        assert_eq!(own.from_there(hello, &mut sent), None);
     }
 }

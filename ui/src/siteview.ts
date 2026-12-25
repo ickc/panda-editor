@@ -34,7 +34,7 @@ import { EditorView, type ViewUpdate } from "@codemirror/view";
 import { atEnd } from "./follow";
 import type { Pane } from "./layout";
 import type { ServerEvent } from "./protocol";
-import { frameMessage, headingIds, headOf, linkTarget } from "./sitemsg";
+import { frameMessage, headingIds, headOf, isSiteFrame, linkTarget } from "./sitemsg";
 import { headingsIn } from "./spans";
 import { syntaxOf } from "./styling";
 
@@ -285,7 +285,7 @@ export class SiteView {
       this.hooks.notice(path, "site", e.slow === true ? e.failed : `The Site view could not make this page: ${e.failed}${kept}`);
       return;
     }
-    if (e.html === undefined) return;
+    if (e.html === undefined || !isSiteFrame(e.frame)) return;
     this.hooks.notice(path, "site", "");
     this.since = performance.now();
     const page: Loaded = { frame: e.frame, url: e.url ?? "", html: e.html, version: e.version };

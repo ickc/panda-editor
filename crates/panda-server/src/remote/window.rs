@@ -215,6 +215,10 @@ impl Window {
     /// page's.
     pub(super) async fn answer(&self, req: &mut Request) -> Option<Response> {
         let path = req.uri().path().strip_prefix("/connect/")?.to_string();
+        // (never for what the other computer had the page show)
+        if req.method() == Method::POST && !crate::same_origin(req.headers()) {
+            return Some(StatusCode::FORBIDDEN.into_response());
+        }
         let res = match (req.method(), path.as_str()) {
             (&Method::GET, "state") => {
                 let seen = req.uri().query().and_then(|q| q.parse().ok());
@@ -463,10 +467,10 @@ fn key_of(target: &Target) -> String {
 }
 
 /// A question as it is shown: `ssh`'s words and the other computer's, the
-/// lines kept.
+/// lines kept but the empty ones, which would push who asks out of sight.
 fn asked_text(text: &str) -> String {
-    let lines = text.lines().map(|l| clean(l, 300));
-    let lines: Vec<String> = lines.take(LINES).collect();
+    let lines = text.lines().map(|l| clean(l, 300).trim_end().to_string());
+    let lines: Vec<String> = lines.filter(|l| !l.is_empty()).take(LINES).collect();
     lines.join("\n").trim().to_string()
 }
 
@@ -600,6 +604,15 @@ fn ask(at: &str, text: &str, hint: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_does_not_hide_who_asks_it() {
+        let asked = format!(
+            "(me@box) {}Enter passphrase:\n1. Push\n",
+            "\n \n".repeat(45)
+        );
+        assert_eq!(asked_text(&asked), "(me@box)\nEnter passphrase:\n1. Push");
+    }
 
     #[test]
     fn the_computers_connected_to_are_kept_the_latest_first() {

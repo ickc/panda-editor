@@ -49,14 +49,27 @@ pub fn only_mine(path: &Path) -> io::Result<()> {
 }
 
 /// Makes the folder `dir` of the data folder (and those above it) if it is
-/// missing. On Windows one made in a place that others may read or write
-/// (another drive's folders give every account of the machine both, unless
-/// they say otherwise) is made the person's alone; where the disk keeps no
-/// such thing, it is made all the same, and what is returned says so.
+/// missing. One made where others may read or write (Unix's usual mode; on
+/// Windows another drive's folders, which give every account of the machine
+/// both, unless they say otherwise) is made the person's alone; where the
+/// disk keeps no such thing, it is made all the same, and what is returned
+/// says so. One that is there is the person's to share.
 pub fn make_folder(dir: &Path) -> io::Result<Option<String>> {
     let there = dir.is_dir();
+    made(dir, !there)
+}
+
+/// The same for a library's own folder in the data folder, which holds its
+/// notes' text and is nobody's to share: made the person's alone on Unix
+/// where it is there already too.
+pub fn make_library_folder(dir: &Path) -> io::Result<Option<String>> {
+    let there = dir.is_dir();
+    made(dir, cfg!(unix) || !there)
+}
+
+fn made(dir: &Path, mine: bool) -> io::Result<Option<String>> {
     fs::create_dir_all(dir)?;
-    if cfg!(windows) && !there && others(dir)? != Others::default() {
+    if mine && others(dir)? != Others::default() {
         return Ok(only_mine(dir).err().map(|e| {
             format!(
                 "others who use this computer may read and change Panda’s data in {} ({e})",
@@ -90,6 +103,22 @@ mod tests {
         only_mine(&f).unwrap();
         assert_eq!(others(&f).unwrap(), may(false, false));
         assert_eq!(fs::read(&f).unwrap(), b"x");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_librarys_folder_is_the_persons_alone() {
+        let d = tempfile::tempdir().unwrap();
+        access(d.path(), Access::OthersRead);
+        let data = d.path().join("data");
+        assert_eq!(make_folder(&data).unwrap(), None);
+        assert_eq!(others(&data).unwrap(), Others::default());
+        // one that is there is the person's to share, but not a library's
+        access(&data, Access::OthersRead);
+        assert_eq!(make_folder(&data).unwrap(), None);
+        assert!(others(&data).unwrap().read);
+        assert_eq!(make_library_folder(&data).unwrap(), None);
+        assert_eq!(others(&data).unwrap(), Others::default());
     }
 
     /// A data folder where others may write (`--data D:\\panda`).

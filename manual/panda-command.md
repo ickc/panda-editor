@@ -53,7 +53,8 @@ Where a password or a code is needed for that, Panda waits for you to press Ente
 - **"Too different to talk"**: one of the two Pandas is older.
   Where Panda fetched it itself, remove `~/.local/share/panda-remote` there, and it is fetched again.
 - **A key for this alone**: in `~/.ssh/authorized_keys` on the other computer, put `restrict,command="panda connect"` before the key, with the whole path of `panda`.
-  That key can then open libraries, and nothing else.
+  That key then starts Panda and nothing else.
+  Guard it all the same: with Panda it can read and change any folder of your account there.
 
 ## Where Panda keeps things
 

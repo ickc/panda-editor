@@ -223,9 +223,23 @@ async fn a_note_of_another_computer_is_read_typed_in_and_saved_there() {
     // whatever comes over is in a sandbox of this end's own
     let (_, body) = near.get("/library/x.html", &[]).await;
     assert!(
-        body.contains("content-security-policy: sandbox allow-scripts\r\n"),
+        body.contains("content-security-policy: sandbox\r\n") && !body.contains("allow-scripts"),
         "{body}"
     );
+    // and may not ask as the page does, though it knew the address
+    let ws = format!("/{}/ws", near.secret);
+    let same = format!("http://{}", near.addr);
+    for (origin, status) in [("null", 403), ("http://evil.example", 403), (&same, 101)] {
+        let headers = [
+            ("Origin", origin),
+            ("Upgrade", "websocket"),
+            ("Connection", "Upgrade"),
+            ("Sec-WebSocket-Version", "13"),
+            ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="),
+        ];
+        let got = http_get(near.addr, &ws, &headers).await;
+        assert_eq!(got.0, status, "{origin}: {}", got.1);
+    }
     // nothing outside the secret path, nothing under another name
     for path in ["/", "/ws", "/library/a%20b.md", "/healthz"] {
         assert_eq!(http_get(near.addr, path, &[]).await.0, 404, "{path}");
@@ -597,7 +611,12 @@ impl Window {
     async fn post(&self, what: &str, body: serde_json::Value) {
         let path = format!("/{}/connect/{what}", self.secret);
         let body = body.to_string();
-        let (status, said) = http_post(self.addr, &path, &[], body.as_bytes(), false).await;
+        let other = [("Origin", "null")];
+        let (status, _) = http_post(self.addr, &path, &other, body.as_bytes(), false).await;
+        assert_eq!(status, 403);
+        let origin = format!("http://{}", self.addr);
+        let page = [("Origin", origin.as_str())];
+        let (status, said) = http_post(self.addr, &path, &page, body.as_bytes(), false).await;
         assert_eq!(status, 204, "{said}");
     }
 

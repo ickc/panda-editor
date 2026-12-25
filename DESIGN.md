@@ -874,16 +874,20 @@ browser ─ HTTP/1.1, loopback, a secret path ─ panda open ═ ssh ═ panda c
   It opens no port, and serves this one connection.
 - **The path is never in a command line.** `ssh` is asked for one command, `panda connect`; which folder is said over the connection.
   So any name of a folder will do, and a key can be allowed that command alone: `restrict,command="panda connect"`.
+  That is no confinement: who holds the key may open and change any folder of the account.
 - **Nothing is forwarded**, whatever `~/.ssh/config` asks for other logins: no agent, no X11, no port.
 - **The other computer is not trusted with this one.**
   The page is always this computer's own files.
-  Of what comes over, only named headers are given on, and a `sandbox` policy is added to every answer: a cookie, or a page with an origin of this machine's, cannot come from there.
+  Of what comes over, only named headers are given on, and a `sandbox` policy is added to every answer: a cookie, a script, or a page with an origin of this machine's, cannot come from there.
+  The Site view's pages alone run scripts, at an address without the secret.
+  The near end takes the page's requests from its own page only (`Origin`), as the server does.
   A browser's cookies for 127.0.0.1 are every port's, so none is sent over.
   A secret path, new at each run, keeps out the other accounts and programs of this computer.
 - **A connection lost is made again.** Each end asks after 10 s of silence whether the other is there, and gives it up after 20 s more; the page keeps what is typed, as when a server restarts.
   The far end saves when its connection ends, and a library still held by the last one is waited for (45 s).
 - **Signing in is tried again by itself only where nothing need be asked.**
   A refusal stops the trying until the person presses Enter: a computer's guards shut out who fails again and again.
+  (`BatchMode` does not reach the `ssh` of a jump host, so what that one asks then is answered by nothing.)
 - `--jump HOST` is `ssh -J`; a `ProxyJump` in `~/.ssh/config` needs no option.
 - Before HTTP/2 each end says one line of JSON with the number of this way of talking (`remote::WIRE`); what a shell prints at its start is skipped.
   Two that differ say so.
@@ -903,6 +907,7 @@ The library's own (`.panda/library.toml`) come with it.
 - The page has one WebSocket and speaks as to any server; **the near end reads its messages** (`remote/page.rs`) and answers itself what is this computer's: the settings and the keymap, changed or watched; what the page remembers on this device; and what the application does (the library switcher, the settings file, the manual, the menus' state).
   `hello`'s answer is given this computer's values on its way back.
 - **None of it goes over**: the other computer learns no name of a library here, and can ask nothing of the application.
+  A message of its that could be read in two ways, or that answers what it was not asked, is not given on.
 - The library's tabs and last note stay with the library, and so does the address of its Jupyter server, which the other computer connects to.
 - One thing is sent: the name and address for commits (`git` in the settings), used there where git names no one.
 - The other computer's `settings.json` and `keymap.json` are not read for the page.
@@ -918,6 +923,7 @@ File > Open Remote… (`remote/window.rs`; `crates/panda-app/src/remote.rs`), on
 - **`ssh` asks through its `SSH_ASKPASS`**, which is the application's own program started again (`askpass`).
   It hands the question to the near end, under a secret that opens nothing else, and prints the answer.
   An answer is kept nowhere, and a question ends with its `ssh`.
+  The computer's name stays in sight above the question, whose words may be the other computer's.
 - **What is kept** is where the person connected: the last ten computers, folders and jump hosts (`remote.json`).
   They are in the library switcher and in Open Recent by their addresses, `ssh://box/~/notes`, in the switcher with an icon of their own; chosen, the small window connects at once.
   The next launch opens none of them by itself: it might ask for a code.

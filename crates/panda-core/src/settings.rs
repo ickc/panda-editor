@@ -494,7 +494,8 @@ pub fn library_data_dir(
     let data = paths::real(&to_be).map_err(|e| Io(format!("{}: {e}", to_be.display())))?;
     refuse_nesting(&data, library).map_err(Refused)?;
     let (dir, note) = history_folder(&data, library, id);
-    let own = private::make_folder(&dir).map_err(|e| Io(format!("{}: {e}", dir.display())))?;
+    let own =
+        private::make_library_folder(&dir).map_err(|e| Io(format!("{}: {e}", dir.display())))?;
     Ok((dir, note.or(open).or(own)))
 }
 
