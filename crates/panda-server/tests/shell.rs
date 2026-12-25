@@ -272,6 +272,27 @@ async fn page(base: &str) -> Client {
     c
 }
 
+/// The first launch of all, with nothing to open: Drafts, whose window shows
+/// the settings file too, before anything has made that file's folder.
+#[test]
+fn drafts_open_at_the_first_launch() {
+    let home = tempfile::tempdir().unwrap();
+    let drafts = home.path().join("Drafts");
+    std::fs::create_dir(&drafts).unwrap();
+    let data = home.path().join("data");
+    let running = shell::start_drafts(
+        &drafts,
+        data.clone(),
+        "/nonexistent".into(),
+        Some(data.join("settings.json")),
+        Duration::from_secs(10),
+        home.path().join("tmp"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(running.new_note().unwrap(), "Untitled.md");
+}
+
 /// Drafts' rule (DESIGN, "Windows, tabs and drafts"; `shell::start_drafts`):
 /// a draft a page let go of (its tab closed, its connection gone) and no
 /// page followed again for the idle time goes to the trash when it is

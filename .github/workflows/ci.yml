@@ -69,6 +69,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with: { workspaces: panda-editor, cache-on-failure: true }
       - run: cargo test --workspace --locked --no-fail-fast --features panda-server/own-ssh
+        # (the test of a library over SSH through OpenSSH itself: not left out here)
+        env: { PANDA_NEEDS_SSHD: "${{ matrix.platform == 'linux-64' && '1' || '' }}" }
       # (the code for Windows is compiled nowhere else)
       - name: clippy
         if: ${{ !cancelled() && matrix.platform == 'win-64' }}

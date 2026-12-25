@@ -26,6 +26,36 @@ If the folder is a git repository, commit the `library.toml` in there: it holds 
 With [Tailscale](https://tailscale.com), `panda open --tailnet 443 FOLDER` also shows the folder at `https://MACHINE.TAILNET/`, to your own login on your own devices only.
 It is taken back when Panda stops.
 
+## A folder on another computer, over SSH
+
+If you can reach a computer with `ssh`, you can open a folder there and edit it in the browser here:
+
+```sh
+panda open ssh://HOST/~/notes
+```
+
+`HOST` is what you would type after `ssh`, with `USER@` before it or `:PORT` after it if needed; `/~/` is your home folder there, and `ssh://HOST/srv/notes` is `/srv/notes`.
+If Panda is not installed there, it is fetched from its releases the first time (about 110 MB, into `~/.local/share/panda-remote`), and the terminal says so.
+To have it never do that, put `"remote": { "install": false }` in [your settings](settings.md), or add `--remote-install false`.
+Your own `ssh` makes the connection, so your keys and your `~/.ssh/config` work as they do in a terminal, and it asks in the terminal for a password or a code.
+
+The applications for Windows, Linux and the Mac have the same in **File > Open Remote…**, and ask for the password or the code in a window.
+The folders you opened there are in the list of libraries and in **File > Open Recent**.
+The Mac's application from the App Store does not have it: macOS does not let it start `ssh`.
+
+The notes and their history stay on the other computer.
+Your settings and keys are the ones of the computer you sit at.
+When the connection is lost, what you type stays in the page, and is saved once Panda has connected again.
+Where a password or a code is needed for that, Panda waits for you to press Enter in the terminal, or Connect again in its window.
+
+- **Through another computer first**: a `ProxyJump` in your `~/.ssh/config` just works, or add `--jump USER@GATE`.
+- **Panda installed in a place of its own there**: say where, as in `--remote-panda /opt/panda/panda`.
+- **"Too different to talk"**: one of the two Pandas is older.
+  Where Panda fetched it itself, remove `~/.local/share/panda-remote` there, and it is fetched again.
+- **A key for this alone**: in `~/.ssh/authorized_keys` on the other computer, put `restrict,command="panda connect"` before the key, with the whole path of `panda`.
+  That key then starts Panda and nothing else.
+  Guard it all the same: with Panda it can read and change any folder of your account there.
+
 ## Where Panda keeps things
 
 The history of your notes is in `~/.local/share/panda` on Linux, `%LOCALAPPDATA%\panda` on Windows and `~/Library/Application Support/panda` on a Mac, never in your folder.

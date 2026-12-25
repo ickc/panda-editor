@@ -2550,6 +2550,7 @@ dependencies = [
  "notify",
  "panda-core",
  "panda-windows",
+ "serde",
  "serde_json",
  "tokio",
  "tokio-native-tls",

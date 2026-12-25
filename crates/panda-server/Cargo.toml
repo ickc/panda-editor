@@ -26,6 +26,7 @@ axum.workspace = true
 tokio.workspace = true
 tower.workspace = true
 futures-util.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 notify.workspace = true
 flate2.workspace = true
@@ -77,7 +78,22 @@ rustix = { version = "1", features = ["process", "stdio"], optional = true }
 panda-windows.workspace = true
 
 [features]
-default = ["jupyter"]
+default = ["jupyter", "remote"]
+# A library of another computer over SSH (DESIGN, "A library over SSH"):
+# `panda open ssh://HOST/PATH` here, `panda connect` there; HTTP/2 between
+# the two, through the system's `ssh`. Not in the restricted build nor in
+# the phone's.
+remote = [
+    "axum/http2",
+    "tokio/io-std",
+    "tokio/io-util",
+    "tokio/process",
+    "dep:hyper",
+    "hyper/http2",
+    "hyper/server",
+    "dep:hyper-util",
+    "dep:tokio-tungstenite",
+]
 # OpenSSL built from its sources into the programs (Linux's releases,
 # scripts/pack; DESIGN, "Releases"): RHEL 8 has OpenSSL 1.1 and the rest 3,
 # so that a binary linked to either fails on the other. The certificates
@@ -152,6 +168,11 @@ tokio = { workspace = true, features = ["process", "io-util"] }
 [[example]]
 name = "own_ssh_host"
 required-features = ["own-ssh"]
+
+# The desktop applications' "Open Remote…" without its window (the tests')
+[[example]]
+name = "remote_window"
+required-features = ["remote"]
 
 [lints]
 workspace = true

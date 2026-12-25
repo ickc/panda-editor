@@ -170,6 +170,10 @@ pub fn start_drafts(
         ))
     })?;
     let library = real(folder).map_err(StartError::Folder)?;
+    // (at the first launch nothing has made the settings' folder)
+    if let Some(folder) = settings.as_deref().and_then(Path::parent) {
+        std::fs::create_dir_all(folder).map_err(StartError::Folder)?;
+    }
     let own = settings.as_ref().map(|s| Own {
         files: own_files(s),
         temporary,
@@ -580,6 +584,62 @@ fn untitled(n: usize) -> String {
     } else {
         format!("Untitled {n}.md")
     }
+}
+
+/// The page of "Open Remote…", under a [`Running::base`] of
+/// [`start_remote`]'s.
+#[cfg(feature = "remote")]
+pub const CONNECT_PAGE: &str = "connect.html";
+
+/// "Open Remote…" (DESIGN, "A library over SSH", "In the applications"): the
+/// near end of a library of another computer, with its page
+/// ([`CONNECT_PAGE`]) to ask which; `setup.events` hears when it is open.
+/// The library is the other computer's: what needs it here
+/// ([`Running::new_note`] and the like) says that it is not.
+#[cfg(feature = "remote")]
+pub fn start_remote(setup: crate::remote::Setup) -> Result<Running, StartError> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .thread_name("panda-remote")
+        .build()
+        .map_err(StartError::Server)?;
+    let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let listener = runtime
+        .block_on(tokio::net::TcpListener::bind(at))
+        .map_err(StartError::Server)?;
+    let port = listener.local_addr().map_err(StartError::Server)?.port();
+    let ui = setup.ui.clone();
+    let own = {
+        let _in = runtime.enter();
+        let (settings, host) = (setup.settings.clone(), setup.host.clone());
+        crate::remote::Own::new(settings, Some(&setup.data), keys(false), host)
+    };
+    let near = crate::remote::Window::new(setup, port).and_then(|(window, acts)| {
+        let window = Some(Arc::new(window));
+        Ok((crate::remote::Near::new(ui, own, window)?, acts))
+    });
+    let (near, acts) = near.map_err(StartError::Server)?;
+    let near = Arc::new(near);
+    let base = format!("http://127.0.0.1:{port}/{}/", near.secret);
+    let kept = near.clone();
+    runtime.spawn(async move {
+        if let Some(window) = &kept.window {
+            window.run(&kept, acts).await;
+        }
+    });
+    let serving = runtime.spawn(crate::remote::serve(listener, near));
+    Ok(Running {
+        base,
+        fragment: String::new(),
+        library: PathBuf::new(),
+        lone: false,
+        drafts: false,
+        port,
+        serving: Mutex::new(Some(serving)),
+        state: None,
+        runtime: Some(runtime),
+    })
 }
 
 impl Running {
@@ -1292,7 +1352,8 @@ pub fn install_text(line: &str) -> String {
 /// Mac's; DESIGN, "The library switcher"): the library of the page that
 /// asks (`current`) first; then the libraries a window shows (`open`, each
 /// with its kind, the one in front last first); then the recent list's
-/// that no window shows, most recent first; Panda's own folder (Drafts)
+/// that no window shows, most recent first; then other computers' folders
+/// (`remote::kept`'s, which are their addresses); Panda's own folder (Drafts)
 /// last when no window shows it. Each named by its path (Drafts by
 /// [`DRAFTS_KEY`]), where it is written with `home` as `~`, a dot for the
 /// open ones; any but Panda's own folder and an open one may be forgotten
@@ -1302,6 +1363,7 @@ pub fn switcher_list(
     current: Option<&Path>,
     open: &[(PathBuf, LibraryKind)],
     recent: &[Recent],
+    remote: &[String],
     home: &Path,
 ) -> Vec<HostLibrary> {
     let row = |root: &Path, kind: LibraryKind, is_open: bool| -> Option<HostLibrary> {
@@ -1322,7 +1384,10 @@ pub fn switcher_list(
                 || root.display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
             ),
-            place: place(root, home),
+            place: match kind {
+                LibraryKind::Remote => root.to_str()?.to_string(),
+                _ => place(root, home),
+            },
             kind,
             current: false,
             open: is_open,
@@ -1366,6 +1431,12 @@ pub fn switcher_list(
             out.push(r);
         }
     }
+    // (one that a window shows is in the list by now)
+    out.extend(
+        remote
+            .iter()
+            .filter_map(|r| row(Path::new(r), LibraryKind::Remote, false)),
+    );
     if !out.iter().any(|r| r.key == DRAFTS_KEY) {
         out.extend(row(Path::new(""), LibraryKind::Panda, false));
     }
@@ -2380,7 +2451,7 @@ mod tests {
             (PathBuf::from("/c/Documents/Drafts"), LibraryKind::Panda),
             (notes.clone(), LibraryKind::Folder),
         ];
-        let rows = switcher_list(Some(&notes), &open, &recent, home);
+        let rows = switcher_list(Some(&notes), &open, &recent, &[], home);
         let seen: Vec<(&str, &str, LibraryKind, bool, bool, bool)> = rows
             .iter()
             .map(|r| {
@@ -2422,7 +2493,13 @@ mod tests {
         assert_eq!(rows[0].key, notes.to_str().unwrap());
         assert_eq!(rows[2].key, DRAFTS_KEY);
         // Drafts' page: Drafts first; every other open one after it
-        let rows = switcher_list(Some(Path::new("/c/Documents/Drafts")), &open, &recent, home);
+        let rows = switcher_list(
+            Some(Path::new("/c/Documents/Drafts")),
+            &open,
+            &recent,
+            &[],
+            home,
+        );
         assert_eq!(rows[0].key, DRAFTS_KEY);
         assert!(rows[0].current && !rows[0].forgettable);
         assert_eq!(rows.iter().filter(|r| r.key == DRAFTS_KEY).count(), 1);
@@ -2431,6 +2508,7 @@ mod tests {
             Some(&letter),
             &[(letter.clone(), LibraryKind::File)],
             &recent,
+            &[],
             home,
         );
         assert_eq!(rows[0].name, "Letter.md");
@@ -2447,6 +2525,33 @@ mod tests {
     fn untitled_notes_are_numbered() {
         assert_eq!(untitled(1), "Untitled.md");
         assert_eq!(untitled(2), "Untitled 2.md");
+    }
+
+    /// Other computers' folders: by their addresses, after this one's, and
+    /// once.
+    #[test]
+    fn the_switchers_list_has_other_computers_folders() {
+        let (home, notes) = (Path::new("/h"), PathBuf::from("/h/notes"));
+        let (box_, gone) = ("ssh://me@box/~/notes", "ssh://far:22/srv/a b");
+        let kept = [box_.to_string(), gone.to_string()];
+        let open = [
+            (PathBuf::from(box_), LibraryKind::Remote),
+            (notes.clone(), LibraryKind::Folder),
+        ];
+        let rows = switcher_list(Some(Path::new(box_)), &open, &[], &kept, home);
+        let said = |r: &HostLibrary| (r.name.clone(), r.place.clone(), r.kind, r.forgettable);
+        let said: Vec<_> = rows.iter().map(said).collect();
+        let row = |name: &str, place: &str, kind, forget| (name.into(), place.into(), kind, forget);
+        assert!(rows[0].current && rows[0].open);
+        assert_eq!(
+            said,
+            [
+                row("notes", box_, LibraryKind::Remote, false),
+                row("notes", "~/notes", LibraryKind::Folder, false),
+                row("a b", gone, LibraryKind::Remote, true),
+                row("Drafts", "Panda’s own folder", LibraryKind::Panda, false),
+            ]
+        );
     }
 
     #[test]

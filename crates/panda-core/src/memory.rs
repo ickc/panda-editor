@@ -167,6 +167,11 @@ const KEYS: &[(&str, Scope, Kind)] = &[
     ("jupyter", Scope::Device, Kind::Address),
 ];
 
+/// Whose the value of `key` is; `None` when it is no key.
+pub fn scope(key: &str) -> Option<Scope> {
+    KEYS.iter().find(|(k, _, _)| *k == key).map(|(_, s, _)| *s)
+}
+
 /// Whether `value` may be kept under `key`, and whose it is; or why not,
 /// in a sentence.
 pub fn check(key: &str, value: &str) -> Result<Scope, String> {
@@ -238,6 +243,10 @@ fn read(path: &Path, scope: Scope) -> BTreeMap<String, String> {
 
 fn write(path: &Path, values: &BTreeMap<String, String>) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(values).map_err(io::Error::other)?;
+    // (the first thing kept there, where the library is another computer's)
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
     save::write_atomic(path, &bytes)
 }
 

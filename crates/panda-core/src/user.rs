@@ -141,6 +141,20 @@ pub struct GitPerson {
     pub email: String,
 }
 
+/// A library of another computer, over SSH (`panda open ssh://…`). Read
+/// where the person sits, never by the other computer, nor sent to a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Remote {
+    /// Whether Panda is fetched to that computer where it is missing.
+    pub install: bool,
+}
+
+impl Default for Remote {
+    fn default() -> Self {
+        Remote { install: true }
+    }
+}
+
 /// The spaces a level of indentation may be.
 pub const INDENT_SPACES: std::ops::RangeInclusive<u64> = 1..=8;
 
@@ -234,6 +248,8 @@ pub struct UserSettings {
     /// Not in the page's settings: only a commit needs it, on the server.
     #[serde(skip)]
     pub git: Option<GitPerson>,
+    #[serde(skip)]
+    pub remote: Remote,
 }
 
 impl Default for UserSettings {
@@ -257,6 +273,7 @@ impl Default for UserSettings {
             paste: Paste::default(),
             format_on_save: OnOff::Off,
             git: None,
+            remote: Remote::default(),
         }
     }
 }
@@ -447,10 +464,11 @@ pub fn parse(text: &str, last: &UserSettings) -> Loaded {
                 settings.format_on_save = on_off(key, value, last.format_on_save, &mut notes)
             }
             "git" => settings.git = git(value, &mut notes),
+            "remote" => settings.remote = remote(value, last.remote, &mut notes),
             _ => notes.push(format!(
                 "the key \"{key}\" is not known (the keys are \"write\", \"read\", \"code\", \
-                 \"math\", \"indent\", \"paste\", \"format_on_save\" and \"git\"), so it \
-                 was left out"
+                 \"math\", \"indent\", \"paste\", \"format_on_save\", \"git\" and \
+                 \"remote\"), so it was left out"
             )),
         }
     }
@@ -602,6 +620,27 @@ fn git(value: &Value, notes: &mut Vec<String>) -> Option<GitPerson> {
         name: name?,
         email: email?,
     })
+}
+
+fn remote(value: &Value, last: Remote, notes: &mut Vec<String>) -> Remote {
+    let Value::Object(m) = value else {
+        notes.push(
+            "\"remote\" must be an object such as {\"install\": true}, so it stays as it was"
+                .to_string(),
+        );
+        return last;
+    };
+    let mut out = Remote::default();
+    for (key, v) in m {
+        match key.as_str() {
+            "install" => out.install = flag("remote", key, v, last.install, notes),
+            _ => notes.push(format!(
+                "the key \"remote.{key}\" is not known (the key is \"install\"), so it was \
+                 left out"
+            )),
+        }
+    }
+    out
 }
 
 fn indent(v: &Value, last: Indent, notes: &mut Vec<String>) -> Indent {

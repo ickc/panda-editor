@@ -42,6 +42,7 @@ within() { # SECONDS COMMAND...: true as soon as the command is
 picture() { sleep "${2:-1}"; import -window root "$out/$1.png" || echo "(no picture $1)"; }
 key() { xdotool key --clearmodifiers "$1"; sleep 1; }
 titled() { xdotool search --onlyvisible --name "$1"; }
+untitled() { ! titled "$1"; }
 running() { kill -0 "$pid" 2>/dev/null; }
 gone() { ! running; }
 # (the Site view's: a program of Panda's own)
@@ -89,7 +90,13 @@ printf '# A note\n\nSome *text*, and $x^2$.\n' >"$library/note.md"
 printf '[site]\ntitle = "A site"\n\n[[collections]]\ndir = ""\n' >"$library/parasite.toml"
 printf 'Alone.\n' >"$out/alone.md"
 
-"$app" "$library" >"$out/panda.log" 2>&1 &
+"$app" >"$out/panda.log" 2>&1 &
+pid=$!
+check "the first launch of all, with nothing to open: a new draft" within 180 titled 'Drafts · Panda$'
+kill -TERM "$pid"
+within 20 gone
+
+"$app" "$library" >>"$out/panda.log" 2>&1 &
 pid=$!
 check "a window of it on the screen, titled by its library" within 180 titled 'library · Panda$'
 check "its server on the loopback address only" within 20 loopback
@@ -106,6 +113,17 @@ key ctrl+w
 sleep 1
 key ctrl+w
 check "Ctrl+W closes the tab, then the window" within 20 windows 1
+# (File > Open Remote…, the menu's fifth)
+key alt+f
+key Down
+key Down
+key Down
+key Down
+key Return
+check "Open Remote… asks where, in a window of its own" within 20 titled '^Open Remote$'
+picture remote 2
+key ctrl+w
+check "which Ctrl+W closes" within 20 untitled '^Open Remote$'
 (cd "$library" && timeout 30 "$app" note.md) >>"$out/panda.log" 2>&1
 check "a second start ends" test $? = 0
 check "its note shown by the first" within 20 titled 'note.md · library · Panda$'

@@ -374,6 +374,21 @@ impl Client {
         let ws = try_connect(addr, Some(&format!("http://{addr}")))
             .await
             .unwrap();
+        Client::greeted(ws).await
+    }
+
+    /// A client of a server under a secret path.
+    pub async fn connect_under(addr: SocketAddr, secret: &str) -> Client {
+        let mut req = format!("ws://{addr}/{secret}/ws")
+            .into_client_request()
+            .unwrap();
+        let origin = format!("http://{addr}").parse().unwrap();
+        req.headers_mut().insert("Origin", origin);
+        let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+        Client::greeted(ws).await
+    }
+
+    async fn greeted(ws: Ws) -> Client {
         let mut c = Client {
             ws,
             next: 1,

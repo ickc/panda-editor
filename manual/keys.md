@@ -48,6 +48,7 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 - New Tab (Cmd-T)
 - Open… (Cmd-O)
 - Open Folder… (Shift-Cmd-O)
+- Open Remote…
 - Open Quickly… (Cmd-P)
 - Open Recent
 - Switch Library… (Ctrl-R)

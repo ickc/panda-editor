@@ -320,6 +320,7 @@ impl Conn {
                     power: crate::kernel::POWER,
                     trust: Some(trust),
                     libraries: self.state.switcher.is_some(),
+                    remote: self.state.switcher.as_ref().is_some_and(|s| s.has_remote()),
                     manual: self.state.switcher.as_ref().is_some_and(|s| s.has_manual()),
                     settings_file: self
                         .state
@@ -826,42 +827,6 @@ impl Conn {
             // the library switcher (DESIGN, "The library switcher"): asked
             // of the application around the server, by tokens only
             // (`host.rs`); refused when there is none
-            Request::Libraries { id } => {
-                self.hosted(
-                    id,
-                    |s| s.list(),
-                    |libraries| Answer::Libraries { libraries },
-                )
-                .await;
-            }
-            Request::Switch { id, library } => {
-                self.hosted(id, move |s| s.switch(&library), |()| Answer::Done {})
-                    .await;
-            }
-            Request::OpenFolder { id, library } => {
-                self.hosted(
-                    id,
-                    move |s| s.open_folder(library.as_deref()),
-                    |()| Answer::Done {},
-                )
-                .await;
-            }
-            Request::Forget { id, library } => {
-                self.hosted(
-                    id,
-                    move |s| s.forget(&library),
-                    |libraries| Answer::Libraries { libraries },
-                )
-                .await;
-            }
-            Request::SettingsFile { id } => {
-                self.hosted(id, move |s| s.settings(), |()| Answer::Done {})
-                    .await;
-            }
-            Request::Manual { id } => {
-                self.hosted(id, move |s| s.manual(), |()| Answer::Done {})
-                    .await;
-            }
             // a file's place on the computer (DESIGN, "A file's place on
             // the computer"): the path checked by the library, then the
             // application's to show or copy
@@ -883,11 +848,16 @@ impl Conn {
                 )
                 .await;
             }
-            // what the page's menus say now (DESIGN, "Menus that say their
-            // state"): names of the menu bar's table only
-            Request::Menus { id, off, on } => {
-                self.hosted(id, move |s| s.menus(off, on), |()| Answer::Done {})
-                    .await;
+            // (the application's: the switcher, the settings file, the
+            // manual, the menus)
+            Request::Libraries { id }
+            | Request::Switch { id, .. }
+            | Request::OpenFolder { id, .. }
+            | Request::Forget { id, .. }
+            | Request::SettingsFile { id }
+            | Request::Manual { id }
+            | Request::Menus { id, .. } => {
+                self.hosted(id, move |s| s.answer(request), |a| a).await;
             }
         }
     }
