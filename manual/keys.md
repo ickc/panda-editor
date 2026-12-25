@@ -326,7 +326,7 @@ There is no Panda menu and no Window menu; these items are only there:
 | View: show whitespace (on or off) |  |  | `view.whitespace` |
 | View: show or close the right sidebar | Option-Cmd-B | Ctrl-Alt-B | `view.right` |
 | View: show or hide the preview | Shift-Cmd-V | Ctrl-Shift-V | `view.preview` |
-| View: Site view or preview (a note of a para site) |  |  | `view.site` |
+| View: Site view or preview (a note or notebook of a para site) |  |  | `view.site` |
 | View: this note’s contents in the right sidebar (again: closed) |  |  | `view.contents` |
 | View: this note’s history in the right sidebar (again: closed) |  |  | `view.history` |
 | View: show or hide the files |  |  | `view.files` |

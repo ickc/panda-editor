@@ -475,7 +475,7 @@ function pandaMenu(): MenuItems {
     ...(narrow || previewSwitch.isAbsent
       ? []
       : [{ label: sentence(titleNow("view.preview", previewSwitch.shown)), keys: keyOf("view.preview"), run: () => previewSwitch.toggle() }]),
-    // (a note of a para site: the Site view in the preview's place)
+    // (a note or a notebook of a para site: the Site view in the preview's place)
     ...(siteOffered() ? [{ label: "Site view", keys: keyOf("view.site"), checked: siteChosen, toggle: true, run: switchSite }] : []),
     // chosen again, each closes the sidebar;
     // on a phone each opens its drawer
@@ -775,13 +775,13 @@ watch("site", (v) => {
   updateSite();
 });
 const siteToggle = element<HTMLButtonElement>("site-toggle");
-iconButton(siteToggle, "world-www", "Site view", "Show this note’s page as its para site builds it, in the preview’s place");
+iconButton(siteToggle, "world-www", "Site view");
 siteToggle.addEventListener("click", () => switchSite());
-/** Whether the note shown can have a Site view: a note in a para site,
- * where this build has it. */
+/** Whether the note shown can have a Site view: a note or a notebook in a
+ * para site, where this build has it. */
 function siteOffered(): boolean {
   const tab = current();
-  return siteBuild && tab !== null && tab.kind === "markdown" && tab.session.site !== null;
+  return siteBuild && tab !== null && (tab.kind === "markdown" || tab.kind === "notebook") && tab.session.site !== null;
 }
 /** The Site view shown or not, as the note, the choice and the preview's
  * pane say: on a wide window where the preview's pane shows, on a narrow
@@ -792,8 +792,13 @@ function updateSite(): void {
   const on = offered && siteChosen && (layout.narrow || previewSwitch.shown);
   siteToggle.hidden = !offered || previewSwitch.isAbsent;
   siteToggle.setAttribute("aria-pressed", String(offered && siteChosen));
+  // (a notebook's page is the built one, which typing does not change)
+  const notebook = tab?.kind === "notebook";
+  siteToggle.title = notebook
+    ? "Show this notebook’s page, as last saved, as its para site builds it, in the preview’s place"
+    : "Show this note’s page as its para site builds it, in the preview’s place";
   const was = siteView.showing;
-  siteView.show(on && tab !== null ? tab.path : null);
+  siteView.show(on && tab !== null ? tab.path : null, notebook);
   if (was !== null && siteView.showing === null && tab !== null) {
     // the preview again, from the note's last rendering (not filled while
     // the Site view showed)

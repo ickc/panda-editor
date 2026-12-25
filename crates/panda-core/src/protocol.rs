@@ -472,8 +472,10 @@ pub enum Request {
     /// and after each pause in typing, until `on` is false (or another
     /// note's Site view, `close`, or the connection's end). One per
     /// connection. Refused (`site`) where this build has none (`hello`'s
-    /// `site`), for a note in no para site, a notebook, and a library
-    /// without a data folder.
+    /// `site`), for a note in no para site, a file that is neither a note
+    /// nor a notebook, and a library without a data folder. A notebook's
+    /// (since 2026-12-25) is the page the site's build made of its file:
+    /// sent after each build that changed it, never for typing.
     Site {
         id: u64,
         path: String,
@@ -820,7 +822,8 @@ pub enum Message {
     /// address its sealed frame loads pages from (a capability: it ends
     /// with the view, and changes with the library's trust), `url` the
     /// page's address under it, as the site has it. With `html`, the page
-    /// para made of that version's text; with `failed` instead, why it
+    /// para made of that version's text (a notebook's: the version last
+    /// saved when it was asked for); with `failed` instead, why it
     /// could not (para's words; `slow`: it is taking longer than the limit,
     /// and its page will come when it ends unless a newer text came), the
     /// last page shown kept. `warnings`: what para
@@ -1051,7 +1054,8 @@ pub enum Answer {
         )]
         read_only: bool,
         /// This build has the Site view (added 2026-12-10; DESIGN, "The
-        /// Site view"): a note in a para site (`open`'s `site`) can be shown
+        /// Site view"): a note or a notebook in a para site (`open`'s
+        /// `site`) can be shown
         /// as para builds it (`site`). Absent, it has none.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         site: bool,
@@ -1662,8 +1666,8 @@ pub enum ErrorCode {
     /// (added 2026-12-02; DESIGN, "The manual"): the message says so.
     ReadOnly,
     /// The Site view cannot be shown (added 2026-12-10; DESIGN, "The Site
-    /// view"): a build without it, a note in no para site, a notebook, no
-    /// data folder for para's cache, no Site view for `site-link`; the
+    /// view"): a build without it, a note in no para site, a file of
+    /// neither a note's kind nor a notebook's, no data folder for para's cache, no Site view for `site-link`; the
     /// message says which.
     Site,
 }

@@ -1717,7 +1717,7 @@ export const TITLES: Readonly<Record<string, string>> = {
   "debug.report": "Save a report (for an issue)",
   "view.right": "View: show or close the right sidebar",
   "view.preview": "View: show or hide the preview",
-  "view.site": "View: Site view or preview (a note of a para site)",
+  "view.site": "View: Site view or preview (a note or notebook of a para site)",
   "view.contents": "View: this note’s contents in the right sidebar (again: closed)",
   "view.history": "View: this note’s history in the right sidebar (again: closed)",
   "view.files": "View: show or hide the files",

@@ -193,11 +193,18 @@ Picture 'explorer' 2
 Start-Sleep -Seconds 2
 (New-Object -ComObject WScript.Shell).AppActivate($script:panda.Id) | Out-Null
 Said 'after File Explorer'
-# (View > Site View, the menu's third)
-Key '%v'
-Key '{DOWN}'
-Key '{DOWN}'
-Key '{ENTER}'
+# (View > Site View, the menu's third; the keys once more if nothing starts:
+# after File Explorer the V of Alt+V was lost once, and File's third item chosen)
+foreach ($try in 1, 2) {
+    Key '%v'
+    Key '{DOWN}'
+    Key '{DOWN}'
+    Key '{ENTER}'
+    if (Within 30 { Worker '' }) { break }
+    Said "no Site view after its keys, try $try"
+    Key '{ESC}'
+    Key '{ESC}'
+}
 # (pandoc's wasm is compiled first, which takes a slow machine minutes; no
 # worker starts where that was stopped, at site.rs's SITE_PREPARE_TIME)
 Check "the Site view's program at work" { Within 60 { Worker '' } }

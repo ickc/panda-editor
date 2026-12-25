@@ -105,7 +105,7 @@ Characters of no width (a zero-width space, a word joiner, a byte-order mark) ar
 ## A para site
 
 A folder with a `parasite.toml` in it is a **para site**: para builds a website from its notes, with the site's own theme, filters and links.
-For a note inside such a folder, Panda can show its page as para builds it, in the preview's place: the **Site view**.
+For a note or a notebook inside such a folder, Panda can show its page as para builds it, in the preview's place: the **Site view**.
 This manual is such a site, so you can try it here.
 
 ![The Site view: a page of this manual beside its text.](pictures/site.png)
@@ -118,6 +118,8 @@ This manual is such a site, so you can try it here.
   Only the parts of the page that changed are put in, so it does not jump; a new title or another change to the page's head loads it again, at the same place.
   "Making this note's page…", "slow" and "could not make this page" (with para's message) are said in the status line; when a page cannot be made, the last one made stays.
   The first Site view in a restricted library on a computer (and again after an update of Panda's pandoc) first says "Preparing the Site view…": pandoc is compiled for this computer, once, which takes from half a minute to some minutes, and much memory.
+- **A notebook** is shown as last saved, with the outputs in its file: its page is made again with the site, a few seconds after each save, by you or by Jupyter, and nothing in it is run.
+  A notebook that the site does not publish (a draft, or one that `parasite.toml` leaves out: a collection takes notebooks only when its `ext` names `.ipynb`) has no page, and the status line says so.
 - **Kept together by headings.** The Site view follows the editor by its headings: the heading at or above the editor's top line (or the cursor's line, when you move the cursor) is shown at the same height.
   Scrolling the Site view with the pointer in it moves the editor the same way.
   Clicking a heading in the Site view puts the cursor on that heading in the editor.
@@ -126,7 +128,7 @@ This manual is such a site, so you can try it here.
   So the page has its sidebars and menus, and you can walk the site in the Site view: click its title for the front page, a tag for its posts.
   A page that is no note of yours (a list of posts, a tag, the search) shows with a strip above it: the arrow goes back, and it follows what you save.
   What could not be built is said in the status line; the rest is there.
-- **Links.** A link to another note of the site opens that note; links to other sites open in a new browser tab, as the preview's do.
+- **Links.** A link to another note or notebook of the site opens it; links to other sites open in a new browser tab, as the preview's do.
 - **In a restricted library**, the page loads nothing from other hosts (a theme's web fonts or MathJax from a CDN do not load), runs none of the site's own scripts (its theme's do run), finds nothing in the site's search, and of the site's filters only its wasm filters run; the status line says so once (its × puts the words away), and "Trust this library", under the shield, lifts it.
 - **A site's programs, in a trusted library.** When the site's folder, or a folder above it in the library, has a pixi environment (a `pixi.toml`, or a `pyproject.toml` with a pixi table, and `pixi install` run there), the programs the site's build starts (filters such as `pandoc-crossref` or `pantable`, `pdf2svg`) are found in that environment first, as `pixi run` would find them.
   Panda never installs it: if the environment is not installed, the status line says so once, with the folder to run `pixi install` in.

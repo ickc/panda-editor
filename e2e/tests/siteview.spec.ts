@@ -422,6 +422,71 @@ test.describe("the Site view", () => {
     await expect(site(page).locator("body")).toContainText("The other note", { timeout: 60_000 });
   });
 
+  test("a notebook: the page the site's build made of it, as saved; its blocks, its headings, a link to it, a draft", async ({ page }, info) => {
+    test.setTimeout(150_000);
+    const server = own("restricted");
+    const name = `notebook-${info.project.name}`;
+    const cell = (type: string, source: string, more: object = {}) => ({ cell_type: type, id: source.replace(/\W/g, "").slice(0, 12), metadata: {}, source, ...more });
+    const book = (front: string) =>
+      JSON.stringify({
+        nbformat: 4,
+        nbformat_minor: 5,
+        metadata: {},
+        cells: [
+          cell("raw", `---\n${front}\n---`),
+          cell("markdown", `Intro of the book.\n\n## Alpha\n\n${filler(30, "alpha")}`),
+          cell("code", "print(6 * 7)", { execution_count: 1, outputs: [{ output_type: "stream", name: "stdout", text: "forty-two\n" }] }),
+          cell("markdown", `## Beta\n\n${filler(30, "beta")}`),
+          cell("markdown", `## Gamma\n\n${filler(30, "gamma")}`),
+        ],
+      });
+    const notes = writeSite(server.library, name, { a: "---\ntitle: A\n---\n\nSee [the book](book.ipynb).\n" });
+    fs.writeFileSync(path.join(server.library, name, "parasite.toml"), CONFIG.replace('dir = "posts"', 'dir = "posts"\next = [".md", ".ipynb"]'));
+    const file = path.join(server.library, name, "posts", "book.ipynb");
+    fs.writeFileSync(file, book("title: Book"));
+    fs.writeFileSync(path.join(server.library, name, "posts", "draft.ipynb"), book("title: Draft\ndraft: true"));
+
+    // from a note's page, a link to it opens it, its own page in the frame
+    await openAt(page, server.url, notes["a"]!);
+    if ((await page.locator("body").getAttribute("data-site")) !== "on") await chooseSite(page, "See the book");
+    await site(page).locator("a", { hasText: "the book" }).click({ timeout: 60_000 });
+    await expect.poll(() => editorDoc(page), { timeout: 20_000 }).toContain("Intro of the book.");
+    const body = site(page).locator("body");
+    await expect(body).toContainText("Intro of the book.", { timeout: 60_000 });
+    await expect(body).toContainText("forty-two");
+    await expect(page.locator("#site-toggle")).toHaveAttribute("title", /as last saved/);
+    await expect(page.locator("#notice .states")).not.toContainText("is being built");
+    // the bar gets no strip for it
+    await expect(page.getByRole("group", { name: "The page of the site shown" })).toBeHidden();
+
+    // kept together by headings
+    await editorTo(page, "## Beta");
+    await expect.poll(async () => Math.abs((await siteTopOf(page, "#beta")) - (await editorHeightOf(page, "## Beta")))).toBeLessThan(6);
+
+    // typed and saved: the changed blocks only, where it was scrolled to
+    await siteEval(page, () => ((window as unknown as { kept: number }).kept = 1));
+    const top = await siteTop(page);
+    expect(top).toBeGreaterThan(500);
+    await page.evaluate(() => {
+      type View = { state: { doc: { toString: () => string } }; dispatch: (t: object) => void; focus: () => void };
+      const v = (document.querySelector(".cm-content") as unknown as { cmTile: { root: { view: View } } }).cmTile.root.view;
+      v.dispatch({ selection: { anchor: v.state.doc.toString().indexOf("A beta of text, number 1,") } });
+      v.focus();
+    });
+    await page.keyboard.type("Typed. ");
+    await expect(body).toContainText("Typed. A beta", { timeout: 30_000 });
+    expect(fs.readFileSync(file, "utf8")).toContain("Typed. A beta");
+    expect(await siteEval(page, () => (window as unknown as { kept?: number }).kept)).toBe(1);
+    await expect(page.locator("#site-frame")).toHaveAttribute("data-refresh", /^blocks \d+/);
+    await expect.poll(async () => Math.abs((await siteTop(page)) - top)).toBeLessThan(50);
+
+    // a draft: said, and no page
+    await page.goto(server.url + hrefOf(`${name}/posts/draft.ipynb`));
+    await expect.poll(() => editorDoc(page)).toContain("draft: true");
+    await expect(page.locator("#notice .states")).toContainText("the site does not publish this notebook", { timeout: 60_000 });
+    await expect(body).not.toContainText("Intro of the book.");
+  });
+
   for (const kind of ["restricted", "trusted"] as const) {
     test(`the whole site: its list of posts followed in the frame, kept up with a save, and back; ${kind}`, async ({ page }, info) => {
       test.setTimeout(150_000);

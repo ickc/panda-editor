@@ -145,7 +145,7 @@ async fn hello_says_so_and_open_finds_the_site() {
     assert_eq!(o["site"], "blog", "{o}");
     let o = c.request(json!({"t": "open", "path": "a.md"})).await;
     assert!(o.get("site").is_none(), "{o}");
-    // a note in no site, a file of text: refused, in words
+    // a note in no site, a config: refused, in words
     let a = c.request(json!({"t": "site", "path": "a.md"})).await;
     assert_eq!(a["code"], "site", "{a}");
     let o = c
@@ -417,6 +417,258 @@ async fn a_page_that_fails_is_said_and_the_rest_built() {
     let (status, answer) = http_get(s.addr, &frame, &[("Sec-Fetch-Dest", "iframe")]).await;
     assert_eq!(status, 200);
     assert!(answer.contains("Second"), "{answer}");
+}
+
+const BOOK: &str = "blog/posts/book.ipynb";
+
+/// A notebook: its front matter a raw cell of `front`, a Markdown cell of
+/// `text`, and a code cell with an output (text, and HTML with a script).
+fn notebook(front: &str, text: &str) -> String {
+    json!({
+        "nbformat": 4, "nbformat_minor": 5, "metadata": {},
+        "cells": [
+            {"cell_type": "raw", "id": "a", "metadata": {}, "source": format!("---\n{front}\n---")},
+            {"cell_type": "markdown", "id": "b", "metadata": {}, "source": text},
+            {"cell_type": "code", "id": "c", "metadata": {}, "execution_count": 1,
+             "source": "6 * 7", "outputs": [
+                {"output_type": "stream", "name": "stdout", "text": "printed by the cell\n"},
+                {"output_type": "execute_result", "execution_count": 1, "metadata": {},
+                 "data": {"text/plain": "42",
+                          "text/html": "<b>forty-two</b><script>document.title='ran'</script>"}}
+            ]}
+        ]
+    })
+    .to_string()
+}
+
+/// A server with [`BOOK`] in its site, that builds soon after a save.
+async fn server_with_book(front: &str, debounce: Duration) -> Server {
+    let s = start_with(debounce, None).await;
+    make_site(s.library.path());
+    let config = CONFIG.replace(
+        "dir = \"posts\"",
+        "dir = \"posts\"\next = [\".md\", \".ipynb\"]",
+    );
+    std::fs::write(s.file("blog/parasite.toml"), config).unwrap();
+    std::fs::write(s.file(BOOK), notebook(front, "Words of *it*.")).unwrap();
+    s.state.sites.set_worker(worker());
+    s.state
+        .sites
+        .set_build_limits(Duration::from_millis(100), Duration::from_secs(60));
+    s
+}
+
+/// `text` typed at the start of `words` in the open document `path`.
+async fn type_before(c: &mut Client, path: &str, words: &str, text: &str) {
+    let o = c.request(json!({"t": "open", "path": path})).await;
+    let now = o["text"].as_str().unwrap_or_else(|| panic!("{o}"));
+    let at = now.find(words).unwrap_or_else(|| panic!("{now}"));
+    let change = insert(
+        now.encode_utf16().count(),
+        now[..at].encode_utf16().count(),
+        text,
+    );
+    let a = c
+        .request(json!({"t": "push", "path": path, "version": o["version"],
+            "updates": [{"client": "test", "changes": change}]}))
+        .await;
+    assert_eq!(a["accepted"], true, "{a}");
+}
+
+/// The next page with `words` in it.
+async fn page_with(c: &mut Client, words: &str) -> Value {
+    loop {
+        let p = page(c).await;
+        if p["html"].as_str().is_some_and(|h| h.contains(words)) {
+            return p;
+        }
+    }
+}
+
+/// A notebook's page is the built one, under the library's policy, in a
+/// restricted library and a trusted one; a link to it opens it; a view of a
+/// note in its place, and back, leaves no page served.
+#[tokio::test]
+async fn a_notebooks_page_is_the_built_one() {
+    let s = server_with_book("title: Book", Duration::from_millis(50)).await;
+    let mut c = Client::connect(&s).await;
+    let a = site_on(&mut c, BOOK).await;
+    assert_eq!(a["site"], "blog", "{a}");
+    // the build is said, then the page comes with it
+    let b = c.event("site-built").await;
+    assert_eq!(b["building"], true, "{b}");
+    let p = page(&mut c).await;
+    assert_eq!((&p["path"], &p["url"]), (&json!(BOOK), &json!("book/")));
+    assert!(p["warnings"].is_array(), "{p}");
+    let html = p["html"].as_str().unwrap_or_else(|| panic!("{p}"));
+    for w in [
+        "<title>Book",
+        "<em>it</em>",
+        "printed by the cell",
+        "forty-two",
+    ] {
+        assert!(html.contains(w), "{w}: {html}");
+    }
+    // byte for byte what the build wrote
+    let written = files_under(s.data.path())
+        .into_iter()
+        .find(|f| f.ends_with("output/book/index.html"))
+        .unwrap();
+    let written = std::fs::read_to_string(s.data.path().join(written)).unwrap();
+    assert_eq!(html, written);
+    let at = |p: &Value| {
+        format!(
+            "{}{}",
+            p["frame"].as_str().unwrap(),
+            p["url"].as_str().unwrap()
+        )
+    };
+    let restricted = at(&p);
+    let (status, answer) = http_get(s.addr, &restricted, &[]).await;
+    assert_eq!(status, 200, "{answer}");
+    let (h, body) = parts(&answer);
+    let csp = header(&h, "content-security-policy").unwrap();
+    assert!(csp.starts_with("sandbox allow-scripts; default-src 'none'"));
+    let scripts = csp
+        .split("script-src")
+        .nth(1)
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    assert!(
+        !scripts.contains("unsafe") && !csp.contains("https:;"),
+        "{csp}"
+    );
+    assert!(body.contains("panda: \"ready\""), "Panda's script in it");
+    // a note of the site in its place: the notebook's page is over; and a
+    // link of the note's to the notebook names it
+    site_on(&mut c, "blog/posts/note.md").await;
+    let note = page(&mut c).await;
+    assert_eq!(note["path"], "blog/posts/note.md", "{note}");
+    assert_eq!(http_get(s.addr, &restricted, &[]).await.0, 404);
+    let l = c.request(json!({"t": "site-link", "url": "book/"})).await;
+    assert_eq!(l["note"], BOOK, "{l}");
+    // and back: at once, the site being built already
+    c.request(json!({"t": "site", "path": BOOK})).await;
+    let p = page(&mut c).await;
+    assert_eq!(
+        (&p["path"], p["html"].as_str()),
+        (&json!(BOOK), Some(&*written))
+    );
+    assert_eq!(http_get(s.addr, &at(&note), &[]).await.0, 404);
+    // trusted: made again under the other policy
+    let restricted = at(&p);
+    c.trust().await;
+    let p = page_with(&mut c, "forty-two").await;
+    assert_eq!(http_get(s.addr, &restricted, &[]).await.0, 404);
+    let (_, answer) = http_get(s.addr, &at(&p), &[]).await;
+    assert!(answer.contains("'wasm-unsafe-eval'"), "{answer}");
+    // nothing left once it ends
+    c.request(json!({"t": "site", "path": BOOK, "on": false}))
+        .await;
+    assert_eq!(http_get(s.addr, &at(&p), &[]).await.0, 404);
+    assert_eq!(s.state.sites.live_capabilities(), 0);
+}
+
+/// Typing makes no page of a notebook; its save does, and so does another
+/// program's.
+#[tokio::test]
+async fn a_notebooks_page_is_made_again_after_a_save_and_not_for_typing() {
+    let s = server_with_book("title: Book", Duration::from_millis(1500)).await;
+    let mut c = Client::connect(&s).await;
+    site_on(&mut c, BOOK).await;
+    page_with(&mut c, "Words of").await;
+    built(&mut c).await;
+    type_before(&mut c, BOOK, "Words of", "Typed. ").await;
+    // everything until the save: nothing of the Site view's
+    let site = |m: &Value| m["t"] == "site-page" || m["t"] == "site-built";
+    let m = c
+        .wait(|m| m["t"] == "saved" && m["version"] != 0 || site(m))
+        .await;
+    assert_eq!(m["t"], "saved", "{m}");
+    assert!(!c.pending.iter().any(site), "{:?}", c.pending);
+    let p = page(&mut c).await;
+    assert!(p["html"].as_str().unwrap().contains("Typed. Words"), "{p}");
+    assert_eq!(p["version"], m["version"]);
+    // Jupyter's save, its outputs alone new
+    let other = std::fs::read_to_string(s.file(BOOK))
+        .unwrap()
+        .replace("printed by the cell", "printed again");
+    replace_from_outside(&s.file(BOOK), &other);
+    page_with(&mut c, "printed again").await;
+}
+
+/// A notebook the site does not publish, and one whose page cannot be
+/// built, say so; put right, the page comes; broken again, the reason, the
+/// last page left to the frame.
+#[tokio::test]
+async fn a_notebook_without_a_page_says_why() {
+    let s = server_with_book("title: Book\ndraft: true", Duration::from_millis(50)).await;
+    std::fs::create_dir_all(s.file("blog/work")).unwrap();
+    std::fs::write(s.file("blog/work/n.ipynb"), notebook("title: N", "Out.")).unwrap();
+    let mut c = Client::connect(&s).await;
+    for (path, because) in [
+        (BOOK, "it is a draft"),
+        ("blog/work/n.ipynb", "parasite.toml leaves it out"),
+    ] {
+        site_on(&mut c, path).await;
+        let p = page(&mut c).await;
+        assert_eq!(p["path"], path, "{p}");
+        let why = p["failed"].as_str().unwrap_or_else(|| panic!("{p}"));
+        assert!(why.contains("does not publish this notebook"), "{p}");
+        assert!(why.contains(because), "{p}");
+        let frame = p["frame"].as_str().unwrap();
+        let (_, answer) = http_get(s.addr, &format!("{frame}book/"), &[]).await;
+        assert!(!answer.contains("forty-two"), "{answer}");
+    }
+    // published, with front matter that cannot be read: para's words (and
+    // the draft, meanwhile, is not said to fail for it)
+    std::fs::write(
+        s.file("blog/posts/bad.ipynb"),
+        notebook("title: [open", "Bad."),
+    )
+    .unwrap();
+    site_on(&mut c, "blog/posts/bad.ipynb").await;
+    let p = page(&mut c).await;
+    assert!(p["failed"].as_str().unwrap().contains("YAML"), "{p}");
+    site_on(&mut c, BOOK).await;
+    let p = page(&mut c).await;
+    let why = p["failed"].as_str().unwrap();
+    assert!(why.starts_with("it is a draft, or"), "{p}");
+    site_on(&mut c, "blog/posts/bad.ipynb").await;
+    type_before(&mut c, "blog/posts/bad.ipynb", "[open", "'").await;
+    type_before(&mut c, "blog/posts/bad.ipynb", "\njupyter:", "'").await;
+    let p = page_with(&mut c, "Bad.").await;
+    let at = format!(
+        "{}{}",
+        p["frame"].as_str().unwrap(),
+        p["url"].as_str().unwrap()
+    );
+    type_before(&mut c, "blog/posts/bad.ipynb", "'[open", "[").await;
+    let p = page(&mut c).await;
+    assert!(p["failed"].as_str().unwrap().contains("YAML"), "{p}");
+    assert_eq!(http_get(s.addr, &at, &[]).await.0, 200);
+}
+
+/// A build that never ends is stopped, and the notebook's view says so; the
+/// config saved, it is built again.
+#[tokio::test]
+async fn a_notebooks_build_that_is_stopped_is_said() {
+    let s = server_with_book("title: Book", Duration::from_millis(50)).await;
+    let limits = |time| {
+        s.state
+            .sites
+            .set_build_limits(Duration::from_millis(100), time)
+    };
+    limits(Duration::ZERO);
+    let mut c = Client::connect(&s).await;
+    site_on(&mut c, BOOK).await;
+    let p = page(&mut c).await;
+    assert!(p["failed"].as_str().unwrap().contains("was stopped"), "{p}");
+    limits(Duration::from_secs(60));
+    type_before(&mut c, "blog/parasite.toml", "\n[site]", "# again").await;
+    page_with(&mut c, "forty-two").await;
 }
 
 #[tokio::test]

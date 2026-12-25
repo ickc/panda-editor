@@ -2528,6 +2528,14 @@ impl Doc {
         (!s.trashed && !s.unloaded).then(|| (s.doc.version(), s.doc.text()))
     }
 
+    /// The version its file holds and whether the text now is newer; `None`
+    /// once the document is closed.
+    #[cfg_attr(not(feature = "site-view"), allow(dead_code))]
+    pub(crate) fn saved_now(&self) -> Option<(u64, bool)> {
+        let s = lock(&self.state);
+        (!s.trashed && !s.unloaded).then(|| (s.doc.saved_version(), s.doc.unsaved()))
+    }
+
     /// Its kind (a rename may change it).
     pub fn kind(&self) -> Kind {
         lock(&self.place).kind
