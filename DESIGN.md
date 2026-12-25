@@ -1543,6 +1543,7 @@ In a trusted library, still: the most it can do is keep **one thread stuck, unti
 
 A second view of a note that is in a **para site** (a folder with a `parasite.toml`): the page [parasite](https://github.com/ickc/parasite) makes of the note's text now, saved or not, with the site's theme, filters and links, and behind it the whole site as saved.
 The preview is not changed and stays the same for every note.
+A notebook has the view too, with its page as saved ("A notebook's page"); no other kind of file has it.
 
 **Finding and opening.**
 The site is the nearest folder at or above the note, within the library, that holds `parasite.toml`.
@@ -1581,6 +1582,19 @@ First builds, on 32 threads trusted and 16 restricted:
 - **A build past 10 minutes** (`SITE_BUILD_TIME`) is stopped with its worker, and none is started until `parasite.toml` is saved: it is for a filter that never ends.
 - **A restricted library's search finds nothing**: Pagefind's scripts are files of the output, where a site can put files too, so the rule of "Scripts in a restricted library" refuses them.
 - **Disk**: a copy of the site's output, with its static files, in the data folder.
+
+### A notebook's page
+
+`Slot::built_page` in `site.rs`.
+A notebook's page is **the file the last build of the whole site made of it**, not a preview of its text: typing sends nothing and renders nothing, and the page comes with the build after a save, the editor's or another program's (Jupyter's).
+
+- **Why the built file**: para previews a notebook from its JSON, which the text being edited is not, and the build that follows a save makes the page anyway, so a preview of the saved file would make it twice.
+  And only a build knows that a notebook is a draft.
+- **Before the first build ends** there is no page, and the view says that the site is being built.
+- **No page** is said with the reason: para's words where the build failed on this notebook, or that the site does not publish it (a draft, or one the config leaves out).
+  The last page made stays.
+- The rest is a note's: the frame and its policies, the capability, the links, the changed blocks, the headings.
+  That it is the page as saved is in the globe's tooltip.
 
 ### The worker
 
@@ -1669,7 +1683,7 @@ The build outside the sandbox has no such limit.
 - **One address at a time**: the frame is given its next address once the last has arrived (its `load`, its script's `ready`, or 3 s).
   WebKit loses an address set while another is on its way, and the frame stays where it was, blank or on the old page, with nothing said: 20 of 4,233 tries, and none of 3,929 with the rule.
   Chromium and Firefox lost none.
-- **Links**: a note of the site opens in Panda (`site-link` names it), a page only the site's build makes shows in the frame ("The whole site"); other addresses open as the preview's do.
+- **Links**: a note or a notebook of the site opens in Panda (`site-link` names it), a page only the site's build makes shows in the frame ("The whole site"); other addresses open as the preview's do.
   The sandbox sends no form, so the frame's script tells a search box's address as a link's.
 
 ## The Site view in the App Store build
