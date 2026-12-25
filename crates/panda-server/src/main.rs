@@ -29,7 +29,8 @@ const USAGE: &str =
     "usage: panda open PATH [--tailnet PORT] [--data DIR] [--port N] [--ui DIR] [--settings FILE]
                   [--git]
        panda open ssh://[USER@]HOST[:PORT]/PATH [--jump [USER@]HOST[:PORT]]
-                  [--remote-panda PATH] [--port N] [--ui DIR] [--git]
+                  [--remote-panda PATH] [--remote-install true|false]
+                  [--port N] [--ui DIR] [--git]
        panda try [FOLDER]    (and open's options)
        panda serve FOLDER [--data DIR] [--port 7263] [--ui DIR]
                    [--allow-login NAME --tailnet-name HOST] [--secret-file FILE]
@@ -48,8 +49,10 @@ and takes the port back when it stops.
 
 With ssh://HOST/PATH the folder or note is another computer's, reached by
 your own `ssh`, which reads ~/.ssh/config and asks here what it must; /~/PATH
-is in your home folder there. Panda must be installed on both: `panda
-connect` is what `ssh` starts there. --jump goes through another computer
+is in your home folder there. `ssh` starts `panda connect` there; where Panda
+is not installed it is fetched from its releases first, into
+~/.local/share/panda-remote, unless --remote-install false or your settings
+(remote.install in settings.json) say no. --jump goes through another computer
 first (as `ssh -J`; ~/.ssh/config's ProxyJump needs no option);
 --remote-panda says where `panda` is there, if not on its PATH.
 
@@ -197,6 +200,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut git = false;
     let mut jump = None;
     let mut remote_panda = None;
+    let mut remote_install = None;
     let mut output = None;
     let mut author = git_export::DEFAULT_IDENTITY.to_string();
     while let Some(arg) = args.next() {
@@ -216,6 +220,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--git" if open || serve => git = true,
             "--jump" if open => jump = Some(value()?),
             "--remote-panda" if open => remote_panda = Some(value()?),
+            "--remote-install" if open => {
+                let v = value()?;
+                remote_install = Some(
+                    v.parse::<bool>()
+                        .map_err(|_| format!("--remote-install: {v:?} is not true or false"))?,
+                );
+            }
             "--tailnet" if open => {
                 let port: u16 = value()?
                     .parse()
@@ -267,13 +278,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             target: remote::target(url)?,
             jump: jump.as_deref().map(remote::jump).transpose()?,
             program: remote_panda.as_deref().map(remote::program).transpose()?,
+            install: remote_install.unwrap_or_else(installs),
             git,
             ui: ui.unwrap_or_else(default_ui),
             port,
         }));
     }
-    if jump.is_some() || remote_panda.is_some() {
-        return Err("--jump and --remote-panda go with ssh://HOST/PATH".into());
+    if jump.is_some() || remote_panda.is_some() || remote_install.is_some() {
+        return Err("--jump, --remote-panda and --remote-install go with ssh://HOST/PATH".into());
     }
     let library = library.ok_or(if open {
         "which folder, or which note?"
@@ -431,6 +443,20 @@ async fn serve(args: ServeArgs) -> std::io::Result<()> {
     let docs = state.docs.clone();
     let _ = tokio::task::spawn_blocking(move || docs.flush_all()).await;
     Ok(())
+}
+
+/// The settings' `remote.install` (what is wrong in the file is said).
+#[cfg(feature = "remote")]
+fn installs() -> bool {
+    let defaults = user::UserSettings::default();
+    let Some(path) = user::default_path() else {
+        return defaults.remote.install;
+    };
+    let loaded = user::read(&path, &defaults);
+    for n in &loaded.notes {
+        eprintln!("panda: {n}");
+    }
+    loaded.settings.remote.install
 }
 
 /// A folder as `panda open` opens it, here or for another computer.

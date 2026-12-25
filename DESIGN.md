@@ -119,9 +119,23 @@ A data folder that cannot be used for another reason does not stop the server: h
 The identifier is in a file of the library, so a folder made by anyone can carry another library's, and would see its removed notes.
 So the database records the library's canonical root (`meta`'s `root`), and `settings::history_folder` decides at start: a database that records this root or none is this library's; one that records another root which is still a library with this identifier belongs to that one, and this folder gets a history of its own, `DIR/ID.HASH`, the person told once; one whose root is gone was moved, and adopts the new root.
 
+## A data folder on a network
+
+A cluster's login computers share one home folder, over NFS, Lustre or the like, and a person who comes back may be given another of them.
+
+- **One server at a time.** The lock beside the history holds between the computers where the file system carries locks (NFS 4).
+  Some are mounted with locks that reach no other computer, and nothing tells.
+  So on a network's file system (`paths::on_network`) the server also writes a file, `in-use`, every 5 s, and another server is refused while it is younger than 25 s by the file server's own clock (`owner.rs`).
+- **No WAL there** (`History::setup`): SQLite says it is not for a network's file system, and it is not.
+  Tried on two computers with one NFS home and no locks: one stood still, the other took over, and when the first went on it wrote what it had held back over the other's database, which was damaged.
+  With `journal_mode = TRUNCATE` each commit is whole on the server at once, and the same trial leaves the database sound.
+- **What it costs**: a key's time to its journal is 6 ms there for 4 ms with WAL, on a file server of the same machine.
+- **After a computer stops dead**, the library opens on another in 30 s, or in about 95 s with NFS 4's locks, which the server keeps for a dead computer for 90 s. What was typed and acknowledged is there.
+- **A change made from another computer** is not told by the system: it is seen when the note is opened, and merged when it is saved.
+
 ## The history database
 
-SQLite (`rusqlite`, SQLite built in), WAL, `synchronous = FULL`, and `fullfsync` on macOS.
+SQLite (`rusqlite`, SQLite built in), WAL (but see "A data folder on a network"), `synchronous = FULL`, and `fullfsync` on macOS.
 All of its SQL is in `history.rs`.
 
 - `texts`: every text kept, by the SHA-256 of its bytes (the file's bytes exactly); up to 256 KB whole, larger ones in pieces.
@@ -874,7 +888,13 @@ browser ─ HTTP/1.1, loopback, a secret path ─ panda open ═ ssh ═ panda c
 - Before HTTP/2 each end says one line of JSON with the number of this way of talking (`remote::WIRE`); what a shell prints at its start is skipped.
   Two that differ say so.
 
-Panda must be installed on both.
+**Panda is fetched where it is missing** (`remote-connect.sh`), from its releases, checked against their `SHA256SUMS`, into `~/.local/share/panda-remote`; it says so in the terminal.
+`"remote": {"install": false}` in the settings, or `--remote-install false`, forbids it.
+
+- The one command `ssh` runs there looks for `panda`, fetches it and starts it: a second `ssh` would ask for a second code.
+- The other computer fetches it itself, with `curl` or `wget`; one without a way out has it installed by hand.
+- It is not brought up to date by itself: when the two are too different to talk, they say so, and the folder is removed by hand.
+
 The applications do not offer this yet.
 
 ## Images pasted or dropped

@@ -53,6 +53,9 @@ use crate::{AppState, Interface, frame_sent_itself, headers_of_every_answer, is_
 /// computer's shell printed at its start comes before it, and is skipped.
 const GREETING: &str = "panda-connect ";
 
+/// Finds `panda` on the other computer, or fetches it, and runs `connect`.
+const CONNECT: &str = include_str!("remote-connect.sh");
+
 /// The two ends' way of talking (this file's), which must be the same;
 /// what the page and the library say to each other has its own number
 /// (`panda_core::protocol::PROTOCOL`).
@@ -157,6 +160,9 @@ pub struct Remote {
     pub jump: Option<String>,
     /// `--remote-panda`: where `panda` is on the other computer.
     pub program: Option<String>,
+    /// Whether Panda is fetched to the other computer where it is missing
+    /// (`--remote-install`, or the settings' `remote.install`).
+    pub install: bool,
     /// `--git`: Panda may write to the repository there.
     pub git: bool,
     pub ui: PathBuf,
@@ -181,16 +187,15 @@ pub fn program(path: &str) -> Result<String, String> {
 }
 
 impl Remote {
-    /// What the other computer's shell is asked to run. (`ssh` starts no
-    /// login shell for it, so the folders where a person's programs often
-    /// are may be missing from its `PATH`.)
+    /// What the other computer's shell is asked to run: `panda connect`, as
+    /// [`CONNECT`] finds it.
     fn command(&self) -> String {
-        match &self.program {
-            Some(p) => format!("{p} connect"),
-            None => "sh -c 'PATH=\"$PATH:$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin\" \
-                     exec panda connect'"
-                .to_string(),
+        if let Some(p) = &self.program {
+            return format!("{p} connect");
         }
+        let lines: Vec<&str> = CONNECT.lines().filter(|l| !l.starts_with('#')).collect();
+        let how = if self.install { "install" } else { "find" };
+        format!("sh -c '{}' {how}", lines.join(" "))
     }
 
     /// `ssh`'s arguments; `ask`: it may ask the person (a password, a code,
@@ -461,9 +466,14 @@ fn no_link(host: &str, code: Option<i32>, said: &str) -> NoLink {
             person: REFUSED.iter().any(|r| said.contains(r)),
         },
         Some(126 | 127) => NoLink::person(format!(
-            "no `panda` was found on {host}: install it there, or say where it is with \
-             --remote-panda PATH"
+            "no `panda` was found on {host}: install it there, say where it is with \
+             --remote-panda PATH, or let Panda fetch it with --remote-install true"
         )),
+        // (`remote-connect.sh`'s, which said why)
+        Some(125) => NoLink::person(match last {
+            Some(l) => format!("{host}: {}", clean(l.trim_start_matches("panda: "), 300)),
+            None => format!("Panda could not be installed on {host}"),
+        }),
         Some(code) => NoLink::person(format!(
             "`panda connect` on {host} ended with status {code}: is the Panda there an older one?"
         )),
@@ -860,6 +870,7 @@ mod tests {
             target: target(url).unwrap(),
             jump: None,
             program: None,
+            install: false,
             git: false,
             ui: PathBuf::new(),
             port: 0,
@@ -920,7 +931,8 @@ mod tests {
             "box",
         ];
         assert_eq!(args[args.len() - 9..args.len() - 1], end);
-        assert!(args.last().unwrap().ends_with("exec panda connect'"));
+        assert!(args.last().unwrap().starts_with("sh -c 'PATH="));
+        assert!(args.last().unwrap().ends_with("connect' find"));
         assert!(!args.iter().any(|a| a.contains("mine")), "{args:?}");
         assert!(!args.contains(&"BatchMode=yes".to_string()));
         assert!(text(&r, false).contains(&"BatchMode=yes".to_string()));
@@ -932,6 +944,16 @@ mod tests {
         for bad in ["", "-oProxyCommand=x", "a,,b", "a b", "a,-J"] {
             assert!(jump(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn what_is_run_there_is_one_line_that_any_shell_reads() {
+        let mut r = remote("ssh://box/x");
+        r.install = true;
+        let command = r.command();
+        assert_eq!(command.matches('\'').count(), 2);
+        assert!(!command.contains(['\n', '\\', '!', '#']), "{command}");
+        assert!(command.ends_with("connect' install"));
     }
 
     #[test]

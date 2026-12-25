@@ -41,13 +41,15 @@ impl Two {
         let two = Two {
             dir: tempfile::tempdir().unwrap(),
         };
-        for d in ["bin", "ui", "there/notes", "there/.local/bin"] {
+        for d in ["bin", "tools", "ui", "there/notes", "there/.local/bin"] {
             std::fs::create_dir_all(two.at(d)).unwrap();
         }
         std::fs::write(two.at("ui/index.html"), "<title>the page of here</title>").unwrap();
         std::fs::write(two.at("there/notes/a b.md"), "one\n").unwrap();
         std::fs::write(two.at("there/notes/x.html"), "<script>1</script>").unwrap();
         std::os::unix::fs::symlink(PANDA, two.at("there/.local/bin/panda")).unwrap();
+        // (no test fetches anything from the network)
+        script(&two.at("tools/curl"), "exit 22");
         two.ssh(ssh);
         two
     }
@@ -61,7 +63,7 @@ impl Two {
         let head = format!(
             "D='{d}'\nprintf '%s\\n' \"$*\" >> \"$D/args\"\nfor last; do :; done\n\
              echo $$ > \"$D/pid\"\n\
-             there() {{ exec env -i HOME=\"$D/there\" PATH=/usr/bin:/bin sh -c \"exec $last\"; }}\n"
+             there() {{ exec env -i HOME=\"$D/there\" PATH=\"$D/tools:/usr/bin:/bin\" sh -c \"exec $last\"; }}\n"
         );
         // (written whole, then put in place: a try may be starting it)
         script(&self.at("bin/ssh.new"), &format!("{head}{body}"));
@@ -77,6 +79,9 @@ impl Two {
                 "PATH",
                 format!("{}:/usr/bin:/bin", self.at("bin").display()),
             )
+            // (never the person's settings file)
+            .env("HOME", self.at("here"))
+            .env_remove("XDG_CONFIG_HOME")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -294,6 +299,8 @@ fn what_cannot_be_opened_there_is_said_here() {
     assert!(said.contains("box: ") && said.contains("nowhere"), "{said}");
     std::fs::remove_file(two.at("there/.local/bin/panda")).unwrap();
     let said = two.refused(&["ssh://box/~/notes"]);
+    assert!(said.contains("could not be fetched"), "{said}");
+    let said = two.refused(&["ssh://box/~/notes", "--remote-install", "false"]);
     assert!(said.contains("no `panda` was found on box"), "{said}");
     assert!(said.contains("--remote-panda"), "{said}");
     // (another program of that name, or an older Panda)
@@ -325,6 +332,71 @@ fn what_cannot_be_opened_there_is_said_here() {
     // by itself it is no command of a person's
     let out = Command::new(PANDA).args(["connect", "x"]).output().unwrap();
     assert_eq!(out.status.code(), Some(2));
+}
+
+/// Panda missing there is fetched from its releases (a stand-in `curl`),
+/// checked, kept, and found the next time; never where the person says no.
+#[test]
+fn panda_is_fetched_where_it_is_missing() {
+    let two = Two::new("there");
+    let d = two.dir.path().display().to_string();
+    std::fs::remove_file(two.at("there/.local/bin/panda")).unwrap();
+    // the release: an archive under each platform's name
+    std::fs::create_dir(two.at("releases")).unwrap();
+    let make = "cd releases && for p in linux-x86_64 linux-aarch64 macos-arm64 macos-x86_64; do \
+                for n in panda-$p panda-$p-musl; do mkdir $n && cp ../panda.sh $n/panda && \
+                tar -czf $n.tar.gz $n || exit 1; done; done; \
+                { sha256sum *.gz || shasum -a 256 *.gz; } 2>/dev/null >SHA256SUMS";
+    script(&two.at("panda.sh"), &format!("exec {PANDA} \"$@\""));
+    let made = Command::new("sh")
+        .args(["-c", make])
+        .current_dir(&d)
+        .status();
+    assert!(made.unwrap().success());
+    script(
+        &two.at("tools/curl"),
+        &format!("echo \"$2\" >>'{d}/fetched'; cat \"{d}/releases/${{2##*/}}\""),
+    );
+    let fetched = || std::fs::read_to_string(two.at("fetched")).unwrap_or_default();
+
+    // not when the settings say no, nor when the option does, which wins
+    let folder = two.at(match cfg!(target_os = "macos") {
+        true => "here/Library/Application Support/panda",
+        false => "here/.config/panda",
+    });
+    std::fs::create_dir_all(&folder).unwrap();
+    let settings = folder.join("settings.json");
+    std::fs::write(&settings, r#"{"remote": {"install": false}}"#).unwrap();
+    let said = two.refused(&["ssh://box/~/notes"]);
+    assert!(said.contains("--remote-install true"), "{said}");
+    std::fs::write(&settings, r#"{"remote": {"install": true}}"#).unwrap();
+    two.refused(&["ssh://box/~/notes", "--remote-install", "false"]);
+    assert_eq!(fetched(), "");
+    std::fs::remove_file(&settings).unwrap();
+
+    // what is not what was released is neither run nor kept
+    let sums = two.at("releases/SHA256SUMS");
+    let good = std::fs::read_to_string(&sums).unwrap();
+    let bad = good
+        .lines()
+        .map(|l| format!("{}{}\n", "0".repeat(64), &l[64..]));
+    std::fs::write(&sums, bad.collect::<String>()).unwrap();
+    let said = two.refused(&["ssh://box/~/notes"]);
+    assert!(said.contains("is not what was released"), "{said}");
+    let kept = two.at("there/.local/share/panda-remote");
+    assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 0);
+
+    // with no word from the person: the default
+    std::fs::write(&sums, good).unwrap();
+    two.open(&["ssh://box/~/notes"]).child.stop();
+    assert!(kept.join("panda/panda").is_file());
+    assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 1);
+    assert!(fetched().contains("/releases/download/continuous/panda-"));
+    // there now: nothing is fetched again
+    std::fs::remove_file(two.at("fetched")).unwrap();
+    let again = two.open(&["ssh://box/~/notes", "--remote-install", "false"]);
+    again.child.stop();
+    assert_eq!(fetched(), "");
 }
 
 /// The library held by a Panda whose connection was lost without a word is

@@ -46,7 +46,8 @@ While you are still typing in the file, Panda waits for a moment before it says 
   "indent": 4,
   "paste": "markdown",
   "format_on_save": "off",
-  "git": { "name": "Your Name", "email": "you@example.com" }
+  "git": { "name": "Your Name", "email": "you@example.com" },
+  "remote": { "install": true }
 }
 ```
 
@@ -97,6 +98,10 @@ Each of the two has four keys:
 **`format_on_save`**
 : Whether Save (Cmd-S) formats the note you are in: `"off"`, the default, or `"on"`.
   A library can say otherwise for itself; see [Formatting a note](formatting.md).
+
+**`remote.install`**
+: Whether Panda may be fetched to another computer when you open a folder there over SSH and it is not installed: `true`, the default, or `false`.
+  See [A folder on another computer](panda-command.md).
 
 **`git.name`** and **`git.email`**
 : Who commits, where git itself has no name and address for you: the Mac and iOS applications cannot read git's global configuration (`~/.gitconfig`), so a name set with `git config --global` is not seen there.
