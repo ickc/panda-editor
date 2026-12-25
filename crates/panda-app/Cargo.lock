@@ -3460,7 +3460,7 @@ dependencies = [
 [[package]]
 name = "libpandoc"
 version = "0.1.0"
-source = "git+https://github.com/ickc/libpandoc-rs?rev=d7989d0956a71d2898c6d13b082aa94b427b7ba6#d7989d0956a71d2898c6d13b082aa94b427b7ba6"
+source = "git+https://github.com/ickc/libpandoc-rs?rev=f0ede6a771fce0b17c4ed8a588b58a854303e955#f0ede6a771fce0b17c4ed8a588b58a854303e955"
 dependencies = [
  "bytes",
  "libpandoc-sys",
@@ -3477,7 +3477,7 @@ dependencies = [
 [[package]]
 name = "libpandoc-sys"
 version = "0.1.0"
-source = "git+https://github.com/ickc/libpandoc-rs?rev=d7989d0956a71d2898c6d13b082aa94b427b7ba6#d7989d0956a71d2898c6d13b082aa94b427b7ba6"
+source = "git+https://github.com/ickc/libpandoc-rs?rev=f0ede6a771fce0b17c4ed8a588b58a854303e955#f0ede6a771fce0b17c4ed8a588b58a854303e955"
 dependencies = [
  "pkg-config",
 ]
