@@ -226,20 +226,13 @@ async fn a_note_of_another_computer_is_read_typed_in_and_saved_there() {
         body.contains("content-security-policy: sandbox\r\n") && !body.contains("allow-scripts"),
         "{body}"
     );
-    // and may not ask as the page does, though it knew the address
-    let ws = format!("/{}/ws", near.secret);
-    let same = format!("http://{}", near.addr);
-    for (origin, status) in [("null", 403), ("http://evil.example", 403), (&same, 101)] {
-        let headers = [
-            ("Origin", origin),
-            ("Upgrade", "websocket"),
-            ("Connection", "Upgrade"),
-            ("Sec-WebSocket-Version", "13"),
-            ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="),
-        ];
-        let got = http_get(near.addr, &ws, &headers).await;
-        assert_eq!(got.0, status, "{origin}: {}", got.1);
+    // and may not ask as the page does, though it knew the address (the
+    // page itself does, below)
+    for origin in ["null", "http://evil.example"] {
+        let headers = [("Origin", origin)];
+        assert_eq!(near.get("/ws", &headers).await.0, 403, "{origin}");
     }
+    assert_eq!(near.get("/ws", &[]).await.0, 403);
     // nothing outside the secret path, nothing under another name
     for path in ["/", "/ws", "/library/a%20b.md", "/healthz"] {
         assert_eq!(http_get(near.addr, path, &[]).await.0, 404, "{path}");
