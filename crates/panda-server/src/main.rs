@@ -10,7 +10,7 @@
 
 use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use panda_core::history::History;
@@ -455,7 +455,7 @@ async fn serve(args: ServeArgs) -> std::io::Result<()> {
 
 /// The settings' `remote.install` (what is wrong in the file is said).
 #[cfg(feature = "remote")]
-fn installs(settings: Option<&Path>) -> bool {
+fn installs(settings: Option<&std::path::Path>) -> bool {
     let defaults = user::UserSettings::default();
     let Some(path) = settings else {
         return defaults.remote.install;
