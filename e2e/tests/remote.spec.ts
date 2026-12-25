@@ -19,7 +19,7 @@ test("a library of another computer is opened from its page", async ({ page }, i
   await page.goto(url);
 
   // the form: the first field has the focus, Enter connects
-  await expect(page.getByLabel("Computer")).toBeFocused();
+  await expect(page.getByLabel("Computer", { exact: true })).toBeFocused();
   await page.keyboard.type("me@box");
   await page.keyboard.press("Tab");
   await page.keyboard.type("notes");
@@ -43,7 +43,7 @@ test("a library of another computer is opened from its page", async ({ page }, i
   await expect(answer).toHaveAttribute("type", "text");
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByRole("alert")).toContainText("Permission denied");
-  await expect(page.getByLabel("Computer")).toHaveValue("me@box");
+  await expect(page.getByLabel("Computer", { exact: true })).toHaveValue("me@box");
 
   // given up at the question; then right
   const connect = page.getByRole("button", { name: "Connect", exact: true });
