@@ -178,6 +178,7 @@ pub(crate) fn places(switcher: Option<&Switcher>) -> Option<Places> {
 
 /// Whether `request` is answered by the application alone
 /// ([`Switcher::answer`]), whatever the library.
+#[cfg(feature = "remote")]
 pub(crate) fn is_the_applications(request: &Request) -> bool {
     matches!(
         request,
