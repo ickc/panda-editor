@@ -1792,6 +1792,7 @@ mod tests {
             r#"{"t":"settings-file","id":48}"#,
             r#"{"t":"reveal","id":49,"path":"a/b.md"}"#,
             r#"{"t":"copy-path","id":50,"path":"a","relative":true}"#,
+            r#"{"t":"open-folder","id":51,"remote":true}"#,
         ];
         for (i, c) in cases.iter().enumerate() {
             let r = parse_request(c).unwrap();
@@ -1817,6 +1818,7 @@ mod tests {
                 power: false,
                 trust: None,
                 libraries: false,
+                remote: false,
                 manual: false,
                 settings_file: false,
                 places: None,
@@ -2259,6 +2261,7 @@ mod tests {
                         fixed: "alone".into(),
                     }),
                     libraries: true,
+                    remote: true,
                     manual: true,
                     settings_file: false,
                     places: Some(Places {
