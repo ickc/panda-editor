@@ -26,6 +26,27 @@ If the folder is a git repository, commit the `library.toml` in there: it holds 
 With [Tailscale](https://tailscale.com), `panda open --tailnet 443 FOLDER` also shows the folder at `https://MACHINE.TAILNET/`, to your own login on your own devices only.
 It is taken back when Panda stops.
 
+## A folder on another computer, over SSH
+
+If you can reach a computer with `ssh`, you can open a folder there and edit it in the browser here:
+
+```sh
+panda open ssh://HOST/~/notes
+```
+
+`HOST` is what you would type after `ssh`, with `USER@` before it or `:PORT` after it if needed; `/~/` is your home folder there, and `ssh://HOST/srv/notes` is `/srv/notes`.
+`panda` must be installed on both computers.
+Your own `ssh` makes the connection, so your keys and your `~/.ssh/config` work as they do in a terminal, and it asks in the terminal for a password or a code.
+
+The notes, their history and the settings stay on the other computer.
+When the connection is lost, what you type stays in the page, and is saved once Panda has connected again.
+Where a password or a code is needed for that, Panda waits for you to press Enter in the terminal.
+
+- **Through another computer first**: a `ProxyJump` in your `~/.ssh/config` just works, or add `--jump USER@GATE`.
+- **"No `panda` was found"**: say where it is there, as in `--remote-panda /opt/panda/panda`.
+- **A key for this alone**: in `~/.ssh/authorized_keys` on the other computer, put `restrict,command="panda connect"` before the key, with the whole path of `panda`.
+  That key can then open libraries, and nothing else.
+
 ## Where Panda keeps things
 
 The history of your notes is in `~/.local/share/panda` on Linux, `%LOCALAPPDATA%\panda` on Windows and `~/Library/Application Support/panda` on a Mac, never in your folder.

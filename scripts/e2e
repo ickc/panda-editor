@@ -130,7 +130,7 @@ cleanup() {
         kill "$jupyter" 2>/dev/null || true
         wait "$jupyter" 2>/dev/null || true
     fi
-    for pid in "$server" "${secret_server:-}" "${first_server:-}" "${readonly_server:-}" "${mark_server:-}" "${trust_servers[@]}" "${git_servers[@]}" "${relaunch_servers[@]}" "${switcher_servers[@]}" "${menus_servers[@]}" "${places_servers[@]}" "${site_servers[@]}" "${cloud_servers[@]}" "${arriving_servers[@]}"; do
+    for pid in "$server" "${secret_server:-}" "${remote_server:-}" "${first_server:-}" "${readonly_server:-}" "${mark_server:-}" "${trust_servers[@]}" "${git_servers[@]}" "${relaunch_servers[@]}" "${switcher_servers[@]}" "${menus_servers[@]}" "${places_servers[@]}" "${site_servers[@]}" "${cloud_servers[@]}" "${arriving_servers[@]}"; do
         [ -n "$pid" ] || continue
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
@@ -213,6 +213,34 @@ if [ -z "$surl" ]; then
     exit 1
 fi
 surl="$surl/$secret/"
+
+# A library of another computer (DESIGN, "A library over SSH"; the same
+# e2e/tests/secretpath.spec.ts): both ends here, the `ssh` between them a
+# stand-in that runs the command it is given with a home folder of its own.
+mkdir -p "$work/remote/bin" "$work/remote/home/.local/bin"
+cp -R e2e/library "$work/remote/home/library"
+ln -s "$(realpath "$panda")" "$work/remote/home/.local/bin/panda"
+cat >"$work/remote/bin/ssh" <<SSH
+#!/bin/sh
+for last; do :; done
+exec env -i HOME='$work/remote/home' PATH=/usr/bin:/bin sh -c "\$last"
+SSH
+chmod +x "$work/remote/bin/ssh"
+PATH="$work/remote/bin:$PATH" "$panda" open ssh://box/~/library --ui ui/dist \
+    </dev/null >"$work/remote/log" 2>&1 &
+remote_server=$!
+remote_url=""
+for _ in $(seq 100); do
+    remote_url=$(grep -o 'http://127\.0\.0\.1:[0-9]*/[^/]*/' "$work/remote/log" | head -n 1 || true)
+    [ -n "$remote_url" ] && curl -fsS "${remote_url}healthz" >/dev/null 2>&1 && break
+    remote_url=""
+    sleep 0.1
+done
+if [ -z "$remote_url" ]; then
+    echo "the library over SSH did not open:" >&2
+    cat "$work/remote/log" >&2
+    exit 1
+fi
 
 # Restricted mode (e2e/tests/trust.spec.ts): a server of its own for each
 # project that runs it, each serving a library that is not trusted, since
@@ -718,6 +746,7 @@ podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -v "$repo:/work" -v "$work/library:$work/library" -w /work/e2e \
     -v "$work/restart:$work/restart" -v "$work/soak:$work/soak" -v "$work/config:$work/config" \
     -v "$work/secret/library:$work/secret/library" -e PANDA_SECRET_URL="$surl" -e PANDA_SECRET_LIBRARY="$work/secret/library" \
+    -v "$work/remote/home/library:$work/remote/home/library" -e PANDA_REMOTE_URL="$remote_url" -e PANDA_REMOTE_LIBRARY="$work/remote/home/library" \
     -v "$work/trust:$work/trust" -e PANDA_TRUST="$work/trust" \
     -v "$work/git:$work/git" -e PANDA_GIT="$work/git" \
     -v "$work/readonly:$work/readonly" -e PANDA_READONLY_URL="$rourl" -e PANDA_READONLY="$work/readonly/library" \

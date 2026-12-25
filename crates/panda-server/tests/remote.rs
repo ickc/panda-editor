@@ -1,0 +1,481 @@
+//! `panda open ssh://HOST/PATH` and `panda connect` (DESIGN, "A library over
+//! SSH"): the two commands as a person has them, first with a stand-in
+//! `ssh` that runs the command here, with a home folder of its own (what is
+//! Panda's: the two ends, what goes over, a connection lost and made again);
+//! then through OpenSSH itself, two servers of the test's own on the
+//! loopback address, one the way to the other (that `ssh` is asked for the
+//! right things). Never the person's `~/.ssh`, agent, keys or library.
+#![cfg(all(unix, feature = "remote"))]
+
+mod common;
+
+use std::io::BufRead;
+use std::net::SocketAddr;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use common::*;
+use serde_json::json;
+
+const PANDA: &str = env!("CARGO_BIN_EXE_panda");
+
+/// The two computers' folders: `here` has `bin/ssh` and the interface,
+/// `there` is the other's home folder, with a library in `notes`.
+struct Two {
+    dir: tempfile::TempDir,
+}
+
+fn script(file: &Path, text: &str) {
+    std::fs::write(file, format!("#!/bin/sh\n{text}\n")).unwrap();
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+impl Two {
+    /// `ssh`: the stand-in's body, after `ARGS` is written down and `$last`
+    /// is the command asked for.
+    fn new(ssh: &str) -> Two {
+        let two = Two {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        for d in ["bin", "ui", "there/notes", "there/.local/bin"] {
+            std::fs::create_dir_all(two.at(d)).unwrap();
+        }
+        std::fs::write(two.at("ui/index.html"), "<title>the page of here</title>").unwrap();
+        std::fs::write(two.at("there/notes/a b.md"), "one\n").unwrap();
+        std::fs::write(two.at("there/notes/x.html"), "<script>1</script>").unwrap();
+        std::os::unix::fs::symlink(PANDA, two.at("there/.local/bin/panda")).unwrap();
+        two.ssh(ssh);
+        two
+    }
+
+    fn at(&self, rel: &str) -> PathBuf {
+        self.dir.path().join(rel)
+    }
+
+    fn ssh(&self, body: &str) {
+        let d = self.dir.path().display();
+        let head = format!(
+            "D='{d}'\nprintf '%s\\n' \"$*\" >> \"$D/args\"\nfor last; do :; done\n\
+             echo $$ > \"$D/pid\"\n\
+             there() {{ exec env -i HOME=\"$D/there\" PATH=/usr/bin:/bin sh -c \"$last\"; }}\n"
+        );
+        // (written whole, then put in place: a try may be starting it)
+        script(&self.at("bin/ssh.new"), &format!("{head}{body}"));
+        std::fs::rename(self.at("bin/ssh.new"), self.at("bin/ssh")).unwrap();
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(PANDA);
+        c.arg("open")
+            .args(args)
+            .args(["--ui", self.at("ui").to_str().unwrap()])
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.at("bin").display()),
+            )
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        c
+    }
+
+    fn open(&self, args: &[&str]) -> Near {
+        Near::new(self.command(args).spawn().unwrap())
+    }
+
+    /// What it says when it cannot.
+    fn refused(&self, args: &[&str]) -> String {
+        let out = self.command(args).output().unwrap();
+        assert!(!out.status.success());
+        String::from_utf8(out.stderr).unwrap()
+    }
+}
+
+/// A `panda open ssh://…` that has printed its address.
+struct Near {
+    child: Running,
+    library: String,
+    addr: SocketAddr,
+    secret: String,
+    fragment: String,
+    /// What it prints after.
+    said: std::sync::mpsc::Receiver<String>,
+}
+
+impl Near {
+    fn new(mut child: Child) -> Near {
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut err = child.stderr.take().unwrap();
+        let child = Running(child);
+        std::thread::spawn(move || std::io::copy(&mut err, &mut std::io::stderr()));
+        let (tx, said) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for l in out.lines().map_while(Result::ok) {
+                let _ = tx.send(l);
+            }
+        });
+        let line = || said.recv_timeout(Duration::from_secs(30)).unwrap();
+        let library = line().strip_prefix("panda: ").unwrap().to_string();
+        let address = line();
+        let rest = address.trim().strip_prefix("http://").unwrap();
+        let mut parts = rest.splitn(3, '/').map(str::to_string);
+        let (addr, secret) = (parts.next().unwrap(), parts.next().unwrap());
+        Near {
+            child,
+            library,
+            addr: addr.parse().unwrap(),
+            secret,
+            fragment: parts.next().unwrap(),
+            said,
+        }
+    }
+
+    fn says(&self, what: &str) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < until {
+            if let Ok(l) = self.said.recv_timeout(Duration::from_secs(1))
+                && l.contains(what)
+            {
+                return;
+            }
+        }
+        panic!("it never said {what:?}");
+    }
+
+    async fn get(&self, path: &str, headers: &[(&str, &str)]) -> (u16, String) {
+        http_get(self.addr, &format!("/{}{path}", self.secret), headers).await
+    }
+
+    async fn page(&self) -> Client {
+        Client::connect_under(self.addr, &self.secret).await
+    }
+}
+
+/// The line `text` added at the end of the note, as a page types it.
+async fn typed(c: &mut Client, text: &str) {
+    let opened = c.request(json!({"t": "open", "path": "a b.md"})).await;
+    let len = opened["text"].as_str().unwrap().len();
+    let pushed = c
+        .request(
+            json!({"t": "push", "path": "a b.md", "version": opened["version"],
+            "updates": [{"client": "c", "changes": json!([len, [0, text, ""]])}]}),
+        )
+        .await;
+    assert_eq!(pushed["accepted"], true, "{pushed}");
+}
+
+fn wait_for(what: &str, holds: impl Fn() -> bool) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !holds() {
+        assert!(Instant::now() < until, "{what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_of_another_computer_is_read_typed_in_and_saved_there() {
+    // (its shell greets whoever comes, before anything of Panda's)
+    let two = Two::new("echo Welcome; echo 'panda is a bear'; there");
+    let near = two.open(&["ssh://me@box:2222/~/notes/a%20b.md", "--jump", "gate"]);
+    let notes = panda_core::paths::real(&two.at("there/notes")).unwrap();
+    assert_eq!(near.library, format!("box:{}", notes.display()));
+    assert_eq!(near.fragment, "#a%20b.md");
+    let args = std::fs::read_to_string(two.at("args")).unwrap();
+    assert!(args.contains("-J gate -p 2222 -l me -- box "), "{args}");
+    assert!(!args.contains("notes"), "{args}");
+
+    // the page is this computer's; the library, the other's
+    let (status, body) = near.get("/", &[]).await;
+    assert_eq!(status, 200);
+    assert!(body.contains("the page of here"), "{body}");
+    assert!(body.contains("script-src 'self'"), "{body}");
+    let (status, body) = near.get("/library/a%20b.md", &[]).await;
+    assert_eq!(status, 200);
+    assert!(body.ends_with("one\n"), "{body}");
+    // whatever comes over is in a sandbox of this end's own
+    let (_, body) = near.get("/library/x.html", &[]).await;
+    assert!(
+        body.contains("content-security-policy: sandbox allow-scripts\r\n"),
+        "{body}"
+    );
+    // nothing outside the secret path, nothing under another name
+    for path in ["/", "/ws", "/library/a%20b.md", "/healthz"] {
+        assert_eq!(http_get(near.addr, path, &[]).await.0, 404, "{path}");
+    }
+    assert_eq!(
+        near.get("/healthz", &[("Host", "evil.example")]).await.0,
+        403
+    );
+    assert_eq!(near.get("/healthz", &[]).await.0, 200);
+
+    // typed, and saved there; an image goes over
+    let mut c = near.page().await;
+    typed(&mut c, "two").await;
+    let note = two.at("there/notes/a b.md");
+    wait_for("saved", || {
+        std::fs::read_to_string(&note).unwrap() == "one\ntwo\n"
+    });
+    let origin = format!("http://{}", near.addr);
+    let image = [b"\x89PNG\r\n\x1a\n".as_slice(), &[7; 300_000]].concat();
+    let (status, body) = http_post(
+        near.addr,
+        &format!("/{}/attach?note=a%20b.md&name=p.png", near.secret),
+        &[("Origin", &origin)],
+        &image,
+        false,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(std::fs::read(two.at("there/notes/p.png")).unwrap(), image);
+    let (_, body) = near.get("/library/p.png", &[]).await;
+    assert!(body.len() > 300_000);
+    // the history is the other computer's
+    assert!(two.at("there/.local/share/panda").is_dir());
+
+    // stopped before the save's time has come: saved there by the time it
+    // has ended
+    typed(&mut c, "three").await;
+    near.child.stop();
+    let saved = std::fs::read_to_string(&note).unwrap();
+    assert_eq!(saved, "one\ntwo\nthree\n");
+    let again = two.open(&["ssh://box/~/notes"]);
+    assert_eq!(again.fragment, "");
+    let mut c = again.page().await;
+    let opened = c.request(json!({"t": "open", "path": "a b.md"})).await;
+    assert_eq!(opened["text"], "one\ntwo\nthree\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_lost_is_made_again_with_nothing_lost() {
+    let two = Two::new("there");
+    let near = two.open(&["ssh://box/~/notes"]);
+    let mut c = near.page().await;
+    typed(&mut c, "two").await;
+    // the network goes (`ssh`, which is the far end here: killed), and for
+    // a while there is none
+    two.ssh("echo 'ssh: connect to host box port 22: No route to host' >&2; exit 255");
+    let pid = std::fs::read_to_string(two.at("pid")).unwrap();
+    let killed = Command::new("kill").args(["-KILL", pid.trim()]).status();
+    assert!(killed.unwrap().success());
+    near.says("was lost");
+    assert_eq!(near.get("/healthz", &[]).await.0, 502);
+    assert_eq!(near.get("/", &[]).await.0, 200);
+    let tries = || std::fs::read_to_string(two.at("args")).unwrap();
+    wait_for("tried again", || tries().lines().count() >= 3);
+    // it never asks when it tries by itself
+    assert!(tries().lines().skip(1).all(|l| l.contains("BatchMode=yes")));
+    two.ssh("there");
+    near.says("connected again");
+    let mut c = near.page().await;
+    let opened = c.request(json!({"t": "open", "path": "a b.md"})).await;
+    assert_eq!(opened["text"], "one\ntwo\n");
+    typed(&mut c, "three").await;
+
+    // refused: not tried again and again (no terminal here to ask on)
+    two.ssh("echo 'me@box: Permission denied (keyboard-interactive).' >&2; exit 255");
+    let before = tries().lines().count();
+    let pid = std::fs::read_to_string(two.at("pid")).unwrap();
+    let killed = Command::new("kill").args(["-KILL", pid.trim()]).status();
+    assert!(killed.unwrap().success());
+    let mut near = near;
+    let status = near.child.0.wait().unwrap();
+    assert!(!status.success());
+    assert_eq!(tries().lines().count(), before + 1);
+}
+
+#[test]
+fn what_cannot_be_opened_there_is_said_here() {
+    let two = Two::new("there");
+    let said = two.refused(&["ssh://box/~/nowhere"]);
+    assert!(said.contains("box: ") && said.contains("nowhere"), "{said}");
+    std::fs::remove_file(two.at("there/.local/bin/panda")).unwrap();
+    let said = two.refused(&["ssh://box/~/notes"]);
+    assert!(said.contains("no `panda` was found on box"), "{said}");
+    assert!(said.contains("--remote-panda"), "{said}");
+    // (another program of that name, or an older Panda)
+    script(&two.at("there/.local/bin/panda"), "exit 2");
+    let said = two.refused(&["ssh://box/~/notes"]);
+    assert!(said.contains("an older one?"), "{said}");
+    script(
+        &two.at("there/.local/bin/panda"),
+        "echo 'panda-connect {\"wire\":99,\"version\":\"9.0\"}'; cat",
+    );
+    let said = two.refused(&["ssh://box/~/notes"]);
+    assert!(
+        said.contains("9.0") && said.contains("up to date"),
+        "{said}"
+    );
+    two.ssh("echo 'ssh: Could not resolve hostname box' >&2; exit 255");
+    let said = two.refused(&["ssh://box/~/notes"]);
+    assert!(said.contains("Could not resolve hostname box"), "{said}");
+    assert!(said.contains("no connection to box"), "{said}");
+    for bad in [
+        &["ssh://box"][..],
+        &["ssh://-oProxyCommand=x/y"],
+        &["ssh://box/x", "--jump", "-x"],
+        &["ssh://box/x", "--data", "/tmp"],
+        &["/tmp", "--jump", "gate"],
+    ] {
+        two.refused(bad);
+    }
+    // by itself it is no command of a person's
+    let out = Command::new(PANDA).args(["connect", "x"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+}
+
+/// The library held by a Panda whose connection was lost without a word is
+/// waited for, not refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_library_that_is_still_held_there_is_waited_for() {
+    let two = Two::new("there");
+    let first = two.open(&["ssh://box/~/notes"]);
+    let waiting = two.command(&["ssh://box/~/notes"]).spawn().unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    first.child.stop();
+    let second = Near::new(waiting);
+    let mut c = second.page().await;
+    let opened = c.request(json!({"t": "open", "path": "a b.md"})).await;
+    assert_eq!(opened["text"], "one\n");
+}
+
+// ---- OpenSSH itself ----
+
+/// An `sshd` of the test's own, as this user, on a loopback port.
+struct Sshd {
+    child: Child,
+    port: u16,
+}
+
+impl Drop for Sshd {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn keygen(file: &Path) -> String {
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"])
+        .arg(file)
+        .status();
+    assert!(made.unwrap().success());
+    std::fs::read_to_string(file.with_extension("pub"))
+        .unwrap()
+        .trim()
+        .to_string()
+}
+
+/// `allowed`: the one line of its `authorized_keys`.
+fn sshd(program: &Path, dir: &Path, allowed: &str) -> (Sshd, String) {
+    std::fs::create_dir(dir).unwrap();
+    let host = keygen(&dir.join("host"));
+    std::fs::write(dir.join("allowed"), format!("{allowed}\n")).unwrap();
+    let port = free_port();
+    let d = dir.display();
+    std::fs::write(
+        dir.join("config"),
+        format!(
+            "ListenAddress 127.0.0.1\nPort {port}\nHostKey {d}/host\nPidFile none\n\
+             AuthorizedKeysFile {d}/allowed\nStrictModes no\nPasswordAuthentication no\n\
+             KbdInteractiveAuthentication no\n"
+        ),
+    )
+    .unwrap();
+    let child = Command::new(program)
+        .args(["-D", "-E", dir.join("log").to_str().unwrap(), "-f"])
+        .arg(dir.join("config"))
+        .spawn()
+        .unwrap();
+    let sshd = Sshd { child, port };
+    wait_for("sshd listens", || {
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+    });
+    let key = host.rsplit_once(' ').unwrap().0;
+    (sshd, format!("[127.0.0.1]:{port} {key}\n"))
+}
+
+/// Through a jump host that lets the key go to the one computer and nowhere
+/// else, to one where the key may start `panda connect` and nothing else:
+/// the lines the manual gives.
+#[tokio::test(flavor = "multi_thread")]
+async fn through_openssh_and_a_jump_host() {
+    let find = |name: &str| {
+        ["/usr/sbin", "/usr/bin", "/usr/local/sbin"]
+            .iter()
+            .map(|d| Path::new(d).join(name))
+            .find(|p| p.is_file())
+    };
+    let (Some(server), Some(client)) = (find("sshd"), find("ssh")) else {
+        // (GitHub's Linux machine has both, and says so)
+        let needed = std::env::var_os("PANDA_NEEDS_SSHD").is_some_and(|v| !v.is_empty());
+        assert!(!needed, "no sshd");
+        eprintln!("not tried: no OpenSSH server on this computer");
+        return;
+    };
+    let two = Two::new("exit 1");
+    let key = keygen(&two.at("key"));
+    let d = two.dir.path().display();
+    let (inner, inner_key) = sshd(
+        &server,
+        &two.at("inner"),
+        &format!(
+            "restrict,command=\"{PANDA} connect --data {d}/data --settings {d}/none.json\" {key}"
+        ),
+    );
+    let (gate, gate_key) = sshd(
+        &server,
+        &two.at("gate"),
+        &format!(
+            "restrict,port-forwarding,permitopen=\"127.0.0.1:{}\" {key}",
+            inner.port
+        ),
+    );
+    std::fs::write(two.at("known"), format!("{inner_key}{gate_key}")).unwrap();
+    std::fs::write(
+        two.at("config"),
+        format!(
+            "Host *\n IdentityFile {d}/key\n IdentitiesOnly yes\n IdentityAgent none\n \
+             UserKnownHostsFile {d}/known\n GlobalKnownHostsFile none\n \
+             StrictHostKeyChecking yes\n"
+        ),
+    )
+    .unwrap();
+    script(
+        &two.at("bin/ssh"),
+        &format!("exec {} -F {d}/config \"$@\"", client.display()),
+    );
+    let url = format!("ssh://127.0.0.1:{}{d}/there/notes", inner.port);
+    let jump = format!("127.0.0.1:{}", gate.port);
+    let near = two.open(&[&url, "--jump", &jump]);
+    let mut c = near.page().await;
+    typed(&mut c, "two").await;
+    let note = two.at("there/notes/a b.md");
+    wait_for("saved", || {
+        std::fs::read_to_string(&note).unwrap() == "one\ntwo\n"
+    });
+    let log = std::fs::read_to_string(two.at("gate/log")).unwrap();
+    assert!(!log.contains("refused"), "{log}");
+
+    // how long a key's answer takes, over what the network itself takes
+    // (printed: `--nocapture`)
+    let mut took = Vec::new();
+    for _ in 0..50 {
+        let start = Instant::now();
+        c.request(json!({"t": "close", "path": ""})).await;
+        took.push(start.elapsed());
+    }
+    took.sort();
+    eprintln!("an answer through both: median {:?}", took[25]);
+
+    typed(&mut c, "three").await;
+    near.child.stop();
+    wait_for("saved at the end", || {
+        std::fs::read_to_string(&note).unwrap() == "one\ntwo\nthree\n"
+    });
+    // a host's key that is not the known one: `ssh`'s refusal, in its words
+    std::fs::write(two.at("known"), &gate_key).unwrap();
+    let said = two.refused(&[&url, "--jump", &jump]);
+    assert!(said.contains("Host key verification failed"), "{said}");
+}

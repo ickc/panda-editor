@@ -38,10 +38,10 @@ panda-core = { path = "../panda-core" }
 # `webview-data-url` for the window that says why the server did not start
 tauri = { version = "2.12", default-features = false, features = ["wry", "webview-data-url"] }
 
-# Power mode (panda-server's default) is not in the Android application:
-# its TLS would be an OpenSSL built in, with no certificates of the system's
+# Power mode is not in the Android application: its TLS would be an OpenSSL
+# built in, with no certificates of the system's
 [target.'cfg(not(target_os = "android"))'.dependencies]
-panda-server = { path = "../panda-server" }
+panda-server = { path = "../panda-server", default-features = false, features = ["jupyter"] }
 
 # (a web address given to the system; wry's own version)
 [target.'cfg(target_os = "android")'.dependencies]

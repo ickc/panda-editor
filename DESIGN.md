@@ -286,6 +286,7 @@ Each rule has tests; the files named hold most of them.
   (`server.rs`)
 - **A secret path** for a server behind `tailscale serve` (`panda open --tailnet`, `panda serve --secret-file FILE`): nothing is answered outside it, compared in constant time.
   It keeps out a program that reaches the loopback port and names the person's login; not another account of the machine, which can read Tailscale's configuration.
+  A library over SSH is under one too, on this computer.
   The file must be the person's alone and hold 32 to 128 letters, digits, `-` or `_`; the secret is never on a command line. (`open.rs`)
 - **Every answer says `Cross-Origin-Resource-Policy: same-origin`**, and a library's file is served under a policy of `sandbox`, so that an HTML or SVG file opened on its own runs nothing in the server's origin.
 - **A frame's navigation made by a document of no origin or of another site is refused on every route** (`Sec-Fetch-Dest` a frame and `Sec-Fetch-Site` not `same-origin`): a live output or a figure sending itself here reaches nothing.
@@ -844,6 +845,37 @@ Without `--tailnet` it serves this machine only.
 With `--tailnet PORT` it asks Tailscale for the machine's name and owner, admits only that login, and serves under a secret path new at each run, which Tailscale adds itself, so that no browser's address holds it.
 Ctrl-C, SIGTERM and SIGHUP save first.
 Started with nothing after its name in a window of its own (a double click on Windows), it says what to type and waits for Enter.
+
+## A library over SSH
+
+`panda open ssh://[USER@]HOST[:PORT]/PATH` opens a folder or a note of another computer (`remote.rs`, the feature `remote`).
+The system's `ssh` starts `panda connect` there, and the two speak HTTP/2 over its standard input and output.
+Keys, passwords, codes, known hosts, jump hosts and encryption are `ssh`'s, as set up for a terminal.
+
+```text
+browser ─ HTTP/1.1, loopback, a secret path ─ panda open ═ ssh ═ panda connect ─ the library
+```
+
+- **The far end is the ordinary server.** The library, its history, its trust, its settings, its git and its Jupyter server are the other computer's.
+  It opens no port, and serves this one connection.
+- **The path is never in a command line.** `ssh` is asked for one command, `panda connect`; which folder is said over the connection.
+  So any name of a folder will do, and a key can be allowed that command alone: `restrict,command="panda connect"`.
+- **Nothing is forwarded**, whatever `~/.ssh/config` asks for other logins: no agent, no X11, no port.
+- **The other computer is not trusted with this one.**
+  The page is always this computer's own files.
+  Of what comes over, only named headers are given on, and a `sandbox` policy is added to every answer: a cookie, or a page with an origin of this machine's, cannot come from there.
+  A browser's cookies for 127.0.0.1 are every port's, so none is sent over.
+  A secret path, new at each run, keeps out the other accounts and programs of this computer.
+- **A connection lost is made again.** Each end asks after 10 s of silence whether the other is there, and gives it up after 20 s more; the page keeps what is typed, as when a server restarts.
+  The far end saves when its connection ends, and a library still held by the last one is waited for (45 s).
+- **Signing in is tried again by itself only where nothing need be asked.**
+  A refusal stops the trying until the person presses Enter: a computer's guards shut out who fails again and again.
+- `--jump HOST` is `ssh -J`; a `ProxyJump` in `~/.ssh/config` needs no option.
+- Before HTTP/2 each end says one line of JSON with the number of this way of talking (`remote::WIRE`); what a shell prints at its start is skipped.
+  Two that differ say so.
+
+Panda must be installed on both.
+The applications do not offer this yet.
 
 ## Images pasted or dropped
 

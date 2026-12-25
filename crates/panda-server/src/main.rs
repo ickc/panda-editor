@@ -1,4 +1,6 @@
 //! `panda open PATH [--tailnet PORT] [--data DIR] [--port N] [--ui DIR] [--settings FILE] [--git]`
+//! `panda open ssh://HOST/PATH [--jump HOST] [--remote-panda PATH] [--port N] [--ui DIR] [--git]`
+//! `panda connect [--data DIR] [--settings FILE]` (what `ssh` starts on HOST)
 //! `panda try [FOLDER]`, and `open`'s options
 //! `panda serve FOLDER [--data DIR] [--port 7263] [--ui DIR] [--allow-login NAME --tailnet-name HOST]
 //!     [--secret-file FILE] [--settings FILE] [--no-memory] [--trusted] [--read-only] [--git]`
@@ -14,6 +16,8 @@ use std::process::ExitCode;
 use panda_core::history::History;
 use panda_core::paths::real;
 use panda_core::{Library, git_export, settings, user};
+#[cfg(feature = "remote")]
+use panda_server::remote;
 use panda_server::{AppState, Config, DEBOUNCE, manual, open, stopped};
 
 /// musl's allocator makes threads wait for one another.
@@ -24,6 +28,8 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 const USAGE: &str =
     "usage: panda open PATH [--tailnet PORT] [--data DIR] [--port N] [--ui DIR] [--settings FILE]
                   [--git]
+       panda open ssh://[USER@]HOST[:PORT]/PATH [--jump [USER@]HOST[:PORT]]
+                  [--remote-panda PATH] [--port N] [--ui DIR] [--git]
        panda try [FOLDER]    (and open's options)
        panda serve FOLDER [--data DIR] [--port 7263] [--ui DIR]
                    [--allow-login NAME --tailnet-name HOST] [--secret-file FILE]
@@ -39,6 +45,13 @@ With --tailnet PORT it asks Tailscale to publish it at
 https://THIS-MACHINE.TAILNET:PORT/ for the machines of your tailnet only
 (`tailscale serve`, never `funnel`), accepts your own Tailscale login only,
 and takes the port back when it stops.
+
+With ssh://HOST/PATH the folder or note is another computer's, reached by
+your own `ssh`, which reads ~/.ssh/config and asks here what it must; /~/PATH
+is in your home folder there. Panda must be installed on both: `panda
+connect` is what `ssh` starts there. --jump goes through another computer
+first (as `ssh -J`; ~/.ssh/config's ProxyJump needs no option);
+--remote-panda says where `panda` is there, if not on its PATH.
 
 try: Panda's manual, copied into FOLDER (default: \"Panda manual\" here) and
 opened as `open` does, on a page with one of everything to change. A copy
@@ -120,6 +133,13 @@ struct OpenArgs {
     git: bool,
 }
 
+/// `panda connect`, the far end of `panda open ssh://…`.
+#[cfg(feature = "remote")]
+struct ConnectArgs {
+    data: Option<PathBuf>,
+    settings: Option<PathBuf>,
+}
+
 struct ExportArgs {
     library: PathBuf,
     data: Option<PathBuf>,
@@ -129,6 +149,10 @@ struct ExportArgs {
 
 enum Args {
     Open(OpenArgs),
+    #[cfg(feature = "remote")]
+    OpenRemote(remote::Remote),
+    #[cfg(feature = "remote")]
+    Connect(ConnectArgs),
     Serve(ServeArgs),
     ExportGit(ExportArgs),
 }
@@ -147,6 +171,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let command = args.next();
     let command = match command.as_deref() {
         Some(c @ ("open" | "try" | "serve" | "export-git")) => c.to_string(),
+        #[cfg(feature = "remote")]
+        Some(c @ "connect") => c.to_string(),
         Some("-h" | "--help") => return Err(String::new()),
         _ => return Err("the commands are `open`, `try`, `serve` and `export-git`".into()),
     };
@@ -169,23 +195,27 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut trusted = false;
     let mut read_only = false;
     let mut git = false;
+    let mut jump = None;
+    let mut remote_panda = None;
     let mut output = None;
     let mut author = git_export::DEFAULT_IDENTITY.to_string();
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
             "--data" => data = Some(PathBuf::from(value()?)),
-            "--port" if !export => {
+            "--port" if open || serve => {
                 port = value()?.parse().map_err(|_| "--port takes a number")?;
             }
-            "--ui" if !export => ui = Some(PathBuf::from(value()?)),
+            "--ui" if open || serve => ui = Some(PathBuf::from(value()?)),
             "--allow-login" if serve => allow_login = Some(value()?),
             "--tailnet-name" if serve => tailnet_name = Some(value()?),
             "--secret-file" if serve => secret_file = Some(PathBuf::from(value()?)),
             "--no-memory" if serve => memory = false,
             "--trusted" if serve => trusted = true,
             "--read-only" if serve => read_only = true,
-            "--git" if !export => git = true,
+            "--git" if open || serve => git = true,
+            "--jump" if open => jump = Some(value()?),
+            "--remote-panda" if open => remote_panda = Some(value()?),
             "--tailnet" if open => {
                 let port: u16 = value()?
                     .parse()
@@ -213,6 +243,37 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     }
     if command == "try" && library.is_none() {
         library = Some(PathBuf::from("Panda manual"));
+    }
+    #[cfg(feature = "remote")]
+    if command == "connect" {
+        return match library {
+            None => Ok(Args::Connect(ConnectArgs { data, settings })),
+            Some(_) => Err("`connect` is told the folder by the other computer".into()),
+        };
+    }
+    #[cfg(feature = "remote")]
+    if command == "open"
+        && let Some(url) = library.as_ref().and_then(|l| l.to_str())
+        && remote::is_remote(url)
+    {
+        if tailnet.is_some() || data.is_some() || settings.is_some() {
+            return Err(
+                "--tailnet, --data and --settings are not for a library of another computer: \
+                 its history and its settings are there"
+                    .into(),
+            );
+        }
+        return Ok(Args::OpenRemote(remote::Remote {
+            target: remote::target(url)?,
+            jump: jump.as_deref().map(remote::jump).transpose()?,
+            program: remote_panda.as_deref().map(remote::program).transpose()?,
+            git,
+            ui: ui.unwrap_or_else(default_ui),
+            port,
+        }));
+    }
+    if jump.is_some() || remote_panda.is_some() {
+        return Err("--jump and --remote-panda go with ssh://HOST/PATH".into());
     }
     let library = library.ok_or(if open {
         "which folder, or which note?"
@@ -299,6 +360,10 @@ async fn run() -> ExitCode {
     };
     let done = match args {
         Args::Open(args) => open_path(args).await,
+        #[cfg(feature = "remote")]
+        Args::OpenRemote(remote) => remote::open(remote).await,
+        #[cfg(feature = "remote")]
+        Args::Connect(args) => connect(args).await,
         Args::Serve(args) => serve(args).await,
         Args::ExportGit(args) => export_git(args),
     };
@@ -368,6 +433,57 @@ async fn serve(args: ServeArgs) -> std::io::Result<()> {
     Ok(())
 }
 
+/// A folder as `panda open` opens it, here or for another computer.
+fn opened(
+    library: PathBuf,
+    data: PathBuf,
+    ui: PathBuf,
+    settings: Option<PathBuf>,
+    git: bool,
+) -> Config {
+    Config {
+        library,
+        data,
+        ui,
+        allow_login: None,
+        tailnet_name: None,
+        secret: None,
+        debounce: DEBOUNCE,
+        watch: true,
+        settings: settings.or_else(user::default_path),
+        memory: true,
+        shell_keys: Vec::new(),
+        lone: None,
+        own: None,
+        trusted: false,
+        host: None,
+        coordination: None,
+        read_only: false,
+        git,
+        application: false,
+        sync: git.then(panda_server::git::SyncBy::of_process),
+    }
+}
+
+/// `panda connect` (DESIGN, "A library over SSH").
+#[cfg(feature = "remote")]
+async fn connect(args: ConnectArgs) -> std::io::Result<()> {
+    let data = data_folder(args.data)?;
+    let state = remote::connect(|asked| {
+        let (library, note) = open::library_and_note(&asked.path)?;
+        // (the page is the other computer's: none is served from here)
+        let ui = PathBuf::from("/nonexistent");
+        let config = opened(library, data.clone(), ui, args.settings.clone(), asked.git);
+        Ok((AppState::new(config)?, note))
+    })
+    .await?;
+    // what is not on disk yet goes there before the process ends
+    if let Some(state) = state {
+        let _ = tokio::task::spawn_blocking(move || state.docs.flush_all()).await;
+    }
+    Ok(())
+}
+
 /// `panda open` (DESIGN, "Opening a folder: `panda open`").
 async fn open_path(args: OpenArgs) -> std::io::Result<()> {
     let mut path = args.path;
@@ -391,26 +507,10 @@ async fn open_path(args: OpenArgs) -> std::io::Result<()> {
         None => None,
     };
     let state = AppState::new(Config {
-        library,
-        data,
-        ui: args.ui,
         allow_login: tailnet.as_ref().map(|(_, t, _)| t.login.clone()),
         tailnet_name: tailnet.as_ref().map(|(_, t, _)| t.name.clone()),
         secret: tailnet.as_ref().map(|(_, _, secret)| secret.clone()),
-        debounce: DEBOUNCE,
-        watch: true,
-        settings: args.settings.or_else(user::default_path),
-        memory: true,
-        shell_keys: Vec::new(),
-        lone: None,
-        own: None,
-        trusted: false,
-        host: None,
-        coordination: None,
-        read_only: false,
-        git: args.git,
-        application: false,
-        sync: args.git.then(panda_server::git::SyncBy::of_process),
+        ..opened(library, data, args.ui, args.settings, args.git)
     })?;
     // the loopback address only (DESIGN, "Security rules")
     let listener =

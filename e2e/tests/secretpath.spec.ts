@@ -2,7 +2,9 @@
 // application's window shows it (`http://127.0.0.1:PORT/SECRET/`; DESIGN,
 // "The macOS application"): every address of the page relative to its
 // own, so the socket, the preview's frame, the library's files and an image
-// pasted all go under the secret, and typing reaches the disk.
+// pasted all go under the secret, and typing reaches the disk. The same of a
+// library of another computer (DESIGN, "A library over SSH"), whose page is
+// under a secret path too.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -11,10 +13,10 @@ import { expect } from "@playwright/test";
 
 import { editorText, preview, test } from "./helpers";
 
-const base = process.env.PANDA_SECRET_URL ?? "";
-const library = process.env.PANDA_SECRET_LIBRARY ?? "";
-
-test("the page works under a secret path", async ({ page }, info) => {
+for (const [title, base, library] of [
+  ["the page works under a secret path", process.env.PANDA_SECRET_URL ?? "", process.env.PANDA_SECRET_LIBRARY ?? ""],
+  ["the page works with a library over SSH", process.env.PANDA_REMOTE_URL ?? "", process.env.PANDA_REMOTE_LIBRARY ?? ""],
+] as const) test(title, async ({ page }, info) => {
   test.skip(base === "", "no server under a secret path (scripts/e2e starts one)");
   const name = `t/${info.project.name}-secret.md`;
   const file = path.join(library, name);
