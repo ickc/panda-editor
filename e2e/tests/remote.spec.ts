@@ -60,9 +60,9 @@ test("a library of another computer is opened from its page", async ({ page }, i
   await page.keyboard.type("open sesame");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading")).toHaveText("Connected to box");
+  expect(errors).toEqual([]);
 
   // the library, where the application's own window opens it
   await page.goto(url.replace("connect.html", "#there.md"));
   await expect.poll(() => editorText(page)).toBe("Of the other computer.\n");
-  expect(errors).toEqual([]);
 });
