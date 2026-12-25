@@ -123,7 +123,7 @@ impl StoreOpener {
     /// Running `wasm`.
     fn with_wasm(wasm: PathBuf) -> Arc<StoreOpener> {
         Arc::new_cyclic(|me| StoreOpener {
-            // a call no page takes waits the worker's first page's time
+            // with no page, a call waits the worker's first page's time
             broker: Broker::new(SITE_TIME, SITE_OPEN_TIME),
             wasm: Some(wasm),
             host: Mutex::new(None),
@@ -259,7 +259,9 @@ impl Opener for StoreOpener {
             true => parasite::Trust::Trusted,
             false => parasite::Trust::Untrusted,
         };
-        let site = match Whole::open(root.to_path_buf(), trust, cache, options) {
+        // (a view waits for it: before another site's build)
+        let opened = (self.broker).first(|| Whole::open(root.to_path_buf(), trust, cache, options));
+        let site = match opened {
             Ok(site) => site,
             Err(e) => {
                 self.let_go();
@@ -298,10 +300,11 @@ impl Drop for StorePages {
 }
 
 impl Pages for StorePages {
+    /// Its calls go before a build's, which wait until it ends.
     fn preview(&self, source: &Path, text: &str) -> Result<Vec<u8>, String> {
-        self.site
-            .site()
-            .preview(source, text)
+        let site = self.site.site();
+        (self.opener.broker)
+            .first(|| site.preview(source, text))
             .map_err(|e| e.to_string())
     }
 
@@ -490,6 +493,9 @@ async fn ready(body: Bytes) -> StatusCode {
 
 #[cfg(test)]
 mod tests {
+    use parasite::webview::{frame, unframe};
+    use serde_json::json;
+
     use super::*;
 
     /// The engine page's shows and closes, in order.
@@ -550,5 +556,89 @@ mod tests {
         s.take();
         assert_eq!(seen(&host), [true, false, true], "shown again after");
         s.let_go();
+    }
+
+    /// The engine page's stand-in: as `engine/main.js`, it asks for the
+    /// next call while one runs and runs one at a time, `each` long. What it
+    /// ran, in order: whether the call was of the text typed ([`TYPED`]).
+    fn page(broker: Arc<Broker>, each: Duration) -> Arc<Mutex<Vec<bool>>> {
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let (b, r) = (broker.clone(), ran.clone());
+        std::thread::spawn(move || {
+            while let Some(m) = b.next(Duration::from_secs(20)) {
+                let _ = tx.send(m);
+            }
+        });
+        std::thread::spawn(move || {
+            for m in rx {
+                let (head, input) = unframe(&m).unwrap();
+                let typed = String::from_utf8_lossy(input).contains(TYPED);
+                r.lock().unwrap().push(typed);
+                std::thread::sleep(each);
+                let word = if typed { TYPED } else { "saved" };
+                let out = if head.get("query").is_some() {
+                    json!("3.0").to_string()
+                } else if head["options"]["to"] == "json" {
+                    json!({"pandoc-api-version": [1, 23, 1], "meta": {},
+                        "blocks": [{"t": "Para", "c": [{"t": "Str", "c": word}]}]})
+                    .to_string()
+                } else {
+                    format!("<p>{word}</p>")
+                };
+                let id = head["id"].as_u64().unwrap();
+                broker.answer(id, frame(&json!({"ok": true}), out.as_bytes()));
+            }
+        });
+        ran
+    }
+
+    const TYPED: &str = "typednow";
+
+    /// While the whole site is built, the open note's page waits for the
+    /// call that runs and for no other of the build's; the build then ends
+    /// with every page made.
+    #[test]
+    fn a_notes_page_goes_before_the_builds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("site");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(
+            root.join("parasite.toml"),
+            "[site]\ntitle = \"Made up\"\ntheme = \"para\"\n",
+        )
+        .unwrap();
+        for i in 0..24 {
+            std::fs::write(root.join(format!("n{i}.md")), format!("Note {i}.\n")).unwrap();
+        }
+        let wasm = tmp.path().join("libpandoc.wasm");
+        std::fs::write(&wasm, "").unwrap();
+        let s = StoreOpener::with_wasm(wasm);
+        let ran = page(s.broker.clone(), Duration::from_millis(30));
+        let pages = s.open(&root, false, &tmp.path().join("cache")).unwrap();
+        let building = {
+            let pages = pages.clone();
+            std::thread::spawn(move || pages.build())
+        };
+        let before = ran.lock().unwrap().len();
+        while ran.lock().unwrap().len() < before + 4 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for _ in 0..3 {
+            let asked = ran.lock().unwrap().len();
+            let html = pages.preview(&root.join("n0.md"), TYPED).unwrap();
+            assert!(String::from_utf8_lossy(&html).contains(TYPED));
+            let after = ran.lock().unwrap()[asked..].to_vec();
+            let last = after.iter().rposition(|t| *t).unwrap();
+            // (one may have started as the page was asked for)
+            let waited = after[..last].iter().filter(|t| !**t).count();
+            assert!(waited <= 1, "the note's calls (true) waited: {after:?}");
+        }
+        assert!(!building.is_finished(), "previews came during the build");
+        let built = building.join().unwrap().unwrap();
+        assert_eq!(built.failed, None);
+        for i in 0..24 {
+            assert!(pages.output(&format!("n{i}/")).is_some(), "n{i} is built");
+        }
     }
 }

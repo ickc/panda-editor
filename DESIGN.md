@@ -1693,7 +1693,12 @@ WebKit can: it compiles wasm in its own process under its own entitlements.
 So in the build `site-store`, para runs in the application's process and **pandoc runs as wasm in a web view that is never shown** (`site/store.rs`, `engine/`).
 
 - **The engine page** is served under the secret, with a policy that allows its own scripts, workers and connections and `'wasm-unsafe-eval'`.
-  It takes a call at a time from a queue (`parasite::webview::Broker`); para's thread waits on it with the worker's limits and answers its requests for files or for steps of para's own meanwhile.
+  It is given a call at a time from a queue (`parasite::webview::Broker`); para's thread waits on it with the worker's limits and answers its requests for files or for steps of para's own meanwhile.
+- **The note's page goes before the site's build here too**, though both have the one engine: a page's calls, and a site's opening, are made in `Broker::first`, and a build's wait until it ends.
+  So the note's page waits for the one call that runs, which is not stopped.
+  First in, first out, it waited at each of its two calls or more for one call of every thread of the build: 45 calls of a build of 24 posts on 32 threads (`a_notes_page_goes_before_the_builds`).
+  On a Mac, a word typed in a site of three posts showed after 6.1 to 6.7 s then, and after 1.0 to 1.2 s before there was a build behind the page.
+  A build has its turn between two pages, a call at least, so it ends while someone types; its calls do not fail for having waited.
   A call past its limit ends the page's Worker, and a new one starts from the compiled module.
 - **What pandoc can reach**: a read-only `/` that is the server's, through the page's Worker; in a restricted library only the site's and the theme's folders, links resolved.
   Writes go to memory.
