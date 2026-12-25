@@ -24,6 +24,9 @@ export interface Formula {
   source: string;
   tex: string;
   display: boolean;
+  /** The equation it is, if it is numbered within a heading: its
+   * `data-xref-prefix` is what comes before its number (xref.ts). */
+  equation: HTMLElement | null;
   /** What it was last typeset with, and what that gave (`Typesetter`):
    * a formula kept in a block typeset again (an item of a list changed)
    * is not typeset again when this is the same. */
@@ -36,6 +39,7 @@ interface Done {
   /** The definitions made before it, its equation number's start, and
    * the tags of the labels it refers to. */
   defs: string;
+  prefix: string;
   counter: number;
   refs: string;
   /** What it gave: the next equation number, the labels it defines. */
@@ -46,8 +50,11 @@ interface Done {
 interface Context {
   /** The definitions made above the block (their TeX, joined). */
   defs: string;
-  /** Equation numbers used before it, and after it. */
+  /** Equation numbers used before it, and after it; and what came
+   * before the last. */
+  prefix: string;
   counter: number;
+  prefixAfter: string;
   after: number;
   /** The labels its formulas define. */
   labels: Map<string, EquationLabel>;
@@ -81,7 +88,7 @@ export function blockOf(key: string, node: ChildNode): Block {
       // until it is shown (not `:has()` in the style sheet: Chromium then
       // checks the whole of a large preview at every change)
       span.classList.add("math-pending");
-      formulas.push({ span: span as HTMLElement, source, tex: texOf(source, display), display });
+      formulas.push({ span: span as HTMLElement, source, tex: texOf(source, display), display, equation: span.closest<HTMLElement>("[data-xref='equation']") });
     }
   }
   return blockWith(key, node, formulas);
@@ -100,6 +107,12 @@ export function blockWith(key: string, node: ChildNode, formulas: Formula[]): Bl
 
 /** How long a pass works before it lets the browser handle a key. */
 const SLICE_MS = 8;
+
+/** What comes before a formula's number: its own, or that of the one
+ * before it. */
+function prefixOf(f: Formula, before: string): string {
+  return f.equation?.dataset["xrefPrefix"] ?? before;
+}
 
 function nextTask(): Promise<void> {
   // (a message comes back sooner than a timeout of 0, which browsers
@@ -122,6 +135,8 @@ export class Typesetter {
     private readonly ready: (stylesheet: string) => void,
     /** Called after a formula is shown (typeset, or its source marked). */
     private readonly shown: (f: Formula, ok: boolean) => void,
+    /** Called after a pass, with the labels the document defines. */
+    private readonly labelled: (labels: ReadonlyMap<string, EquationLabel>) => void,
   ) {}
 
   /** The renderer, loaded the first time a document has a formula (it is
@@ -166,6 +181,7 @@ export class Typesetter {
       // labels that became known only further down
       const all = new Map<string, EquationLabel>();
       for (const b of blocks) b.context?.labels.forEach((l, name) => all.has(name) || all.set(name, l));
+      this.labelled(all);
       let again = false;
       for (const b of blocks) {
         const c = b.context;
@@ -182,6 +198,7 @@ export class Typesetter {
   private async pass(r: MathRenderer, blocks: readonly Block[], doc: Document, generation: number): Promise<boolean> {
     r.begin();
     let defs = "";
+    let prefix = "";
     let counter = 0;
     // labels defined above, in this pass; and those below, as last known
     const above = new Map<string, EquationLabel>();
@@ -200,7 +217,12 @@ export class Typesetter {
       const b = blocks[i]!;
       if (b.formulas.length === 0) continue;
       const c = b.context;
-      let current = c !== null && !c.stale && c.defs === defs && c.counter === counter;
+      let current = c !== null && !c.stale && c.defs === defs && c.prefix === prefix && c.counter === counter;
+      if (current) {
+        // an equation now within another section
+        let p = prefix;
+        current = b.formulas.every((f) => (p = prefixOf(f, p)) === f.done?.prefix);
+      }
       if (current && c!.refs.size > 0) {
         const k = known(i);
         current = [...c!.refs].every(([name, tag]) => (k.get(name)?.tag ?? null) === tag);
@@ -208,7 +230,7 @@ export class Typesetter {
       if (current) {
         // its definitions, made again for the blocks below
         for (const f of b.formulas) {
-          if (definesSomething(f.tex)) r.typeset(f.tex, f.display, doc, { counter: 0, labels: new Map() });
+          if (definesSomething(f.tex)) r.typeset(f.tex, f.display, doc, { prefix: "", counter: 0, labels: new Map() });
         }
       } else {
         if (performance.now() > until) {
@@ -216,9 +238,10 @@ export class Typesetter {
           if (generation !== this.generation) return false;
           until = performance.now() + SLICE_MS;
         }
-        b.context = this.typesetBlock(r, b, doc, defs, counter, known(i));
+        b.context = this.typesetBlock(r, b, doc, defs, prefix, counter, known(i));
       }
       defs += b.definitions;
+      prefix = b.context!.prefixAfter;
       counter = b.context!.after;
       b.context!.labels.forEach((label, name) => above.set(name, label));
     }
@@ -230,11 +253,13 @@ export class Typesetter {
     b: Block,
     doc: Document,
     defs: string,
+    prefix: string,
     counter: number,
     known: Map<string, EquationLabel>,
   ): Context {
     const labels = new Map<string, EquationLabel>();
     const refs = new Map<string, string | null>();
+    let p = prefix;
     let c = counter;
     // (the definitions made before each formula: those above the block,
     // then the block's own so far)
@@ -245,24 +270,28 @@ export class Typesetter {
       for (const name of names) if (!refs.has(name)) refs.set(name, at.get(name)?.tag ?? null);
       const its = names.map((name) => `${name}\u0000${at.get(name)?.tag ?? ""}`).join("\u0000");
       const defines = definesSomething(f.tex);
+      // (the first equation of a section)
+      const now = prefixOf(f, p);
+      if (now !== p) c = 0;
+      p = now;
       const was = f.done;
       // the same TeX (the same span) with the same inputs gives the same
       // drawing: kept (a formula that defines something is typeset again
       // all the same, for the renderer to know its definitions, as a pass
       // does for a block that is current)
-      if (!defines && was !== undefined && was.renderer === this.renderers && was.defs === d && was.counter === c && was.refs === its) {
+      if (!defines && was !== undefined && was.renderer === this.renderers && was.defs === d && was.prefix === p && was.counter === c && was.refs === its) {
         c = was.after;
         was.labels.forEach((l, name) => labels.set(name, l));
         continue;
       }
-      const t = r.typeset(f.tex, f.display, doc, { counter: c, labels: at });
-      f.done = { renderer: this.renderers, defs: d, counter: c, refs: its, after: t.counter, labels: t.labels };
+      const t = r.typeset(f.tex, f.display, doc, { prefix: p, counter: c, labels: at });
+      f.done = { renderer: this.renderers, defs: d, prefix: p, counter: c, refs: its, after: t.counter, labels: t.labels };
       c = t.counter;
       t.labels.forEach((l, name) => labels.set(name, l));
       if (defines) d += `\n${f.tex}`;
       this.show(f, t);
     }
-    return { defs, counter, after: c, labels, refs, stale: false };
+    return { defs, prefix, counter, prefixAfter: p, after: c, labels, refs, stale: false };
   }
 
   private show(f: Formula, t: Typeset): void {

@@ -2749,6 +2749,7 @@ dependencies = [
  "panda-windows",
  "pandablack",
  "pandadown",
+ "pandoc-xref",
  "proptest",
  "ropey",
  "rusqlite",
@@ -2847,6 +2848,13 @@ dependencies = [
  "saphyr-parser",
  "serde_json",
  "unicode-normalization",
+]
+
+[[package]]
+name = "pandoc-xref"
+version = "0.1.0"
+dependencies = [
+ "panir",
 ]
 
 [[package]]

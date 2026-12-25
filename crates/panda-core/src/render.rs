@@ -252,9 +252,22 @@ pub fn render(text: &str, extensions: Extensions) -> Rendered {
 /// the preview follows the text there too. Only the header is read a
 /// second time (the lines before the first block): a long note costs no
 /// more than before.
+///
+/// With an `xref` or an `amsthm` in the header, the figures, tables,
+/// equations, listings and theorems are numbered and referred to as
+/// pandoc-xref does it (DESIGN, "Cross-references"): the HTML has places
+/// for the numbers, which the page counts (`ui/src/xref.ts`), so that a
+/// block's HTML never depends on the other blocks.
 pub fn render_note(text: &str, extensions: Extensions) -> Rendered {
     let opts = Options::new(extensions);
-    let mut pieces = pandadown::markdown_to_html_blocks(text, &opts);
+    let mut pieces = pandadown::markdown_to_html_blocks_with(text, &opts, |meta| {
+        let mut page = pandoc_xref::Page::new(meta, false);
+        move |blocks: &mut Vec<pandadown::panir::Block>| {
+            if let Some(page) = &mut page {
+                page.blocks(blocks);
+            }
+        }
+    });
     if let Some(header) = title_block(text, &pieces, &opts) {
         // (a piece begins with the line ending that separates it from the
         // one before: the first had none)
@@ -991,6 +1004,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// With `xref` in the header, a figure added at the top changes no
+    /// other block: the numbers are the page's to count.
+    #[test]
+    fn a_figure_added_changes_one_block() {
+        let ext = extensions(DEFAULT_FORMAT).unwrap();
+        let rest = "![b](b.png){#fig:b}\n\nSee @fig:b.\n\n[$$x$$]{#eq:x}\n";
+        let html = |head: &str, body: &str| render_note(&format!("{head}{body}"), ext).html;
+        let head = "---\nxref: true\n---\n\n";
+        let before = html(head, rest);
+        assert!(before.contains("data-xref=\"figure\""), "{before}");
+        assert!(before.contains("data-xref-to=\"fig:b\""), "{before}");
+        assert!(before.contains("\\label{eq:x}"), "{before}");
+        let after = html(head, &format!("![a](a.png){{#fig:a}}\n\n{rest}"));
+        assert!(after.ends_with(&before), "{after}");
+        // and a note that does not ask for it is read as before
+        assert_eq!(html("", rest), render(rest, ext).html);
     }
 
     proptest::proptest! {

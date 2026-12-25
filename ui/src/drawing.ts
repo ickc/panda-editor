@@ -97,7 +97,7 @@ class EditorMath {
     const key = `${display ? "d" : "i"}\u0000${defs.join("\u0001")}\u0000${tex}`;
     let shown = this.cache.get(key);
     if (shown === undefined) {
-      const at = { counter: 0, labels: new Map() };
+      const at = { prefix: "", counter: 0, labels: new Map() };
       // the definitions above it: those the renderer has are kept
       const have = this.applied;
       const kept = have !== null && have.length <= defs.length && have.every((d, i) => d === defs[i]);

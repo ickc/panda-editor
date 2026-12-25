@@ -52,6 +52,7 @@ import { CodeColourer } from "./codepreview";
 import { showFigure } from "./figureload";
 import { FIGURE_TITLE, type LiveTarget, SCRIPTS_RESTRICTED, SCRIPTS_TRUSTED } from "./live";
 import { blockOf, blockWith, type Block, type Formula, Typesetter } from "./typesetter";
+import { CrossReferences } from "./xref";
 import { onMathFont } from "./mathload";
 
 export interface LinkClick {
@@ -105,6 +106,7 @@ export class Preview {
    * when it is shown again should the page be put back at its top. */
   private early: { doc: Document; id: string; until: number } | null = null;
   private readonly typesetter: Typesetter;
+  private readonly references = new CrossReferences();
   /** Colours the code blocks (codepreview.ts). */
   private readonly colourer = new CodeColourer();
   /** Each piece's lines (null: no map for this HTML), and the map of the
@@ -139,6 +141,13 @@ export class Preview {
       },
       (f, ok) => {
         this.formulaShown(f, ok);
+        this.blockMap?.stale();
+        this.changed();
+      },
+      (labels) => {
+        const tags = new Map(Array.from(labels, ([name, l]) => [name, l.tag]));
+        if (!this.references.typeset(tags) || this.doc === null) return;
+        if (!this.references.update(this.doc.body)) return;
         this.blockMap?.stale();
         this.changed();
       },
@@ -455,6 +464,7 @@ export class Preview {
       if (morphed !== null) {
         this.blocks = [...old.slice(0, start), morphed, ...old.slice(endOld)];
         this.blockMap = null;
+        this.references.update(doc.body);
         void this.typesetter.run(this.blocks, doc);
         this.changed();
         return;
@@ -472,6 +482,7 @@ export class Preview {
     for (const b of added) doc.body.insertBefore(b.node, after);
     this.blocks = [...old.slice(0, start), ...added, ...old.slice(endOld)];
     this.blockMap = null;
+    this.references.update(doc.body);
     this.colourer.run(added.map((b) => b.node));
     void this.typesetter.run(this.blocks, doc);
     this.changed();

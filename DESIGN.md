@@ -610,6 +610,24 @@ The rules are `drawnOf` and `drawnIn` in `spans.ts`, the drawings `drawing.ts`.
 - CodeMirror lets only the state's own decorations replace line breaks, so display formulas and images are a field of the state and the rest a view plugin for the lines on screen.
 - A line that begins with a list's or a quotation's markers wraps under its text.
 
+## Cross-references
+
+With `xref` or `amsthm` in its header, a note's figures, tables, equations, listings, theorems and sections are numbered, and a citation of one's id reads as "Figure 2", as [pandoc-xref](https://github.com/ickc/pandoc-xref) has them in every format.
+A note that has neither is read as before: `@` is a citation.
+
+**A number is never in the HTML that the core sends.**
+One figure added at the top would otherwise change every block after it, so the patch, the new nodes and their formulas would grow with the note.
+pandoc-xref's `Page` writes each block from the block and the header alone: an empty place where a number goes, and attributes that say what is counted, within which headings, and what is cited.
+`ui/src/xref.ts` walks these in the document's order after each change, counts, and writes the numbers that are not what is there.
+This is before the page is painted, so no wrong number is seen, and outside the blocks' keys, so no block is made again for its number.
+
+- **Equations** go to MathJax as `equation` with a `\label`, and MathJax numbers them.
+  `xref.ts` says what comes before a number (`2.`), the typesetter starts its count again where that changes, and the references are written when the labels are known; until then they show `?`.
+- **A citation** is sent twice, as it was written and with places for the names and numbers, and the style sheet shows one: the second when every id in it is in the note.
+- The counting is pandoc-xref's, written a second time: `ui/tests/xref.test.mjs` has its rules, and `e2e/tests/xref.spec.ts` a document of every kind.
+- It costs a key 4 ms in a note of 2,500 blocks and 18 ms in one of 10,000 with 3,000 references (Chromium).
+- Not done: a notebook's numbers, a heading's number before it, a reference in the title.
+
 ## A key's time in a large document
 
 A key must not cost more as the note grows, up to the bounds of "Security rules".
