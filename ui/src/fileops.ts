@@ -12,6 +12,7 @@ import type { Connection } from "./connection";
 import { icon, iconButton } from "./icons";
 import { closeMenu, showMenu } from "./menu";
 import { baseName, dirOf } from "./paths";
+import type { FilePlaces } from "./places";
 import type { LinkCount } from "./protocol";
 import { collator, type FileTree, shownName, type Target } from "./tree";
 
@@ -50,6 +51,9 @@ export class FileActions {
   private target: Target | null = null;
 
   constructor(
+    /** What can be done with a file's place on the computer: a group of
+     * the menu. */
+    private readonly places: FilePlaces,
     /** The strip under the tree: New note (its `data-action`). */
     private readonly bar: HTMLElement,
     /** "⋯": it opens the tree's menu. */
@@ -107,6 +111,9 @@ export class FileActions {
         { label: "New note", keys: "", run: run("note") },
         { label: "New folder", keys: "", run: run("folder") },
         null,
+        // (where VS Code has them, before the actions on names)
+        ...this.places.items(t),
+        null,
         { label: "Rename…", keys: "F2", disabled: none, run: run("rename") },
         { label: "Move…", keys: "", disabled: none, run: run("move") },
         { label: "Remove…", keys: "Delete", disabled: none, run: run("remove") },
@@ -159,10 +166,10 @@ export class FileActions {
     this.more.title = more;
   }
 
-  /** Whether a note or a folder is chosen in the files (what Rename…,
+  /** The note or the folder chosen in the files, if one is (what Rename…,
    * Move… and Remove… act on). */
-  get chosen(): boolean {
-    return this.target !== null;
+  get chosen(): Target | null {
+    return this.target;
   }
 
   /** Says why something was refused, or nothing (""). */
