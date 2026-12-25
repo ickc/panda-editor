@@ -26,6 +26,10 @@ lint_() {
     cargo clippy -p panda-server --all-targets -- -D warnings
     # the restricted build (DESIGN, "Power mode: a Jupyter server"): no network client
     cargo clippy -p panda-server --all-targets --no-default-features -- -D warnings
+    # the applications' own lock files follow a dependency added here
+    for app in crates/panda-app crates/panda-ios; do
+        cargo metadata --locked --format-version 1 --manifest-path "$app/Cargo.toml" >/dev/null
+    done
     # every section of DESIGN.md that is cited is there
     scripts/check-citations
     # the macOS application's `panda` command, POSIX sh (DESIGN, "The
