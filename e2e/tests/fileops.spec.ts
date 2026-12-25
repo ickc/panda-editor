@@ -140,7 +140,8 @@ test("rename in place (F2) and move (the path), by keyboard; another page follow
   await open(a, `${dir}/folder/inside.md`, "# Inside\n");
   await focusItem(a, `${dir}/folder`);
   await a.keyboard.press("Shift+F10");
-  for (let i = 0; i < 3; i++) await a.keyboard.press("ArrowDown");
+  // (New note, New folder, Copy Relative Path, Rename…, Move…)
+  for (let i = 0; i < 4; i++) await a.keyboard.press("ArrowDown");
   await expect(button(a, "move")).toBeFocused();
   await expect(a.getByRole("menu", { name: `Notes and folders: ${dir}/folder` })).toBeVisible();
   await a.keyboard.press("Enter");

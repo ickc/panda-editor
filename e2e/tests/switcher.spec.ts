@@ -371,3 +371,23 @@ test("in a browser: the library's name alone, no chevron, no list, no command", 
   await expect(commands.locator('[role=option][data-path="library.switch"]')).toHaveCount(0);
   await page.keyboard.press("Escape");
 });
+
+test("an application with no file manager, a phone's: nothing of a file's place in the files' menu, nor in the command list", async ({ page }, info) => {
+  const p = info.project.name;
+  await open(page, p);
+  await page.locator("#file-more").click();
+  const menu = page.getByRole("menu", { name: "Notes and folders: note.md" });
+  await expect(menu).toBeVisible();
+  const labels = await menu.locator("[role=menuitem] .label").allTextContents();
+  expect(labels).toContain("Rename…");
+  expect(labels.filter((l) => /Reveal|Path|Containing/.test(l))).toEqual([]);
+  // (two rules never meet where the group is not)
+  await expect(menu.locator("[role=separator] + [role=separator]")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  if (p === "iphone") return;
+  await page.keyboard.press("F1");
+  const commands = page.getByRole("dialog", { name: "Run a command" });
+  await commands.getByRole("combobox").fill("chosen note or folder");
+  await expect(commands.locator('[role=option][data-path="files.rename"]')).toBeVisible();
+  for (const c of ["files.reveal", "files.copy_path", "files.copy_relative_path"]) await expect(commands.locator(`[role=option][data-path="${c}"]`)).toHaveCount(0);
+});
