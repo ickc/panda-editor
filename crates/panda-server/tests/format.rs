@@ -84,9 +84,13 @@ async fn a_note_is_formatted_by_edits_the_page_pushes() {
 #[tokio::test]
 async fn a_rejection_and_a_refusal_in_words() {
     let s = start().await;
-    // emphasis inside emphasis that opens mid-word: pandadown's pfm writer
-    // cannot write it, so the HTML check rejects it
-    std::fs::write(s.file("t.md"), "x\n\no*b***b*o*\n").unwrap();
+    // an example list in a footnote's definition, inside another list:
+    // pandadown's pfm writer cannot write it, so the HTML check rejects it
+    std::fs::write(
+        s.file("t.md"),
+        "x\n\n- (@) a\n\n  [^1]: (@) n\n\n- (@) b\n\nT[^1].\n",
+    )
+    .unwrap();
     std::fs::write(s.file("c.py"), "x  = 1\n").unwrap();
     std::fs::create_dir(s.file("old")).unwrap();
     std::fs::write(s.file("old/n.md"), "a  b\n").unwrap();

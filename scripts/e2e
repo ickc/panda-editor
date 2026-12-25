@@ -94,6 +94,7 @@ git_servers=()
 relaunch_servers=()
 switcher_servers=()
 menus_servers=()
+places_servers=()
 site_servers=()
 cloud_servers=()
 arriving_servers=()
@@ -129,7 +130,7 @@ cleanup() {
         kill "$jupyter" 2>/dev/null || true
         wait "$jupyter" 2>/dev/null || true
     fi
-    for pid in "$server" "${secret_server:-}" "${first_server:-}" "${readonly_server:-}" "${mark_server:-}" "${trust_servers[@]}" "${git_servers[@]}" "${relaunch_servers[@]}" "${switcher_servers[@]}" "${menus_servers[@]}" "${site_servers[@]}" "${cloud_servers[@]}" "${arriving_servers[@]}"; do
+    for pid in "$server" "${secret_server:-}" "${first_server:-}" "${readonly_server:-}" "${mark_server:-}" "${trust_servers[@]}" "${git_servers[@]}" "${relaunch_servers[@]}" "${switcher_servers[@]}" "${menus_servers[@]}" "${places_servers[@]}" "${site_servers[@]}" "${cloud_servers[@]}" "${arriving_servers[@]}"; do
         [ -n "$pid" ] || continue
         kill "$pid" 2>/dev/null || true
         wait "$pid" 2>/dev/null || true
@@ -483,6 +484,26 @@ for project in webkit chromium firefox; do
     echo "$murl" >"$d/url"
 done
 
+# A file's place on the computer (e2e/tests/places.spec.ts; DESIGN, the
+# section of that name): for each engine, a server of a library named Notes
+# with the same made-up application, of a system each: DIR/record gets what
+# it is asked to show and to copy.
+for project in webkit:finder chromium:explorer firefox:other; do
+    d="$work/places/${project%:*}"
+    mkdir -p "$d/Notes" "$d/data"
+    : >"$d/record"
+    "$switcher_host" "$d/Notes" --data "$d/data" --ui ui/dist --file-manager "${project#*:}" \
+        --settings "$work/config/places-${project%:*}-settings.json" --record "$d/record" >"$d/log" 2>&1 &
+    places_servers+=("$!")
+    plurl=$(address_in "$d/log")
+    if [ -z "$plurl" ]; then
+        echo "the places' server for $project did not start:" >&2
+        cat "$d/log" >&2
+        exit 1
+    fi
+    echo "$plurl" >"$d/url"
+done
+
 # A coordinated library (e2e/tests/cloud.spec.ts): for each engine, a
 # server of a library named Cloud with a made-up coordinator around it
 # (`cloud_host`): the notes named in DIR/remote are "not downloaded" until
@@ -703,6 +724,7 @@ podman run --rm --network=host --security-opt label=disable --shm-size=1g \
     -v "$work/mark/library:$work/mark/library" -e PANDA_MARK_URL="$markurl" -e PANDA_MARK_LIBRARY="$work/mark/library" \
     -v "$work/switcher:$work/switcher" -e PANDA_SWITCHER="$work/switcher" \
     -v "$work/menus:$work/menus" -e PANDA_MENUS="$work/menus" \
+    -v "$work/places:$work/places" -e PANDA_PLACES="$work/places" \
     -v "$work/site:$work/site" -e PANDA_SITE="$site_env" \
     -v "$work/cloud:$work/cloud" -e PANDA_CLOUD="$work/cloud" \
     -v "$work/arriving:$work/arriving" -e PANDA_ARRIVING="$work/arriving" \

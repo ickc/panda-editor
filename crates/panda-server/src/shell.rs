@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use panda_core::keymap::KeyBlock;
 use panda_core::paths::real;
-use panda_core::protocol::ErrorCode;
+use panda_core::protocol::{ErrorCode, FileManager};
 use panda_core::settings;
 use serde_json::{Value, json};
 
@@ -300,6 +300,7 @@ fn run(
     read_only: bool,
 ) -> Result<Running, StartError> {
     let is_lone = lone.is_some();
+    let manager = host.as_ref().and_then(|h| h.file_manager());
     let secret = settings::random_id().map_err(StartError::Server)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -328,7 +329,7 @@ fn run(
                 watch: true,
                 settings,
                 memory: true,
-                shell_keys: keys(is_lone),
+                shell_keys: [keys(is_lone), place_keys(manager)].concat(),
                 lone,
                 own,
                 // (the application trusts no folder by its own word, its
@@ -431,6 +432,55 @@ pub fn keys(lone: bool) -> Vec<KeyBlock> {
         ]
         .into(),
     }]
+}
+
+/// The keys of a file's place (DESIGN, "A file's place on the computer")
+/// where the application shows files in `manager`: VS Code's on that system,
+/// where they are free. (On Windows Ctrl-Alt is AltGr, which types letters,
+/// so they are Shift-Alt's; VS Code's for the relative path there begins
+/// with Ctrl-K, which makes a link here: none.)
+pub fn place_keys(manager: Option<FileManager>) -> Vec<KeyBlock> {
+    let keys: &[(&str, &str)] = match manager {
+        None => return Vec::new(),
+        Some(FileManager::Explorer) => &[
+            ("shift-alt-r", "files.reveal"),
+            ("shift-alt-c", "files.copy_path"),
+        ],
+        Some(FileManager::Finder | FileManager::Other) => &[
+            ("secondary-alt-r", "files.reveal"),
+            ("secondary-alt-c", "files.copy_path"),
+            ("secondary-shift-alt-c", "files.copy_relative_path"),
+        ],
+    };
+    let bindings = keys
+        .iter()
+        .map(|(key, command)| (key.to_string(), Some(command.to_string())))
+        .collect();
+    vec![KeyBlock {
+        context: None,
+        bindings,
+    }]
+}
+
+/// What a Linux desktop's file manager is told to show `path` (absolute)
+/// selected in its folder: the body of the freedesktop convention's
+/// `org.freedesktop.FileManager1.ShowItems`, the files' addresses and a
+/// startup identifier (none). Each byte of the path that is not a letter, a
+/// digit or one of `-._~/` is percent-encoded, so nothing in a name is read
+/// as part of the address.
+#[cfg(unix)]
+pub fn show_items(path: &Path) -> (Vec<String>, String) {
+    use std::fmt::Write;
+    use std::os::unix::ffi::OsStrExt;
+    let mut uri = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            uri.push(char::from(b));
+        } else {
+            let _ = write!(uri, "%{b:02X}");
+        }
+    }
+    (vec![uri], String::new())
 }
 
 /// `path` named under `root` (canonical), when it is in the library by
@@ -2014,6 +2064,52 @@ mod tests {
         // (Cmd-N, Cmd-O and Shift-Cmd-W are the menus' alone; Ctrl-1 to
         // Ctrl-9 the page's own on an Apple keyboard: keymap.ts)
         assert_eq!(k[0].bindings.len(), 18);
+    }
+
+    #[test]
+    fn the_keys_of_a_files_place_are_vs_codes_and_free() {
+        assert!(place_keys(None).is_empty());
+        let of = |m| place_keys(Some(m))[0].bindings.clone();
+        let mac = of(FileManager::Finder);
+        assert_eq!(mac["secondary-alt-r"].as_deref(), Some("files.reveal"));
+        assert_eq!(mac["secondary-alt-c"].as_deref(), Some("files.copy_path"));
+        assert_eq!(
+            mac["secondary-shift-alt-c"].as_deref(),
+            Some("files.copy_relative_path")
+        );
+        assert_eq!(of(FileManager::Other), mac);
+        // (AltGr types with Ctrl and Alt on Windows: no such key there)
+        let windows = of(FileManager::Explorer);
+        assert_eq!(windows.len(), 2);
+        assert!(windows.keys().all(|k| k.starts_with("shift-alt-")));
+        // none is another of the application's, nor a menu's
+        for block in [&mac, &windows] {
+            for key in block.keys() {
+                assert!(!keys(false)[0].bindings.contains_key(key), "{key}");
+                let pressed = crate::menubar::key(key).unwrap();
+                assert_eq!(crate::menubar::action_of(&pressed, &[]), None, "{key}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_manager_is_told_an_address_with_nothing_of_a_name_left_bare() {
+        let uri = |p: &str| show_items(Path::new(p)).0.remove(0);
+        assert_eq!(uri("/home/me/Notes/a.md"), "file:///home/me/Notes/a.md");
+        assert_eq!(
+            uri("/n/two words, #1 100%?.md"),
+            "file:///n/two%20words%2C%20%231%20100%25%3F.md"
+        );
+        assert_eq!(uri("/n/日 é.md"), "file:///n/%E6%97%A5%20%C3%A9.md");
+        assert_eq!(
+            uri("/n/a\n';$(x)`&"),
+            "file:///n/a%0A%27%3B%24%28x%29%60%26"
+        );
+        assert_eq!(
+            show_items(Path::new("/n")),
+            (vec!["file:///n".to_string()], String::new())
+        );
     }
 
     #[test]

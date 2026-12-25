@@ -6,13 +6,13 @@ if command -v apt-get >/dev/null; then
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
     install() { apt-get install -y -qq --no-install-recommends "$@" >>/pictures/install.log 2>&1; }
-    tools=(xvfb xauth xdotool imagemagick openbox dbus dbus-x11 iproute2 curl libglib2.0-bin
+    tools=(xvfb xauth xdotool xclip imagemagick openbox dbus dbus-x11 iproute2 curl libglib2.0-bin
         fonts-dejavu adwaita-icon-theme desktop-file-utils procps)
 else
     # (EPEL has xdotool and openbox for the enterprise systems)
     if ! grep -q '^ID=fedora' /etc/os-release; then dnf -q -y install epel-release >/dev/null 2>&1; fi
     install() { dnf -q -y --setopt=install_weak_deps=False install "$@" >>/pictures/install.log 2>&1; }
-    tools=(xorg-x11-server-Xvfb xorg-x11-xauth xdotool ImageMagick openbox dbus-x11 dbus-daemon
+    tools=(xorg-x11-server-Xvfb xorg-x11-xauth xdotool xclip ImageMagick openbox dbus-x11 dbus-daemon dbus-tools
         iproute curl glib2 dejavu-sans-fonts dejavu-serif-fonts dejavu-sans-mono-fonts
         adwaita-icon-theme desktop-file-utils procps-ng util-linux mesa-dri-drivers)
 fi

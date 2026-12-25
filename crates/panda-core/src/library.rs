@@ -509,6 +509,21 @@ impl Library {
         rel: &str,
         confine: fn(&Path, &str) -> Result<PathBuf, PathError>,
     ) -> Result<PathBuf, PathError> {
+        let path = self.there(rel, confine)?;
+        if path.is_file() {
+            Ok(path)
+        } else {
+            Err(PathError::NotFound)
+        }
+    }
+
+    /// The canonical path of what is at `rel`, a file or a folder: every
+    /// check of [`Library::resolve`] but the last.
+    fn there(
+        &self,
+        rel: &str,
+        confine: fn(&Path, &str) -> Result<PathBuf, PathError>,
+    ) -> Result<PathBuf, PathError> {
         if let Some(name) = &self.lone {
             return self.resolve_lone(name, rel);
         }
@@ -522,11 +537,22 @@ impl Library {
         if self.is_hidden_path(&path) {
             return Err(PathError::Hidden);
         }
-        if path.is_file() {
-            Ok(path)
-        } else {
-            Err(PathError::NotFound)
+        Ok(path)
+    }
+
+    /// Where the note or the folder `rel` is on this computer, for the
+    /// person (their file manager, a path copied: DESIGN, "A file's place
+    /// on the computer"): checked as [`Library::resolve`] checks a path to
+    /// open, then named as the list names it, so that a link is shown
+    /// where the link is, not where it leads.
+    pub fn place(&self, rel: &str) -> Result<PathBuf, PathError> {
+        let real = self.there(rel, confine)?;
+        if self.lone.is_some() || self.is_own(rel) {
+            return Ok(real);
         }
+        let mut path = self.root.clone();
+        path.extend(rel.split('/'));
+        Ok(path)
     }
 
     /// [`Library::resolve`] for a file opened alone: its name exactly, byte
@@ -1278,6 +1304,79 @@ mod tests {
             Err(PathError::Outside)
         ));
         assert!(lib.still_inside(&settings).is_err());
+    }
+
+    /// Where a note or a folder is, for the person's file manager: what
+    /// `resolve` refuses is refused, a folder has a place too, and a link's
+    /// is its own.
+    #[test]
+    fn the_place_of_a_note_and_of_a_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("library");
+        fs::create_dir_all(dir.join("two words/日")).unwrap();
+        fs::create_dir_all(dir.join(".panda")).unwrap();
+        fs::write(dir.join("two words/a #1.md"), "a\n").unwrap();
+        fs::write(dir.join(".panda/library.toml"), "").unwrap();
+        fs::write(d.path().join("out.md"), "out\n").unwrap();
+        fs::create_dir(d.path().join("out")).unwrap();
+        crate::test_system::symlink(dir.join("two words/a #1.md"), dir.join("link.md"));
+        crate::test_system::symlink(d.path().join("out.md"), dir.join("away.md"));
+        crate::test_system::symlink(d.path().join("out"), dir.join("away"));
+        let v = Library::open(&dir).unwrap();
+        let root = v.root().to_path_buf();
+        let there = |rel: &str| v.place(rel).unwrap();
+        // (each name joined, so that Windows' path has its own separators)
+        assert_eq!(
+            there("two words/a #1.md"),
+            root.join("two words").join("a #1.md")
+        );
+        assert_eq!(
+            there("two words/a #1.md").to_str().unwrap().contains('/'),
+            cfg!(unix)
+        );
+        assert_eq!(there("two words/日"), root.join("two words").join("日"));
+        assert_eq!(there("link.md"), root.join("link.md"));
+        for out in [
+            "",
+            "..",
+            "../out.md",
+            "two words/../../out.md",
+            "/etc",
+            "a\\b",
+            "./link.md",
+        ] {
+            assert!(matches!(v.place(out), Err(PathError::Outside)), "{out}");
+        }
+        for out in ["away.md", "away"] {
+            assert!(matches!(v.place(out), Err(PathError::Outside)), "{out}");
+        }
+        for hidden in [".panda", ".panda/library.toml"] {
+            assert!(
+                matches!(v.place(hidden), Err(PathError::Hidden)),
+                "{hidden}"
+            );
+        }
+        for gone in ["gone.md", "two words/gone", "LINK.md"] {
+            assert!(matches!(v.place(gone), Err(PathError::NotFound)), "{gone}");
+        }
+        // a file opened alone, and nothing beside it; in Drafts, the
+        // person's own file where it is
+        let alone = Library::open_lone(dir.join("link.md"));
+        if let Ok(alone) = alone {
+            assert!(alone.place("two words").is_err());
+        }
+        let alone = Library::open_lone(dir.join("two words/a #1.md")).unwrap();
+        assert_eq!(
+            alone.place("a #1.md").unwrap(),
+            root.join("two words").join("a #1.md")
+        );
+        assert!(alone.place("日").is_err());
+        let (_d, drafts, data) = with_own();
+        assert_eq!(
+            drafts.place("settings.json").unwrap(),
+            data.join("settings.json")
+        );
+        assert!(drafts.place("recent.json").is_err());
     }
 
     #[test]

@@ -19,7 +19,7 @@ Two keys with a space between them are pressed one after the other.
 
 The **Apple keyboard** column is for a Mac, an iPad with a keyboard, and any keyboard on an Apple device.
 The **other keyboard** column is for Linux and Windows.
-A key marked “(app)” works in Panda's applications, and not in a web browser, which keeps that key for itself.
+A key marked “(app)” works in Panda's applications, and not in a web browser, which keeps that key for itself or cannot do the thing.
 
 Keys you do not see here are left to the system.
 On a Mac, the text keys every Mac application has keep their meaning: Ctrl-A and Ctrl-E go to the start and the end of the line, Ctrl-K deletes to its end and Ctrl-Y puts back what was deleted.
@@ -468,3 +468,6 @@ There is no Panda menu and no Window menu; these items are only there:
 | Files: move the chosen note or folder |  |  | `files.move` |
 | Files: remove the chosen note or folder |  |  | `files.remove` |
 | Files: the notes removed, and the renames |  |  | `files.removed` |
+| Files: reveal the chosen note or folder in Finder, File Explorer or the file manager | Option-Cmd-R (app) | Alt-Shift-R (app, on Windows), Ctrl-Alt-R (app, on Linux) | `files.reveal` |
+| Files: copy the path of the chosen note or folder | Option-Cmd-C (app) | Alt-Shift-C (app, on Windows), Ctrl-Alt-C (app, on Linux) | `files.copy_path` |
+| Files: copy the relative path of the chosen note or folder | Option-Shift-Cmd-C (app) | Ctrl-Alt-Shift-C (app, on Linux) | `files.copy_relative_path` |

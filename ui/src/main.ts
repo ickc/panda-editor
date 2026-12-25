@@ -23,6 +23,7 @@ import { Power } from "./power";
 import { LibraryTrust } from "./trust";
 import { LibrarySwitcher } from "./switcher";
 import { FileActions, nearest } from "./fileops";
+import { FilePlaces } from "./places";
 import { Filter, QuickOpen } from "./finder";
 import { focusBack, followFocus, here } from "./focus";
 import { Follow } from "./follow";
@@ -332,7 +333,16 @@ let gitSeen = "";
  * meanwhile went at the person's command (`closeRemoved`). */
 const removingHere: string[] = [];
 let actions: FileActions | null = null;
+/** What can be done with a file's place on the computer (places.ts;
+ * DESIGN, "A file's place on the computer"). */
+const places = new FilePlaces({
+  conn,
+  say: (t) => status.say(t),
+  target: () => actions?.chosen ?? null,
+  key: (name) => keyOf(name),
+});
 actions = new FileActions(
+  places,
   element("file-actions"),
   element<HTMLButtonElement>("file-more"),
   element("file-error"),
@@ -1015,6 +1025,8 @@ const app: AppCommands = {
     switchSpelling();
     return true;
   },
+  // a file's place, of the same item, the files shown or not
+  ...places.commands(),
   // the files' menu, on the tree's item with the focus (the note open,
   // unless the person moved in the tree): the files are shown first
   ...Object.fromEntries(
@@ -1097,7 +1109,7 @@ function offeredNow(): (name: string) => boolean {
   const kind = current()?.kind ?? "markdown";
   const csvNow = (n: string) =>
     kind !== "csv" || n === "table.open_editor" || (n === "csv.show_text" ? tableEditor.isOpen() : n === "csv.show_table" ? !tableEditor.isOpen() : !n.startsWith("table.") || tableEditor.isOpen());
-  return (n) => availableIn(n, kind) && power.offers(n) && library.offers(n) && switcher.offers(n) && commit.offers(n) && sync.offers(n) && sshKey.offers(n) && csvNow(n);
+  return (n) => availableIn(n, kind) && power.offers(n) && library.offers(n) && switcher.offers(n) && places.offers(n) && commit.offers(n) && sync.offers(n) && sshKey.offers(n) && csvNow(n);
 }
 
 /** The page's now, as the menus' table asks it (menustate.ts, `NEEDS`):
@@ -1128,7 +1140,7 @@ function situation(): Situation {
     history: !rightSidebar.isAbsent("history"),
     "temporary-tab": tab?.temporary === true,
     "closed-tab": closedTabs.some((c) => tabs.find(c.path) === null && fileSet.has(c.path)),
-    "file-chosen": actions?.chosen ?? false,
+    "file-chosen": (actions?.chosen ?? null) !== null,
     undoable: steps(true),
     redoable: steps(false),
   };
@@ -1204,7 +1216,7 @@ function listedCommands(): { name: string; title: string; keys: string }[] {
   const names = [...new Set([...Object.keys(commandsOf(kind)), ...Object.keys(app)])].filter((n) => offered(n) && canAct(n, s) && !held(n));
   return names.map((name) => ({
     name,
-    title: TITLES[name] ?? name,
+    title: places.title(name) ?? TITLES[name] ?? name,
     keys: (bound.get(name) ?? []).map((k) => shownKeys(k, apple)).join(", "),
   }));
 }
@@ -1245,6 +1257,10 @@ function runCommand(name: string): boolean {
     }
     if (!switcher.offers(name)) {
       status.say(name === "library.manual" ? "Panda’s manual opens from the desktop application’s Help menu." : "This page serves one library: there is no other to switch to here.");
+      return false;
+    }
+    if (!places.offers(name)) {
+      status.say(places.notOffered());
       return false;
     }
     if (!power.offers(name)) {
@@ -2822,6 +2838,7 @@ conn.onReady((hello) => {
   opensSettings = hello["settings-file"] === true;
   // (after the settings: the switcher's key is the application's block's)
   switcher.hello(hello.library, hello.libraries === true, hello.manual === true);
+  places.hello(hello.places);
   // (a read-only library, Panda's manual: the text takes no typing, and
   // the status line says so where it says Saved)
   readOnly = hello["read-only"] === true;

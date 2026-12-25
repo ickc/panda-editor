@@ -1730,4 +1730,8 @@ export const TITLES: Readonly<Record<string, string>> = {
   "files.move": "Files: move the chosen note or folder",
   "files.remove": "Files: remove the chosen note or folder",
   "files.removed": "Files: the notes removed, and the renames",
+  // (in an application, the words of its own system: places.ts)
+  "files.reveal": "Files: reveal the chosen note or folder in Finder, File Explorer or the file manager",
+  "files.copy_path": "Files: copy the path of the chosen note or folder",
+  "files.copy_relative_path": "Files: copy the relative path of the chosen note or folder",
 };

@@ -14,9 +14,12 @@
 //! Panda's own folder (never forgotten). With `--menus FILE` it has menus
 //! that follow the page (DESIGN, "Menus that say their state"), and
 //! writes each state it is told there, a line each: `off NAME… | on
-//! NAME…`.
+//! NAME…`. With `--file-manager finder|explorer|other` it is a desktop
+//! application of that system (DESIGN, "A file's place on the computer"),
+//! without it a phone's: it shows nothing and copies nothing, and writes
+//! `reveal PATH` and `copy TEXT`.
 //!
-//!     switcher_host LIBRARY --data DIR --ui DIR --settings FILE --record FILE [--menus FILE]
+//!     switcher_host LIBRARY --data DIR --ui DIR --settings FILE --record FILE [--menus FILE] [--file-manager NAME]
 
 use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -24,7 +27,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
-use panda_core::protocol::LibraryKind;
+use panda_core::protocol::{FileManager, LibraryKind};
 use panda_server::host::{Host, HostLibrary};
 use panda_server::{AppState, Config, DEBOUNCE, shell, stopped};
 
@@ -36,6 +39,8 @@ struct MadeUp {
     record: PathBuf,
     /// Where the menus' states go, when it has menus.
     menus: Option<PathBuf>,
+    /// The system's file manager, when it has one.
+    manager: Option<FileManager>,
 }
 
 /// The library that cannot be reached, and its sentence.
@@ -43,7 +48,12 @@ const UNREACHABLE: &str = "Old notes";
 const WHY: &str = "Old notes cannot be reached: its folder was moved or removed.";
 
 impl MadeUp {
-    fn new(current: String, record: PathBuf, menus: Option<PathBuf>) -> MadeUp {
+    fn new(
+        current: String,
+        record: PathBuf,
+        menus: Option<PathBuf>,
+        manager: Option<FileManager>,
+    ) -> MadeUp {
         let row = |key: &str, place: &str, kind, open, forgettable| HostLibrary {
             key: key.into(),
             name: key.into(),
@@ -90,6 +100,7 @@ impl MadeUp {
             current,
             record,
             menus,
+            manager,
         }
     }
 
@@ -122,6 +133,20 @@ fn write_line(to: &std::path::Path, line: &str) {
 }
 
 impl Host for MadeUp {
+    fn file_manager(&self) -> Option<FileManager> {
+        self.manager
+    }
+
+    fn reveal(&self, path: &std::path::Path) -> Result<(), String> {
+        self.said(&format!("reveal {}", path.display()));
+        Ok(())
+    }
+
+    fn copy(&self, text: &str) -> Result<(), String> {
+        self.said(&format!("copy {text}"));
+        Ok(())
+    }
+
     fn wants_menus(&self) -> bool {
         self.menus.is_some()
     }
@@ -188,6 +213,7 @@ async fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let (mut library, mut data, mut ui, mut settings, mut record, mut menus) =
         (None, None, None, None, None, None);
+    let mut manager = None;
     while let Some(arg) = args.next() {
         let mut value = || {
             args.next()
@@ -200,13 +226,21 @@ async fn run() -> Result<(), String> {
             "--settings" => settings = Some(value()?),
             "--record" => record = Some(value()?),
             "--menus" => menus = Some(value()?),
+            "--file-manager" => {
+                manager = Some(match value()?.to_str() {
+                    Some("finder") => FileManager::Finder,
+                    Some("explorer") => FileManager::Explorer,
+                    Some("other") => FileManager::Other,
+                    _ => return Err("--file-manager is finder, explorer or other".into()),
+                });
+            }
             a if a.starts_with('-') => return Err(format!("unknown option {a}")),
             _ => library = Some(PathBuf::from(arg)),
         }
     }
     let (Some(library), Some(data), Some(ui), Some(record)) = (library, data, ui, record) else {
         return Err(
-            "usage: switcher_host LIBRARY --data DIR --ui DIR [--settings FILE] --record FILE [--menus FILE]"
+            "usage: switcher_host LIBRARY --data DIR --ui DIR [--settings FILE] --record FILE [--menus FILE] [--file-manager NAME]"
                 .into(),
         );
     };
@@ -214,7 +248,7 @@ async fn run() -> Result<(), String> {
         .ok()
         .and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
         .ok_or("which folder?")?;
-    let host = Arc::new(MadeUp::new(name, record, menus));
+    let host = Arc::new(MadeUp::new(name, record, menus, manager));
     let state = AppState::new(Config {
         library,
         data,
@@ -228,7 +262,7 @@ async fn run() -> Result<(), String> {
         // (each browser keeps its own: the tests' pages run at once)
         memory: false,
         // the application's keys: Ctrl-R is the switcher's
-        shell_keys: shell::keys(false),
+        shell_keys: [shell::keys(false), shell::place_keys(manager)].concat(),
         lone: None,
         own: None,
         trusted: false,

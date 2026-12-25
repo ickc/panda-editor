@@ -28,7 +28,7 @@ use objc2_app_kit::{
     NSPasteboardTypeString, NSWindow, NSWindowTabbingMode, NSWorkspace,
 };
 use objc2_foundation::{
-    NSData, NSDictionary, NSNumber, NSString, NSURL, NSURLBookmarkCreationOptions,
+    NSArray, NSData, NSDictionary, NSNumber, NSString, NSURL, NSURLBookmarkCreationOptions,
     NSURLBookmarkResolutionOptions, NSUserDefaults,
 };
 
@@ -177,13 +177,25 @@ pub fn open_in_browser(address: &str) -> bool {
     NSWorkspace::sharedWorkspace().openURL(&url)
 }
 
-/// Shows `path` selected in a Finder window (tried in the sandbox on a
-/// folder of the application's container).
+/// Shows `path`, which is there, selected in its folder in a Finder window
+/// (DESIGN, "A file's place on the computer"): macOS's own call for that,
+/// which never opens the file. The Finder says nothing of how it went. False: `path` is not text, which a Mac's always is.
 pub fn reveal(path: &Path) -> bool {
-    NSWorkspace::sharedWorkspace().selectFile_inFileViewerRootedAtPath(
-        Some(&NSString::from_str(&path.to_string_lossy())),
-        &NSString::from_str(""),
-    )
+    let Some(path) = path.to_str() else {
+        return false;
+    };
+    let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+    NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&NSArray::from_slice(&[&*url]));
+    true
+}
+
+/// Puts `text` on the clipboard, in place of what is there.
+pub fn copy(text: &str) -> bool {
+    let board = NSPasteboard::generalPasteboard();
+    board.clearContents();
+    // SAFETY: AppKit's constant, a static it defines for the process's life.
+    let kind = unsafe { NSPasteboardTypeString };
+    board.setString_forType(&NSString::from_str(text), kind)
 }
 
 /// How [`alert`] showed its message.
@@ -231,12 +243,7 @@ pub fn install_sheet(text: &str, line: &str) -> Option<Shown> {
     let line = line.to_owned();
     Some(show_alert(mtm, &alert, move |answer| {
         if answer == NSAlertFirstButtonReturn {
-            let board = NSPasteboard::generalPasteboard();
-            board.clearContents();
-            // SAFETY: AppKit's constant, a static it defines for the
-            // process's life.
-            let kind = unsafe { NSPasteboardTypeString };
-            let copied = board.setString_forType(&NSString::from_str(&line), kind);
+            let copied = copy(&line);
             if cfg!(feature = "bench") {
                 eprintln!("bench: install copied {copied}");
             }

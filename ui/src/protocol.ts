@@ -251,6 +251,11 @@ export type Request =
   /** Panda's manual, shown by the application (added 2026-12-02; DESIGN,
    * "The manual"): offered when `hello` says `manual`. */
   | { t: "manual" }
+  /** The note or the folder `path` shown in the file manager, and its path
+   * copied (added 2026-12-25; places.ts): the application does both,
+   * where `places` names its file manager. */
+  | { t: "reveal"; path: string }
+  | { t: "copy-path"; path: string; relative?: boolean }
   /** What the menus say now (added 2026-12-02; DESIGN, "Menus that say
    * their state"; menustate.ts): the menu bar's commands that cannot act
    * and its switches that are on, sent when it changes, where `hello` says
@@ -447,6 +452,9 @@ export interface HelloAnswer {
   manual?: boolean;
   /** The application opens the settings file (added 2026-12-23). */
   "settings-file"?: boolean;
+  /** What can be done with a file's place on the computer (added
+   * 2026-12-25; places.ts); absent, nothing. */
+  places?: Places;
   /** The application has menus that say the page's state (added
    * 2026-12-02): the page tells it (`menus`) when it changes. */
   menus?: boolean;
@@ -462,6 +470,18 @@ export interface HelloAnswer {
    * person's; absent when the library does not say. */
   "format-on-save"?: "on" | "off";
 }
+
+/** What can be done with a file's place on the computer (DESIGN, "A file's
+ * place on the computer"): `file-manager`, the one the application shows a
+ * file in (it copies paths too); absent, a browser's page. `separator`: what
+ * is between the names of a path on the library's computer. */
+export interface Places {
+  "file-manager"?: FileManager;
+  separator: string;
+}
+
+/** macOS's, Windows', a Linux desktop's. */
+export type FileManager = "finder" | "explorer" | "other";
 
 /** Whether the library is trusted on this device (DESIGN, "Trusting a
  * library"). `fixed`: why the person cannot change it here (a file opened
@@ -785,6 +805,8 @@ export interface Answers {
   "open-folder": Record<string, never>;
   forget: { libraries: LibraryRow[] };
   manual: Record<string, never>;
+  reveal: Record<string, never>;
+  "copy-path": Record<string, never>;
   menus: Record<string, never>;
   /** `site`: the site's folder ("" its root); with `on` false, nothing. */
   site: { site?: string };
