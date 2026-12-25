@@ -9,6 +9,8 @@
 //   to be put in by its blocks (ui/frame/site.js), unless its head
 //   differs, its address changed or the frame cannot (then a load, the
 //   scroll kept).
+// - A notebook's page is the one the site's build made of its file: it
+//   comes after a build, never for typing (`saved`).
 // - The preview's frame stays in the page, not displayed, and is not
 //   filled while the Site view shows (main.ts): a key costs what it costs
 //   with the preview hidden.
@@ -83,6 +85,9 @@ export const RESTRICTED =
  * 12 s to 4.5 minutes as measured. */
 export const PREPARING = "Preparing the Site view for restricted libraries: pandoc is compiled for this computer, once (it can take some minutes)…";
 
+/** Said of a page only the site's build makes, asked for before it. */
+const BUILDING = "The site is being built: the page opens when it is there.";
+
 /** How long an address of the frame's is waited for before the next one is
  * set all the same, in ms (a page's own files may take longer). */
 const FRAME_WAIT = 3000;
@@ -108,6 +113,8 @@ function visible(e: Element): boolean {
 export class SiteView {
   /** The note whose view the server was asked for; null: off. */
   private path: string | null = null;
+  /** It is a notebook: its page is the built one of the file as saved. */
+  private saved = false;
   /** The note's page: what the frame was loaded with (or, on a walk,
    * will be again). */
   private loaded: Loaded | null = null;
@@ -174,9 +181,9 @@ export class SiteView {
     return this.path;
   }
 
-  /** Shows the Site view of `path` in the preview's place, or (null) the
-   * preview again. */
-  show(path: string | null): void {
+  /** Shows the Site view of `path` in the preview's place (`saved`: a
+   * notebook's, as saved), or (null) the preview again. */
+  show(path: string | null, saved = false): void {
     if (path === this.path) return;
     const was = this.path;
     if (was !== null) {
@@ -184,6 +191,7 @@ export class SiteView {
       this.clearNotices(was);
     }
     this.path = path;
+    this.saved = saved;
     document.body.dataset["site"] = path === null ? "off" : "on";
     this.blank();
     if (path === null) return;
@@ -317,7 +325,9 @@ export class SiteView {
   built(e: SiteBuilt): void {
     if (e.path !== this.path) return;
     if (e.building === true) {
-      this.hooks.notice(e.path, "site-build", "Building the whole site, for its other pages…");
+      // (a notebook's own page is that build's too)
+      if (this.saved) this.hooks.notice(e.path, "site", "");
+      this.hooks.notice(e.path, "site-build", this.saved ? BUILDING : "Building the whole site, for its other pages…");
       return;
     }
     this.hooks.notice(e.path, "site-build", e.failed === undefined ? "" : `Not all of the site could be built: ${e.failed}`);
@@ -490,7 +500,7 @@ export class SiteView {
         else if (to.page === true) this.visit(url);
         else if (to.building === true) {
           this.waiting = url;
-          this.hooks.say("The site is being built: the page opens when it is there.");
+          this.hooks.say(BUILDING);
         } else this.hooks.say("Not followed: the site has no page there.");
       },
       (e: unknown) => this.hooks.say(e instanceof Error ? e.message : String(e)),

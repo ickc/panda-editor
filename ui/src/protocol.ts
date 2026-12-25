@@ -263,7 +263,8 @@ export type Request =
   | { t: "menus"; off: string[]; on: string[] }
   /** The Site view of an open note (added 2026-12-10; DESIGN, "The Site
    * view"): its pages come as `site-page` events until `on` is false,
-   * another note's view starts, or the note is closed. */
+   * another note's view starts, or the note is closed. A notebook's (since
+   * 2026-12-25) come after the site's builds, never for typing. */
   | { t: "site"; path: string; on?: boolean }
   /** Where a link of the Site view's page leads: `url` from the view's
    * `frame`; the answer names the note, or "". */
@@ -463,7 +464,8 @@ export interface HelloAnswer {
    * text takes no typing. */
   "read-only"?: boolean;
   /** This build has the Site view (added 2026-12-10; siteview.ts): a
-   * note in a para site (`open`'s `site`) can be shown as para builds it.
+   * note or a notebook in a para site (`open`'s `site`) can be shown as
+   * para builds it.
    * Absent, it has none. */
   site?: boolean;
   /** The library's own `format_on_save` (added 2026-12-12), over the
