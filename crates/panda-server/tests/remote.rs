@@ -58,6 +58,24 @@ impl Two {
         self.dir.path().join(rel)
     }
 
+    /// The folder of the settings on the computer `of`, made.
+    fn config(&self, of: &str) -> PathBuf {
+        let folder = self.at(of).join(match cfg!(target_os = "macos") {
+            true => "Library/Application Support/panda",
+            false => ".config/panda",
+        });
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    /// Its data folder.
+    fn data(&self, of: &str) -> PathBuf {
+        self.at(of).join(match cfg!(target_os = "macos") {
+            true => "Library/Application Support/panda",
+            false => ".local/share/panda",
+        })
+    }
+
     fn ssh(&self, body: &str) {
         let d = self.dir.path().display();
         let head = format!(
@@ -240,7 +258,7 @@ async fn a_note_of_another_computer_is_read_typed_in_and_saved_there() {
     let (_, body) = near.get("/library/p.png", &[]).await;
     assert!(body.len() > 300_000);
     // the history is the other computer's
-    assert!(two.at("there/.local/share/panda").is_dir());
+    assert!(two.data("there").is_dir());
 
     // stopped before the save's time has come: saved there by the time it
     // has ended
@@ -342,18 +360,7 @@ fn what_cannot_be_opened_there_is_said_here() {
 async fn the_settings_and_the_keys_are_this_computers() {
     let two = Two::new("there");
     // (a file of each computer: what only the other one's says is not seen)
-    let folder = |of: &str, mac: &str, linux: &str| {
-        let folder = two.at(of).join(if cfg!(target_os = "macos") {
-            mac
-        } else {
-            linux
-        });
-        std::fs::create_dir_all(&folder).unwrap();
-        folder
-    };
-    let mac = "Library/Application Support/panda";
-    let here = folder("here", mac, ".config/panda");
-    let there = folder("there", mac, ".config/panda");
+    let (here, there) = (two.config("here"), two.config("there"));
     let person = r#""git": {"name": "Me Here", "email": "me@here.example"}"#;
     std::fs::write(
         here.join("settings.json"),
@@ -428,16 +435,7 @@ async fn the_settings_and_the_keys_are_this_computers() {
         let done = c.request(r).await;
         assert_eq!(done["t"], "ok", "{key}: {done}");
     }
-    let data = |of: &str| {
-        let mac = "Library/Application Support/panda";
-        let linux = ".local/share/panda";
-        two.at(of).join(if cfg!(target_os = "macos") {
-            mac
-        } else {
-            linux
-        })
-    };
-    let device = |of: &str| std::fs::read_to_string(data(of).join("memory.json")).unwrap();
+    let device = |of: &str| std::fs::read_to_string(two.data(of).join("memory.json")).unwrap();
     assert!(device("here").contains("hidden") && !device("here").contains("jupyter"));
     assert!(device("there").contains("8888") && !device("there").contains("hidden"));
     let mut again = near.page().await;
@@ -488,12 +486,7 @@ fn panda_is_fetched_where_it_is_missing() {
     let fetched = || std::fs::read_to_string(two.at("fetched")).unwrap_or_default();
 
     // not when the settings say no, nor when the option does, which wins
-    let folder = two.at(match cfg!(target_os = "macos") {
-        true => "here/Library/Application Support/panda",
-        false => "here/.config/panda",
-    });
-    std::fs::create_dir_all(&folder).unwrap();
-    let settings = folder.join("settings.json");
+    let settings = two.config("here").join("settings.json");
     std::fs::write(&settings, r#"{"remote": {"install": false}}"#).unwrap();
     let said = two.refused(&["ssh://box/~/notes"]);
     assert!(said.contains("--remote-install true"), "{said}");

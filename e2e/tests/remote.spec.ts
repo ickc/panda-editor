@@ -75,7 +75,7 @@ test("a library of another computer is opened from its page", async ({ page }, i
   await expect(here).toContainText("ssh://me@box/~/notes");
   await expect(here.locator('[data-icon="server"]')).toHaveCount(1);
   const log = at.replace(/url$/, "log");
-  await menu.getByText("Of here").click();
+  await menu.getByRole("menuitemradio", { name: /^Of here/ }).click();
   await expect.poll(() => fs.readFileSync(log, "utf8")).toContain("switch /here/Of here");
   await page.keyboard.press("Control+r");
   await menu.getByText("Open a folder on another computer…").click();
