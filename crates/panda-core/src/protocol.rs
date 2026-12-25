@@ -433,6 +433,27 @@ pub enum Request {
     Manual {
         id: u64,
     },
+    /// Shows the note or the folder `path`, selected in its folder, in the
+    /// system's file manager (added 2026-12-25; DESIGN, "A file's place on
+    /// the computer"): the application's business; refused
+    /// (`no-libraries`) where `hello`'s `places` names no file manager.
+    /// Nothing is opened or run.
+    Reveal {
+        id: u64,
+        path: String,
+    },
+    /// Puts the path of the note or the folder `path` on the clipboard
+    /// (added 2026-12-25): its whole path on this computer, or with
+    /// `relative` its path in the library. The application does it, so
+    /// that the page is never told where the library is; refused as
+    /// `reveal` is.
+    #[serde(rename = "copy-path")]
+    CopyPath {
+        id: u64,
+        path: String,
+        #[serde(default)]
+        relative: bool,
+    },
     /// What the page's menus say now (added 2026-12-02; DESIGN, "Menus
     /// that say their state"): its commands of the menu bar's table that
     /// cannot act (`off`) and its switches that are on (`on`), by name,
@@ -563,6 +584,8 @@ impl Request {
             | Request::OpenFolder { id, .. }
             | Request::Forget { id, .. }
             | Request::Manual { id }
+            | Request::Reveal { id, .. }
+            | Request::CopyPath { id, .. }
             | Request::Menus { id, .. }
             | Request::Site { id, .. }
             | Request::SiteLink { id, .. } => *id,
@@ -1008,6 +1031,11 @@ pub enum Answer {
             skip_serializing_if = "std::ops::Not::not"
         )]
         settings_file: bool,
+        /// What can be done with a file's place on the computer (added
+        /// 2026-12-25; DESIGN, "A file's place on the computer"): absent,
+        /// nothing (a phone's application).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        places: Option<Places>,
         /// The application around the server has menus that say the page's
         /// state (`menus`; added 2026-12-02, DESIGN, "Menus that say their
         /// state"): the page tells it when it changes.
@@ -1281,6 +1309,55 @@ pub struct LibraryRow {
     /// Panda's own folder.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forget: bool,
+}
+
+/// What the page can do with the place of a note or a folder on the
+/// computer (`hello`'s `places`; DESIGN, "A file's place on the computer").
+/// Its path in the library can be copied wherever this is given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Places {
+    /// The file manager the application shows a file in (`reveal`); the
+    /// application copies paths too then (`copy-path`). Absent: a page in
+    /// a browser, whose server may be on another computer.
+    #[serde(
+        rename = "file-manager",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub file_manager: Option<FileManager>,
+    /// What is between the names of a path on the library's computer.
+    pub separator: char,
+}
+
+/// A system's file manager, which the page's words name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileManager {
+    /// macOS's.
+    Finder,
+    /// Windows' File Explorer.
+    Explorer,
+    /// A Linux desktop's, whichever it is.
+    Other,
+}
+
+impl FileManager {
+    /// That of the system this program is built for.
+    pub const HERE: FileManager = if cfg!(windows) {
+        FileManager::Explorer
+    } else if cfg!(target_os = "macos") {
+        FileManager::Finder
+    } else {
+        FileManager::Other
+    };
+
+    /// What is between the names of a path there.
+    pub fn separator(self) -> char {
+        match self {
+            FileManager::Explorer => '\\',
+            FileManager::Finder | FileManager::Other => '/',
+        }
+    }
 }
 
 /// What a library of the switcher's list is: a folder, Panda's own folder
@@ -1699,6 +1776,8 @@ mod tests {
             r#"{"t":"look","id":46,"look":"larger"}"#,
             r#"{"t":"look","id":47,"look":{"ground":"paper"}}"#,
             r#"{"t":"settings-file","id":48}"#,
+            r#"{"t":"reveal","id":49,"path":"a/b.md"}"#,
+            r#"{"t":"copy-path","id":50,"path":"a","relative":true}"#,
         ];
         for (i, c) in cases.iter().enumerate() {
             let r = parse_request(c).unwrap();
@@ -1726,6 +1805,7 @@ mod tests {
                 libraries: false,
                 manual: false,
                 settings_file: false,
+                places: None,
                 menus: false,
                 read_only: false,
                 site: false,
@@ -2167,6 +2247,10 @@ mod tests {
                     libraries: true,
                     manual: true,
                     settings_file: false,
+                    places: Some(Places {
+                        file_manager: Some(FileManager::Explorer),
+                        separator: '\\',
+                    }),
                     menus: true,
                     read_only: true,
                     site: false,
