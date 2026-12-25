@@ -456,6 +456,14 @@ pre.nb-error {
   justify-content: center;
   align-items: flex-end;
 }
+/* (a listing's code, an algorithm's text; the caption stays centred) */
+figure[data-xref]:not([data-xref="figure"]),
+figure pre {
+  text-align: start;
+}
+figure[data-xref] > figcaption {
+  text-align: center;
+}
 .xref-row > figure {
   box-sizing: border-box;
   margin: 0;
