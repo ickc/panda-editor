@@ -105,29 +105,43 @@ impl Drop for Owner {
 mod tests {
     use super::*;
 
+    /// (No margin of time in it: a busy machine stops a thread for seconds.
+    /// The file is made old by its own time.)
     #[test]
     fn a_folder_is_one_servers_until_it_ends_or_is_silent() {
         let dir = tempfile::tempdir().unwrap();
-        let (every, fresh) = (Duration::from_millis(100), Duration::from_millis(800));
-        let take = || Owner::take_with(dir.path(), every, fresh).unwrap();
+        let (every, fresh) = (Duration::from_millis(20), Duration::from_secs(3600));
+        let file = dir.path().join(FILE);
+        let take_with = |every| Owner::take_with(dir.path(), every, fresh).unwrap();
+        let take = || take_with(every);
+        let time = || std::fs::metadata(&file).unwrap().modified().unwrap();
+        let make_old = || {
+            let old = time() - fresh * 2;
+            let file = File::options().write(true).open(&file).unwrap();
+            file.set_modified(old).unwrap();
+            old
+        };
+        let files = || std::fs::read_dir(dir.path()).unwrap().count();
         let first = take().unwrap();
-        // (held for as long as it is written, not from its first time only)
-        std::thread::sleep(fresh + every);
+        // held for as long as it is written, not from its first time only
+        let old = make_old();
+        while time() == old {
+            std::thread::sleep(every);
+        }
         assert!(take().is_none());
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(files(), 1);
         drop(first);
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-        // one that ended without a word: its file is left, and is old soon
-        std::fs::write(dir.path().join(FILE), "gone").unwrap();
+        assert_eq!(files(), 0);
+        // one that ended without a word: its file is left, until it is old
+        std::fs::write(&file, "gone").unwrap();
         assert!(take().is_none());
-        // (a file's time is some milliseconds coarse)
-        std::thread::sleep(fresh + every);
-        let second = take().unwrap();
+        make_old();
+        let second = take_with(fresh).unwrap();
         // lost to another while it stood still: the other's file is left
-        std::fs::write(dir.path().join(FILE), "another").unwrap();
-        std::thread::sleep(every * 2);
+        let other = dir.path().join("other");
+        std::fs::write(&other, "another").unwrap();
+        std::fs::rename(&other, &file).unwrap();
         drop(second);
-        let left = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
-        assert_eq!(left, "another");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "another");
     }
 }

@@ -16,7 +16,7 @@ use panda_server::shell::{self, Target};
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-use crate::{Kind, Server, Shell, front, guard, kind_of, lock, show, system, tell};
+use crate::{Kind, Server, Shell, front, guard, kind_of, lock, show, tell};
 
 /// What one near end tells the application, by its number.
 struct Told {
@@ -207,7 +207,7 @@ fn window(app: &AppHandle, id: u32) -> Option<WebviewWindow> {
             #[cfg(not(target_os = "macos"))]
             {
                 let _ = w.remove_menu();
-                system::dress(&w);
+                crate::system::dress(&w);
             }
             let _ = w.set_focus();
             Some(w)

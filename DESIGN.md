@@ -129,8 +129,8 @@ A cluster's login computers share one home folder, over NFS, Lustre or the like,
 - **No WAL there** (`History::setup`): SQLite says it is not for a network's file system, and it is not.
   Tried on two computers with one NFS home and no locks: one stood still, the other took over, and when the first went on it wrote what it had held back over the other's database, which was damaged.
   With `journal_mode = TRUNCATE` each commit is whole on the server at once, and the same trial leaves the database sound.
-- **What it costs**: a key's time to its journal is 6 ms there for 4 ms with WAL, on a file server of the same machine.
-- **After a computer stops dead**, the library opens on another in 30 s, or in 95 s to two minutes with NFS 4's locks, which the server keeps for a dead computer for 90 s (`HELD_AGAIN`). What was typed and acknowledged is there.
+- **What it costs**: a key's time to its journal is 6 to 8 ms there for 4 ms with WAL, on a file server of the same machine.
+- **After a computer stops dead**, the library opens on another in 30 s, or in two minutes with NFS 4's locks, which the server keeps for a dead computer for 90 s (`HELD_AGAIN`). What was typed and acknowledged is there.
 - **A change made from another computer** is not told by the system: it is seen when the note is opened, and merged when it is saved.
 
 ## The history database
