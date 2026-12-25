@@ -284,8 +284,12 @@ async fn a_rename_keeps_the_document_open_in_every_page_with_its_typing() {
         .wait(|m| m["t"] == "rendered" && m["path"] == "moved/sub2/b.md" && m["version"] == 1)
         .await;
     // with where its blocks came from: "b\ntyped" is one paragraph, lines
-    // 1 to 2, then the end
-    assert_eq!(r["blocks"].as_array().unwrap()[1..], [1, 1, 1, 0, 0]);
+    // 1 to 2, then the end (kept, in a patch of that earlier one)
+    let blocks = &r["blocks"].as_array().unwrap()[1..];
+    match r.get("keep") {
+        None => assert_eq!(blocks, [1, 1, 1, 0, 0]),
+        Some(keep) => assert_eq!((blocks, keep), (&[json!(1), json!(1)][..], &json!([0, 1]))),
+    }
     // still open, at the same version, under the new name
     let r = a
         .request(json!({"t": "push", "path": "moved/sub2/b.md", "version": 1,
