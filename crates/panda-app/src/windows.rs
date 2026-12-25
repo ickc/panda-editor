@@ -56,6 +56,17 @@ pub fn open(what: &str) -> bool {
     }
 }
 
+/// Shows `path` selected in its folder in File Explorer (DESIGN, "A file's
+/// place on the computer").
+pub fn reveal(_: &AppHandle, path: &Path) -> Result<(), String> {
+    panda_windows::reveal(path).map_err(|e| format!("File Explorer could not show it: {e}"))
+}
+
+/// Puts `text` on the clipboard, in place of what is there.
+pub fn copy(_: &AppHandle, text: &str) -> Result<(), String> {
+    panda_windows::copy(text).map_err(|e| format!("The clipboard did not take it: {e}"))
+}
+
 /// Edit's items that are the system's (they type their key into the window
 /// with the focus).
 pub fn system_item(

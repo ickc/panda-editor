@@ -20,7 +20,7 @@ mod here;
 #[path = "windows.rs"]
 mod here;
 
-pub use here::{edit, home, open, single};
+pub use here::{copy, edit, home, open, reveal, single};
 
 /// The application's folder among the person's, named by its identifier
 /// (tauri.conf.json's).

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use gtk::prelude::*;
 use panda_core::keymap::KeyBlock;
 use panda_server::menubar::{self, Item, Key};
+use panda_server::shell;
 use tauri::menu::{MenuItem, Submenu};
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Manager, WebviewWindow, Wry};
@@ -47,6 +48,56 @@ pub fn open(what: &str) -> bool {
             false
         }
     }
+}
+
+/// Shows `path` selected in its folder in the person's file manager
+/// (DESIGN, "A file's place on the computer"), by the freedesktop
+/// convention that file managers answer on the session's bus (GNOME's,
+/// KDE's, Cinnamon's, MATE's, Xfce's); where none does, its folder alone,
+/// as Show Drafts opens one. Never the file itself. Not on the main thread,
+/// which the wait would hold.
+pub fn reveal(app: &AppHandle, path: &Path) -> Result<(), String> {
+    let shown = gtk::gio::bus_get_sync(gtk::gio::BusType::Session, gtk::gio::Cancellable::NONE)
+        .and_then(|bus| {
+            bus.call_sync(
+                Some("org.freedesktop.FileManager1"),
+                "/org/freedesktop/FileManager1",
+                "org.freedesktop.FileManager1",
+                "ShowItems",
+                Some(&shell::show_items(path).to_variant()),
+                None,
+                gtk::gio::DBusCallFlags::NONE,
+                SHOW_WAIT.as_millis() as i32,
+                gtk::gio::Cancellable::NONE,
+            )
+        });
+    match shown {
+        Ok(_) => return Ok(()),
+        // (it was asked, and is slow to start: not asked a second way)
+        Err(e) if e.matches(gtk::gio::IOErrorEnum::TimedOut) => return Ok(()),
+        Err(e) => eprintln!("panda: no file manager shows a file: {e}"),
+    }
+    let folder = path.parent().and_then(Path::to_str).map(str::to_string);
+    crate::switcher::ask_main(app, move |_| {
+        folder
+            .is_some_and(|f| open(&f))
+            .then_some(())
+            .ok_or_else(|| {
+                "No file manager answered: “Copy Path” says where the file is.".to_string()
+            })
+    })
+}
+
+/// How long a file manager may take to start and show a file.
+const SHOW_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Puts `text` on the clipboard, in place of what is there.
+pub fn copy(app: &AppHandle, text: &str) -> Result<(), String> {
+    let text = text.to_string();
+    crate::switcher::ask_main(app, move |_| {
+        gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).set_text(&text);
+        Ok(())
+    })
 }
 
 /// Edit's items that are the system's: WebKit's editing commands, given to

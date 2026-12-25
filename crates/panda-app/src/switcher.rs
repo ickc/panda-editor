@@ -18,6 +18,7 @@ use std::sync::OnceLock;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use panda_core::protocol::FileManager;
 use panda_server::host::{Host, HostLibrary};
 use panda_server::shell;
 use tauri::{AppHandle, Manager};
@@ -62,18 +63,25 @@ impl MacHost {
         &self,
         f: impl FnOnce(&AppHandle) -> Result<(), String> + Send + 'static,
     ) -> Result<(), String> {
-        let (tx, rx) = mpsc::channel();
-        let app = self.app.clone();
-        self.app
-            .run_on_main_thread(move || {
-                let done = f(&app);
-                if let Err(mpsc::SendError(Err(why))) = tx.send(done) {
-                    tell(&app, why);
-                }
-            })
-            .map_err(|e| format!("Panda could not do it: {e}"))?;
-        rx.recv_timeout(WAIT).unwrap_or(Ok(()))
+        ask_main(&self.app, f)
     }
+}
+
+/// [`MacHost::on_main`], of `app`.
+pub fn ask_main(
+    app: &AppHandle,
+    f: impl FnOnce(&AppHandle) -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
+    let (tx, rx) = mpsc::channel();
+    let main = app.clone();
+    app.run_on_main_thread(move || {
+        let done = f(&main);
+        if let Err(mpsc::SendError(Err(why))) = tx.send(done) {
+            tell(&main, why);
+        }
+    })
+    .map_err(|e| format!("Panda could not do it: {e}"))?;
+    rx.recv_timeout(WAIT).unwrap_or(Ok(()))
 }
 
 /// The label of the engine page's web view of the library of `root`
@@ -187,6 +195,40 @@ impl Host for MacHost {
 
     fn manual(&self) -> Result<(), String> {
         self.on_main(open_manual)
+    }
+
+    fn file_manager(&self) -> Option<FileManager> {
+        Some(FileManager::HERE)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn reveal(&self, path: &Path) -> Result<(), String> {
+        let path = path.to_path_buf();
+        self.on_main(move |_| {
+            crate::macos::reveal(&path)
+                .then_some(())
+                .ok_or_else(|| "The Finder could not show it.".to_string())
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn copy(&self, text: &str) -> Result<(), String> {
+        let text = text.to_string();
+        self.on_main(move |_| {
+            crate::macos::copy(&text)
+                .then_some(())
+                .ok_or_else(|| "The clipboard did not take it.".to_string())
+        })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn reveal(&self, path: &Path) -> Result<(), String> {
+        crate::system::reveal(&self.app, path)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn copy(&self, text: &str) -> Result<(), String> {
+        crate::system::copy(&self.app, text)
     }
 
     fn wants_menus(&self) -> bool {
