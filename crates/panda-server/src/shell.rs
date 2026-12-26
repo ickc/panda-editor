@@ -878,7 +878,7 @@ impl Running {
             runtime.shutdown_timeout(Duration::from_secs(2));
         }
         if let Some(state) = self.state.take() {
-            state.docs.flush_all();
+            state.end();
             // Drafts: what pages had open and left empty goes too (as
             // when a window closed on it: no page follows any more)
             if self.drafts {

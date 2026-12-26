@@ -450,8 +450,8 @@ async fn serve(args: ServeArgs) -> std::io::Result<()> {
         () = stopped() => {}
     }
     // what is not on disk yet goes there before the process ends
-    let docs = state.docs.clone();
-    let _ = tokio::task::spawn_blocking(move || docs.flush_all()).await;
+    let ending = state.clone();
+    let _ = tokio::task::spawn_blocking(move || ending.end()).await;
     Ok(())
 }
 
@@ -517,7 +517,7 @@ async fn connect(args: ConnectArgs) -> std::io::Result<()> {
     .await?;
     // what is not on disk yet goes there before the process ends
     if let Some(state) = state {
-        let _ = tokio::task::spawn_blocking(move || state.docs.flush_all()).await;
+        let _ = tokio::task::spawn_blocking(move || state.end()).await;
     }
     Ok(())
 }
@@ -588,8 +588,8 @@ async fn open_path(args: OpenArgs) -> std::io::Result<()> {
         () = stopped() => Ok(()),
     };
     // what is not on disk yet goes there before the process ends
-    let docs = state.docs.clone();
-    let _ = tokio::task::spawn_blocking(move || docs.flush_all()).await;
+    let ending = state.clone();
+    let _ = tokio::task::spawn_blocking(move || ending.end()).await;
     if let Some((port, _)) = &tailnet
         && let Err(e) = open::unpublish(*port)
     {

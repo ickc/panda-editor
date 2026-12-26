@@ -14,7 +14,8 @@
 //!   the site's `parasite.toml` or another file of the site that is not a
 //!   note. The worker is killed when the library's trust changes, when a
 //!   render passes the time limit, and [`SITE_IDLE`] after the last view
-//!   of the library's sites ended (a site is let go then too). Its cache is in
+//!   of the library's sites ended (a site is let go then too). Its temporary
+//!   folder is its own and goes with it ([`Process`]). Its cache is in
 //!   Panda's data folder; so is its output, never the site's own.
 //! - **The whole site** (`Slot::build`, `site/whole.rs`): built behind the
 //!   note's page once that is made, and again [`SITE_BUILD_PAUSE`] after a
@@ -255,6 +256,11 @@ pub trait Opener: Send + Sync {
     fn open(&self, root: &Path, trusted: bool, cache: &Path) -> Result<Arc<dyn Pages>, String>;
     /// Ends what it runs (a worker still opening a site included).
     fn stop(&self) {}
+    /// The server ends: [`Opener::stop`], waited for, and nothing is started
+    /// after it.
+    fn end(&self) {
+        self.stop();
+    }
 }
 
 /// The worker's program: `panda-site` beside this one (the macOS
@@ -327,6 +333,9 @@ struct WorkerOpener {
     library: PathBuf,
     cache: PathBuf,
     worker: Mutex<Option<Arc<Worker>>>,
+    /// The server ends: no worker is started any more (set and read with
+    /// `worker` held).
+    over: AtomicBool,
     /// A restricted worker's libpandoc.wasm prepared by this server, or why
     /// it could not be: held while it is being done, so that a second caller
     /// waits.
@@ -342,6 +351,7 @@ impl WorkerOpener {
             library: library.to_path_buf(),
             cache: cache.map(Path::to_path_buf).unwrap_or_default(),
             worker: Mutex::new(None),
+            over: AtomicBool::new(false),
             prepared: Mutex::new(None),
             preparing: AtomicBool::new(false),
         }
@@ -422,6 +432,9 @@ impl WorkerOpener {
     /// trust ended first).
     fn worker(&self, trusted: bool) -> Result<Arc<Worker>, String> {
         let mut w = lock(&self.worker);
+        if self.over.load(Ordering::SeqCst) {
+            return Err("Panda is ending.".into());
+        }
         if let Some(old) = w.as_ref() {
             if old.trusted == trusted && !old.ended.load(Ordering::SeqCst) {
                 return Ok(old.clone());
@@ -439,15 +452,67 @@ impl WorkerOpener {
         if trusted && let Some(path) = trusted_path() {
             cmd.env("PATH", path);
         }
+        let temp =
+            worker_temp().map_err(|e| format!("no temporary folder for the site’s worker: {e}"))?;
+        for name in TEMP_NAMES {
+            cmd.env(name, temp.path());
+        }
         // (its filters end with it)
         let mut started =
             processes::start(&mut cmd).map_err(|e| format!("{}: {e}", self.exe.display()))?;
         if let Some(err) = started.child.stderr.take() {
             std::thread::spawn(move || relay(err));
         }
-        let new = Worker::new(started, trusted);
+        let new = Worker::new(Process { started, temp }, trusted);
         *w = Some(new.clone());
         Ok(new)
+    }
+}
+
+/// What names a program's temporary folder: `TMPDIR` on Unix, the others on
+/// Windows; but Git's tools and Python read `TMPDIR` first there too, and
+/// one left as the server's would lead a filter out of the worker's folder.
+const TEMP_NAMES: [&str; 3] = ["TMPDIR", "TMP", "TEMP"];
+
+/// A worker's own temporary folder, the person's alone, in the system's:
+/// pandoc writes the note's text there and removes it at the end of a call,
+/// which one killed never reaches; what a site's filters leave is there too.
+fn worker_temp() -> std::io::Result<tempfile::TempDir> {
+    let mut b = tempfile::Builder::new();
+    b.prefix("panda-site-");
+    #[cfg(unix)]
+    b.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    b.tempdir()
+}
+
+/// How long removing a worker's temporary folder is tried: what was killed
+/// may be in its last write, or (Windows) hold a file open, a moment longer.
+const TEMP_REMOVE_TIME: Duration = Duration::from_secs(5);
+
+/// A worker's process, and the temporary folder that goes with it.
+struct Process {
+    started: Started,
+    temp: tempfile::TempDir,
+}
+
+impl Process {
+    /// Waits for it, [killed](Started::kill), and removes its folder.
+    fn finish(mut self) {
+        let _ = self.started.child.wait();
+        let temp = self.temp.path();
+        let until = std::time::Instant::now() + TEMP_REMOVE_TIME;
+        while let Err(e) = std::fs::remove_dir_all(temp)
+            && temp.exists()
+        {
+            if std::time::Instant::now() >= until {
+                eprintln!(
+                    "panda: {}, a Site view worker's temporary folder, could not be removed ({e})",
+                    temp.display()
+                );
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 
@@ -504,6 +569,17 @@ impl Opener for WorkerOpener {
         }
     }
 
+    fn end(&self) {
+        let last = {
+            let mut w = lock(&self.worker);
+            self.over.store(true, Ordering::SeqCst);
+            w.take()
+        };
+        if let Some(finishing) = last.and_then(|w| w.stop()) {
+            let _ = finishing.join();
+        }
+    }
+
     fn open(&self, root: &Path, trusted: bool, cache: &Path) -> Result<Arc<dyn Pages>, String> {
         let rel = root
             .strip_prefix(&self.library)
@@ -551,7 +627,7 @@ impl Opener for WorkerOpener {
 /// A running worker: its input, and the answers awaited by number.
 struct Worker {
     trusted: bool,
-    started: Arc<Mutex<Option<Started>>>,
+    process: Arc<Mutex<Option<Process>>>,
     input: Mutex<Option<std::process::ChildStdin>>,
     pending: Arc<Mutex<HashMap<u64, std::sync::mpsc::Sender<wire::Frame>>>>,
     ended: Arc<AtomicBool>,
@@ -559,15 +635,15 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(mut started: Started, trusted: bool) -> Arc<Worker> {
+    fn new(mut process: Process, trusted: bool) -> Arc<Worker> {
         let pending: Arc<Mutex<HashMap<u64, std::sync::mpsc::Sender<wire::Frame>>>> =
             Arc::default();
         let ended = Arc::new(AtomicBool::new(false));
-        let input = started.child.stdin.take();
-        let out = started.child.stdout.take();
-        let started = Arc::new(Mutex::new(Some(started)));
+        let input = process.started.child.stdin.take();
+        let out = process.started.child.stdout.take();
+        let process = Arc::new(Mutex::new(Some(process)));
         if let Some(out) = out {
-            let (pending, ended, started) = (pending.clone(), ended.clone(), started.clone());
+            let (pending, ended, process) = (pending.clone(), ended.clone(), process.clone());
             std::thread::spawn(move || {
                 let mut out = std::io::BufReader::new(out);
                 while let Ok(Some(f)) = wire::read(&mut out) {
@@ -580,9 +656,10 @@ impl Worker {
                 lock(&pending).clear();
                 // ended by itself (or sent what is no frame): waited for
                 // here, so that no dead worker is left in the process table
-                if let Some(mut s) = lock(&started).take() {
-                    s.kill();
-                    let _ = s.child.wait();
+                let last = lock(&process).take();
+                if let Some(mut p) = last {
+                    p.started.kill();
+                    p.finish();
                 }
             });
         } else {
@@ -590,7 +667,7 @@ impl Worker {
         }
         Arc::new(Worker {
             trusted,
-            started,
+            process,
             input: Mutex::new(input),
             pending,
             ended,
@@ -633,18 +710,19 @@ impl Worker {
         Ok(f)
     }
 
-    /// Kills it and what it started (a trusted site's filters).
-    fn stop(&self) {
+    /// Kills it and what it started (a trusted site's filters). The rest
+    /// (waited for, its temporary folder removed) is done on the thread
+    /// returned; none if it had ended.
+    fn stop(&self) -> Option<std::thread::JoinHandle<()>> {
         self.ended.store(true, Ordering::SeqCst);
         lock(&self.input).take();
-        if let Some(mut s) = lock(&self.started).take() {
+        let finishing = lock(&self.process).take().map(|mut p| {
             // (before it is waited for: its number is still its own)
-            s.kill();
-            std::thread::spawn(move || {
-                let _ = s.child.wait();
-            });
-        }
+            p.started.kill();
+            std::thread::spawn(move || p.finish())
+        });
         lock(&self.pending).clear();
+        finishing
     }
 }
 
@@ -724,8 +802,9 @@ impl Pages for WorkerPages {
 
     fn pid(&self) -> Option<u32> {
         let ended = self.worker.ended.load(Ordering::SeqCst);
-        let started = lock(&self.worker.started);
-        started.as_ref().filter(|_| !ended).map(|s| s.child.id())
+        let process = lock(&self.worker.process);
+        let process = process.as_ref().filter(|_| !ended)?;
+        Some(process.started.child.id())
     }
 }
 
@@ -925,6 +1004,14 @@ impl Sites {
     pub fn set_host(&self, host: Arc<dyn crate::host::Host>) {
         if let Some(s) = &self.store {
             s.set_host(host);
+        }
+    }
+
+    /// The server ends: so does its worker, waited for. Call it off the
+    /// async threads.
+    pub fn end(&self) {
+        if let Some(o) = self.opener() {
+            o.end();
         }
     }
 

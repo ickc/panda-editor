@@ -57,6 +57,8 @@ libpandoc = { git = "https://github.com/ickc/libpandoc-rs", rev = "f0ede6a771fce
 zip = { version = "9.9", default-features = false, optional = true }
 ruzstd = { version = "0.9.1", optional = true }
 tar = { version = "0.4", default-features = false, optional = true }
+# (the worker's own temporary folder)
+tempfile = { workspace = true, optional = true }
 # (the frame script's hash, for its policy)
 sha2 = { workspace = true, optional = true }
 # (a trusted site's pixi environment found: a `pyproject.toml`'s pixi table;
@@ -148,7 +150,7 @@ site-store = [
 ]
 # The server's half of the Site view (its routes, the frame, the sites'
 # coordination), whichever runs para: on with `site` or `site-store`.
-site-view = ["dep:sha2"]
+site-view = ["dep:sha2", "dep:tempfile"]
 
 [dev-dependencies]
 tempfile.workspace = true

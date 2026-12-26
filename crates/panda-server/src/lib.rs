@@ -594,6 +594,14 @@ impl AppState {
         }))
     }
 
+    /// The server's end, once no more is typed: what is not on disk yet goes
+    /// there, and the Site view's worker ends. Call it off the async threads.
+    pub fn end(&self) {
+        self.docs.flush_all();
+        #[cfg(feature = "site-view")]
+        self.sites.end();
+    }
+
     /// Paths another program changed, as a window around the server heard
     /// of them (the iOS application's file presenter): into the watcher's
     /// gathering, handled as the system's reports are; with no watcher, to
