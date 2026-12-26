@@ -907,6 +907,7 @@ Started with nothing after its name in a window of its own (a double click on Wi
 `panda open ssh://[USER@]HOST[:PORT]/PATH` opens a folder or a note of another computer (`remote.rs`, the feature `remote`).
 The system's `ssh` starts `panda connect` there, and the two speak HTTP/2 over its standard input and output.
 Keys, passwords, codes, known hosts, jump hosts and encryption are `ssh`'s, as set up for a terminal.
+Where the system lets Panda start no `ssh`, Panda connects by itself ("With Panda's own SSH", below).
 
 ```text
 browser ─ HTTP/1.1, loopback, a secret path ─ panda open ═ ssh ═ panda connect ─ the library
@@ -935,6 +936,7 @@ browser ─ HTTP/1.1, loopback, a secret path ─ panda open ═ ssh ═ panda c
   Two that differ say so.
 
 **Panda is fetched where it is missing** (`remote-connect.sh`), from its releases, checked against their `SHA256SUMS`, into `~/.local/share/panda-remote`; it says so in the terminal.
+(The `panda` that the Mac's application installs only opens files in it, and counts as missing.)
 `"remote": {"install": false}` in the settings, or `--remote-install false`, forbids it.
 
 - The one command `ssh` runs there looks for `panda`, fetches it and starts it: a second `ssh` would ask for a second code.
@@ -957,7 +959,7 @@ The library's own (`.panda/library.toml`) come with it.
 
 ### In the applications
 
-File > Open Remote… (`remote/window.rs`; `crates/panda-app/src/remote.rs`), on Windows, Linux and the Mac's GitHub build.
+File > Open Remote… (`remote/window.rs`; `crates/panda-app/src/remote.rs`), on Windows, Linux and the Mac.
 
 - The near end runs in the application, and the library has a window as any other, named as VS Code names one: `notes [SSH: box]`.
 - **A small window stands in for the terminal** (`connect.html`, served by the near end itself): where to connect, what `ssh` asks, `ssh`'s own words when it fails.
@@ -969,8 +971,35 @@ File > Open Remote… (`remote/window.rs`; `crates/panda-app/src/remote.rs`), on
 - **What is kept** is where the person connected: the last ten computers, folders and jump hosts (`remote.json`).
   They are in the library switcher and in Open Recent by their addresses, `ssh://box/~/notes`, in the switcher with an icon of their own; chosen, the small window connects at once.
   The next launch opens none of them by itself: it might ask for a code.
-- **Not in the App Store build**, whose sandbox lets it start no `ssh`: the item is not in its menus.
 - Save As… does not reach a library there yet, and the file manager and the path on the computer are not offered there: the files are not on this one.
+
+### With Panda's own SSH
+
+The App Store's build and the iPhone's may start no program, so there the client that Git's sync uses (`russh`; "Panda's own SSH" in "Git in Panda") takes `ssh`'s place (`panda_core::git::run`).
+Everything above it is the same: the small window, its questions, HTTP/2 with `panda connect`, the connection made again.
+
+- **One key, one list of known computers**, shared with the sync.
+  The page shows the key's line for `~/.ssh/authorized_keys`, which may be behind the same `restrict,command="panda connect"`.
+- **Signing in** tries the key, then asks what the computer asks: a password, a code.
+  An answer is kept nowhere, and the time the person takes is not counted against the computer's.
+- **A new computer's key** is shown with its fingerprint: yes or no.
+  One that is not the key Panda knows is refused, whatever is said, until the person has Panda forget the old one.
+- **Jump hosts**, one or several, each signed in to in the same way; the connection to the last goes through them, so that none reads it.
+- **`~/.ssh/config` is not read**: the sandbox does not reach it, and a phone has none.
+  The address says who and where; on a phone the user's name must be written, as none is known.
+- The other builds keep the system's `ssh`, which knows the person's agent, hardware keys and configuration.
+
+### With one window
+
+On the iPhone and the iPad (`crates/panda-ios/src/remote.rs`; `Setup::one_window`), "Open a folder on another computer…" of the library switcher.
+
+- The page that asks takes the window, with a Back to where the person was.
+- **A lost connection is asked about over the note**, in a dialog of its page (`ui/src/remote.ts`): going to another page would lose what was typed since.
+  The dialog can also leave the library, since the switcher asks the other computer's server and gets no answer; what is not saved is named first.
+- **Back on the screen**, the connection is asked after at once and given up after 5 s (iOS holds a suspended application, and its connection may be dead without a word), and one being made again is tried at once.
+  The near end's listener is made again as any library's.
+- **The next launch opens the library shown last**, unlike a computer's applications: iOS ends an application that is out of sight when it likes, and the person would find another library each time.
+  Its page says that it connects, and asks if it must.
 
 ## Images pasted or dropped
 
@@ -1185,6 +1214,7 @@ Zoom is the web view's own, 50 % to 300 %.
 A folder picked in Files opens through a plain bookmark kept in the data folder, resolved only when the library is opened (the first may take a second).
 Each library opened keeps its server for the run, about 1 MB each; the one window goes from one to the other.
 One that cannot be reached says so in the switcher, with "Pick it again…".
+A folder of another computer is a library too ("A library over SSH", "With one window").
 
 ## The Android application
 

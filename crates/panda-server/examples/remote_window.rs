@@ -7,7 +7,12 @@
 //! Started by `ssh` it is the program that asks, as the application is.
 //! Never part of `panda` nor of an application.
 //!
-//!     remote_window --data DIR --ui DIR [--settings FILE] [--connect KEY]
+//! `--one-window` (last): as a phone's, whose lost connection is asked about
+//! in the library's page.
+//! `--own-ssh USER` (with the feature of that name): through Panda's own SSH,
+//! as USER where an address names none, its key in a file of the data folder.
+//!
+//!     remote_window --data DIR --ui DIR [--settings FILE] [--connect KEY] [--own-ssh USER] [--one-window]
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -88,14 +93,34 @@ impl Events for Page {
     fn settled(&self) {
         say("settled".into());
     }
+    fn left(&self) {
+        say("left".into());
+    }
+}
+
+#[cfg(feature = "own-ssh")]
+fn own(data: &Path, user: &Path) -> Option<panda_server::remote::OwnSsh> {
+    use panda_core::git::{key::FileStore, own::Own};
+    let folder = data.join("ssh");
+    let store = Arc::new(FileStore::new(&folder));
+    let user = user.to_str().unwrap().to_string();
+    Some(Arc::new(Own::new(store, &folder, user)))
+}
+
+#[cfg(not(feature = "own-ssh"))]
+fn own(_: &Path, _: &Path) -> Option<panda_server::remote::OwnSsh> {
+    panic!("not built with own-ssh")
 }
 
 fn main() {
     if let Some(status) = panda_server::remote::askpass() {
         std::process::exit(status);
     }
-    let mut args = std::env::args().skip(1);
-    let (mut data, mut ui, mut settings, mut connect) = (None, None, None, None);
+    let mut args = std::env::args().skip(1).collect::<Vec<_>>();
+    let one_window = args.last().is_some_and(|a| a == "--one-window");
+    args.truncate(args.len() - usize::from(one_window));
+    let mut args = args.into_iter();
+    let (mut data, mut ui, mut settings, mut connect, mut user) = (None, None, None, None, None);
     while let Some(arg) = args.next() {
         let value = args.next().map(PathBuf::from);
         match arg.as_str() {
@@ -103,7 +128,10 @@ fn main() {
             "--ui" => ui = value,
             "--settings" => settings = value,
             "--connect" => connect = value,
-            _ => panic!("remote_window --data DIR --ui DIR [--settings FILE] [--connect KEY]"),
+            "--own-ssh" => user = value,
+            _ => panic!(
+                "remote_window --data DIR --ui DIR [--settings FILE] [--connect KEY] [--own-ssh USER] [--one-window]"
+            ),
         }
     }
     let data = data.expect("--data");
@@ -112,12 +140,15 @@ fn main() {
         data: data.clone(),
         key: key.clone(),
     };
+    let own_ssh = user.and_then(|u| own(&data, &u));
     let running = shell::start_remote(Setup {
         ui: ui.expect("--ui"),
         data,
         settings,
         path: Box::new(|| None),
         askpass: std::env::current_exe().unwrap(),
+        own_ssh,
+        one_window,
         host: Some(Arc::new(around)),
         connect: connect.map(|c| c.to_str().unwrap().to_string()),
         events: Arc::new(Page(key)),

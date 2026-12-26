@@ -48,6 +48,12 @@
 
 #[cfg(target_os = "android")]
 mod android;
+// Panda's key in the Keychain, as the Mac's application has it
+#[cfg(not(target_os = "android"))]
+#[path = "../../panda-app/src/keychain.rs"]
+mod keychain;
+#[cfg(not(target_os = "android"))]
+mod remote;
 // (a picked folder's reads and saves through the system's file
 // coordination: DESIGN, "Coordinated reads and saves")
 #[cfg(target_os = "ios")]
@@ -130,7 +136,7 @@ mod ios {
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
 use panda_server::host::{Host, HostLibrary};
@@ -149,8 +155,8 @@ const OWN: &str = shell::DRAFTS_KEY;
 /// access is let go.)
 struct Served {
     running: Running,
-    /// The file presenter on its folder.
-    watching: ios::Watching,
+    /// The file presenter on its folder (none: another computer's).
+    watching: Option<ios::Watching>,
     /// A picked folder's access, held while its server runs (Panda's own
     /// folder needs none).
     scope: Option<ios::Scope>,
@@ -197,6 +203,12 @@ struct Shell {
     /// Held while a library is opened (two switches to one library at
     /// once start one server).
     opening: Mutex<()>,
+    /// The near end of a library of another computer that is not open yet
+    /// (`remote`); never held while a server is stopped.
+    #[cfg(not(target_os = "android"))]
+    connecting: Mutex<Option<remote::Connecting>>,
+    #[cfg(not(target_os = "android"))]
+    ssh: panda_server::remote::OwnSsh,
     log: Log,
 }
 
@@ -322,6 +334,10 @@ pub fn run() {
                 bases: Arc::new(Mutex::new(Vec::new())),
                 away: AtomicBool::new(false),
                 opening: Mutex::new(()),
+                #[cfg(not(target_os = "android"))]
+                connecting: Mutex::new(None),
+                #[cfg(not(target_os = "android"))]
+                ssh: remote::own_ssh(&data),
                 log,
                 data,
             };
@@ -478,7 +494,7 @@ fn start(
     let host = (!cfg!(target_os = "android")).then(|| {
         Arc::new(IosHost {
             app: app.clone(),
-            key: key.to_string(),
+            key: key.to_string().into(),
         }) as Arc<dyn Host>
     });
     // a picked folder's reads and saves through the system's file
@@ -576,7 +592,7 @@ fn start(
         key.to_string(),
         Served {
             running,
-            watching,
+            watching: Some(watching),
             scope,
             looks: shell::Looks::default(),
         },
@@ -639,6 +655,11 @@ fn show(app: &AppHandle, key: &str, address: &str) -> Result<(), String> {
     let url = Url::parse(address).map_err(|e| format!("Panda made a wrong address: {e}"))?;
     *lock(&shell.current) = key.to_string();
     write_recent(app);
+    go(app, url)
+}
+
+/// The window at `url`, made when there is none yet.
+fn go(app: &AppHandle, url: Url) -> Result<(), String> {
     match app.get_webview_window("main") {
         Some(w) => w
             .navigate(url)
@@ -712,6 +733,18 @@ fn launch(app: &AppHandle) {
         .as_ref()
         .and_then(|l| shell::last_entry(&lock(&shell.recent), l));
     let mut why = None;
+    // (another computer's: connected to again, its page saying so, with a way
+    // back to Panda's own folder)
+    #[cfg(not(target_os = "android"))]
+    if let Some(Last::Entry(path)) = &last
+        && let Some(key) = path.to_str()
+        && remote::kept(&shell).iter().any(|k| k == key)
+    {
+        match remote::start(app, Some(key.to_string())) {
+            Ok(()) => return,
+            Err(e) => why = Some(e),
+        }
+    }
     if let Some(entry) = entry
         && let Some(key) = entry.path.to_str()
     {
@@ -973,7 +1006,9 @@ fn leave(app: &AppHandle) {
     // stopped here)
     let served = shell.servers.all();
     for (_, s) in &served {
-        s.watching.set(false);
+        if let Some(w) = &s.watching {
+            w.set(false);
+        }
     }
     #[cfg(all(target_os = "ios", feature = "bench"))]
     first::screen(false);
@@ -1022,7 +1057,9 @@ fn back(app: &AppHandle, why: &str) {
     }
     let served = shell.servers.all();
     for (_, s) in &served {
-        s.watching.set(true);
+        if let Some(w) = &s.watching {
+            w.set(true);
+        }
     }
     #[cfg(all(target_os = "ios", feature = "bench"))]
     first::screen(true);
@@ -1036,21 +1073,30 @@ fn back(app: &AppHandle, why: &str) {
             // (iOS may take a held application's listening socket away,
             // which the simulator never does: `Running::answers`. The page
             // asks for its server again every few seconds, and finds it.)
-            if !s.running.answers(ANSWERS_WITHIN) {
-                match s.running.listen_again() {
-                    Ok(()) => shell
-                        .log
-                        .say("back: a server did not answer: listening again"),
-                    Err(e) => shell.log.say(&format!(
-                        "back: a server does not answer, and no listener could be made: {e}"
-                    )),
-                }
-            }
+            answering(&shell.log, &s.running);
+        }
+        #[cfg(not(target_os = "android"))]
+        if let Some(c) = &*lock(&shell.connecting) {
+            answering(&shell.log, c.running());
         }
         for key in &keys {
             look_again(&app, key, "back");
         }
     });
+}
+
+/// `running` listening again, if it does not answer; the connection of
+/// another computer's library asked after.
+fn answering(log: &Log, running: &Running) {
+    if !running.answers(ANSWERS_WITHIN) {
+        match running.listen_again() {
+            Ok(()) => log.say("back: a server did not answer: listening again"),
+            Err(e) => log.say(&format!(
+                "back: a server does not answer, and no listener could be made: {e}"
+            )),
+        }
+    }
+    running.returned();
 }
 
 // ---- the library switcher's host
@@ -1061,14 +1107,20 @@ fn back(app: &AppHandle, why: &str) {
 /// that server's runtime.
 struct IosHost {
     app: AppHandle,
-    key: String,
+    /// (none yet: another computer's, not open)
+    key: OnceLock<String>,
 }
 
 impl Host for IosHost {
     fn libraries(&self) -> Vec<HostLibrary> {
         let shell = self.app.state::<Shell>();
         let recent = lock(&shell.recent).clone();
-        shell::ios_switcher_list(&self.key, &recent, shell.on_my)
+        let key = self.key.get().map_or("", String::as_str);
+        #[cfg(not(target_os = "android"))]
+        let kept = remote::kept(&shell);
+        #[cfg(target_os = "android")]
+        let kept = Vec::new();
+        shell::ios_switcher_list(key, &recent, &kept, shell.on_my)
     }
 
     /// The other library's server started if it is not running, then the
@@ -1079,6 +1131,10 @@ impl Host for IosHost {
         let shell = self.app.state::<Shell>();
         let t = Instant::now();
         let running = shell.servers.contains(key);
+        #[cfg(not(target_os = "android"))]
+        if !running && panda_server::remote::is_remote(key) {
+            return remote::start(&self.app, Some(key.to_string()));
+        }
         let (key, address) = serve(&self.app, key)?;
         let served = t.elapsed().as_millis();
         show(&self.app, &key, &address)?;
@@ -1118,6 +1174,16 @@ impl Host for IosHost {
             .map_err(|e| format!("The folder picker could not be shown: {e}."))
     }
 
+    #[cfg(not(target_os = "android"))]
+    fn has_remote(&self) -> bool {
+        true
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn open_remote(&self) -> Result<(), String> {
+        remote::start(&self.app, None)
+    }
+
     /// Off the list, its bookmark let go; its server, kept since it was
     /// opened, stopped (its typing confirmed: a switch waits for it), its
     /// access let go. Its history stays in the data folder.
@@ -1129,7 +1195,15 @@ impl Host for IosHost {
             );
         }
         let path = PathBuf::from(key);
-        {
+        #[cfg(not(target_os = "android"))]
+        let elsewhere = panda_server::remote::is_remote(key);
+        #[cfg(target_os = "android")]
+        let elsewhere = false;
+        if elsewhere {
+            #[cfg(not(target_os = "android"))]
+            panda_server::remote::forget(&shell.data, key)
+                .map_err(|e| format!("It could not be taken off the list: {e}."))?;
+        } else {
             let mut recent = lock(&shell.recent);
             if !recent.iter().any(|r| r.path == path) {
                 return Err("It is no longer in the list.".into());
@@ -1139,7 +1213,9 @@ impl Host for IosHost {
         write_recent(&self.app);
         let served = shell.servers.remove(key);
         if let Some(s) = served {
-            s.watching.set(false);
+            if let Some(w) = &s.watching {
+                w.set(false);
+            }
             // (a re-scan of it under way: its server stops when that ends)
             shell::Servers::stop(s, |s| {
                 s.running.stop();
@@ -1518,7 +1594,7 @@ mod bench {
                 .collect();
             let host = IosHost {
                 app: app.clone(),
-                key: first.clone(),
+                key: first.clone().into(),
             };
             for key in keys.iter().chain(std::iter::once(&first)) {
                 let t = Instant::now();

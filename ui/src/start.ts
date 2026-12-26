@@ -86,15 +86,22 @@ export class StartScreen {
     if (h.writable()) actions.append(line("new", "file-plus", "New note", "", () => h.newNote()));
     actions.append(line("name", "file-text", "Open a file by name…", h.key("note.quick_open"), () => h.openByName()));
     actions.append(line("manual", "book", "Read the manual", "", () => h.manual()));
-    this.place.replaceChildren(mark, actions);
+    const drawn = document.createElement("div");
+    drawn.append(mark, actions);
     const files = recent().filter((p) => h.has(p));
     if (files.length > 0) {
       const title = document.createElement("h2");
       title.textContent = "Opened last";
       const list = document.createElement("ul");
       for (const p of files) list.append(line(`file:${p}`, null, p, "", () => h.open(p)));
-      this.place.append(title, list);
+      drawn.append(title, list);
     }
+    // (left as it is when it says the same: a button replaced between the
+    // press and the release loses the click, and a list of files changes as
+    // often as they are saved)
+    const same = drawn.childNodes.length === this.place.childNodes.length && [...drawn.childNodes].every((n, i) => n.isEqualNode(this.place.childNodes[i] ?? null));
+    if (same) return;
+    this.place.replaceChildren(...drawn.childNodes);
     if (had !== undefined) [...this.place.querySelectorAll<HTMLElement>("button")].find((b) => b.dataset["line"] === had)?.focus();
   }
 }

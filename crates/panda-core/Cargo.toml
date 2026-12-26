@@ -16,7 +16,7 @@ default = []
 # that uses it (panda-server's `own-ssh`, which panda-app names;
 # `scripts/ci-local` names it for the workspace). The server build syncs
 # through the system's `ssh` and never chooses it.
-own-ssh = ["dep:russh", "dep:tokio", "dep:zeroize"]
+own-ssh = ["dep:russh", "dep:tokio", "tokio/io-util", "dep:zeroize"]
 
 [dependencies]
 # the sibling folder (DESIGN, "Architecture")

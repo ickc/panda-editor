@@ -108,7 +108,8 @@ async fn every_request_and_its_refusals_and_every_page_hears() {
                     .is_some_and(|f| f.iter().any(|f| f == "ideas/later"))
         })
         .await;
-    assert_eq!(f["present"], json!([]));
+    // (never told as a file; the event may carry the files made just before)
+    assert!(!present(&f, "ideas/later"), "{f}");
     // the list has the folders, the empty one too
     let l = c.request(json!({"t": "list"})).await;
     assert!(

@@ -473,7 +473,14 @@ async fn the_settings_and_the_keys_are_this_computers() {
 fn panda_is_fetched_where_it_is_missing() {
     let two = Two::new("there");
     let d = two.dir.path().display().to_string();
-    std::fs::remove_file(two.at("there/.local/bin/panda")).unwrap();
+    let command = two.at("there/.local/bin/panda");
+    std::fs::remove_file(&command).unwrap();
+    // (the Mac's application has a command of that name, which opens files in
+    // it: as good as none)
+    let bin = two.at("Panda.app/Contents/Resources/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    script(&bin.join("panda"), "exit 2");
+    std::os::unix::fs::symlink(bin.join("panda"), command).unwrap();
     // the release: an archive under each platform's name
     std::fs::create_dir(two.at("releases")).unwrap();
     let make = "cd releases && for p in linux-x86_64 linux-aarch64 macos-arm64 macos-x86_64; do \
@@ -532,7 +539,7 @@ fn panda_is_fetched_where_it_is_missing() {
 /// The near end with its window's page, as an application starts it
 /// (`examples/remote_window.rs`).
 struct Window {
-    _child: Running,
+    _child: Option<Running>,
     addr: SocketAddr,
     secret: String,
     said: std::sync::mpsc::Receiver<String>,
@@ -574,7 +581,7 @@ impl Window {
         let rest = at.strip_prefix("at http://").unwrap();
         let (addr, rest) = rest.split_once('/').unwrap();
         Window {
-            _child: child,
+            _child: Some(child),
             addr: addr.parse().unwrap(),
             secret: rest.strip_suffix("/connect.html").unwrap().to_string(),
             said,
@@ -900,22 +907,27 @@ fn sshd(program: &Path, dir: &Path, allowed: &str) -> (Sshd, String) {
     (sshd, format!("[127.0.0.1]:{port} {key}\n"))
 }
 
+/// OpenSSH's program of that name, where there is one.
+fn openssh(name: &str) -> Option<PathBuf> {
+    let found = ["/usr/sbin", "/usr/bin", "/usr/local/sbin"]
+        .iter()
+        .map(|d| Path::new(d).join(name))
+        .find(|p| p.is_file());
+    if found.is_none() {
+        // (GitHub's Linux machine has them, and says so)
+        let needed = std::env::var_os("PANDA_NEEDS_SSHD").is_some_and(|v| !v.is_empty());
+        assert!(!needed, "no {name}");
+        eprintln!("not tried: no OpenSSH {name} on this computer");
+    }
+    found
+}
+
 /// Through a jump host that lets the key go to the one computer and nowhere
 /// else, to one where the key may start `panda connect` and nothing else:
 /// the lines the manual gives.
 #[tokio::test(flavor = "multi_thread")]
 async fn through_openssh_and_a_jump_host() {
-    let find = |name: &str| {
-        ["/usr/sbin", "/usr/bin", "/usr/local/sbin"]
-            .iter()
-            .map(|d| Path::new(d).join(name))
-            .find(|p| p.is_file())
-    };
-    let (Some(server), Some(client)) = (find("sshd"), find("ssh")) else {
-        // (GitHub's Linux machine has both, and says so)
-        let needed = std::env::var_os("PANDA_NEEDS_SSHD").is_some_and(|v| !v.is_empty());
-        assert!(!needed, "no sshd");
-        eprintln!("not tried: no OpenSSH server on this computer");
+    let (Some(server), Some(client)) = (openssh("sshd"), openssh("ssh")) else {
         return;
     };
     let two = Two::new("exit 1");
@@ -1012,4 +1024,316 @@ async fn through_openssh_and_a_jump_host() {
     let mut c = Client::connect_under(w.addr, &w.secret).await;
     let opened = c.request(json!({"t": "open", "path": "a b.md"})).await;
     assert_eq!(opened["text"], "one\ntwo\nthree\n");
+}
+
+// ---- Panda's own SSH (the App Store's build and the phone's) ----
+
+#[cfg(feature = "own-ssh")]
+#[path = "../../panda-core/src/git/test_sshd.rs"]
+mod test_sshd;
+
+#[cfg(feature = "own-ssh")]
+mod own_ssh {
+    use super::*;
+    use test_sshd::{Serve, Sshd};
+
+    /// A computer that runs what it is asked in `two`'s other home folder.
+    fn server(two: &Two, log: &str) -> Sshd {
+        let s = Sshd::start(two.dir.path(), Vec::new(), &two.at(log));
+        let d = two.dir.path().display();
+        s.serve(Serve::Script(format!(
+            "echo $$ > '{d}/pid'; exec env -i HOME='{d}/there' PATH='{d}/tools:/usr/bin:/bin' sh -c \"exec $last\""
+        )));
+        s
+    }
+
+    fn log(two: &Two, of: &str) -> String {
+        std::fs::read_to_string(two.at(of)).unwrap_or_default()
+    }
+
+    /// The far end killed.
+    fn end(two: &Two) {
+        let pid = std::fs::read_to_string(two.at("pid")).unwrap();
+        let killed = Command::new("kill").args(["-KILL", pid.trim()]).status();
+        assert!(killed.unwrap().success());
+    }
+
+    async fn reads(w: &Window, text: &str) {
+        let mut c = Client::connect_under(w.addr, &w.secret).await;
+        let opened = c.request(json!({"t": "open", "path": "a b.md"})).await;
+        assert_eq!(opened["text"], text);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_password_and_a_code_through_a_jump_host() {
+        // (no `ssh` is ever started)
+        let two = Two::new("exit 1");
+        let mut inner = server(&two, "inner.log");
+        let gate = server(&two, "gate.log");
+        inner.password("it's a $ecret ", Some("123456"));
+        gate.password("gate's", None);
+        let w = Window::with(&two, &["--own-ssh", "me"]);
+        let s = w.state().await;
+        assert_eq!(s["own"], true);
+        let key = s["key"].as_str().unwrap().to_string();
+        assert!(key.starts_with("ssh-ed25519 "), "{s}");
+        let open = json!({
+            "host": format!("her@127.0.0.1:{}", inner.port),
+            "path": "notes",
+            "jump": format!("127.0.0.1:{}", gate.port),
+        });
+
+        // a new host that is not the one meant: nothing is said to it
+        w.post("open", open.clone()).await;
+        let print = panda_core::git::hosts::fingerprint(&gate.host_key());
+        let s = w.until(|s| !s["asked"].is_null()).await;
+        assert_eq!(s["asked"]["kind"], "yes");
+        assert!(s["asked"]["text"].as_str().unwrap().contains(&print), "{s}");
+        w.answer("no").await;
+        let s = w.until(|s| s["phase"] == "form").await;
+        assert!(s["why"].as_str().unwrap().contains("not accepted"), "{s}");
+        assert!(!log(&two, "gate.log").contains("password"));
+
+        w.post("open", open.clone()).await;
+        assert!(w.answer("yes").await.contains(&format!(":{}", gate.port)));
+        assert_eq!(w.answer("gate's").await, "secret: me@127.0.0.1’s password:");
+        assert!(w.answer("yes").await.contains(&format!(":{}", inner.port)));
+        // a wrong password is asked for again; a code is seen as it is typed
+        for password in ["wrong", "it's a $ecret "] {
+            assert_eq!(
+                w.answer(password).await,
+                "secret: her@127.0.0.1’s password:"
+            );
+        }
+        assert_eq!(
+            w.answer("123456").await,
+            "text: (her@127.0.0.1) The code of your device.\nCode:"
+        );
+        w.until(|s| s["phase"] == "open").await;
+        assert!(log(&two, "gate.log").contains(&format!("to 127.0.0.1:{}", inner.port)));
+        assert!(
+            log(&two, "inner.log")
+                .contains("password her wrong\npassword her right\ncode her right\n")
+        );
+        assert!(!two.at("args").exists(), "no `ssh` was started");
+        let mut c = Client::connect_under(w.addr, &w.secret).await;
+        typed(&mut c, "two").await;
+        let note = two.at("there/notes/a b.md");
+        wait_for("saved", || {
+            std::fs::read_to_string(&note).unwrap() == "one\ntwo\n"
+        });
+        let kept = std::fs::read_to_string(two.at("data/remote.json")).unwrap();
+        assert!(
+            !kept.contains("ecret") && !kept.contains("123456"),
+            "{kept}"
+        );
+
+        // lost: what it would be asked for, it is not tried with
+        inner.stop();
+        drop(gate);
+        let s = w.until(|s| s["phase"] == "lost").await;
+        assert!(s["asked"].is_null(), "{s}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn with_the_key_known_there_nothing_is_asked_again() {
+        let two = Two::new("exit 1");
+        let gate = server(&two, "gate.log");
+        let inner = server(&two, "inner.log");
+        let w = Window::with(&two, &["--own-ssh", "me"]);
+        // (the line as the page gives it, put where the servers read it)
+        let key = w.state().await["key"].as_str().unwrap().to_string();
+        std::fs::write(two.at("allowed"), format!("{key}\n")).unwrap();
+        gate.allow_file(&two.at("allowed"));
+        let open = json!({
+            "host": format!("127.0.0.1:{}", inner.port),
+            "path": "notes",
+            "jump": format!("127.0.0.1:{}", gate.port),
+        });
+        // a computer that takes keys only, and not this one
+        w.post("open", open.clone()).await;
+        w.answer("yes").await;
+        w.answer("yes").await;
+        let s = w.until(|s| s["phase"] == "form").await;
+        assert!(
+            s["why"].as_str().unwrap().contains("authorized_keys"),
+            "{s}"
+        );
+        inner.allow_file(&two.at("allowed"));
+        w.post("open", open.clone()).await;
+        w.until(|s| s["phase"] == "open").await;
+        reads(&w, "one\n").await;
+
+        // the way there is gone, then back: connected again with no question
+        let far = log(&two, "inner.log").matches("auth me").count();
+        end(&two);
+        wait_for("signed in again", || {
+            log(&two, "inner.log").matches("auth me").count() > far
+        });
+        w.until(|s| s["phase"] == "open").await;
+        reads(&w, "one\n").await;
+
+        // another key at its address: refused, whatever is said, until the
+        // person has Panda forget the one it knows
+        inner.new_host_key();
+        end(&two);
+        let s = w
+            .until(|s| !s["changed"].is_null() || !s["why"].is_null())
+            .await;
+        assert_eq!(s["phase"], "lost");
+        w.post("open", json!({})).await;
+        let s = w.until(|s| !s["changed"].is_null()).await;
+        assert!(s["why"].as_str().unwrap().contains("reading along"), "{s}");
+        assert!(s["asked"].is_null());
+        w.post("forget", json!({})).await;
+        w.post("open", json!({})).await;
+        let print = panda_core::git::hosts::fingerprint(&inner.host_key());
+        assert!(w.answer("yes").await.contains(&print));
+        w.until(|s| s["phase"] == "open").await;
+        reads(&w, "one\n").await;
+    }
+    /// OpenSSH's own servers, each with the line the manual gives for Panda's
+    /// key: to the one computer and nowhere else, `panda connect` and nothing
+    /// else.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn through_openssh_with_pandas_own_key() {
+        let Some(program) = openssh("sshd") else {
+            return;
+        };
+        let two = Two::new("exit 1");
+        // (not `USER`, which a container may not set)
+        let me = Command::new("id").arg("-un").output().unwrap().stdout;
+        let me = String::from_utf8(me).unwrap().trim().to_string();
+        let w = Window::with(&two, &["--own-ssh", &me]);
+        let key = w.state().await["key"].as_str().unwrap().to_string();
+        let d = two.dir.path().display();
+        let line = format!(
+            "restrict,command=\"{PANDA} connect --data {d}/data-there --settings {d}/none.json\" {key}"
+        );
+        let (inner, _) = sshd(&program, &two.at("inner"), &line);
+        let to = format!("127.0.0.1:{}", inner.port);
+        let line = format!("restrict,port-forwarding,permitopen=\"{to}\" {key}");
+        let (gate, _) = sshd(&program, &two.at("gate"), &line);
+        let jump = format!("127.0.0.1:{}", gate.port);
+        let open = json!({ "host": to, "path": format!("{d}/there/notes"), "jump": jump });
+        w.post("open", open).await;
+        for port in [gate.port, inner.port] {
+            let asked = w.answer("yes").await;
+            assert!(asked.contains(&format!(":{port}")), "{asked}");
+        }
+        w.until(|s| s["phase"] == "open").await;
+        let mut c = Client::connect_under(w.addr, &w.secret).await;
+        typed(&mut c, "two").await;
+        let note = two.at("there/notes/a b.md");
+        wait_for("saved", || {
+            std::fs::read_to_string(&note).unwrap() == "one\ntwo\n"
+        });
+        assert!(!two.at("args").exists(), "no `ssh` was started");
+
+        // a computer the jump host does not let the key go to
+        let w = Window::with(&two, &["--own-ssh", &me]);
+        let elsewhere = format!("127.0.0.1:{}", free_port());
+        let open = json!({ "host": elsewhere, "path": "notes", "jump": jump });
+        w.post("open", open).await;
+        let s = w.until(|s| !s["why"].is_null()).await;
+        assert!(s["asked"].is_null(), "{s}");
+        assert_eq!(s["phase"], "form");
+    }
+
+    /// What the application of one window hears.
+    #[derive(Default)]
+    struct Heard(std::sync::Mutex<Vec<&'static str>>);
+
+    impl panda_server::remote::Events for Heard {
+        fn is_open(&self, _: &str) -> bool {
+            false
+        }
+        fn opened(&self, _: &str, _: Option<String>) {
+            self.0.lock().unwrap().push("opened");
+        }
+        fn asks(&self) {}
+        fn settled(&self) {}
+        fn left(&self) {
+            self.0.lock().unwrap().push("left");
+        }
+    }
+
+    /// A phone's: held by the system for a while, its connection dead without
+    /// a word and its listening socket gone, then back on the screen.
+    #[test]
+    fn a_phone_that_slept_finds_out_at_once() {
+        use panda_core::git::{key::FileStore, own::Own};
+        use std::sync::Arc;
+        let two = Two::new("exit 1");
+        let inner = server(&two, "inner.log");
+        inner.allow_file(&two.at("allowed"));
+        let folder = two.at("phone/ssh");
+        let store = Arc::new(FileStore::new(&folder));
+        let ssh = Arc::new(Own::new(store, &folder, String::new()));
+        let key = panda_core::git::key::openssh(&ssh.key().public().unwrap());
+        std::fs::write(two.at("allowed"), format!("{key}\n")).unwrap();
+        let heard = Arc::new(Heard::default());
+        let running = panda_server::shell::start_remote(panda_server::remote::Setup {
+            ui: two.at("ui"),
+            data: two.at("phone"),
+            settings: None,
+            path: Box::new(|| None),
+            askpass: PathBuf::new(),
+            own_ssh: Some(ssh),
+            host: None,
+            connect: None,
+            one_window: true,
+            events: heard.clone(),
+        })
+        .unwrap();
+        let (addr, secret) = running.base()["http://".len()..].split_once('/').unwrap();
+        let w = Window {
+            _child: None,
+            addr: addr.parse().unwrap(),
+            secret: secret.trim_end_matches('/').to_string(),
+            said: std::sync::mpsc::channel().1,
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let within = Duration::from_secs(1);
+        // (no connection yet: this end answers all the same)
+        assert!(running.is_remote() && running.answers(within));
+        runtime.block_on(async {
+            // whose folder it is, a phone does not know
+            let open = json!({ "host": format!("127.0.0.1:{}", inner.port), "path": "notes" });
+            w.post("open", open).await;
+            let s = w.until(|s| !s["why"].is_null()).await;
+            assert!(s["why"].as_str().unwrap().contains("USER@HOST"), "{s}");
+            assert_eq!(s["one-window"], true);
+            let open = json!({ "host": format!("me@127.0.0.1:{}", inner.port), "path": "notes" });
+            w.post("open", open).await;
+            w.answer("yes").await;
+            w.until(|s| s["phase"] == "open").await;
+            reads(&w, "one\n").await;
+        });
+        // still there: nothing is made again
+        running.returned();
+        running.listen_again().unwrap();
+        assert!(running.answers(within));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(runtime.block_on(w.state())["phase"], "open");
+
+        let signal = |name: &str| {
+            let pid = std::fs::read_to_string(two.at("pid")).unwrap();
+            let sent = Command::new("kill").args([name, pid.trim()]).status();
+            assert!(sent.unwrap().success());
+        };
+        signal("-STOP");
+        let since = Instant::now();
+        running.returned();
+        runtime.block_on(w.until(|s| s["phase"] == "lost"));
+        assert!(since.elapsed() < Duration::from_secs(8));
+        signal("-KILL");
+        runtime.block_on(async {
+            w.until(|s| s["phase"] == "open").await;
+            reads(&w, "one\n").await;
+            w.post("leave", json!({})).await;
+        });
+        assert_eq!(*heard.0.lock().unwrap(), ["opened", "left"]);
+        running.stop();
+    }
 }

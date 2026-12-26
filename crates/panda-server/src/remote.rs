@@ -44,8 +44,11 @@ use panda_core::git::ssh::{Address, address, clean, find_program};
 use panda_core::settings;
 use panda_core::user::{GitPerson, UserSettings};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
+use tokio::process::{Child, Command};
+use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::{AppState, Interface, frame_sent_itself, headers_of_every_answer, is_loopback_host};
@@ -76,6 +79,10 @@ const LINE_MAX: u64 = 64 << 10;
 /// that sleeps is let go of by the far end so, and its library with it.
 const ASK_AFTER: Duration = Duration::from_secs(10);
 const ANSWER_WITHIN: Duration = Duration::from_secs(20);
+
+/// The same for a connection asked after when the application comes back on
+/// the screen.
+const BACK_WITHIN: Duration = Duration::from_secs(5);
 
 /// How long the far end waits for a library that another Panda holds: the
 /// one of a connection just lost lets go of it within `ASK_AFTER` and
@@ -165,6 +172,13 @@ fn decoded(path: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| path.to_string())
 }
 
+/// Panda's own SSH, where the build has it (DESIGN, "A library over SSH",
+/// "With Panda's own SSH").
+#[cfg(feature = "own-ssh")]
+pub type OwnSsh = Arc<panda_core::git::own::Own>;
+#[cfg(not(feature = "own-ssh"))]
+pub type OwnSsh = Arc<std::convert::Infallible>;
+
 /// `panda open ssh://…`, as the command line gives it.
 pub struct Remote {
     pub target: Target,
@@ -180,6 +194,8 @@ pub struct Remote {
     pub git: bool,
     /// The page is in a window of the application's.
     pub application: bool,
+    /// What connects, instead of the system's `ssh`.
+    pub own_ssh: Option<OwnSsh>,
 }
 
 /// Whom `ssh` may ask (for a password, a code, a new host's key).
@@ -188,7 +204,7 @@ enum Ask<'a> {
     /// The person, on the terminal, by itself.
     Terminal,
     /// The person, in the application's window.
-    Page(&'a Window),
+    Page(&'a Arc<Window>),
     Nobody,
 }
 
@@ -452,20 +468,47 @@ struct Pipe {
     note: Option<String>,
 }
 
+/// What carries a connection.
+enum Carrier {
+    Ssh(Box<Child>),
+    #[cfg(feature = "own-ssh")]
+    Own(panda_core::git::run::Running),
+}
+
+impl Carrier {
+    /// How it ended, once it has; `None`: not by the far end's doing.
+    async fn code(&mut self) -> Option<i32> {
+        match self {
+            Carrier::Ssh(ssh) => ssh.wait().await.ok().and_then(|s| s.code()),
+            #[cfg(feature = "own-ssh")]
+            Carrier::Own(running) => running.status().await.and_then(|s| s.try_into().ok()),
+        }
+    }
+}
+
+/// A command just started on the other computer.
+struct Started {
+    carrier: Carrier,
+    input: Box<dyn AsyncWrite + Send + Unpin>,
+    output: Box<dyn AsyncRead + Send + Unpin>,
+    /// The lines of its standard error, and of `ssh`'s.
+    heard: mpsc::Receiver<String>,
+}
+
 /// A connection.
 struct Link {
-    ssh: Child,
+    carrier: Carrier,
     pipe: Pipe,
 }
 
 impl Link {
-    /// Closes `ssh`'s input, as at the end of a file: the far end saves and
-    /// ends, and `ssh` after it. Past [`SAVED_WITHIN`], without it (the far
+    /// Closes the far end's input, as at the end of a file: it saves and
+    /// ends, and what carries it after it. Past [`SAVED_WITHIN`], without it (the far
     /// end saves all the same, once it finds the connection gone).
     async fn close(mut self) {
         lock(&self.pipe.tasks.0).abort_all();
         self.pipe.ended.abort();
-        let _ = tokio::time::timeout(SAVED_WITHIN, self.ssh.wait()).await;
+        let _ = tokio::time::timeout(SAVED_WITHIN, self.carrier.code()).await;
     }
 }
 
@@ -477,6 +520,9 @@ struct NoLink {
     person: bool,
     /// Another Panda has the library, which may be the one just lost.
     held: bool,
+    /// The computer whose key is not the one Panda's own SSH knows, by its
+    /// name in the known hosts.
+    changed: Option<String>,
 }
 
 impl NoLink {
@@ -485,6 +531,7 @@ impl NoLink {
             why: why.into(),
             person: true,
             held: false,
+            changed: None,
         }
     }
 }
@@ -510,6 +557,7 @@ fn no_link(host: &str, code: Option<i32>, said: &str) -> NoLink {
             },
             person: REFUSED.iter().any(|r| said.contains(r)),
             held: false,
+            changed: None,
         },
         Some(126 | 127) => NoLink::person(format!(
             "no `panda` was found on {host}: install it there, say where it is with \
@@ -531,9 +579,8 @@ impl Remote {
         self.target.at.host()
     }
 
-    /// `path`: where `ssh` is looked for.
-    /// `own`: whose the page is.
-    async fn link(&self, path: Option<&OsStr>, ask: Ask<'_>, own: &Own) -> Result<Link, NoLink> {
+    /// The far end started through the system's `ssh`, looked for on `path`.
+    fn by_ssh(&self, path: Option<&OsStr>, ask: Ask<'_>) -> Result<Started, NoLink> {
         let ssh = find_program(path)
             .ok_or_else(|| NoLink::person("no `ssh` was found on this computer"))?;
         let mut command = Command::new(&ssh);
@@ -570,9 +617,8 @@ impl Remote {
         let mut child = command
             .spawn()
             .map_err(|e| NoLink::person(format!("{}: {e}", ssh.display())))?;
-        let said = Mutex::new(String::new());
         // (read for as long as `ssh` runs, so that it never waits for it)
-        let (lines, mut heard) = tokio::sync::mpsc::channel(16);
+        let (lines, heard) = mpsc::channel(16);
         if let Some(err) = child.stderr.take() {
             tokio::spawn(async move {
                 let mut err = BufReader::new(err);
@@ -581,7 +627,63 @@ impl Remote {
                 }
             });
         }
-        let hear = async |heard: &mut tokio::sync::mpsc::Receiver<String>| {
+        let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+            return Err(NoLink::person("`ssh` could not be started"));
+        };
+        Ok(Started {
+            carrier: Carrier::Ssh(Box::new(child)),
+            input: Box::new(input),
+            output: Box::new(output),
+            heard,
+        })
+    }
+
+    /// The far end started through Panda's own SSH.
+    #[cfg(feature = "own-ssh")]
+    async fn by_own(&self, ssh: &OwnSsh, ask: Ask<'_>) -> Result<Started, NoLink> {
+        let hosts = self.jump.as_deref().unwrap_or_default().split(',');
+        let through: Vec<Address> = hosts.filter_map(host_of).collect();
+        let asks = match ask {
+            Ask::Page(window) => Some(window.asks()),
+            _ => None,
+        };
+        let command = self.command();
+        let run = panda_core::git::run::run(ssh, &self.target.at, &through, &command, asks);
+        let command = run.await.map_err(|no| NoLink {
+            why: no.why,
+            person: no.person,
+            held: false,
+            changed: no.changed,
+        })?;
+        let (output, input) = tokio::io::split(command.stream);
+        Ok(Started {
+            carrier: Carrier::Own(command.running),
+            input: Box::new(input),
+            output: Box::new(output),
+            heard: command.said,
+        })
+    }
+
+    #[cfg(not(feature = "own-ssh"))]
+    async fn by_own(&self, ssh: &OwnSsh, _: Ask<'_>) -> Result<Started, NoLink> {
+        match **ssh {}
+    }
+
+    /// `path`: where `ssh` is looked for.
+    /// `own`: whose the page is.
+    async fn link(&self, path: Option<&OsStr>, ask: Ask<'_>, own: &Own) -> Result<Link, NoLink> {
+        let started = match &self.own_ssh {
+            Some(ssh) => self.by_own(ssh, ask).await?,
+            None => self.by_ssh(path, ask)?,
+        };
+        let Started {
+            mut carrier,
+            input,
+            output,
+            mut heard,
+        } = started;
+        let said = Mutex::new(String::new());
+        let hear = async |heard: &mut mpsc::Receiver<String>| {
             while let Some(l) = heard.recv().await {
                 if let Ask::Page(window) = ask {
                     window.said(&l);
@@ -593,9 +695,6 @@ impl Remote {
                 }
             }
         };
-        let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
-            return Err(NoLink::person("`ssh` could not be started"));
-        };
         let agreed = self.agree(input, BufReader::new(output), own);
         tokio::pin!(agreed);
         let agreed = tokio::select! {
@@ -603,10 +702,14 @@ impl Remote {
             () = hear(&mut heard) => agreed.await,
         };
         match agreed {
-            Ok(Some(pipe)) => Ok(Link { ssh: child, pipe }),
+            Ok(Some(pipe)) => {
+                // (what it says later is read too, so that it never waits)
+                tokio::spawn(async move { while heard.recv().await.is_some() {} });
+                Ok(Link { carrier, pipe })
+            }
             Ok(None) | Err(None) => {
-                let code = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
-                let code = code.ok().and_then(Result::ok).and_then(|s| s.code());
+                let code = tokio::time::timeout(Duration::from_secs(5), carrier.code()).await;
+                let code = code.ok().flatten();
                 // (its last words; a process of its own may hold the pipe)
                 let _ = tokio::time::timeout(Duration::from_millis(500), hear(&mut heard)).await;
                 let said = lock(&said).clone();
@@ -620,8 +723,8 @@ impl Remote {
     /// `Err(None)`: `ssh` ended, and says why.
     async fn agree(
         &self,
-        mut input: ChildStdin,
-        mut output: BufReader<ChildStdout>,
+        mut input: Box<dyn AsyncWrite + Send + Unpin>,
+        mut output: BufReader<Box<dyn AsyncRead + Send + Unpin>>,
         own: &Own,
     ) -> Result<Option<Pipe>, Option<NoLink>> {
         let ended = |_| None;
@@ -809,6 +912,9 @@ pub(crate) struct Near {
     /// The application's window, which asks what the terminal does for the
     /// command.
     pub(crate) window: Option<Arc<Window>>,
+    /// The application is back on the screen, where the system may have held
+    /// it ([`crate::shell::Running::returned`]).
+    pub(crate) back: tokio::sync::Notify,
 }
 
 pub(crate) async fn serve(listener: tokio::net::TcpListener, near: Arc<Near>) -> io::Result<()> {
@@ -920,7 +1026,30 @@ impl Near {
             send: Mutex::new(None),
             own: Arc::new(own),
             window,
+            back: tokio::sync::Notify::new(),
         })
+    }
+
+    /// Over once the other computer does not answer, asked when the
+    /// application is back: a phone that slept may hold a connection that is
+    /// gone, and would find out only after [`ANSWER_WITHIN`].
+    async fn unanswered(&self) {
+        loop {
+            self.back.notified().await;
+            let Some(mut send) = lock(&self.send).clone() else {
+                return;
+            };
+            let asked = async {
+                let mut ask = http::Request::new(Body::empty());
+                *ask.uri_mut() = Uri::from_static("http://127.0.0.1/healthz");
+                *ask.version_mut() = http::Version::HTTP_2;
+                send.ready().await.ok()?;
+                send.send_request(ask).await.ok()
+            };
+            if !matches!(tokio::time::timeout(BACK_WITHIN, asked).await, Ok(Some(_))) {
+                return;
+            }
+        }
     }
 
     /// `req` answered by the other computer.
@@ -1009,6 +1138,7 @@ mod tests {
             install: false,
             git: false,
             application: false,
+            own_ssh: None,
         }
     }
 

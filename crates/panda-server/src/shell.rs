@@ -43,6 +43,9 @@ pub struct Running {
     port: u16,
     serving: Mutex<Option<tokio::task::JoinHandle<io::Result<()>>>>,
     state: Option<Arc<AppState>>,
+    /// The near end of another computer's library ([`start_remote`]).
+    #[cfg(feature = "remote")]
+    near: Option<Arc<crate::remote::Near>>,
     runtime: Option<tokio::runtime::Runtime>,
 }
 
@@ -80,6 +83,13 @@ static SYNC: std::sync::OnceLock<crate::git::SyncBy> = std::sync::OnceLock::new(
 /// first call holds.
 pub fn sync_by(by: crate::git::SyncBy) {
     let _ = SYNC.set(by);
+}
+
+/// Panda's own SSH, where the libraries sync with it: what opens another
+/// computer's library too, with the same key and the same known hosts.
+#[cfg(all(feature = "remote", feature = "own-ssh"))]
+pub fn own_ssh() -> Option<crate::remote::OwnSsh> {
+    SYNC.get()?.own_ssh().cloned()
 }
 
 /// Starts a server for `path` (a folder, or a note of one: as `panda
@@ -379,6 +389,8 @@ fn run(
         port,
         serving: Mutex::new(Some(serving)),
         state: Some(state),
+        #[cfg(feature = "remote")]
+        near: None,
         runtime: Some(runtime),
     })
 }
@@ -613,7 +625,9 @@ pub fn start_remote(setup: crate::remote::Setup) -> Result<Running, StartError> 
     let own = {
         let _in = runtime.enter();
         let (settings, host) = (setup.settings.clone(), setup.host.clone());
-        crate::remote::Own::new(settings, Some(&setup.data), keys(false), host)
+        let mut own = crate::remote::Own::new(settings, Some(&setup.data), keys(false), host);
+        own.asks_here = setup.one_window;
+        own
     };
     let near = crate::remote::Window::new(setup, port).and_then(|(window, acts)| {
         let window = Some(Arc::new(window));
@@ -628,7 +642,7 @@ pub fn start_remote(setup: crate::remote::Setup) -> Result<Running, StartError> 
             window.run(&kept, acts).await;
         }
     });
-    let serving = runtime.spawn(crate::remote::serve(listener, near));
+    let serving = runtime.spawn(crate::remote::serve(listener, near.clone()));
     Ok(Running {
         base,
         fragment: String::new(),
@@ -638,6 +652,7 @@ pub fn start_remote(setup: crate::remote::Setup) -> Result<Running, StartError> 
         port,
         serving: Mutex::new(Some(serving)),
         state: None,
+        near: Some(near),
         runtime: Some(runtime),
     })
 }
@@ -729,9 +744,11 @@ impl Running {
         let Some((host, under)) = path else {
             return false;
         };
+        // (another computer's library: this end alone)
+        let own = if self.is_remote() { "connect/" } else { "" };
         let asked = write!(
             tcp,
-            "GET /{under}healthz HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+            "GET /{under}{own}healthz HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
         );
         let mut answer = [0u8; 12];
         asked.is_ok() && tcp.read_exact(&mut answer).is_ok() && &answer == b"HTTP/1.1 200"
@@ -745,7 +762,7 @@ impl Running {
     /// and the connections still alive are untouched: only where new
     /// connections are taken changes. Off the runtime's threads.
     pub fn listen_again(&self) -> io::Result<()> {
-        let (Some(runtime), Some(state)) = (self.runtime.as_ref(), self.state.as_ref()) else {
+        let Some(runtime) = self.runtime.as_ref() else {
             return Err(io::Error::other("the server is stopped"));
         };
         let mut serving = self.serving.lock().unwrap_or_else(PoisonError::into_inner);
@@ -764,8 +781,34 @@ impl Running {
                 Err(e) => return Err(e),
             }
         };
+        #[cfg(feature = "remote")]
+        if let Some(near) = &self.near {
+            *serving = Some(runtime.spawn(crate::remote::serve(listener, near.clone())));
+            return Ok(());
+        }
+        let Some(state) = self.state.as_ref() else {
+            return Err(io::Error::other("the server is stopped"));
+        };
         *serving = Some(runtime.spawn(crate::serve(listener, state.clone())));
         Ok(())
+    }
+
+    /// Whether the library is another computer's ([`start_remote`]).
+    pub fn is_remote(&self) -> bool {
+        #[cfg(feature = "remote")]
+        return self.near.is_some();
+        #[cfg(not(feature = "remote"))]
+        false
+    }
+
+    /// The application is back on the screen: a library of another computer
+    /// asks at once whether the connection still holds, and one being made
+    /// again is tried at once. Nothing for another.
+    pub fn returned(&self) {
+        #[cfg(feature = "remote")]
+        if let Some(near) = &self.near {
+            near.back.notify_one();
+        }
     }
 
     /// Stops taking connections: the serving task ended and waited for,
@@ -1486,7 +1529,8 @@ pub fn ios_place(path: &Path, on_my: &str) -> String {
 /// The library switcher's list as the iOS application has it (DESIGN, "The
 /// iOS application", "Several libraries"): the library of the page that
 /// asks (`current`, a key of this list) first; then the folders picked,
-/// most recent first (`recent`, each named by its path); Panda's own folder
+/// most recent first (`recent`, each named by its path); then other
+/// computers' (`remote`, by their addresses); Panda's own folder
 /// (key [`DRAFTS_KEY`], the container's `Documents`: "Panda", "On My
 /// iPhone") last when it is not the current one. No dot: every library of
 /// the list is a switch away, none has a window of its own. Any but Panda's
@@ -1496,7 +1540,12 @@ pub fn ios_place(path: &Path, on_my: &str) -> String {
 /// resolves no bookmark, and without one iOS may not even let its path be
 /// looked at (a folder picked with such a name, `notes.md`, would show a
 /// file's icon: only the icon).
-pub fn ios_switcher_list(current: &str, recent: &[Recent], on_my: &str) -> Vec<HostLibrary> {
+pub fn ios_switcher_list(
+    current: &str,
+    recent: &[Recent],
+    remote: &[String],
+    on_my: &str,
+) -> Vec<HostLibrary> {
     let own = || HostLibrary {
         key: DRAFTS_KEY.into(),
         name: "Panda".into(),
@@ -1531,6 +1580,15 @@ pub fn ios_switcher_list(current: &str, recent: &[Recent], on_my: &str) -> Vec<H
         })
     };
     let mut out: Vec<HostLibrary> = recent.iter().filter_map(picked).collect();
+    out.extend(remote.iter().map(|key| HostLibrary {
+        current: key == current,
+        forgettable: key != current,
+        name: key.rsplit('/').next().unwrap_or(key).to_string(),
+        place: key.clone(),
+        kind: LibraryKind::Remote,
+        open: false,
+        key: key.clone(),
+    }));
     out.push(own());
     // (the current one first, the rest in their order; one row a library)
     out.sort_by_key(|r| !r.current);
@@ -2358,7 +2416,14 @@ mod tests {
             entry("/private/var/mobile/Containers/Data/Application/X/Documents/Notes"),
             entry(&format!("{cloud}/Old")),
         ];
-        let rows = |current: &str| ios_switcher_list(current, &recent, "On My iPhone");
+        let rows = |current: &str| {
+            ios_switcher_list(
+                current,
+                &recent,
+                &["ssh://me@box/~/notes".into()],
+                "On My iPhone",
+            )
+        };
         let summary = |rows: Vec<HostLibrary>| -> Vec<(String, String, bool, bool)> {
             rows.into_iter()
                 .map(|r| (r.name, r.place, r.current, r.forgettable))
@@ -2373,6 +2438,7 @@ mod tests {
                 s("Work", "iCloud Drive", false, true),
                 s("Notes", "On My iPhone", false, true),
                 s("Old", "iCloud Drive", false, true),
+                s("notes", "ssh://me@box/~/notes", false, true),
             ]
         );
         // in a picked folder: it first, the others in their order, Panda last
@@ -2383,16 +2449,19 @@ mod tests {
                 s("Old", "iCloud Drive", true, false),
                 s("Work", "iCloud Drive", false, true),
                 s("Notes", "On My iPhone", false, true),
+                s("notes", "ssh://me@box/~/notes", false, true),
                 s("Panda", "On My iPhone", false, false),
             ]
         );
-        assert_eq!(all[3].kind, LibraryKind::Panda);
+        assert_eq!(all[3].kind, LibraryKind::Remote);
+        assert_eq!(all[4].kind, LibraryKind::Panda);
+        assert_eq!(rows("ssh://me@box/~/notes")[0].kind, LibraryKind::Remote);
         assert!(all.iter().all(|r| !r.open));
         assert_eq!(all[1].key, format!("{cloud}/Work"));
         assert!(all.iter().all(|r| r.kind != LibraryKind::File));
         // nothing picked yet
         assert_eq!(
-            summary(ios_switcher_list(DRAFTS_KEY, &[], "On My iPad")),
+            summary(ios_switcher_list(DRAFTS_KEY, &[], &[], "On My iPad")),
             vec![s("Panda", "On My iPad", true, false)]
         );
         // a file opened alone ("Open in…"): a file's row, named and placed
@@ -2404,6 +2473,7 @@ mod tests {
         let rows = ios_switcher_list(
             &format!("{cloud}/Notes/Letter.md"),
             &with_file,
+            &[],
             "On My iPhone",
         );
         assert_eq!(

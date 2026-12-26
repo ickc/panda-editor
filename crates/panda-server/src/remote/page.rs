@@ -47,6 +47,9 @@ pub(crate) struct Own {
     user: Arc<UserFile>,
     memory: Mutex<Memory>,
     switcher: Option<Switcher>,
+    /// What a lost connection asks is shown in the page
+    /// ([`super::Setup::one_window`]).
+    pub(crate) asks_here: bool,
     pages: Arc<Pages>,
     _watcher: Option<user::Watcher>,
 }
@@ -132,6 +135,7 @@ impl Own {
             user,
             memory: Mutex::new(Memory::open(data, None)),
             switcher: host.map(Switcher::new),
+            asks_here: false,
             pages,
             _watcher: watcher.flatten(),
         }
@@ -237,6 +241,7 @@ impl Own {
             ("manual", s.is_some_and(Switcher::has_manual)),
             ("settings-file", s.is_some_and(Switcher::has_settings)),
             ("menus", s.is_some_and(Switcher::wants_menus)),
+            ("asks-here", self.asks_here),
         ] {
             hello.insert(name.into(), json!(has));
         }

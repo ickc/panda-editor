@@ -112,19 +112,25 @@ impl Host for MacHost {
                             return;
                         };
                         let keep = base.clone();
-                        let built = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::External(url))
-                            .title("Panda: pandoc")
-                            .visible(false)
-                            .focused(false)
-                            .incognito(true)
-                            // (WebKit suspends a web view that is in no
-                            // visible window: the engine stopped taking
-                            // calls after a minute or so hidden, seen on
-                            // the Mac's launch check; macOS 14 and later)
-                            .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
-                            .disable_drag_drop_handler()
-                            .on_navigation(move |u| u.as_str().starts_with(&format!("{keep}engine/")))
-                            .build();
+                        let built = tauri::WebviewWindowBuilder::new(
+                            &app,
+                            &label,
+                            tauri::WebviewUrl::External(url),
+                        )
+                        .title("Panda: pandoc")
+                        .visible(false)
+                        .focused(false)
+                        .incognito(true)
+                        // (WebKit suspends a web view that is in no
+                        // visible window: the engine stopped taking
+                        // calls after a minute or so hidden, seen on
+                        // the Mac's launch check; macOS 14 and later)
+                        .background_throttling(
+                            tauri::utils::config::BackgroundThrottlingPolicy::Disabled,
+                        )
+                        .disable_drag_drop_handler()
+                        .on_navigation(move |u| u.as_str().starts_with(&format!("{keep}engine/")))
+                        .build();
                         if let Err(e) = built {
                             eprintln!("panda: the Site view's pandoc page could not start: {e}");
                         }
@@ -141,7 +147,6 @@ impl Host for MacHost {
             }
         });
     }
-
 
     fn libraries(&self) -> Vec<HostLibrary> {
         let shell = self.app.state::<Shell>();
@@ -175,7 +180,7 @@ impl Host for MacHost {
     }
 
     fn has_remote(&self) -> bool {
-        !crate::SANDBOXED
+        true
     }
 
     fn open_remote(&self) -> Result<(), String> {

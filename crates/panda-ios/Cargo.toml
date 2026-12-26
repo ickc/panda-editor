@@ -39,9 +39,11 @@ panda-core = { path = "../panda-core" }
 tauri = { version = "2.12", default-features = false, features = ["wry", "webview-data-url"] }
 
 # Power mode is not in the Android application: its TLS would be an OpenSSL
-# built in, with no certificates of the system's
+# built in, with no certificates of the system's. Nor are the libraries of
+# other computers, which are opened from the library switcher: it has none.
 [target.'cfg(not(target_os = "android"))'.dependencies]
-panda-server = { path = "../panda-server", default-features = false, features = ["jupyter"] }
+panda-server = { path = "../panda-server", default-features = false, features = ["jupyter", "remote", "own-ssh"] }
+panda-keychain = { path = "../panda-keychain" }
 
 # (a web address given to the system; wry's own version)
 [target.'cfg(target_os = "android")'.dependencies]

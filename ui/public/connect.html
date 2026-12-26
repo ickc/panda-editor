@@ -9,11 +9,11 @@
     <script src="connect.js" defer></script>
   </head>
   <body>
-    <!-- "Open Remote…" of the desktop applications (DESIGN, "A library over
+    <!-- "Open Remote…" of the applications (DESIGN, "A library over
          SSH", "In the applications"). connect.js shows one of the three. -->
     <form id="form" hidden autocomplete="off">
       <h1>Open a folder on another computer</h1>
-      <p class="muted">Over SSH, with your own <code>ssh</code>, its keys and its settings.</p>
+      <p class="muted" id="with"></p>
       <label>Computer
         <input id="host" name="host" required spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="me@box, or a name in ~/.ssh/config" />
       </label>
@@ -24,7 +24,17 @@
         <input id="jump" name="jump" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="me@gate" />
       </label>
       <p class="why" role="alert" hidden></p>
-      <div class="buttons"><button type="submit" class="chosen">Connect</button></div>
+      <div class="buttons">
+        <button class="forget" type="button" hidden>Forget the key Panda knows</button>
+        <button id="back" type="button" hidden>Back</button>
+        <button type="submit" class="chosen">Connect</button>
+      </div>
+      <section id="key" hidden>
+        <h2>Panda’s key</h2>
+        <p class="muted">Add this line to <code>~/.ssh/authorized_keys</code> on that computer, and Panda signs in without a password.</p>
+        <p id="line"></p>
+        <div class="buttons"><button id="copy" type="button">Copy</button></div>
+      </section>
       <section id="kept" hidden>
         <h2>Opened before</h2>
         <ul></ul>
@@ -49,8 +59,12 @@
     <section id="lost" hidden>
       <h1>The connection was lost</h1>
       <p>What you typed is kept in the note’s window, and is saved once you connect again.</p>
+      <p id="by-itself" class="muted" hidden>Panda tries again by itself.</p>
       <p class="why" role="alert" hidden></p>
-      <div class="buttons"><button id="again" type="button" class="chosen">Connect again</button></div>
+      <div class="buttons">
+        <button class="forget" type="button" hidden>Forget the key Panda knows</button>
+        <button id="again" type="button" class="chosen">Connect again</button>
+      </div>
     </section>
   </body>
 </html>

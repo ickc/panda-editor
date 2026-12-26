@@ -1172,6 +1172,8 @@ pub mod hosts;
 pub mod key;
 #[cfg(feature = "own-ssh")]
 pub mod own;
+#[cfg(feature = "own-ssh")]
+pub mod run;
 pub mod ssh;
 pub mod sync;
 #[cfg(all(test, feature = "own-ssh"))]

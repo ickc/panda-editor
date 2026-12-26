@@ -42,7 +42,12 @@ Your own `ssh` makes the connection, so your keys and your `~/.ssh/config` work 
 
 The applications for Windows, Linux and the Mac have the same in **File > Open Remote…**, and ask for the password or the code in a window.
 The folders you opened there are in the list of libraries and in **File > Open Recent**.
-The Mac's application from the App Store does not have it: macOS does not let it start `ssh`.
+
+On an iPhone or an iPad it is **Open a folder on another computer…** in the list of libraries.
+There, and in the Mac's application from the App Store, Panda connects by itself, as Apple lets it start no `ssh`.
+So your `~/.ssh/config` is not used: write the computer as `USER@HOST`, and the one to go through first, if any, under **Go through**.
+It asks for your password or code, unless you add Panda's own key there: the window shows the line to put in `~/.ssh/authorized_keys`.
+With the key, a connection lost while the phone was asleep comes back without asking.
 
 The notes and their history stay on the other computer.
 Your settings and keys are the ones of the computer you sit at.
