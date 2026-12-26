@@ -4480,7 +4480,7 @@ dependencies = [
 
 [[package]]
 name = "pandoc-xref"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "panir",
 ]
@@ -4536,6 +4536,7 @@ dependencies = [
  "libpandoc",
  "libpandoc-sys",
  "pagefind",
+ "pandadown",
  "panir",
  "qcms",
  "quick-xml",

@@ -62,6 +62,7 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 - New Folder…
 - Rename…
 - Move To…
+- Duplicate
 - Remove…
 - Show Drafts in Finder
 
@@ -467,6 +468,7 @@ There is no Panda menu and no Window menu; these items are only there:
 | Files: a new folder beside the chosen note |  |  | `files.new_folder` |
 | Files: rename the chosen note or folder |  |  | `files.rename` |
 | Files: move the chosen note or folder |  |  | `files.move` |
+| Files: duplicate the chosen file |  |  | `files.duplicate` |
 | Files: remove the chosen note or folder |  |  | `files.remove` |
 | Files: the notes removed, and the renames |  |  | `files.removed` |
 | Files: reveal the chosen note or folder in Finder, File Explorer or the file manager | Option-Cmd-R (app) | Alt-Shift-R (app, on Windows), Ctrl-Alt-R (app, on Linux) | `files.reveal` |

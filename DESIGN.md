@@ -210,6 +210,21 @@ Refused, with a sentence that says why (`bad-name`):
 
 A new name with no extension that says a kind gets `.md`; an item renamed keeps its kind's extension.
 
+### Duplicate
+
+A file, not a folder, copied beside itself under the first free of `a copy.md`, `a copy 2.md`…, and of `a copy.md` itself `a copy 2.md` on, as VS Code and the Finder name them (`names::copies`).
+It is the file as it is on disk, what is typed saved first: every byte, and its permissions (not macOS's tags or other extended attributes, which a save does not keep either).
+It is opened as a new note is.
+
+- A name taken in another case or Unicode normalization is taken on every system.
+  A file of text that its whole name says is one is `Makefile copy.txt`, so that it stays listed; a name too long for 255 bytes is cut before ` copy`.
+- The copy goes to a hidden temporary beside it, then by a rename that replaces nothing (`save::copy_new`): never over a file, never half of one under its name.
+  It is streamed, so its size is not capped; in a coordinated library it is read whole, within the cap of what is opened.
+- A symbolic link to a file of the library is copied as that file's text, a file of its own; one that leads out is refused.
+- The copy's history begins with it (a file over the cap has none yet).
+  No link is rewritten: beside the original, relative links lead where they did.
+- A notebook's copy has the same cell ids, which are unique within a file only; a note holds no identifier of Panda's.
+
 ### What an operation guarantees
 
 - Every open document under the item is settled first, its locks held until the history has recorded the move: a change on disk since the core last saw it refuses the operation (`changed`); typing not yet saved is saved.
@@ -299,8 +314,8 @@ Each rule has tests; the files named hold most of them.
   Every request's `Host` must be a loopback name (`localhost`, `127.0.0.1`, `[::1]`), against DNS rebinding.
   With `--allow-login NAME` every request must carry Tailscale's `Tailscale-User-Login: NAME`, and `Host` must be a loopback name or the machine's name in the tailnet (`--tailnet-name`, required with it).
   (`server.rs`)
-- **A secret path** for a server behind `tailscale serve` (`panda open --tailnet`, `panda serve --secret-file FILE`): nothing is answered outside it, compared in constant time.
-  It keeps out a program that reaches the loopback port and names the person's login; not another account of the machine, which can read Tailscale's configuration.
+- **A secret path** for `panda open`, new at each run, and for `panda serve --secret-file FILE`: nothing is answered outside it (but a Site view's frame, by its own capability), compared in constant time.
+  It keeps out the other programs and accounts of this computer that find the port; with `--tailnet`, not another account of the machine, which can read Tailscale's configuration.
   A library over SSH is under one too, on this computer.
   The file must be the person's alone and hold 32 to 128 letters, digits, `-` or `_`; the secret is never on a command line. (`open.rs`)
 - **Every answer says `Cross-Origin-Resource-Policy: same-origin`**, and a library's file is served under a policy of `sandbox`, so that an HTML or SVG file opened on its own runs nothing in the server's origin.
@@ -339,7 +354,9 @@ Each rule has tests; the files named hold most of them.
   A file's place is asked on it too, by the file's path in the library, which the library checks before the application hears of it ("A file's place on the computer").
 
 **Open.**
-A session token against other programs of the same account for a plain `panda open` or `panda serve`: today the loopback port is trusted to the machine's own programs.
+A plain `panda serve`, without `--secret-file`, trusts its loopback port to the machine's own programs and accounts.
+`panda open`'s secret is in the terminal and in the browser's history; a program that reads either, or this account's memory or files, is not kept out.
+A live output's frame has the secret in its address, which the output's scripts read (trusted libraries only; its policy lets them reach the library hosts).
 After a click inside it, a live output can write, never read, the clipboard in WebKit and Firefox; one in an endless loop freezes its tab.
 
 ## Windows
@@ -877,8 +894,11 @@ Command-click (Ctrl-click elsewhere), F12 and Alt-Enter follow it, and a small b
 
 A folder is the library; a file is a note of the nearest folder above it that is a library, else of its own.
 The first time it makes `.panda/library.toml`, and `.panda/.gitignore` with `trash/`.
+It serves under a secret path new at each run, as JupyterLab does with its token: the address it prints is the way in.
+The secret is written nowhere: not in the data folder, the library, or what the page remembers.
+So a page left open does not come back when `panda open` is started again, even on the same `--port`; `panda serve` is the address that stays.
 Without `--tailnet` it serves this machine only.
-With `--tailnet PORT` it asks Tailscale for the machine's name and owner, admits only that login, and serves under a secret path new at each run, which Tailscale adds itself, so that no browser's address holds it.
+With `--tailnet PORT` it asks Tailscale for the machine's name and owner and admits only that login, and Tailscale adds the secret path itself, so that no browser's address holds it.
 Ctrl-C, SIGTERM and SIGHUP save first.
 Started with nothing after its name in a window of its own (a double click on Windows), it says what to type and waits for Enter.
 

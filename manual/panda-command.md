@@ -10,6 +10,7 @@ Everything stays on your computer: only programs on it can reach the page.
 ## Open a folder
 
 `panda open FOLDER` prints an address to open in your browser, and runs until you press Ctrl-C.
+The address holds a secret, new each time, so other programs and accounts on your computer cannot reach your notes without it: open the whole address, and do not pass it on.
 `panda open NOTE.md` opens that note, in the library it belongs to, or in its own folder.
 `panda try` makes a copy of this manual, in a folder called `Panda manual`, for you to change as you like.
 
