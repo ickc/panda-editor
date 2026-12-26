@@ -20,6 +20,7 @@ import { markdownNames } from "./outlinetext";
 import { cellRunner, copyNames, type LiveHooks, liveAtCursor, liveHooks, newCodeCell } from "./notebook";
 import { LivePanel } from "./live";
 import { Power } from "./power";
+import { LibraryPlugins } from "./plugins";
 import { LibraryTrust } from "./trust";
 import { RemoteConnection } from "./remote";
 import { LibrarySwitcher } from "./switcher";
@@ -500,6 +501,7 @@ function pandaMenu(): MenuItems {
     { label: "Reading follows writing", keys: keyOf("view.follow"), checked: following.isOn, toggle: true, disabled: off("view.follow"), run: () => following.switch() },
     { label: "Check spelling", keys: keyOf("view.spelling"), checked: checksSpelling, toggle: true, disabled: off("view.spelling"), run: switchSpelling },
     null,
+    ...(plugins.offers("library.plugins") ? [{ label: "Plugins…", keys: keyOf("library.plugins"), run: () => plugins.open() }] : []),
     { label: "Every command…", keys: keyOf("commands.show"), run: () => runCommand("commands.show") },
     { label: "Settings…", keys: keyOf("settings.show"), run: () => showSettings() },
   ];
@@ -645,6 +647,16 @@ const library = new LibraryTrust(
   },
   element<HTMLDialogElement>("trust-choice"),
   element<HTMLButtonElement>("trust"),
+);
+/** The library's plugins (plugins.ts; DESIGN, "Plugins"). */
+const plugins = new LibraryPlugins(
+  {
+    conn,
+    say: (t) => status.say(t),
+    raise: (t, dismiss, action) => status.raise("plugins", t, dismiss, action),
+    openTab: (url) => openTab(url),
+  },
+  element<HTMLDialogElement>("plugins"),
 );
 /** Commit… and a note's changes discarded (commit.ts; DESIGN, "Git in
  * Panda", "Commit and discard"): only where Panda may write to the
@@ -882,6 +894,7 @@ conn.onStatus((s) => {
 const app: AppCommands = {
   ...power.commands(),
   ...library.commands(),
+  ...plugins.commands(),
   ...switcher.commands(),
   ...commit.commands(),
   ...sync.commands(),
@@ -1131,7 +1144,7 @@ function offeredNow(): (name: string) => boolean {
   const kind = current()?.kind ?? "markdown";
   const csvNow = (n: string) =>
     kind !== "csv" || n === "table.open_editor" || (n === "csv.show_text" ? tableEditor.isOpen() : n === "csv.show_table" ? !tableEditor.isOpen() : !n.startsWith("table.") || tableEditor.isOpen());
-  return (n) => availableIn(n, kind) && power.offers(n) && library.offers(n) && switcher.offers(n) && places.offers(n) && commit.offers(n) && sync.offers(n) && sshKey.offers(n) && csvNow(n);
+  return (n) => availableIn(n, kind) && power.offers(n) && library.offers(n) && plugins.offers(n) && switcher.offers(n) && places.offers(n) && commit.offers(n) && sync.offers(n) && sshKey.offers(n) && csvNow(n);
 }
 
 /** The page's now, as the menus' table asks it (menustate.ts, `NEEDS`):
@@ -1263,6 +1276,10 @@ function runCommand(name: string): boolean {
     }
     if (!library.offers(name)) {
       status.say(library.changeable ? (name === "library.trust" ? "This library is trusted on this device already." : "This library is restricted already.") : library.heldBack());
+      return false;
+    }
+    if (!plugins.offers(name)) {
+      status.say(plugins.notOffered());
       return false;
     }
     if (!commit.offers(name)) {
@@ -2880,6 +2897,7 @@ conn.onReady((hello) => {
   // (the kernel, if any, is said again after `open`: resume, below)
   power.hello(hello.power === true);
   library.hello(hello.trust);
+  plugins.hello(hello.plugins === true);
   // (the core says what git is after `hello`, if it is anything)
   git.hello();
   sync.changed();
@@ -3035,6 +3053,10 @@ conn.onEvent((e) => {
   }
   if (e.t === "trust") {
     library.changed(e);
+    return;
+  }
+  if (e.t === "plugins") {
+    plugins.changed(e);
     return;
   }
   if (e.t === "git") {

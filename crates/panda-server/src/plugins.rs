@@ -4,6 +4,7 @@
 //! otherwise, and their filters handed to the page, which runs them in its
 //! sealed frame.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -22,6 +23,7 @@ use panda_plugins::lock::{self, INDEX_MAX, Index, Lock, Locked};
 use panda_plugins::manifest::{self, Manifest};
 use panda_plugins::package::{self, Kind};
 use panda_plugins::store::{Sha, Store};
+use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::docs::{Docs, Refusal, Shared};
@@ -33,12 +35,19 @@ const STORE: &str = "plugins";
 /// again.
 const KEPT: Duration = Duration::from_secs(90 * 24 * 3600);
 
+/// Where prefix.dev has its channels, and the API that describes them; the
+/// most read of its answer, and how long that is waited for.
+const PREFIX: &str = "https://prefix.dev/";
+const SUMMARIES_MAX: usize = 1 << 20;
+const SUMMARIES_TIME: Duration = Duration::from_secs(5);
+
 const MANIFEST: &str = "pixi.toml";
 const LOCK: &str = "pixi.lock";
 
 type Fetched = Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send>>;
-/// The bytes at an address, at most so many.
-pub type Get = Box<dyn Fn(String, usize) -> Fetched + Send + Sync>;
+/// The bytes at an address (for the JSON posted there, if any), at most so
+/// many.
+pub type Get = Box<dyn Fn(String, Option<String>, usize) -> Fetched + Send + Sync>;
 
 /// The plugins as they are now.
 pub struct Now {
@@ -58,6 +67,9 @@ pub struct Library {
     /// One change at a time.
     changing: tokio::sync::Mutex<()>,
     get: OnceLock<Get>,
+    /// Told when what notes go through is another: the open ones are shown
+    /// again.
+    changed: Box<dyn Fn() + Send + Sync>,
 }
 
 fn refused(why: impl ToString) -> Refusal {
@@ -120,13 +132,14 @@ fn runnable(bytes: &[u8]) -> Result<Vec<package::Filter>, String> {
 }
 
 impl Library {
-    pub fn new(data: &Path) -> Self {
+    pub fn new(data: &Path, changed: impl Fn() + Send + Sync + 'static) -> Self {
         Self {
             data: data.to_path_buf(),
             store: Store::new(data.join(STORE)),
             now: Mutex::new(None),
             changing: tokio::sync::Mutex::new(()),
             get: OnceLock::new(),
+            changed: Box::new(changed),
         }
     }
 
@@ -137,8 +150,8 @@ impl Library {
 
     async fn get(&self, url: String, max: usize) -> Result<Vec<u8>, Refusal> {
         match self.get.get() {
-            Some(get) => get(url, max).await,
-            None => crate::https::get(&url, max).await,
+            Some(get) => get(url, None, max).await,
+            None => crate::https::get(&url, None, max).await,
         }
         .map_err(refused)
     }
@@ -158,7 +171,8 @@ impl Library {
     }
 
     /// The plugins now: read again when a file behind them changed, whoever
-    /// changed it, and then every page is told. Off the async threads.
+    /// changed it, and then every page is told, and the open notes are
+    /// shown again. Off the async threads, no document's state held.
     pub fn now(&self, shared: &Shared) -> Arc<Now> {
         let stamp = self.stamp(shared);
         let mut kept = self.now.lock().unwrap_or_else(PoisonError::into_inner);
@@ -169,8 +183,14 @@ impl Library {
         }
         let now = Arc::new(self.read(shared));
         let was = kept.replace((stamp, now.clone()));
-        if was.is_some_and(|(_, was)| was.told != now.told) {
-            shared.tell_all(&Message::Plugins(now.told.clone()));
+        drop(kept);
+        if let Some((_, was)) = was {
+            if was.told != now.told {
+                shared.tell_all(&Message::Plugins(now.told.clone()));
+            }
+            if was.run != now.run {
+                (self.changed)();
+            }
         }
         now
     }
@@ -267,7 +287,6 @@ impl Library {
             let (me, d) = (self.clone(), docs.clone());
             off(move || {
                 me.now(d.shared());
-                d.show_again();
                 Ok(())
             })
             .await?;
@@ -292,14 +311,47 @@ impl Library {
         Ok(out)
     }
 
+    /// What a channel's packages say of themselves, by their names. A
+    /// channel's index does not have it; prefix.dev, which has
+    /// pandoc-forge, answers it apart. Nothing where it does not.
+    async fn summaries(&self, channel: &str) -> HashMap<String, String> {
+        let Some(name) = channel.strip_prefix(PREFIX) else {
+            return HashMap::new();
+        };
+        let ask = json!({"variables": {"channel": name}, "query": "query($channel: String!) { \
+            channel(name: $channel) { packages(limit: 200) { page { name summary } } } }"});
+        let (url, ask) = (format!("{PREFIX}api/graphql"), ask.to_string());
+        let asked = async {
+            match self.get.get() {
+                Some(get) => get(url, Some(ask), SUMMARIES_MAX).await,
+                None => crate::https::get(&url, Some(&ask), SUMMARIES_MAX).await,
+            }
+        };
+        let Ok(Ok(bytes)) = tokio::time::timeout(SUMMARIES_TIME, asked).await else {
+            return HashMap::new();
+        };
+        let said: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        (said["data"]["channel"]["packages"]["page"]
+            .as_array()
+            .into_iter()
+            .flatten())
+        .filter_map(|p| Some((p["name"].as_str()?.into(), p["summary"].as_str()?.into())))
+        .collect()
+    }
+
     async fn offered(&self, docs: &Arc<Docs>) -> Result<Vec<PluginOffer>, Refusal> {
         let channels = self.asked(docs).await?.manifest.channels;
         let indexes = self.indexes(&channels).await?;
+        let mut said = HashMap::new();
+        for c in &channels {
+            said.extend(self.summaries(c).await);
+        }
         off(move || {
             let offers = lock::offers(&channels, &indexes, &api_version());
             Ok(offers
                 .into_iter()
                 .map(|o| PluginOffer {
+                    summary: said.remove(&o.locked.name).unwrap_or_default(),
                     name: o.locked.name,
                     version: o.locked.version,
                 })

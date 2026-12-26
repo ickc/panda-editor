@@ -226,6 +226,15 @@ export type Request =
    * 2026-11-28; trust.ts): kept by the core in the data folder; every page
    * of the library hears `trust`. */
   | { t: "trust"; trusted: boolean }
+  /** The library's plugins (added 2026-12-26; plugins.ts), where `hello`
+   * says `plugins`: those it has, those there are to add, and what the
+   * person does with them. */
+  | { t: "plugins" }
+  | { t: "plugins-offered" }
+  | { t: "plugin-add"; name: string }
+  | { t: "plugin-remove"; name: string }
+  | { t: "plugins-update" }
+  | { t: "plugin-allow"; sha256: string; allowed: boolean }
   /** Power mode (added 2026-11-29): the open notebook connected to a
    * Jupyter server, a kernel started there (`kernel`: by name; without
    * it, the notebook's own or the server's default). The token is sent
@@ -448,6 +457,8 @@ export interface HelloAnswer {
   /** Whether this library is trusted on this device (added 2026-11-28;
    * trust.ts); absent, it is not. */
   trust?: Trust;
+  /** The library's plugins can be shown and changed (added 2026-12-26). */
+  plugins?: boolean;
   /** An application around the server switches libraries (added
    * 2026-12-01; switcher.ts); absent, the page shows the name only. */
   libraries?: boolean;
@@ -499,6 +510,33 @@ export type FileManager = "finder" | "explorer" | "other";
 export interface Trust {
   trusted: boolean;
   fixed?: string;
+}
+
+/** A library's plugins (plugins.ts), in the order they run in; `note`: why
+ * none does; `fixed`: why Panda does not change them. */
+export interface Plugins {
+  plugins: Plugin[];
+  note?: string;
+  fixed?: string;
+}
+export interface Plugin {
+  name: string;
+  version: string;
+  /** Its package's digest, which is what is allowed. */
+  sha256: string;
+  /** The address it is fetched from. */
+  from: string;
+  state: "on" | "not-allowed" | "missing" | "unusable";
+  /** Why it cannot run (`unusable`). */
+  why?: string;
+  summary?: string;
+  home?: string;
+  licence?: string;
+}
+export interface PluginOffer {
+  name: string;
+  version: string;
+  summary?: string;
 }
 
 /** The person's settings (DESIGN, "The person's settings file"): the
@@ -805,6 +843,12 @@ export interface Answers {
   look: Record<string, never>;
   "settings-file": Record<string, never>;
   trust: Record<string, never>;
+  plugins: Plugins;
+  "plugins-offered": { offered: PluginOffer[] };
+  "plugin-add": Plugins;
+  "plugin-remove": Plugins;
+  "plugins-update": Plugins;
+  "plugin-allow": Plugins;
   "kernel-connect": ConnectAnswer;
   "kernel-run": { queued: number };
   "kernel-interrupt": Record<string, never>;
@@ -917,6 +961,8 @@ export type ServerEvent =
    * every page of it; `message` when the person did not ask (the list
    * found damaged, another folder at the library's place). */
   | ({ t: "trust"; message?: string } & Trust)
+  /** This library's plugins changed (added 2026-12-26; plugins.ts). */
+  | ({ t: "plugins" } & Plugins)
   /** What git is to the library (added 2026-12-03; git.ts): after
    * `hello`, and whenever it changes. */
   | ({ t: "git" } & GitView)

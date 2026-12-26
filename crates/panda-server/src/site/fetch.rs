@@ -81,12 +81,12 @@ pub async fn fetch(cache: &Path, p: Package) -> Result<PathBuf, String> {
     if to.is_file() {
         return Ok(to);
     }
-    let index = get(&format!("{}repodata.json", p.channel), INDEX_MAX).await?;
+    let index = get(&format!("{}repodata.json", p.channel), None, INDEX_MAX).await?;
     let index: serde_json::Value =
         serde_json::from_slice(&index).map_err(|e| format!("the channel’s index: {e}"))?;
     let (file, sha) = choose(&index, &p)
         .ok_or_else(|| format!("{} has no {} {}", p.channel, p.name, p.version))?;
-    let package = get(&format!("{}{file}", p.channel), PACKAGE_MAX).await?;
+    let package = get(&format!("{}{file}", p.channel), None, PACKAGE_MAX).await?;
     let got = hex(&Sha256::digest(&package));
     if got != sha {
         return Err(format!(

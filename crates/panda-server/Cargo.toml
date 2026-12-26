@@ -189,6 +189,11 @@ zip = { version = "9.9", default-features = false }
 name = "own_ssh_host"
 required-features = ["own-ssh"]
 
+# A library whose plugins come from a made-up channel (the browser tests')
+[[example]]
+name = "plugins_host"
+required-features = ["plugins"]
+
 # The desktop applications' "Open Remote…" without its window (the tests')
 [[example]]
 name = "remote_window"

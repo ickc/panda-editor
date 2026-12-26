@@ -1691,6 +1691,7 @@ export const TITLES: Readonly<Record<string, string>> = {
   "git.key": "Git: Panda’s SSH key…",
   "library.trust": "Trust this library",
   "library.restrict": "Restrict this library",
+  "library.plugins": "Plugins of this library…",
   "library.switch": "Switch library…",
   "library.manual": "Open Panda’s manual (Panda Help)",
   "commands.show": "Show every command",

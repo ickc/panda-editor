@@ -70,4 +70,16 @@ impl Channel {
             serde_json::to_vec(&index).unwrap(),
         );
     }
+
+    /// What prefix.dev's API says of its packages: `about` for each name.
+    pub fn describe(&mut self, about: &[(&str, &str)]) {
+        let page: Vec<Value> = (about.iter())
+            .map(|(name, summary)| json!({"name": name, "summary": summary}))
+            .collect();
+        let said = json!({"data": {"channel": {"packages": {"page": page}}}});
+        self.files.insert(
+            "https://prefix.dev/api/graphql".into(),
+            serde_json::to_vec(&said).unwrap(),
+        );
+    }
 }

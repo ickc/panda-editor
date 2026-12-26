@@ -247,3 +247,83 @@
   outline-color: var(--ground);
   outline-offset: -4px;
 }
+
+/* The library's plugins (plugins.ts; DESIGN, "Plugins"): as #ssh-key */
+#plugins {
+  width: min(36rem, calc(100vw - 2rem));
+  max-height: calc(var(--app-height, 100dvh) - 4rem);
+  margin: 4rem auto auto;
+  padding: 0.75rem;
+  overflow: auto;
+}
+#plugins[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+#plugins h2 {
+  margin: 0;
+  font-size: 1.1em;
+}
+#plugins p {
+  margin: 0;
+}
+#plugins p:empty,
+#plugins ul:empty {
+  display: none;
+}
+#plugins .summary {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9em;
+}
+#plugins .error {
+  color: var(--seal);
+}
+#plugins ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+#plugins li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.35rem 0;
+  border-top: 1px solid var(--line);
+}
+#plugins li > label,
+#plugins li > div {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 0.5rem;
+  overflow-wrap: anywhere;
+}
+#plugins li > div,
+#plugins li .words > * {
+  display: block;
+}
+/* (the page's own `input` is a field, as wide as it can be) */
+#plugins li input {
+  width: 1rem;
+  height: 1rem;
+  min-height: 0;
+  margin: 0.15rem 0 0;
+  padding: 0;
+}
+#plugins li .version {
+  color: var(--muted);
+  font-size: 0.9em;
+}
+#plugins li button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+#plugins .choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}

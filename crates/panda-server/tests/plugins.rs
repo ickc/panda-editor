@@ -52,7 +52,7 @@ fn on(s: &Server, channel: &Arc<Mutex<Channel>>) -> Asked {
     let asked = Asked::default();
     let (c, a) = (channel.clone(), asked.clone());
     let plugins = s.state.docs.shared().plugins.get().unwrap();
-    plugins.fetch_with(Box::new(move |url, _| {
+    plugins.fetch_with(Box::new(move |url, _, _| {
         a.lock().unwrap().push(url.clone());
         let found = c.lock().unwrap().files.get(&url).cloned();
         Box::pin(async move { found.ok_or(format!("{url}: 404")) })
@@ -87,7 +87,7 @@ async fn add(c: &mut Client, name: &str) -> Value {
 
 #[tokio::test]
 async fn added_run_and_removed() {
-    let (s, _, asked) = started().await;
+    let (s, channel, asked) = started().await;
     std::fs::write(s.file("n.md"), "A note.\n").unwrap();
     let mut c = Client::connect(&s).await;
     c.request(json!({"t": "open", "path": "n.md"})).await;
@@ -97,10 +97,16 @@ async fn added_run_and_removed() {
     assert!(asked.lock().unwrap().is_empty(), "asked for nothing yet");
 
     let a = c.request(json!({"t": "plugins-offered"})).await;
-    assert_eq!(
-        a["offered"],
-        json!([{"name": "in-lua", "version": "1.0"}, {"name": "list-table", "version": "1.0"}])
-    );
+    let mut offered = json!([
+        {"name": "in-lua", "version": "1.0"}, {"name": "list-table", "version": "1.0"}
+    ]);
+    assert_eq!(a["offered"], offered);
+    // described, where prefix.dev says it
+    let about = [("list-table", "Tables"), ("elsewhere", "no")];
+    channel.lock().unwrap().describe(&about);
+    offered[1]["summary"] = json!("Tables");
+    let a = c.request(json!({"t": "plugins-offered"})).await;
+    assert_eq!(a["offered"], offered);
 
     // the page is told, and the open note is made again, through it
     c.send_text(r#"{"t": "plugin-add", "id": 90, "name": "list-table"}"#)
@@ -193,6 +199,23 @@ async fn a_librarys_own_are_not_run_until_allowed() {
     assert_eq!(http_get(s.addr, &path, &[]).await.0, 200);
     is(&allow(false).await, &[("list-table", "1.0", "not-allowed")]);
     assert_eq!(http_get(s.addr, &path, &[]).await.0, 404);
+
+    // taken back by another Panda of this device: the page that looks is
+    // told, and the note shown again without it
+    allow(true).await;
+    let list = s.data.path().join("plugins.json");
+    let kept = std::fs::read(&list).unwrap();
+    let mut other = Client::connect(&s).await;
+    other.request(json!({"t": "open", "path": "a.md"})).await;
+    let shown = async |c: &mut Client, runs: bool| {
+        c.request(json!({"t": "plugins"})).await;
+        c.wait(|m| m["t"] == "rendered" && m.get("filter").is_some() == runs)
+            .await
+    };
+    std::fs::remove_file(&list).unwrap();
+    shown(&mut other, false).await;
+    std::fs::write(&list, kept).unwrap();
+    shown(&mut other, true).await;
 
     // allowed, and its file gone or changed: said so, and mended when asked
     allow(true).await;

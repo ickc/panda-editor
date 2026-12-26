@@ -415,6 +415,7 @@ There is no Panda menu and no Window menu; these items are only there:
 |---|---|---|---|
 | Trust this library |  |  | `library.trust` |
 | Restrict this library |  |  | `library.restrict` |
+| Plugins of this library… |  |  | `library.plugins` |
 | Switch library… | Ctrl-R (app) | Ctrl-R (app) | `library.switch` |
 | Open Panda’s manual (Panda Help) |  |  | `library.manual` |
 

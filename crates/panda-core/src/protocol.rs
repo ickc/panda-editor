@@ -1008,6 +1008,9 @@ pub enum PluginState {
 pub struct PluginOffer {
     pub name: String,
     pub version: String,
+    /// What it says of itself, where its channel tells.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
 }
 
 /// A notebook's kernel as the page is told of it (`kernel`).
@@ -1962,6 +1965,7 @@ mod tests {
                 kinds: vec![],
                 power: false,
                 trust: None,
+                plugins: false,
                 libraries: false,
                 remote: false,
                 manual: false,
@@ -2411,6 +2415,7 @@ mod tests {
                         trusted: false,
                         fixed: "alone".into(),
                     }),
+                    plugins: true,
                     libraries: true,
                     remote: true,
                     manual: true,

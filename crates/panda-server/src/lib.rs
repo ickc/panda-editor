@@ -526,10 +526,14 @@ impl AppState {
         if docs.library().lone().is_none()
             && let Some(data) = data_dir.as_deref().and_then(Path::parent)
         {
-            let _ = docs
-                .shared()
-                .plugins
-                .set(Arc::new(plugins::Library::new(data)));
+            let open = Arc::downgrade(&docs);
+            let changed = move || {
+                if let Some(d) = open.upgrade() {
+                    d.show_again();
+                }
+            };
+            let library = plugins::Library::new(data, changed);
+            let _ = docs.shared().plugins.set(Arc::new(library));
         }
         // the library's git, read on its own thread (DESIGN, "Git in
         // Panda"), shown with or without `--git`, written to only with it

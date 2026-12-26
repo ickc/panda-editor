@@ -74,7 +74,9 @@ interface  ui/                    TypeScript and CodeMirror 6; speaks only proto
   `main.ts` wires; `connection.ts`, `protocol.ts`, `collab.ts` the core; `editor.ts` a CodeMirror session; `preview.ts` the frame; `commands.ts`, `keymap.ts` and `keys.ts` the commands and keys; each file says at its top what it is for.
 
 **Cargo features of `panda-server`.**
-`jupyter`: power mode; without it the build has no network client.
+`jupyter`: power mode.
+`plugins`: a library's plugins, fetched from their channel.
+Without both the build has no network client.
 `own-ssh`: Panda's own SSH, for the applications.
 `site`: the Site view with libpandoc linked by a worker; `site-store`: the Site view without a native pandoc.
 
@@ -90,6 +92,8 @@ The address of a page is `#path` (each segment encoded), with `#fragment` after 
 | history and journal | `DATA/ID/history.sqlite` | history only |
 | what the page remembers | the data folder | conveniences only |
 | the libraries trusted | `trusted.json` in the data folder | everything is restricted again |
+| the library's plugins | `.panda/pixi.toml`, `.panda/pixi.lock` in the library | to be added again |
+| the plugins allowed, and their packages | `plugins.json`, `plugins/` in the data folder | to be allowed, and fetched, again |
 | the person's settings and keys | `settings.json`, `keymap.json` in the configuration folder | defaults |
 | Panda's SSH key | the Keychain, or a private file of the data folder | a new key, to add to the servers again |
 
@@ -489,6 +493,8 @@ The types are in `crates/panda-core/src/protocol.rs` and `ui/src/protocol.ts`; a
 | `git-sync`, `git-sync-stop`, `git-sync-dismiss` | none: a page names no address, branch or option | `git-synced`: what the sync did |
 | `git-key`, `git-host`, `git-host-trust`, `git-host-forget` | the host, port and fingerprint shown | Panda's public key and the hosts known |
 | `trust` | `trusted` | the library trusted or restricted on this device |
+| `plugins`, `plugin-add`, `plugin-remove`, `plugins-update`, `plugin-allow` | `name`; `sha256` and `allowed` | `plugins`: those of the library, each with its `state`; `note`, why none runs; `fixed`, why Panda does not change them |
+| `plugins-offered` | | `offered`: those its channels have |
 | `site` | `path`, or `on: false` | `site`; the pages come as `site-page` |
 | `site-link` | `url` | `note` that a link of the frame names, or `""` |
 
@@ -518,6 +524,7 @@ The types are in `crates/panda-core/src/protocol.rs` and `ui/src/protocol.ts`; a
 | `renamed`, `trashed`, `removed` | the document's file was moved, removed by a page (and the document closed), or removed by something else (and it stays open) |
 | `files`, `listing` | files `present`, `gone` and `folders`; the next part of a listing, `whole` on the last |
 | `settings`, `trust` | the person's settings, or the library's trust, changed |
+| `plugins` | the library's plugins, when they change |
 | `git` | `state` (`none`, `restricted`, `off`, `refused`, `slow`, `repository`), `head`, `marks`, `above`, `sync` |
 | `site-page` | the Site view's page: `frame`, `url`, `html`, `warnings`; or `opening`, `failed`, `slow` |
 | `notice`, `error` | something the person should know, or an error, that answers no request |
@@ -549,6 +556,7 @@ A key in a long note sends some hundred bytes.
 - `GET /library/PATH`: a file of the library, for the preview's images, under a policy of `sandbox`.
 - `GET /output/PATH?cell&output&type&hash`: an image of an open notebook's outputs, only when that output has that hash, served as `image/…` alone.
 - `GET /tree/PATH` ("Filters in the preview"): an open note's blocks as pandoc's JSON.
+- `GET /plugin/SHA256/NAME` ("Plugins"): a filter that notes go through now, to the page alone.
 - `GET /live/PATH?cell&hash` ("Live outputs"); `/site/CAP/` ("The Site view"); `/engine/` ("The Site view in the App Store build").
 - `POST /attach` ("Images pasted or dropped"); `GET /healthz`.
 
@@ -1753,7 +1761,22 @@ In a trusted library, still: the most it can do is keep **one thread stuck, unti
 
 A plugin is a conda package with a pandoc filter in it (`share/pandoc/filters/NAME.wasm` or `.lua`), and no more: no script, no manifest of ours.
 A library's plugins are a **pixi environment**, `.panda/pixi.toml` and `.panda/pixi.lock`, in pixi's own formats: pixi reads and changes them too.
-`crates/panda-plugins` has it all but the network and the page; **so far nothing uses it**.
+`crates/panda-plugins` has all of it but the network and the page; the server's `plugins.rs` fetches, asks the core what is allowed (`allowed.rs`) and hands a filter to the page (`plugins.ts`, `filtering.ts`).
+
+- **Every note's preview goes through them**, in the order of `pixi.toml`, then through pandoc-xref when the note asks for numbers ("Filters in the preview").
+  Not in a para site, whose `parasite.toml` says its pages' filters.
+- **Allowed on this device, by digest**: `DATA/plugins.json`, for all its libraries, kept and doubted as the list of trusted libraries is, and a list of its own.
+  What the person adds here is allowed by that; so is the next version of an allowed one, when they press Update and it comes from pandoc-forge.
+  What came with a library is not, trusted or not, and the status line says so once.
+  So a `git pull` brings no new code into use.
+- **Nothing is fetched that was not asked for**: opening a library reaches no network, nor does showing its plugins or removing one.
+  A package missing from the store is fetched when the person switches it on.
+- **Refused before anything is written**: a package without a filter, one whose filter is in Lua (which needs pandoc), bytes of another digest.
+- What there is to add is the channel's index: what names a `pandoc-api` and can be chosen for the platform.
+  The index has no descriptions; prefix.dev's API gives a channel's in one request, and without its answer the names stand alone.
+- The files are looked at again at each rendering (four times and sizes), so a change by pixi or git is followed.
+- Not in the Android application, whose build has no TLS.
+- **Not yet**: Lua filters, filters that move blocks, and trusting a filter's output, which nothing asks until a page made with a library's trust goes through one.
 
 - **One platform, `wasi-wasm32`**, conda's name for WebAssembly outside a browser: only `noarch` packages can be chosen for it.
   So what is locked is the same on every device, and a filter that needs Python or a program cannot be chosen.
@@ -1765,6 +1788,7 @@ A library's plugins are a **pixi environment**, `.panda/pixi.toml` and `.panda/p
 - **What Panda did not write it does not change**: a `pixi.toml` with tasks, features or more platforms is read, and is pixi's to edit.
 - **The store** is a folder of the application's data, one a device, with each package as it was fetched, named by its SHA-256.
   Nothing is unpacked there, so the one digest says all of it; it is hashed whenever it is read.
+  One that no library asked for in 90 days is removed: it can be fetched again.
   There is no prefix and there are no links: a filter is run from its bytes.
   So one library cannot change what another runs.
 - Everything read is a stranger's: sizes are bounded, only https addresses with a SHA-256 are taken, and no name in a package becomes a path.
