@@ -159,7 +159,7 @@ impl Near {
     }
 
     fn says(&self, what: &str) {
-        let until = Instant::now() + Duration::from_secs(20);
+        let until = Instant::now() + PATIENCE;
         while Instant::now() < until {
             if let Ok(l) = self.said.recv_timeout(Duration::from_secs(1))
                 && l.contains(what)
@@ -193,7 +193,7 @@ async fn typed(c: &mut Client, text: &str) {
 }
 
 fn wait_for(what: &str, holds: impl Fn() -> bool) {
-    let until = Instant::now() + Duration::from_secs(20);
+    let until = Instant::now() + PATIENCE;
     while !holds() {
         assert!(Instant::now() < until, "{what}");
         std::thread::sleep(Duration::from_millis(50));
@@ -577,7 +577,7 @@ impl Window {
                 let _ = tx.send(l);
             }
         });
-        let at = said.recv_timeout(Duration::from_secs(20)).unwrap();
+        let at = said.recv_timeout(PATIENCE).unwrap();
         let rest = at.strip_prefix("at http://").unwrap();
         let (addr, rest) = rest.split_once('/').unwrap();
         Window {
@@ -597,7 +597,7 @@ impl Window {
 
     /// The state, once `holds` of it.
     async fn until(&self, holds: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
-        let until = Instant::now() + Duration::from_secs(20);
+        let until = Instant::now() + PATIENCE;
         loop {
             let s = self.state().await;
             if holds(&s) {
@@ -634,7 +634,7 @@ impl Window {
     }
 
     fn says(&self, what: &str) {
-        let l = self.said.recv_timeout(Duration::from_secs(20)).unwrap();
+        let l = self.said.recv_timeout(PATIENCE).unwrap();
         assert_eq!(l, what);
     }
 }
@@ -705,7 +705,7 @@ there"#;
     assert_eq!(s["kept"], json!([open]));
     let mut events: Vec<String> = Vec::new();
     while events.last().is_none_or(|l| l != "settled") {
-        events.push(w.said.recv_timeout(Duration::from_secs(20)).unwrap());
+        events.push(w.said.recv_timeout(PATIENCE).unwrap());
     }
     assert!(
         events.contains(&"opened ssh://me@box/~/notes ".to_string()),
@@ -790,7 +790,7 @@ async fn a_remote_librarys_page_has_this_computers_application() {
         hello["places"]
     );
     let said = |what: &str| loop {
-        let l = w.said.recv_timeout(Duration::from_secs(20)).unwrap();
+        let l = w.said.recv_timeout(PATIENCE).unwrap();
         if l == what {
             return;
         }

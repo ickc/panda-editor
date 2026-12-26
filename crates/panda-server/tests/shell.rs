@@ -459,7 +459,7 @@ fn the_persons_settings_file_in_drafts_and_nothing_else_of_its_folder() {
         there.sort();
         assert_eq!(there, ["recent.json", "settings.json"]);
         // the server follows it as the settings it is: the page hears them
-        let m = tokio::time::timeout(Duration::from_secs(10), c.event("settings"))
+        let m = tokio::time::timeout(PATIENCE, c.event("settings"))
             .await
             .expect("no settings event");
         assert_eq!(m["settings"]["code"]["font"], "Menlo", "{m}");

@@ -34,7 +34,7 @@ async fn a_huge_file_of_the_library_is_streamed() {
     stream.write_all(req.as_bytes()).await.unwrap();
     let mut got = Vec::new();
     let mut buf = vec![0; 1 << 16];
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(PATIENCE, async {
         while got.len() < 1 << 20 {
             let n = stream.read(&mut buf).await.unwrap();
             assert!(n > 0, "the answer ended early");

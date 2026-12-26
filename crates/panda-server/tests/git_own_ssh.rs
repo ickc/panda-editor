@@ -14,10 +14,9 @@ mod test_sshd;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use common::test_system::{self, posix};
-use common::{Client, Server, start_sync};
+use common::{Client, PATIENCE, Server, start_sync};
 use panda_server::git::SyncBy;
 use serde_json::{Value, json};
 
@@ -89,7 +88,7 @@ async fn world() -> World {
 }
 
 async fn git_event(c: &mut Client, want: impl Fn(&Value) -> bool) -> Value {
-    tokio::time::timeout(Duration::from_secs(15), async {
+    tokio::time::timeout(PATIENCE, async {
         loop {
             let e = c.event("git").await;
             if want(&e) {

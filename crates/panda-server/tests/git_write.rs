@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use common::{Client, Server, free_port, insert, spawn_server_with, start, start_git};
+use common::{Client, PATIENCE, Server, free_port, insert, spawn_server_with, start, start_git};
 use git2::{IndexAddOption, Repository, Signature};
 use serde_json::{Value, json};
 
@@ -81,7 +81,7 @@ fn head_text(repo: &Repository, path: &str) -> Option<String> {
 
 /// The next `git` event for which `want` holds.
 async fn git_event(c: &mut Client, want: impl Fn(&Value) -> bool) -> Value {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(PATIENCE, async {
         loop {
             let e = c.event("git").await;
             if want(&e) {
@@ -261,7 +261,7 @@ async fn a_discard_is_a_restore_the_history_keeps() {
         })
         .await;
     assert!(u.is_object());
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(PATIENCE, async {
         while std::fs::read_to_string(s.file("a.md")).unwrap() != "# Title\n\nSome text.\n" {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -287,7 +287,7 @@ async fn a_discard_is_a_restore_the_history_keeps() {
         .request(json!({"t": "restore", "path": "a.md", "n": n}))
         .await;
     assert_eq!(a["t"], "ok", "{a}");
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(PATIENCE, async {
         while !std::fs::read_to_string(s.file("a.md"))
             .unwrap()
             .contains("Precious.")

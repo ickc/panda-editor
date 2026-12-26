@@ -114,7 +114,7 @@ async fn an_outline_is_kept_byte_for_byte_as_a_note_is() {
     )
     .unwrap();
     let u = tokio::time::timeout(
-        Duration::from_secs(5),
+        PATIENCE,
         c.wait(|m| m["t"] == "updates" && m["updates"][0]["client"] == "disk"),
     )
     .await;
