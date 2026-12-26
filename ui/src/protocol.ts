@@ -451,6 +451,9 @@ export interface HelloAnswer {
   libraries?: boolean;
   /** It opens folders of other computers too (`open-folder`'s `remote`). */
   remote?: boolean;
+  /** This library is another computer's, and the page shows what its lost
+   * connection asks (added 2026-12-26; remote.ts). */
+  "asks-here"?: boolean;
   /** The application opens Panda's manual (added 2026-12-02): the page
    * offers its command. */
   manual?: boolean;

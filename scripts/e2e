@@ -252,7 +252,9 @@ fi
 # same; e2e/tests/remote.spec.ts): its page, for each engine, from the
 # example `remote_window`; the stand-in `ssh` asks for a new host's key and
 # a password through the program it is given, as `ssh` does.
-for project in webkit chromium firefox; do
+# (`one-window`: as a phone's, whose lost connection is asked about in the
+# library's page)
+for project in webkit chromium firefox one-window/{webkit,chromium,firefox,iphone}; do
     d="$work/remote-window/$project"
     mkdir -p "$d/bin" "$d/home/.local/bin" "$d/home/notes" "$d/data"
     printf 'Of the other computer.\n' >"$d/home/notes/there.md"
@@ -261,15 +263,20 @@ for project in webkit chromium firefox; do
 #!/bin/sh
 for last; do :; done
 echo "Welcome to box" >&2
+case "\$*" in *BatchMode=yes*) false ;; esac || { echo "me@box: Permission denied (password)." >&2; exit 255; }
 k=\$("\$SSH_ASKPASS" "The authenticity of host 'box' can't be established.
 Are you sure you want to continue connecting (yes/no/[fingerprint])? ") || exit 255
 p=\$("\$SSH_ASKPASS" "(me@box) Password: ") || exit 255
 [ "\$k,\$p" = "yes,open sesame" ] || { echo "me@box: Permission denied (password)." >&2; exit 255; }
+# (a test that writes \`lose\` ends the connection)
+(while sleep 0.1 && kill -0 \$\$; do [ ! -e '$d/lose' ] || { rm '$d/lose'; kill -KILL \$\$; }; done) </dev/null >/dev/null 2>&1 &
 exec env -i HOME='$d/home' PATH=/usr/bin:/bin sh -c "\$last"
 SSH
     chmod +x "$d/bin/ssh"
+    one=()
+    [ "${project%/*}" = one-window ] && one=(--one-window)
     echo '{"write": {"size": 21}}' >"$d/settings.json"
-    PATH="$d/bin:$PATH" "$remote_window" --data "$d/data" --settings "$d/settings.json" --ui ui/dist >"$d/log" 2>&1 &
+    PATH="$d/bin:$PATH" "$remote_window" --data "$d/data" --settings "$d/settings.json" --ui ui/dist "${one[@]}" >"$d/log" 2>&1 &
     remote_windows+=("$!")
     for _ in $(seq 100); do
         grep -q '^at ' "$d/log" && break

@@ -8,7 +8,7 @@
 
 use std::io;
 use std::path::Path;
-use std::sync::{LazyLock, OnceLock};
+use std::sync::LazyLock;
 
 use panda_core::keymap::KeyBlock;
 use serde_json::{Value, json};
@@ -314,25 +314,8 @@ pub fn action_of(pressed: &Key, keymap: &[KeyBlock]) -> Option<&'static str> {
 
 /// The menus of the system this program is built for, from the table.
 pub fn menus() -> &'static [Menu] {
-    static MENUS: LazyLock<Vec<Menu>> = LazyLock::new(|| {
-        let mut menus = menus_of(System::HERE);
-        if let Some(left) = LEFT_OUT.get() {
-            for menu in &mut menus {
-                menu.items
-                    .retain(|i| !matches!(i, Item::App { name, .. } if name == left));
-            }
-        }
-        menus
-    });
+    static MENUS: LazyLock<Vec<Menu>> = LazyLock::new(|| menus_of(System::HERE));
     &MENUS
-}
-
-static LEFT_OUT: OnceLock<&str> = OnceLock::new();
-
-/// Leaves the application's action `name` out of [`menus`]: one that this
-/// build of it cannot do. Said before the menus are first asked for.
-pub fn leave_out(name: &'static str) {
-    let _ = LEFT_OUT.set(name);
 }
 
 /// The menus of `system`, from the table.

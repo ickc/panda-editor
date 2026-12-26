@@ -811,6 +811,9 @@ pub fn read_secret_file(file: &Path) -> std::io::Result<String> {
 const PAGE_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
      img-src 'self' data: blob:; connect-src 'self'; frame-src 'self'; object-src 'none'; \
      base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+/// The page of "Open Remote…": as [`PAGE_CSP`], and the interface's page may
+/// show it in a frame (ui/src/remote.ts).
+const CONNECT_CSP: &str = "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 /// The preview's frame (`preview.html`; DESIGN, decision 7): no script at
 /// all, images and styles from this server only, no forms, no `<base>`.
 /// The page fills its body; the frame's `sandbox` stops scripts as well.
@@ -1348,7 +1351,8 @@ impl Interface {
             rel => rel,
         };
         let csp = match rel {
-            "index.html" | "connect.html" => Some(PAGE_CSP),
+            "index.html" => Some(PAGE_CSP),
+            "connect.html" => Some(CONNECT_CSP),
             "preview.html" => Some(PREVIEW_CSP),
             rel if is_figure_frame(rel) => Some(FRAME_CSP),
             rel if is_live_frame(rel) => Some(LIVE_CSP),

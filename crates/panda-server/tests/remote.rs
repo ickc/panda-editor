@@ -532,7 +532,7 @@ fn panda_is_fetched_where_it_is_missing() {
 /// The near end with its window's page, as an application starts it
 /// (`examples/remote_window.rs`).
 struct Window {
-    _child: Running,
+    _child: Option<Running>,
     addr: SocketAddr,
     secret: String,
     said: std::sync::mpsc::Receiver<String>,
@@ -574,7 +574,7 @@ impl Window {
         let rest = at.strip_prefix("at http://").unwrap();
         let (addr, rest) = rest.split_once('/').unwrap();
         Window {
-            _child: child,
+            _child: Some(child),
             addr: addr.parse().unwrap(),
             secret: rest.strip_suffix("/connect.html").unwrap().to_string(),
             said,
@@ -900,22 +900,27 @@ fn sshd(program: &Path, dir: &Path, allowed: &str) -> (Sshd, String) {
     (sshd, format!("[127.0.0.1]:{port} {key}\n"))
 }
 
+/// OpenSSH's program of that name, where there is one.
+fn openssh(name: &str) -> Option<PathBuf> {
+    let found = ["/usr/sbin", "/usr/bin", "/usr/local/sbin"]
+        .iter()
+        .map(|d| Path::new(d).join(name))
+        .find(|p| p.is_file());
+    if found.is_none() {
+        // (GitHub's Linux machine has them, and says so)
+        let needed = std::env::var_os("PANDA_NEEDS_SSHD").is_some_and(|v| !v.is_empty());
+        assert!(!needed, "no {name}");
+        eprintln!("not tried: no OpenSSH {name} on this computer");
+    }
+    found
+}
+
 /// Through a jump host that lets the key go to the one computer and nowhere
 /// else, to one where the key may start `panda connect` and nothing else:
 /// the lines the manual gives.
 #[tokio::test(flavor = "multi_thread")]
 async fn through_openssh_and_a_jump_host() {
-    let find = |name: &str| {
-        ["/usr/sbin", "/usr/bin", "/usr/local/sbin"]
-            .iter()
-            .map(|d| Path::new(d).join(name))
-            .find(|p| p.is_file())
-    };
-    let (Some(server), Some(client)) = (find("sshd"), find("ssh")) else {
-        // (GitHub's Linux machine has both, and says so)
-        let needed = std::env::var_os("PANDA_NEEDS_SSHD").is_some_and(|v| !v.is_empty());
-        assert!(!needed, "no sshd");
-        eprintln!("not tried: no OpenSSH server on this computer");
+    let (Some(server), Some(client)) = (openssh("sshd"), openssh("ssh")) else {
         return;
     };
     let two = Two::new("exit 1");
@@ -1182,5 +1187,147 @@ mod own_ssh {
         assert!(w.answer("yes").await.contains(&print));
         w.until(|s| s["phase"] == "open").await;
         reads(&w, "one\n").await;
+    }
+    /// OpenSSH's own servers, each with the line the manual gives for Panda's
+    /// key: to the one computer and nowhere else, `panda connect` and nothing
+    /// else.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn through_openssh_with_pandas_own_key() {
+        let Some(program) = openssh("sshd") else {
+            return;
+        };
+        let two = Two::new("exit 1");
+        let me = std::env::var("USER").unwrap_or_else(|_| panda_core::git::own::local_user());
+        let w = Window::with(&two, &["--own-ssh", &me]);
+        let key = w.state().await["key"].as_str().unwrap().to_string();
+        let d = two.dir.path().display();
+        let line = format!(
+            "restrict,command=\"{PANDA} connect --data {d}/data-there --settings {d}/none.json\" {key}"
+        );
+        let (inner, _) = sshd(&program, &two.at("inner"), &line);
+        let to = format!("127.0.0.1:{}", inner.port);
+        let line = format!("restrict,port-forwarding,permitopen=\"{to}\" {key}");
+        let (gate, _) = sshd(&program, &two.at("gate"), &line);
+        let jump = format!("127.0.0.1:{}", gate.port);
+        let open = json!({ "host": to, "path": format!("{d}/there/notes"), "jump": jump });
+        w.post("open", open).await;
+        for port in [gate.port, inner.port] {
+            let asked = w.answer("yes").await;
+            assert!(asked.contains(&format!(":{port}")), "{asked}");
+        }
+        w.until(|s| s["phase"] == "open").await;
+        let mut c = Client::connect_under(w.addr, &w.secret).await;
+        typed(&mut c, "two").await;
+        let note = two.at("there/notes/a b.md");
+        wait_for("saved", || {
+            std::fs::read_to_string(&note).unwrap() == "one\ntwo\n"
+        });
+        assert!(!two.at("args").exists(), "no `ssh` was started");
+
+        // a computer the jump host does not let the key go to
+        let w = Window::with(&two, &["--own-ssh", &me]);
+        let elsewhere = format!("127.0.0.1:{}", free_port());
+        let open = json!({ "host": elsewhere, "path": "notes", "jump": jump });
+        w.post("open", open).await;
+        let s = w.until(|s| !s["why"].is_null()).await;
+        assert!(s["asked"].is_null(), "{s}");
+        assert_eq!(s["phase"], "form");
+    }
+
+    /// What the application of one window hears.
+    #[derive(Default)]
+    struct Heard(std::sync::Mutex<Vec<&'static str>>);
+
+    impl panda_server::remote::Events for Heard {
+        fn is_open(&self, _: &str) -> bool {
+            false
+        }
+        fn opened(&self, _: &str, _: Option<String>) {
+            self.0.lock().unwrap().push("opened");
+        }
+        fn asks(&self) {}
+        fn settled(&self) {}
+        fn left(&self) {
+            self.0.lock().unwrap().push("left");
+        }
+    }
+
+    /// A phone's: held by the system for a while, its connection dead without
+    /// a word and its listening socket gone, then back on the screen.
+    #[test]
+    fn a_phone_that_slept_finds_out_at_once() {
+        use panda_core::git::{key::FileStore, own::Own};
+        use std::sync::Arc;
+        let two = Two::new("exit 1");
+        let inner = server(&two, "inner.log");
+        inner.allow_file(&two.at("allowed"));
+        let folder = two.at("phone/ssh");
+        let store = Arc::new(FileStore::new(&folder));
+        let ssh = Arc::new(Own::new(store, &folder, String::new()));
+        let key = panda_core::git::key::openssh(&ssh.key().public().unwrap());
+        std::fs::write(two.at("allowed"), format!("{key}\n")).unwrap();
+        let heard = Arc::new(Heard::default());
+        let running = panda_server::shell::start_remote(panda_server::remote::Setup {
+            ui: two.at("ui"),
+            data: two.at("phone"),
+            settings: None,
+            path: Box::new(|| None),
+            askpass: PathBuf::new(),
+            own_ssh: Some(ssh),
+            host: None,
+            connect: None,
+            one_window: true,
+            events: heard.clone(),
+        })
+        .unwrap();
+        let (addr, secret) = running.base()["http://".len()..].split_once('/').unwrap();
+        let w = Window {
+            _child: None,
+            addr: addr.parse().unwrap(),
+            secret: secret.trim_end_matches('/').to_string(),
+            said: std::sync::mpsc::channel().1,
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let within = Duration::from_secs(1);
+        // (no connection yet: this end answers all the same)
+        assert!(running.is_remote() && running.answers(within));
+        runtime.block_on(async {
+            // whose folder it is, a phone does not know
+            let open = json!({ "host": format!("127.0.0.1:{}", inner.port), "path": "notes" });
+            w.post("open", open).await;
+            let s = w.until(|s| !s["why"].is_null()).await;
+            assert!(s["why"].as_str().unwrap().contains("USER@HOST"), "{s}");
+            assert_eq!(s["one-window"], true);
+            let open = json!({ "host": format!("me@127.0.0.1:{}", inner.port), "path": "notes" });
+            w.post("open", open).await;
+            w.answer("yes").await;
+            w.until(|s| s["phase"] == "open").await;
+            reads(&w, "one\n").await;
+        });
+        // still there: nothing is made again
+        running.returned();
+        running.listen_again().unwrap();
+        assert!(running.answers(within));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(runtime.block_on(w.state())["phase"], "open");
+
+        let signal = |name: &str| {
+            let pid = std::fs::read_to_string(two.at("pid")).unwrap();
+            let sent = Command::new("kill").args([name, pid.trim()]).status();
+            assert!(sent.unwrap().success());
+        };
+        signal("-STOP");
+        let since = Instant::now();
+        running.returned();
+        runtime.block_on(w.until(|s| s["phase"] == "lost"));
+        assert!(since.elapsed() < Duration::from_secs(8));
+        signal("-KILL");
+        runtime.block_on(async {
+            w.until(|s| s["phase"] == "open").await;
+            reads(&w, "one\n").await;
+            w.post("leave", json!({})).await;
+        });
+        assert_eq!(*heard.0.lock().unwrap(), ["opened", "left"]);
+        running.stop();
     }
 }

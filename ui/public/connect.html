@@ -9,7 +9,7 @@
     <script src="connect.js" defer></script>
   </head>
   <body>
-    <!-- "Open Remote…" of the desktop applications (DESIGN, "A library over
+    <!-- "Open Remote…" of the applications (DESIGN, "A library over
          SSH", "In the applications"). connect.js shows one of the three. -->
     <form id="form" hidden autocomplete="off">
       <h1>Open a folder on another computer</h1>
@@ -26,6 +26,7 @@
       <p class="why" role="alert" hidden></p>
       <div class="buttons">
         <button class="forget" type="button" hidden>Forget the key Panda knows</button>
+        <button id="back" type="button" hidden>Back</button>
         <button type="submit" class="chosen">Connect</button>
       </div>
       <section id="key" hidden>
@@ -58,6 +59,7 @@
     <section id="lost" hidden>
       <h1>The connection was lost</h1>
       <p>What you typed is kept in the note’s window, and is saved once you connect again.</p>
+      <p id="by-itself" class="muted" hidden>Panda tries again by itself.</p>
       <p class="why" role="alert" hidden></p>
       <div class="buttons">
         <button class="forget" type="button" hidden>Forget the key Panda knows</button>

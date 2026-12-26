@@ -3,8 +3,8 @@
 //! The near end (`panda_server::remote`) runs here as a library's server
 //! does; its own small page, in a window of its own, asks where to connect
 //! and what `ssh` asks, at first and when a lost connection cannot be made
-//! again without the person. Not in the App Store build, whose sandbox lets
-//! it start no `ssh`.
+//! again without the person. The App Store build, whose sandbox lets it start
+//! no `ssh`, connects with Panda's own.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -32,10 +32,7 @@ struct Told {
 /// The other computers' libraries the person connected to, by their keys,
 /// the latest first.
 pub fn kept(shell: &Shell) -> Vec<String> {
-    match crate::SANDBOXED {
-        true => Vec::new(),
-        false => panda_server::remote::kept(&shell.data),
-    }
+    panda_server::remote::kept(&shell.data)
 }
 
 /// That list has changed: Open Recent shows it. On the main thread.
@@ -131,6 +128,8 @@ fn start(app: &AppHandle, connect: Option<String>) {
                 settings: shell.settings.clone(),
                 path: Box::new(path),
                 askpass,
+                own_ssh: crate::SANDBOXED.then(shell::own_ssh).flatten(),
+                one_window: false,
                 host: Some(host.clone()),
                 connect,
                 events: Arc::new(Told {

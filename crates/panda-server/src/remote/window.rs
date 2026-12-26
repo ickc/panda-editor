@@ -58,6 +58,8 @@ pub trait Events: Send + Sync {
     fn asks(&self);
     /// Connected: the page has nothing to say.
     fn settled(&self);
+    /// The person goes back to where they were ([`Setup::one_window`]).
+    fn left(&self) {}
 }
 
 /// What [`crate::shell::start_remote`] is given.
@@ -76,6 +78,10 @@ pub struct Setup {
     pub host: Option<Arc<dyn Host>>,
     /// The key ([`kept`]) of the library to connect to at once.
     pub connect: Option<String>,
+    /// The application has one window (a phone's): the page of "Open
+    /// Remote…" has a way back, and what a lost connection asks is shown in
+    /// the library's page, over what is typed there.
+    pub one_window: bool,
     pub events: Arc<dyn Events>,
 }
 
@@ -243,7 +249,12 @@ impl Window {
                 }
                 None => StatusCode::BAD_REQUEST.into_response(),
             },
+            (&Method::GET, "healthz") => "ok\n".into_response(),
             (&Method::POST, "cancel") => self.act(Act::Cancel),
+            (&Method::POST, "leave") if self.setup.one_window => {
+                self.setup.events.left();
+                StatusCode::NO_CONTENT.into_response()
+            }
             (&Method::POST, "forget") => self.forget_host(),
             (&Method::POST, "answer") => match body(req).await {
                 Some(v) => {
@@ -292,6 +303,7 @@ impl Window {
             "asked": asked,
             "changed": s.changed,
             "own": self.setup.own_ssh.is_some(),
+            "one-window": self.setup.one_window,
             "key": key.as_ref().and_then(|k| k.as_ref().ok()),
             "no-key": key.as_ref().and_then(|k| k.as_ref().err()),
             "kept": choices(&self.setup.data).iter().map(written).collect::<Vec<_>>(),
@@ -490,18 +502,36 @@ impl Window {
             *lock(&near.send) = Some(link.pipe.send.clone());
             self.phase("open", None);
             events.settled();
-            let _ = (&mut link.pipe.ended).await;
+            tokio::select! {
+                _ = &mut link.pipe.ended => {}
+                () = near.unanswered() => {}
+            }
             *lock(&near.send) = None;
             // (`ssh` ended with it)
             drop(link);
             self.phase("lost", None);
-            link = match remote.by_itself(path.as_deref(), &near.own).await {
-                Ok(link) => link,
-                Err(why) => {
-                    self.phase("lost", Some(why));
-                    events.asks();
+            // by itself, begun again when the application comes back on the
+            // screen; or at once, asking, when the person says so
+            let by_itself = loop {
+                tokio::select! {
+                    done = remote.by_itself(path.as_deref(), &near.own) => break Some(done),
+                    () = near.back.notified() => {}
+                    asked = acts.connect() => match asked {
+                        Some(_) => break None,
+                        None => return,
+                    },
+                }
+            };
+            link = match by_itself {
+                Some(Ok(link)) => link,
+                other => {
+                    let mut asked = other.is_none();
+                    if let Some(Err(why)) = other {
+                        self.phase("lost", Some(why));
+                        events.asks();
+                    }
                     loop {
-                        if acts.connect().await.is_none() {
+                        if !std::mem::take(&mut asked) && acts.connect().await.is_none() {
                             return;
                         }
                         match self.connect(&remote, &path, &mut acts, near).await {

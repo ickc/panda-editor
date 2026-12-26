@@ -81,8 +81,8 @@ panda-windows.workspace = true
 default = ["jupyter", "remote"]
 # A library of another computer over SSH (DESIGN, "A library over SSH"):
 # `panda open ssh://HOST/PATH` here, `panda connect` there; HTTP/2 between
-# the two, through the system's `ssh`. Not in the restricted build nor in
-# the phone's.
+# the two, through the system's `ssh`, or Panda's own (`own-ssh`). Not in the
+# restricted build.
 remote = [
     "axum/http2",
     "tokio/io-std",

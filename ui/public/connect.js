@@ -69,6 +69,8 @@ function show(s) {
   why(at("form"), s.why);
   why(at("lost"), s.why);
   for (const b of document.querySelectorAll(".forget")) b.hidden = s.changed === null;
+  at("back").hidden = !s["one-window"];
+  at("by-itself").hidden = s.why !== null;
   at("doing").textContent = s.phase === "open" ? `Connected to ${s.host}` : s.host ? `Connecting to ${s.host}…` : "Connecting…";
   at("said").textContent = s.said.join("\n");
   ask(s.phase === "connecting" ? s.asked : null);
@@ -108,6 +110,7 @@ at("copy").addEventListener("click", () => {
   document.execCommand("copy");
   at("copy").textContent = "Copied";
 });
+at("back").addEventListener("click", () => void post("leave"));
 at("again").addEventListener("click", () => void post("open"));
 
 void (async () => {

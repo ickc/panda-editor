@@ -100,6 +100,11 @@ export class LibrarySwitcher {
     this.show();
   }
 
+  /** The notes whose typing the server has not confirmed. */
+  unconfirmed(): string[] {
+    return this.host.unconfirmed();
+  }
+
   /** Whether `name` is offered now (the switcher's command only with an
    * application around the server). */
   offers(name: string): boolean {

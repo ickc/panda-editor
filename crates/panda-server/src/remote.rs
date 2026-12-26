@@ -80,6 +80,10 @@ const LINE_MAX: u64 = 64 << 10;
 const ASK_AFTER: Duration = Duration::from_secs(10);
 const ANSWER_WITHIN: Duration = Duration::from_secs(20);
 
+/// The same for a connection asked after when the application comes back on
+/// the screen.
+const BACK_WITHIN: Duration = Duration::from_secs(5);
+
 /// How long the far end waits for a library that another Panda holds: the
 /// one of a connection just lost lets go of it within `ASK_AFTER` and
 /// `ANSWER_WITHIN`.
@@ -908,6 +912,9 @@ pub(crate) struct Near {
     /// The application's window, which asks what the terminal does for the
     /// command.
     pub(crate) window: Option<Arc<Window>>,
+    /// The application is back on the screen, where the system may have held
+    /// it ([`crate::shell::Running::returned`]).
+    pub(crate) back: tokio::sync::Notify,
 }
 
 pub(crate) async fn serve(listener: tokio::net::TcpListener, near: Arc<Near>) -> io::Result<()> {
@@ -1019,7 +1026,30 @@ impl Near {
             send: Mutex::new(None),
             own: Arc::new(own),
             window,
+            back: tokio::sync::Notify::new(),
         })
+    }
+
+    /// Over once the other computer does not answer, asked when the
+    /// application is back: a phone that slept may hold a connection that is
+    /// gone, and would find out only after [`ANSWER_WITHIN`].
+    async fn unanswered(&self) {
+        loop {
+            self.back.notified().await;
+            let Some(mut send) = lock(&self.send).clone() else {
+                return;
+            };
+            let asked = async {
+                let mut ask = http::Request::new(Body::empty());
+                *ask.uri_mut() = Uri::from_static("http://127.0.0.1/healthz");
+                *ask.version_mut() = http::Version::HTTP_2;
+                send.ready().await.ok()?;
+                send.send_request(ask).await.ok()
+            };
+            if !matches!(tokio::time::timeout(BACK_WITHIN, asked).await, Ok(Some(_))) {
+                return;
+            }
+        }
     }
 
     /// `req` answered by the other computer.

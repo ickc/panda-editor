@@ -2695,6 +2695,35 @@ dialog::backdrop {
   outline-offset: -4px;
 }
 
+/* another computer's library, its connection lost (remote.ts) */
+#remote-lost {
+  width: min(32rem, calc(100vw - 1rem));
+  height: min(32rem, calc(var(--app-height, 100dvh) - 2rem));
+  margin: 1rem auto auto;
+  padding: 0.75rem;
+}
+#remote-lost[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+#remote-lost iframe {
+  flex: 1;
+  min-height: 0;
+  border: 0;
+}
+#remote-lost p {
+  margin: 0;
+}
+#remote-lost .choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+#remote-lost .choices button {
+  flex: 1 1 auto;
+}
+
 /* restricted mode's choice (trust.ts) */
 #trust-choice {
   width: min(28rem, calc(100vw - 2rem));

@@ -345,10 +345,6 @@ fn main() {
     if let Some(status) = panda_server::remote::askpass() {
         std::process::exit(status);
     }
-    if SANDBOXED {
-        // (its sandbox lets it start no `ssh`)
-        menubar::leave_out("open-remote");
-    }
     #[cfg(target_os = "macos")]
     let (home, places) = {
         let home = std::env::var_os("HOME")

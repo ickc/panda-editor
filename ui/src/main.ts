@@ -21,6 +21,7 @@ import { cellRunner, copyNames, type LiveHooks, liveAtCursor, liveHooks, newCode
 import { LivePanel } from "./live";
 import { Power } from "./power";
 import { LibraryTrust } from "./trust";
+import { RemoteConnection } from "./remote";
 import { LibrarySwitcher } from "./switcher";
 import { FileActions, nearest } from "./fileops";
 import { FilePlaces } from "./places";
@@ -696,6 +697,17 @@ const switcher = new LibrarySwitcher(
   libraryHeading,
   element<HTMLButtonElement>("library-switch"),
   element("sidebar"),
+);
+/** Another computer's library, its connection lost, in an application with
+ * one window (remote.ts). */
+const remoteConnection = new RemoteConnection(
+  {
+    conn,
+    unconfirmed: () => switcher.unconfirmed(),
+    raise: (k, t, d, a) => status.raise(k, t, d, a),
+    clear: (k) => status.clear(k),
+  },
+  element<HTMLDialogElement>("remote-lost"),
 );
 /** What the live panel showed to be seen (the preview's pane on a wide
  * window, the Read pane on a phone), undone when it closes. */
@@ -2843,6 +2855,7 @@ conn.onReady((hello) => {
   opensSettings = hello["settings-file"] === true;
   // (after the settings: the switcher's key is the application's block's)
   switcher.hello(hello.library, hello.libraries === true, hello.manual === true, hello.remote === true);
+  remoteConnection.hello(hello["asks-here"] === true);
   places.hello(hello.places);
   // (a read-only library, Panda's manual: the text takes no typing, and
   // the status line says so where it says Saved)
