@@ -86,6 +86,11 @@ do, and `crates/panda-app/site.sh` stages the Site view's parts.
 
 ## The repository
 
+- `crates/panda-pieces`: writes what a filter changed as HTML; it runs in
+  the page, as WebAssembly. `npm run build` builds it and pandoc-xref into
+  `ui/filters` (`ui/filters.mjs`), and adds the Rust target
+  `wasm32-wasip1` when rustup has not got it; `npm run dev` needs that done
+  once.
 - `crates/panda-core`: the core, plain synchronous Rust: the library,
   documents, the integrity rules, the history, rendering and styling
   through pandadown, notebooks, tables, git.
