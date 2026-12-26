@@ -1337,6 +1337,7 @@ impl Slot {
                     match within(open_limit.saturating_sub(limit), &mut result, &slot).await {
                         Ok(got) => got,
                         Err(()) => {
+                            slot.drop_again(&view, version);
                             // (a worker still opening is not the slot's
                             // yet: the opener's)
                             slot.kill();
@@ -1350,6 +1351,7 @@ impl Slot {
                 Err(()) => {
                     // stopped: its worker killed (the render fails at
                     // once, and the next starts another)
+                    slot.drop_again(&view, version);
                     slot.kill();
                     if let Some(o) = sites3.opener() {
                         o.stop();
@@ -1369,6 +1371,15 @@ impl Slot {
                 _ => {}
             }
         });
+    }
+
+    /// Drops the render `view` waits for if it is of `version`'s text again
+    /// (a build ended meanwhile: [`View::ask_built`]). That text's was
+    /// stopped: another would be too, and the next text wait for it.
+    fn drop_again(&self, view: &Arc<View>, version: u64) {
+        lock(&self.state)
+            .waiting
+            .retain(|j| !(Arc::ptr_eq(&j.view, view) && j.version == version && j.text.is_some()));
     }
 
     fn preparing(&self) -> bool {

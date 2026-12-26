@@ -1763,6 +1763,7 @@ Its cache is in the data folder, and so is what is built of it; its own output f
 **Rendering.**
 500 ms after the last change; **one render at a time a site**, the newest text waiting and older ones dropped, so a slow page throttles itself.
 A render past 10 s is stopped and said, the last page staying; a worker's first page has 120 s.
+The text whose render was stopped is not made again at the end of a build that ran beside it.
 
 ### The whole site
 
