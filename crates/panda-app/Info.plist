@@ -102,6 +102,6 @@
 	     (a Jupyter server on another machine at home); this is the
 	     question's reason. Loopback is never asked about. -->
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Panda connects to the Jupyter server you name, to run a notebook's cells there.</string>
+	<string>Panda connects to the Jupyter server you name, to run a notebook's cells there, and to a computer whose folder you open over SSH.</string>
 </dict>
 </plist>

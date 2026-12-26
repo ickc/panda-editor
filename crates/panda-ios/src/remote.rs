@@ -71,6 +71,8 @@ pub fn start(app: &AppHandle, connect: Option<String>) -> Result<(), String> {
     .map_err(|e| format!("No connection can be made: {e}."))?;
     let page = format!("{}{}", running.base(), shell::CONNECT_PAGE);
     lock(&shell.bases).push(running.base().to_string());
+    #[cfg(feature = "bench")]
+    shell.log.say(&format!("address {page}"));
     let before = connecting.replace(Connecting { host, running });
     drop(connecting);
     if let Some(before) = before {

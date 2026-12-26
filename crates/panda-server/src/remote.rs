@@ -177,7 +177,7 @@ fn decoded(path: &str) -> String {
 #[cfg(feature = "own-ssh")]
 pub type OwnSsh = Arc<panda_core::git::own::Own>;
 #[cfg(not(feature = "own-ssh"))]
-pub type OwnSsh = std::convert::Infallible;
+pub type OwnSsh = Arc<std::convert::Infallible>;
 
 /// `panda open ssh://…`, as the command line gives it.
 pub struct Remote {
@@ -666,7 +666,7 @@ impl Remote {
 
     #[cfg(not(feature = "own-ssh"))]
     async fn by_own(&self, ssh: &OwnSsh, _: Ask<'_>) -> Result<Started, NoLink> {
-        match *ssh {}
+        match **ssh {}
     }
 
     /// `path`: where `ssh` is looked for.

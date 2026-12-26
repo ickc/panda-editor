@@ -1024,9 +1024,6 @@ async fn through_openssh_and_a_jump_host() {
 #[cfg(feature = "own-ssh")]
 #[path = "../../panda-core/src/git/test_sshd.rs"]
 mod test_sshd;
-#[cfg(feature = "own-ssh")]
-#[path = "../../panda-core/src/test_system.rs"]
-mod test_system;
 
 #[cfg(feature = "own-ssh")]
 mod own_ssh {

@@ -1,4 +1,4 @@
-//! "Open Remote…" of the desktop applications (DESIGN, "A library over SSH",
+//! "Open Remote…" of the applications (DESIGN, "A library over SSH",
 //! "In the applications"): the near end with a page of its own in the
 //! terminal's place, `connect.html`, shown in a small window: where to
 //! connect, what `ssh` asks (a password, a code, a new host's key), why not.

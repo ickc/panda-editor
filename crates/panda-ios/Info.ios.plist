@@ -3,8 +3,8 @@
 <!-- Merged by Tauri into the application's Info.plist (DESIGN, "The iOS
      application"). The container's Documents, the first library, shown in
      the Files app ("On My iPhone › Panda") and its files opened in place,
-     not copied; no encryption but the system's (its TLS, power mode's);
-     the sentence iOS shows once, when power mode first connects to a
+     not copied; nothing said of encryption, which App Store Connect then
+     asks at each upload (Panda's own SSH is not the system's); the sentence iOS shows once, when power mode first connects to a
      server on the person's own network. No App Transport Security key: the
      web view loads http://127.0.0.1 without one (seen on iOS 27.2). -->
 <plist version="1.0">
@@ -13,10 +13,8 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
-	<key>ITSAppUsesNonExemptEncryption</key>
-	<false/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Panda connects to a Jupyter server on your own network when you turn on power mode for a library, to run its notebooks' code there.</string>
+	<string>Panda connects to a Jupyter server on your own network when you turn on power mode for a library, to run its notebooks' code there, and to a computer whose folder you open over SSH.</string>
 	<!-- A file of the kinds Panda opens alone on the Mac (its Info.plist),
 	     offered to Panda by the Files app's "Open in…" and Share, opened
 	     in place (LSSupportsOpeningDocumentsInPlace): never Panda by
