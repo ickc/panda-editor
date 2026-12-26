@@ -4536,6 +4536,7 @@ dependencies = [
  "libpandoc",
  "libpandoc-sys",
  "pagefind",
+ "pandadown",
  "panir",
  "qcms",
  "quick-xml",
