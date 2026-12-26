@@ -253,8 +253,9 @@ fi
 # example `remote_window`; the stand-in `ssh` asks for a new host's key and
 # a password through the program it is given, as `ssh` does.
 # (`one-window`: as a phone's, whose lost connection is asked about in the
-# library's page)
-for project in webkit chromium firefox one-window/{webkit,chromium,firefox,iphone}; do
+# library's page, in that phone's engine only: Linux gives an account 128
+# watchers of files, and these servers take most of them)
+for project in webkit chromium firefox one-window/{webkit,iphone}; do
     d="$work/remote-window/$project"
     mkdir -p "$d/bin" "$d/home/.local/bin" "$d/home/notes" "$d/data"
     printf 'Of the other computer.\n' >"$d/home/notes/there.md"

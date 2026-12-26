@@ -33,9 +33,27 @@ test("no note open: the start screen in the panes' place, the files opened last 
   await expect(files.nth(0)).toHaveAttribute("title", b);
   await expect(files.nth(1)).toHaveAttribute("title", a);
   // a reload with none open shows it again
+  await page.addInitScript(() => {
+    const told: string[] = ((window as unknown as { told: string[] }).told = []);
+    const add = WebSocket.prototype.addEventListener;
+    window.WebSocket = class extends WebSocket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        add.call(this, "message", (e) => void told.push(String((e as MessageEvent).data)));
+      }
+    };
+  });
   await page.reload();
   await expect(files.nth(0)).toHaveAttribute("title", b);
-  await files.nth(1).click();
+  // (a note made by another program between the press and the release: the
+  // click still counts)
+  const other = docName(info, "start other");
+  const told = page.waitForFunction((name) => (window as unknown as { told?: string[] }).told?.some((m) => m.includes(name)), other);
+  await files.nth(1).hover();
+  await page.mouse.down();
+  writeDoc(other, "# other\n");
+  await told;
+  await page.mouse.up();
   await expect(page).toHaveTitle(`${a} · Panda`);
   await expect(start(page)).toBeHidden();
   await expect(page.locator("#editor")).toBeVisible();
