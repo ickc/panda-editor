@@ -1451,7 +1451,10 @@ async fn the_frame_needs_no_secret() {
 
 /// A trusted site's filter that never ends: its render stopped at the
 /// limit, the worker and the filter killed (its process group), and the
-/// next text's page made by a new worker.
+/// next text's page made by a new worker. The site's build ends while that
+/// filter is stuck (its other page's waits for it), which asks for the page
+/// of the same text again: it is not made, or the next text would wait for
+/// it to be stopped too.
 #[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
 async fn a_stuck_filter_is_stopped_with_its_worker() {
@@ -1468,7 +1471,10 @@ async fn a_stuck_filter_is_stopped_with_its_worker() {
         s.library.path(),
         "stuck",
         &format!(
-            "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *STUCK*) sleep 60 & {{ {number}; }} > '{}/filter'; wait;; esac\nprintf '%s' \"$in\"\n",
+            "#!/bin/sh\nin=$(cat)\ncase \"$in\" in\n\
+             *STUCK*) sleep 60 & {{ {number}; }} > '{0}/filter'; wait;;\n\
+             *'\"Other.\"'*) i=0; while [ ! -s '{0}/filter' ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done;;\n\
+             esac\nprintf '%s' \"$in\"\n",
             posix(pids.path())
         ),
     );
