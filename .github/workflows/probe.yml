@@ -1,0 +1,42 @@
+name: probe
+on:
+  push:
+    branches: [probe-arm64]
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: probe ${{ matrix.n }}
+    strategy:
+      fail-fast: false
+      matrix: { n: [1, 2, 3] }
+    runs-on: windows-11-arm
+    timeout-minutes: 75
+    env: { GH_TOKEN: "${{ github.token }}" }
+    defaults:
+      run: { shell: bash, working-directory: panda-editor }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: panda-editor, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/pandadown, path: pandadown, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/pandablack, path: pandablack, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/pandoc-xref, path: pandoc-xref, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: ickc/parasite, path: parasite, persist-credentials: false }
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build
+        run: |
+          . scripts/libpandoc.sh
+          rustup target add "$worker_target"
+          cargo build --release --locked -p panda-server --features site --bin panda-site --target "$worker_target"
+          mkdir -p target/release
+          cp "target/$worker_target/release/panda-site.exe" target/release/
+          PANDA_SITE=$(cygpath -m "$PWD/target/release/panda-site.exe")
+          export PANDA_SITE
+          "$PANDA_SITE" --prepare
+          cargo test --release --locked -p panda-server --features site-view --test site --no-run
+      - name: Again and again
+        run: bash scripts/probe.sh ${{ matrix.n }}

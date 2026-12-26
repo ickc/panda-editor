@@ -1468,7 +1468,7 @@ async fn a_stuck_filter_is_stopped_with_its_worker() {
         s.library.path(),
         "stuck",
         &format!(
-            "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *STUCK*) sleep 60 & {{ {number}; }} > '{}/filter'; wait;; esac\nprintf '%s' \"$in\"\n",
+            "#!/bin/sh\nT='{0}/trace'\nprintf 'start %s %(%T)T\\n' $$ >> \"$T\"\nin=$(cat)\nprintf 'read %s %(%T)T\\n' $$ >> \"$T\"\ncase \"$in\" in *STUCK*) sleep 60 & {{ {number}; }} > '{0}/filter'; printf 'stuck %s %(%T)T\\n' $$ >> \"$T\"; wait;; esac\nprintf '%s' \"$in\"\nprintf 'wrote %s %(%T)T\\n' $$ >> \"$T\"\n",
             posix(pids.path())
         ),
     );
@@ -1515,7 +1515,10 @@ async fn a_stuck_filter_is_stopped_with_its_worker() {
         "updates": [{"client": "test", "changes": [len, [5, "fine"]]}]}),
     )
     .await;
+    let sent = Instant::now();
     let p = page(&mut c).await;
+    eprintln!("the page after: {:?}; the filter's steps:\n{}", sent.elapsed(),
+        std::fs::read_to_string(pids.path().join("trace")).unwrap_or_default());
     assert!(
         p["html"].as_str().is_some_and(|h| h.contains("fine")),
         "{p}"
