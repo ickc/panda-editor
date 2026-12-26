@@ -1133,7 +1133,7 @@ async fn the_persons_settings_reach_every_page() {
     std::fs::write(&tmp, r#"{"write": {"size": 23,}}"#).unwrap();
     std::fs::rename(&tmp, &file).unwrap();
     let e = tokio::time::timeout(
-        Duration::from_secs(10),
+        PATIENCE,
         c.wait(|m| m["t"] == "settings" && m.get("notes").is_some()),
     )
     .await

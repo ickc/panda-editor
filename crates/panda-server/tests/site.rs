@@ -81,11 +81,11 @@ fn alive(pid: u32) -> bool {
     })
 }
 
-/// Waits up to 5 s for `pid` to end.
+/// Waits for `pid` to end.
 #[cfg(any(target_os = "linux", windows))]
 async fn ends(pid: u32) -> bool {
     let start = Instant::now();
-    while alive(pid) && start.elapsed() < Duration::from_secs(5) {
+    while alive(pid) && start.elapsed() < PATIENCE {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     !alive(pid)
@@ -360,7 +360,7 @@ async fn the_whole_site_is_built_behind_the_page() {
         "updates": [{"client": "test", "changes": insert(post("First").len(), at, "Third ")}]}),
     )
     .await;
-    let until = Instant::now() + Duration::from_secs(20);
+    let until = Instant::now() + PATIENCE;
     loop {
         let b = built(&mut c).await;
         let (_, answer) = http_get(s.addr, &frame, &dest).await;
@@ -892,7 +892,7 @@ async fn the_capability_ends_with_the_view() {
     assert_eq!(http_get(s.addr, &at, &[]).await.0, 200);
     drop(c);
     let start = Instant::now();
-    while s.state.sites.live_capabilities() > 0 && start.elapsed() < Duration::from_secs(5) {
+    while s.state.sites.live_capabilities() > 0 && start.elapsed() < PATIENCE {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(http_get(s.addr, &at, &[]).await.0, 404);

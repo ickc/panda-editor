@@ -585,7 +585,7 @@ async fn a_connection_lost_mid_run_keeps_what_came_and_says_so() {
     connect(&mut c, &format!("http://{}", f.addr), TOKEN).await;
     run(&mut c, version, text.find("print(1)").unwrap()).await;
     let e = tokio::time::timeout(
-        Duration::from_secs(20),
+        PATIENCE,
         c.wait(|m| m["t"] == "kernel" && m["state"] == "disconnected"),
     )
     .await

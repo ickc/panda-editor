@@ -14,7 +14,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use common::test_system::{self, posix};
-use common::{Client, Server, spawn_server_env, start_sync};
+use common::{Client, PATIENCE, Server, spawn_server_env, start_sync};
 use panda_core::git::ssh::Ssh;
 use panda_server::git::SyncBy;
 use serde_json::{Value, json};
@@ -102,7 +102,7 @@ fn other_commits(r: &Remote, path: &str, text: &str) {
 }
 
 async fn git_event(c: &mut Client, want: impl Fn(&Value) -> bool) -> Value {
-    tokio::time::timeout(Duration::from_secs(15), async {
+    tokio::time::timeout(PATIENCE, async {
         loop {
             let e = c.event("git").await;
             if want(&e) {

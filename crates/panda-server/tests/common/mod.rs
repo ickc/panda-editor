@@ -22,6 +22,12 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+/// How long a test waits for what should come. Not a measure of anything:
+/// it only ends a test that would hang, so it is far longer than a busy
+/// CI runner takes (20 s were not enough once, on Windows on ARM). How
+/// fast something has to be is asserted where it matters, by its own bound.
+pub const PATIENCE: Duration = Duration::from_secs(60);
+
 /// A server in this process, on a runtime of its own (as the
 /// application's, `shell::Running`). Dropped, it stops as the application's
 /// does: its runtime first (connections, saves, watchers), then what is not
@@ -410,14 +416,9 @@ impl Client {
 
     pub async fn read(&mut self) -> Value {
         loop {
-            // (longer than the longest wait an answer of the server's has
-            // in it: a kernel's server that never answers is given up on
-            // after 10 s, `kernel::client::CONNECT_TIME`; at 10 s here
-            // kernel.rs's test of the refusals, which took 10.03 to
-            // 10.05 s, failed now and then)
-            let m = tokio::time::timeout(Duration::from_secs(20), self.ws.next())
+            let m = tokio::time::timeout(PATIENCE, self.ws.next())
                 .await
-                .expect("no message within 20 s")
+                .unwrap_or_else(|_| panic!("no message within {PATIENCE:?}"))
                 .expect("the connection closed")
                 .unwrap();
             if let tungstenite::Message::Text(t) = m {
