@@ -49,6 +49,7 @@ use panda_core::protocol::{
 };
 use panda_core::render::{self, Extensions};
 use panda_core::shown::{self, Shown};
+use panda_core::site::Numbers;
 use panda_core::{Document, Kind, Library, encoding, library, merge, save};
 use panda_core::{links, outline, search, style, table};
 use tokio::sync::{Notify, mpsc};
@@ -4041,6 +4042,7 @@ impl Doc {
                 s.shown = shown.clone();
             }
             let path = self.key();
+            let (shared, file) = (self.shared.clone(), self.file());
             let r = match tokio::task::spawn_blocking(move || {
                 let r = match (layout, shown) {
                     (Some(layout), Some(shown)) => {
@@ -4061,7 +4063,10 @@ impl Doc {
                         )
                     }
                     _ if outline => render::render_taskpaper(&text),
-                    _ => render::render_note(&text, extensions),
+                    _ => {
+                        let site = Numbers::of(&shared.library, &file, extensions);
+                        render::render_note(&text, extensions, site.as_ref())
+                    }
                 };
                 render::with_inner(r, &anchors)
             })
