@@ -64,7 +64,7 @@ launch() { # [NAME=VALUE...]: the application's environment
 up() { [ -n "$pid" ] && kill -0 "$pid"; }
 said() { grep -qF -- "$1" "$log" 2>/dev/null; }
 address() { sed -n 's/.* address \(http:[^ #]*\).*/\1/p' "$log" | tail -1; }
-answers() { curl -sf --max-time 10 "$(address)" | grep -qi '<title>Panda</title>'; }
+answers() { local page; page=$(curl -sf --max-time 10 "$(address)") && grep -qi '<title>Panda</title>' <<<"$page"; }
 closed() {
     local base
     base=$(address | sed 's|^\(http://[^/]*/\).*|\1|')
