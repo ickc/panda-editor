@@ -10,7 +10,7 @@ Every note's preview in that library goes through them, in the order you added t
 
 ## Add one
 
-Choose "Plugins of this library…" in the list of commands (Shift-Cmd-P on a Mac, Ctrl-Shift-P elsewhere), then "Add a plugin…".
+Choose "Plugins…" in Panda's menu, then "Add a plugin…".
 Panda then asks [pandoc-forge](https://prefix.dev/channels/pandoc-forge) which there are.
 Add fetches one, and the preview changes at once.
 
