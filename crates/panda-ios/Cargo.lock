@@ -2954,6 +2954,7 @@ version = "0.1.0"
 dependencies = [
  "block2",
  "jni",
+ "libc",
  "objc2",
  "objc2-foundation",
  "objc2-ui-kit",

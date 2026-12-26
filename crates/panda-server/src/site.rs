@@ -45,9 +45,10 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak, mpsc};
 use std::time::Duration;
 
 use axum::extract::{Path as UrlPath, State};
@@ -336,6 +337,9 @@ struct WorkerOpener {
     /// The server ends: no worker is started any more (set and read with
     /// `worker` held).
     over: AtomicBool,
+    /// Each worker's [`Process`] holds a sender until its folder is removed:
+    /// the server's end waits until none is left.
+    live: Mutex<(Option<mpsc::Sender<Infallible>>, mpsc::Receiver<Infallible>)>,
     /// A restricted worker's libpandoc.wasm prepared by this server, or why
     /// it could not be: held while it is being done, so that a second caller
     /// waits.
@@ -346,12 +350,14 @@ struct WorkerOpener {
 
 impl WorkerOpener {
     fn new(exe: PathBuf, library: &Path, cache: Option<&Path>) -> WorkerOpener {
+        let (live, ended) = mpsc::channel();
         WorkerOpener {
             exe,
             library: library.to_path_buf(),
             cache: cache.map(Path::to_path_buf).unwrap_or_default(),
             worker: Mutex::new(None),
             over: AtomicBool::new(false),
+            live: Mutex::new((Some(live), ended)),
             prepared: Mutex::new(None),
             preparing: AtomicBool::new(false),
         }
@@ -388,7 +394,7 @@ impl WorkerOpener {
         if let Some(err) = started.child.stderr.take() {
             std::thread::spawn(move || relay(err));
         }
-        let (said, says) = std::sync::mpsc::channel();
+        let (said, says) = mpsc::channel();
         if let Some(out) = started.child.stdout.take() {
             std::thread::spawn(move || {
                 for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
@@ -405,9 +411,9 @@ impl WorkerOpener {
                 Ok(line) if line == "preparing" && !self.preparing.swap(true, Ordering::SeqCst) => {
                     preparing();
                 }
-                Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
                 // (its output closed: it is ending)
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
                     std::thread::sleep(Duration::from_millis(20));
                 }
             }
@@ -432,9 +438,11 @@ impl WorkerOpener {
     /// trust ended first).
     fn worker(&self, trusted: bool) -> Result<Arc<Worker>, String> {
         let mut w = lock(&self.worker);
+        let ending = || "Panda is ending.".to_string();
         if self.over.load(Ordering::SeqCst) {
-            return Err("Panda is ending.".into());
+            return Err(ending());
         }
+        let live = lock(&self.live).0.clone().ok_or_else(ending)?;
         if let Some(old) = w.as_ref() {
             if old.trusted == trusted && !old.ended.load(Ordering::SeqCst) {
                 return Ok(old.clone());
@@ -463,7 +471,12 @@ impl WorkerOpener {
         if let Some(err) = started.child.stderr.take() {
             std::thread::spawn(move || relay(err));
         }
-        let new = Worker::new(Process { started, temp }, trusted);
+        let process = Process {
+            started,
+            temp,
+            _live: live,
+        };
+        let new = Worker::new(process, trusted);
         *w = Some(new.clone());
         Ok(new)
     }
@@ -489,10 +502,17 @@ fn worker_temp() -> std::io::Result<tempfile::TempDir> {
 /// may be in its last write, or (Windows) hold a file open, a moment longer.
 const TEMP_REMOVE_TIME: Duration = Duration::from_secs(5);
 
+/// How long the server's end waits for its workers' ends: more than any
+/// should take ([`TEMP_REMOVE_TIME`]), so that a stuck one cannot keep
+/// Panda from quitting.
+const END_TIME: Duration = Duration::from_secs(10);
+
 /// A worker's process, and the temporary folder that goes with it.
 struct Process {
     started: Started,
     temp: tempfile::TempDir,
+    /// (last: dropped once the folder is gone; [`WorkerOpener::live`])
+    _live: mpsc::Sender<Infallible>,
 }
 
 impl Process {
@@ -575,9 +595,14 @@ impl Opener for WorkerOpener {
             self.over.store(true, Ordering::SeqCst);
             w.take()
         };
-        if let Some(finishing) = last.and_then(|w| w.stop()) {
-            let _ = finishing.join();
+        if let Some(w) = last {
+            w.stop();
         }
+        // that one's end, and those of the ones stopped before it (nothing
+        // is ever sent: it returns when every sender is dropped)
+        let mut live = lock(&self.live);
+        live.0 = None;
+        let _ = live.1.recv_timeout(END_TIME);
     }
 
     fn open(&self, root: &Path, trusted: bool, cache: &Path) -> Result<Arc<dyn Pages>, String> {
@@ -629,15 +654,14 @@ struct Worker {
     trusted: bool,
     process: Arc<Mutex<Option<Process>>>,
     input: Mutex<Option<std::process::ChildStdin>>,
-    pending: Arc<Mutex<HashMap<u64, std::sync::mpsc::Sender<wire::Frame>>>>,
+    pending: Arc<Mutex<HashMap<u64, mpsc::Sender<wire::Frame>>>>,
     ended: Arc<AtomicBool>,
     next: AtomicU64,
 }
 
 impl Worker {
     fn new(mut process: Process, trusted: bool) -> Arc<Worker> {
-        let pending: Arc<Mutex<HashMap<u64, std::sync::mpsc::Sender<wire::Frame>>>> =
-            Arc::default();
+        let pending: Arc<Mutex<HashMap<u64, mpsc::Sender<wire::Frame>>>> = Arc::default();
         let ended = Arc::new(AtomicBool::new(false));
         let input = process.started.child.stdin.take();
         let out = process.started.child.stdout.take();
@@ -685,7 +709,7 @@ impl Worker {
         const ENDED: &str = "The site’s worker ended.";
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         head["id"] = id.into();
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = mpsc::channel();
         lock(&self.pending).insert(id, tx);
         if self.ended.load(Ordering::SeqCst) {
             lock(&self.pending).remove(&id);
@@ -711,18 +735,17 @@ impl Worker {
     }
 
     /// Kills it and what it started (a trusted site's filters). The rest
-    /// (waited for, its temporary folder removed) is done on the thread
-    /// returned; none if it had ended.
-    fn stop(&self) -> Option<std::thread::JoinHandle<()>> {
+    /// (waited for, its temporary folder removed) is done on a thread of
+    /// its own, which the server's end waits for ([`WorkerOpener::live`]).
+    fn stop(&self) {
         self.ended.store(true, Ordering::SeqCst);
         lock(&self.input).take();
-        let finishing = lock(&self.process).take().map(|mut p| {
+        if let Some(mut p) = lock(&self.process).take() {
             // (before it is waited for: its number is still its own)
             p.started.kill();
-            std::thread::spawn(move || p.finish())
-        });
+            std::thread::spawn(move || p.finish());
+        }
         lock(&self.pending).clear();
-        finishing
     }
 }
 
