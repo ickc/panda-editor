@@ -322,6 +322,7 @@ export default defineConfig({
     proxy: {
       "/ws": { target: panda, ws: true },
       "/library": panda,
+      "/tree": panda,
     },
   },
 });

@@ -112,7 +112,7 @@ do, and `crates/panda-app/site.sh` stages the Site view's parts.
 DESIGN.md, "Architecture", has the modules.
 
 For work on the interface, `cd ui && npm run dev` serves it with Vite and
-sends `/ws` and `/library` to a `panda serve` on port 7263.
+sends `/ws`, `/library` and `/tree` to a `panda serve` on port 7263.
 
 ## Test
 
