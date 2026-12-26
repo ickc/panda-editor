@@ -52,7 +52,6 @@ import { CodeColourer } from "./codepreview";
 import { showFigure } from "./figureload";
 import { FIGURE_TITLE, type LiveTarget, SCRIPTS_RESTRICTED, SCRIPTS_TRUSTED } from "./live";
 import { blockOf, blockWith, type Block, type Formula, Typesetter } from "./typesetter";
-import { CrossReferences } from "../../../pandoc-xref/preview/xref.js";
 import { onMathFont } from "./mathload";
 
 export interface LinkClick {
@@ -106,7 +105,8 @@ export class Preview {
    * when it is shown again should the page be put back at its top. */
   private early: { doc: Document; id: string; until: number } | null = null;
   private readonly typesetter: Typesetter;
-  private readonly references = new CrossReferences();
+  /** The styles that the note's filters brought (`setHead`). */
+  private filterStyles = "";
   /** Colours the code blocks (codepreview.ts). */
   private readonly colourer = new CodeColourer();
   /** Each piece's lines (null: no map for this HTML), and the map of the
@@ -141,13 +141,6 @@ export class Preview {
       },
       (f, ok) => {
         this.formulaShown(f, ok);
-        this.blockMap?.stale();
-        this.changed();
-      },
-      (labels) => {
-        const tags = new Map(Array.from(labels, ([name, l]) => [name, l.tag]));
-        if (!this.references.typeset(tags) || this.doc === null) return;
-        if (!this.references.update(this.doc.body)) return;
         this.blockMap?.stale();
         this.changed();
       },
@@ -238,8 +231,17 @@ export class Preview {
    * with where its pieces came from (`rendered`'s `blocks`); `keep`: the
    * pieces kept at the start and at the end of the rendering shown before
    * (a patch's: rendering.ts), whose HTML is the same; `inner`: each
-   * piece's blocks inside it (rendering.ts). */
-  show(path: string, html: string, blocks?: readonly number[], keep?: readonly [number, number], inner?: readonly (readonly number[])[]): void {
+   * piece's blocks inside it (rendering.ts); `changed`: which of the
+   * pieces kept have other HTML all the same, by their place now
+   * (filtering.ts: a number that a figure above it moved). */
+  show(
+    path: string,
+    html: string,
+    blocks?: readonly number[],
+    keep?: readonly [number, number],
+    inner?: readonly (readonly number[])[],
+    changed: readonly number[] = [],
+  ): void {
     if (path !== this.path) {
       this.path = path;
       this.dir = path.split("/").slice(0, -1).map(encodeURIComponent).join("/");
@@ -254,7 +256,7 @@ export class Preview {
     const doc = this.document();
     // (only the pieces between those kept, when each piece's start was
     // found to be parsed as alone: `pieceAt`)
-    if (!(marked !== null && keep !== undefined && doc !== null && this.fillPieces(doc, html, marked.starts, keep))) this.fill();
+    if (!(marked !== null && keep !== undefined && doc !== null && this.fillPieces(doc, html, marked.starts, keep, changed))) this.fill();
     if (doc !== null) this.showPending(doc);
   }
 
@@ -396,7 +398,7 @@ export class Preview {
       t.innerHTML = this.html;
       fresh = Array.from(t.content.childNodes);
     }
-    this.replace(doc, 0, this.blocks.length, fresh, fresh.map(keyOf));
+    this.replace(doc, [{ from: 0, to: this.blocks.length, fresh }]);
     this.pieceAt = clean ? this.findPieces(pieces) : null;
   }
 
@@ -409,38 +411,77 @@ export class Preview {
   }
 
   /** Shows a rendering that keeps the first `keep[0]` and the last
-   * `keep[1]` pieces of the one shown, parsing the pieces between alone
-   * (`html` unmarked, `starts` its pieces'); false when it cannot (the
-   * whole is then parsed). */
-  private fillPieces(doc: Document, html: string, starts: readonly number[], keep: readonly [number, number]): boolean {
+   * `keep[1]` pieces of the one shown, but for those `changed`, parsing
+   * the others alone (`html` unmarked, `starts` its pieces'); false when it
+   * cannot (the whole is then parsed). */
+  private fillPieces(doc: Document, html: string, starts: readonly number[], keep: readonly [number, number], changed: readonly number[]): boolean {
     const at = this.pieceAt;
     if (at === null || doc !== this.doc) return false;
     const [head, tail] = keep;
     const pieces = starts.length - 1;
     const between = pieces - head - tail;
     if (head + tail > at.length || between < 0) return false;
+    // the runs of pieces made again: [first, past the last), and how far
+    // from there the pieces they replace are
+    const past = at.length - pieces;
+    const runs: { from: number; to: number; was: number; wasTo: number }[] = [];
+    const add = (from: number, to: number, was: number, wasTo: number): void => {
+      const last = runs.at(-1);
+      if (last !== undefined && last.to === from && last.wasTo === was) [last.to, last.wasTo] = [to, wasTo];
+      else runs.push({ from, to, was, wasTo });
+    };
+    for (const i of changed) if (i < head) add(i, i + 1, i, i + 1);
+    if (between > 0 || head + tail < at.length) add(head, head + between, head, at.length - tail);
+    for (const i of changed) if (i >= head) add(i, i + 1, i + past, i + past + 1);
     // (a run from the start: the start must still put the parser in the body)
-    if (head === 0 && !startsInBody(this.html)) return false;
-    const t = doc.createElement("template");
-    t.innerHTML = probedPieces(html, starts, head, head + between, tail > 0);
-    const fresh = unprobed(Array.from(t.content.childNodes), between, tail > 0);
-    if (fresh === null) return false;
-    const from = head < at.length ? at[head]! : this.blocks.length;
-    const to = tail > 0 ? at[at.length - tail]! : this.blocks.length;
-    this.replace(doc, from, to, fresh, fresh.map(keyOf));
+    if (runs[0]?.from === 0 && !startsInBody(this.html)) return false;
+    const put: Put[] = [];
+    for (const r of runs) {
+      const t = doc.createElement("template");
+      const end = r.to < pieces;
+      t.innerHTML = probedPieces(html, starts, r.from, r.to, end);
+      const fresh = unprobed(Array.from(t.content.childNodes), r.to - r.from, end);
+      if (fresh === null) return false;
+      const place = (i: number): number => (i < at.length ? at[i]! : this.blocks.length);
+      put.push({ from: place(r.was), to: place(r.wasTo), fresh });
+    }
+    this.replace(doc, put);
     this.pieceAt = this.findPieces(pieces);
     return true;
   }
 
-  /** Puts `fresh` (parsed; `keys` theirs) in the place of the top-level
-   * nodes `from` to `to`: those at either end whose HTML is the same are
-   * kept, the rest replaced. */
-  private replace(doc: Document, from: number, to: number, fresh: ChildNode[], keys: string[]): void {
+  /** Puts each run of parsed nodes in the place of the top-level nodes it
+   * names; the runs are in order. */
+  private replace(doc: Document, runs: readonly Put[]): void {
+    const old = this.blocks;
+    const blocks: Block[] = [];
+    const added: ChildNode[] = [];
+    let at = 0;
+    let typeset = false;
+    for (const r of runs) {
+      for (; at < r.from; at++) blocks.push(old[at]!);
+      typeset = this.replaceRun(doc, r, blocks, added) || typeset;
+      at = r.to;
+    }
+    for (; at < old.length; at++) blocks.push(old[at]!);
+    this.blocks = blocks;
+    this.blockMap = null;
+    if (added.length > 0) this.colourer.run(added);
+    if (typeset) void this.typesetter.run(this.blocks, doc);
+    this.changed();
+  }
+
+  /** One run (`replace`): the nodes at either end whose HTML is the same
+   * are kept, the rest replaced. The blocks there now go to `blocks`, the
+   * nodes that are new to `added`. False: no formula can have changed. */
+  private replaceRun(doc: Document, { from, to, fresh }: Put, blocks: Block[], added: ChildNode[]): boolean {
+    const keys = fresh.map(keyOf);
     const old = this.blocks;
     // old[start..endOld] gives way to fresh[first..endNew]
     let start = from;
     let first = 0;
     while (start < to && first < fresh.length && old[start]!.key === keys[first]) {
+      blocks.push(old[start]!);
       start++;
       first++;
     }
@@ -450,42 +491,36 @@ export class Preview {
       endOld--;
       endNew--;
     }
+    const after = old.slice(endOld, to);
     if (endOld - start === 1 && endNew - first === 1) {
       // Typing in a coloured code block: its code changed in place (only
       // what the change reached is laid out again; codepreview.ts)
       if (this.colourer.patch(old[start]!.node, fresh[first]!)) {
-        this.blocks = [...old.slice(0, start), blockOf(keys[first]!, old[start]!.node), ...old.slice(endOld)];
-        this.blockMap = null;
-        this.changed();
-        return;
+        blocks.push(blockOf(keys[first]!, old[start]!.node), ...after);
+        return false;
       }
       // Typing in an item of a long list (one block): that item made again
       const morphed = this.morph(old[start]!, fresh[first]!, keys[first]!, doc);
       if (morphed !== null) {
-        this.blocks = [...old.slice(0, start), morphed, ...old.slice(endOld)];
-        this.blockMap = null;
-        this.references.update(doc.body);
-        void this.typesetter.run(this.blocks, doc);
-        this.changed();
-        return;
+        blocks.push(morphed, ...after);
+        return true;
       }
     }
-    const added: Block[] = [];
+    const made: Block[] = [];
     for (let i = first; i < endNew; i++) {
       const parts = partsOf(fresh[i]!);
       const node = this.prepare(fresh[i]!, doc);
       if (parts !== null && node === fresh[i]) this.parts.set(node, parts);
-      added.push(blockOf(keys[i]!, node));
+      made.push(blockOf(keys[i]!, node));
     }
-    const after = old[endOld]?.node ?? null;
-    for (const b of old.slice(start, endOld)) b.node.remove();
-    for (const b of added) doc.body.insertBefore(b.node, after);
-    this.blocks = [...old.slice(0, start), ...added, ...old.slice(endOld)];
-    this.blockMap = null;
-    this.references.update(doc.body);
-    this.colourer.run(added.map((b) => b.node));
-    void this.typesetter.run(this.blocks, doc);
-    this.changed();
+    const gone = old.slice(start, endOld);
+    keepFormulas(gone, made);
+    const next = old[endOld]?.node ?? null;
+    for (const b of gone) b.node.remove();
+    for (const b of made) doc.body.insertBefore(b.node, next);
+    blocks.push(...made, ...after);
+    added.push(...made.map((b) => b.node));
+    return true;
   }
 
   /** A container block (a list, a div, a quote: one block however long)
@@ -553,16 +588,29 @@ export class Preview {
   }
 
   private addStyles(doc: Document): void {
-    if (this.mathStyles === "") return;
-    const kept = doc.getElementById("panda-math");
-    if (kept !== null) {
-      kept.textContent = this.mathStyles;
-      return;
+    for (const [id, css] of [
+      ["panda-math", this.mathStyles],
+      ["panda-filters", this.filterStyles],
+    ] as const) {
+      const kept = doc.getElementById(id);
+      if (kept !== null) {
+        if (kept.textContent !== css) kept.textContent = css;
+      } else if (css !== "") {
+        const style = doc.createElement("style");
+        style.id = id;
+        style.textContent = css;
+        doc.head.append(style);
+      }
     }
-    const style = doc.createElement("style");
-    style.id = "panda-math";
-    style.textContent = this.mathStyles;
-    doc.head.append(style);
+  }
+
+  /** The raw HTML that the note's filters put into a page's head: of it,
+   * its `<style>`s, and nothing else. */
+  setHead(head: readonly string[]): void {
+    const t = document.createElement("template");
+    t.innerHTML = head.join("\n");
+    this.filterStyles = Array.from(t.content.querySelectorAll("style"), (s) => s.textContent).join("\n");
+    if (this.doc !== null) this.addStyles(this.doc);
   }
 
   /** Makes a fresh node ready for the frame: images from the library, links
@@ -703,9 +751,7 @@ export class Preview {
         if (link === undefined) continue;
         details.removeAttribute("open");
         this.linksFollowed++;
-        // (`@Fig:a` that is `#fig:a`: pandoc-xref's xref.js says so)
-        const id = details.closest<HTMLElement>(".xref-to")?.dataset["xrefIs"];
-        this.onLink(id === undefined ? link : { ...link, href: `#${id}` });
+        this.onLink(link);
       }
     }).observe(doc.body, { subtree: true, attributes: true, attributeFilter: ["open"] });
   }
@@ -731,6 +777,39 @@ export class Preview {
     }
     if (f.display || href === null) return;
     f.span.replaceChildren(this.activator({ href, wikilink: false }, Array.from(f.span.childNodes), doc));
+  }
+}
+
+/** Parsed nodes, and the top-level nodes `from` to `to` that they take the
+ * place of. */
+interface Put {
+  from: number;
+  to: number;
+  fresh: ChildNode[];
+}
+
+/** A block made again has mostly the formulas it had (a paragraph whose
+ * reference has another number): their drawings go over to the new block
+ * with what they were made with, and are made again only if that changed
+ * (typesetter.ts, `Formula.done`). */
+function keepFormulas(gone: readonly Block[], made: readonly Block[]): void {
+  if (!made.some((b) => b.formulas.length > 0)) return;
+  const had = new Map<string, Formula[]>();
+  for (const f of gone.flatMap((b) => b.formulas)) {
+    if (f.done === undefined) continue;
+    const key = `${f.display} ${f.source}`;
+    const list = had.get(key);
+    if (list === undefined) had.set(key, [f]);
+    else list.push(f);
+  }
+  for (const b of made) {
+    for (const f of b.formulas) {
+      const was = f.span === b.node ? undefined : had.get(`${f.display} ${f.source}`)?.shift();
+      if (was === undefined) continue;
+      f.span.replaceWith(was.span);
+      f.span = was.span;
+      f.done = was.done!;
+    }
   }
 }
 

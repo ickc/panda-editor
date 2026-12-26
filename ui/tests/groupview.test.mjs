@@ -178,8 +178,8 @@ function place() {
     },
     preview: {
       shown: null,
-      show(path, html, blocks) {
-        this.shown = { path, html, blocks };
+      show(tab, { html, blocks }) {
+        this.shown = { path: tab.path, html, blocks };
       },
       clear() {
         this.shown = null;

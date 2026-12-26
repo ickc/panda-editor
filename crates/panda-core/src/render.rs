@@ -4,6 +4,7 @@
 
 pub use pandadown::Extensions;
 use pandadown::Options;
+use pandadown::panir::{Block, Meta, MetaValue, Pandoc};
 
 use crate::site::Numbers;
 
@@ -48,6 +49,22 @@ pub struct Rendered {
     inner_cuts: Vec<usize>,
     /// Where each piece ends in `html`, in bytes (for [`patch`]).
     cuts: Vec<usize>,
+    /// The filters the note's preview goes through in the page, and what
+    /// they are given (DESIGN, "Filters in the preview"); `None`: none.
+    pub filtered: Option<Filtered>,
+}
+
+/// A note as its filters take it. `html` is the note without them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Filtered {
+    /// The filters' names, in their order.
+    pub run: Vec<String>,
+    /// The note's metadata, as pandoc's JSON has it.
+    pub meta: String,
+    /// Each piece's blocks as a JSON list of pandoc's, on one line; `[]`
+    /// for the title's, which is none of the text's, and `null` for the
+    /// footnotes at the end.
+    pub trees: Vec<String>,
 }
 
 /// A block inside a piece whose first line the preview's map is told
@@ -107,9 +124,16 @@ pub struct Patch {
     pub html: String,
     pub blocks: Vec<u32>,
     pub inner: Vec<u32>,
+    /// The pieces' trees between, as `Filtered`'s (empty: no filters).
+    pub trees: Vec<String>,
 }
 
 impl Rendered {
+    /// Piece `i`'s tree ("" without filters).
+    fn tree(&self, i: usize) -> &str {
+        self.filtered.as_ref().map_or("", |f| &f.trees[i])
+    }
+
     fn pieces(&self) -> usize {
         self.cuts.len()
     }
@@ -183,17 +207,24 @@ pub fn with_inner(mut r: Rendered, anchors: &[(u32, Inner)]) -> Rendered {
 /// `keep[0]` pieces of `old`, the patch's pieces, the last `keep[1]` pieces
 /// of `old`, the first of those with `gap` for its distance.
 pub fn patch(old: &Rendered, new: &Rendered) -> Option<Patch> {
+    // (every block goes through other filters, or none any more)
+    let run = |r: &Rendered| r.filtered.as_ref().map(|f| f.run.clone());
+    if run(old) != run(new) {
+        return None;
+    }
     let (a, b) = (old.pieces(), new.pieces());
     let most = a.min(b);
     let mut head = 0;
-    while head < most && old.piece(head) == new.piece(head) {
+    while head < most && old.piece(head) == new.piece(head) && old.tree(head) == new.tree(head) {
         head += 1;
     }
     let mut tail = 0;
     while head + tail < most {
         let (o, n) = (old.piece(a - 1 - tail), new.piece(b - 1 - tail));
-        // the same HTML over as many lines, the same blocks inside
-        if o.0 != n.0 || o.2 != n.2 || o.3 != n.3 {
+        // the same HTML over as many lines, the same blocks inside (and
+        // the same tree: raw TeX is no HTML, but a filter may read it)
+        let trees = (old.tree(a - 1 - tail), new.tree(b - 1 - tail));
+        if o.0 != n.0 || o.2 != n.2 || o.3 != n.3 || trees.0 != trees.1 {
             break;
         }
         tail += 1;
@@ -218,6 +249,7 @@ pub fn patch(old: &Rendered, new: &Rendered) -> Option<Patch> {
         },
         html: new.html[from..to.max(from)].to_string(),
         blocks: new.blocks[3 * head..3 * (b - tail)].to_vec(),
+        trees: (new.filtered.as_ref()).map_or_else(Vec::new, |f| f.trees[head..b - tail].to_vec()),
         inner: match new.inner_cuts.is_empty() {
             true => Vec::new(),
             false => {
@@ -256,24 +288,38 @@ pub fn render(text: &str, extensions: Extensions) -> Rendered {
 /// more than before.
 ///
 /// With an `xref` or an `amsthm` in the header, or in a `site` that numbers
-/// its notes, the figures, tables, equations, listings and theorems are numbered and referred to as
-/// pandoc-xref does it (DESIGN, "Cross-references"): the HTML has places
-/// for the numbers, which the page counts (pandoc-xref's
-/// `preview/xref.js`), so that a
-/// block's HTML never depends on the other blocks.
+/// its notes, the preview goes through pandoc-xref (DESIGN,
+/// "Cross-references"), which the page runs: the HTML is the note's without
+/// it, so a block's HTML never depends on the other blocks, and the blocks'
+/// trees go with it.
 pub fn render_note(text: &str, extensions: Extensions, site: Option<&Numbers>) -> Rendered {
     let opts = Options::new(extensions);
+    let mut head = None;
+    let mut trees = Vec::new();
     let mut pieces = pandadown::markdown_to_html_blocks_with(text, &opts, |meta| {
         for (key, value) in site.iter().flat_map(|s| &s.meta) {
             if !meta.contains_key(key) {
                 meta.insert(key.clone(), value.clone());
             }
         }
-        let mut page = pandoc_xref::Page::new(meta, site.is_some_and(|s| s.always));
-        move |blocks: &mut Vec<pandadown::panir::Block>| {
-            if let Some(page) = &mut page {
-                page.blocks(blocks);
+        let asked = numbered(meta, site.is_some_and(|s| s.always));
+        if asked {
+            head = Some(meta_json(meta));
+        }
+        let trees = &mut trees;
+        move |blocks: &mut Vec<Block>| {
+            if asked {
+                trees.push(tree_json(blocks));
             }
+        }
+    });
+    let mut filtered = head.map(|meta| {
+        // (the end, if it writes anything)
+        trees.resize(pieces.len(), "null".into());
+        Filtered {
+            run: vec![XREF.into()],
+            meta,
+            trees,
         }
     });
     if let Some(header) = title_block(text, &pieces, &opts) {
@@ -285,8 +331,48 @@ pub fn render_note(text: &str, extensions: Extensions, site: Option<&Numbers>) -
             first.html.insert(0, '\n');
         }
         pieces.insert(0, header);
+        if let Some(f) = &mut filtered {
+            f.trees.insert(0, "[]".into());
+        }
     }
-    of_pieces(&pieces)
+    Rendered {
+        filtered,
+        ..of_pieces(&pieces)
+    }
+}
+
+/// The filter that numbers a note (DESIGN, "Cross-references").
+const XREF: &str = "pandoc-xref";
+
+/// Whether a note goes through [`XREF`]: its header has an `xref` or an
+/// `amsthm`; `always`: its site says so of every note. `xref: false` is
+/// the note's own word against both.
+fn numbered(meta: &Meta, always: bool) -> bool {
+    match meta.get("xref") {
+        Some(MetaValue::MetaBool(false)) => meta.contains_key("amsthm"),
+        Some(_) => true,
+        None => always || meta.contains_key("amsthm"),
+    }
+}
+
+/// Blocks as pandoc's JSON has them, a list.
+fn tree_json(blocks: &mut Vec<Block>) -> String {
+    let doc = Pandoc::new(std::mem::take(blocks));
+    let json = pandadown::panir::to_string(&doc);
+    *blocks = doc.blocks;
+    let from = json.find("\"blocks\":[").map_or(0, |i| i + 9);
+    json[from..json.len() - 1].to_string()
+}
+
+/// Metadata as pandoc's JSON has it, a map.
+fn meta_json(meta: &mut Meta) -> String {
+    let mut doc = Pandoc::new(Vec::new());
+    doc.meta = std::mem::take(meta);
+    let json = pandadown::panir::to_string(&doc);
+    *meta = doc.meta;
+    let from = json.find("\"meta\":").map_or(0, |i| i + 7);
+    let to = json.rfind(",\"blocks\":").unwrap_or(json.len());
+    json[from..to].to_string()
 }
 
 /// The title block of `text`'s header, as a piece of its own over the
@@ -520,6 +606,7 @@ fn of_pieces(pieces: &[pandadown::HtmlBlock]) -> Rendered {
         inner: Vec::new(),
         inner_cuts: Vec::new(),
         cuts: Vec::with_capacity(pieces.len()),
+        filtered: None,
     };
     // (a document of more than 4 G lines or characters cannot be opened:
     // the protocol's numbers are those of a JavaScript string)
@@ -1018,22 +1105,80 @@ mod tests {
         }
     }
 
-    /// With `xref` in the header, a figure added at the top changes no
-    /// other block: the numbers are the page's to count.
+    /// By hand (`FILE=note.md cargo test --release -p panda-core trees_cost --
+    /// --ignored --nocapture`): what the trees cost the core at a key
+    /// (DESIGN, "Filters in the preview").
     #[test]
-    fn a_figure_added_changes_one_block() {
+    #[ignore]
+    fn trees_cost() {
+        let text = std::fs::read_to_string(std::env::var("FILE").unwrap()).unwrap();
+        let ext = default_extensions();
+        let plain = text.replacen("xref:", "yref:", 1);
+        let time = |what: &str, f: &dyn Fn()| {
+            let t = std::time::Instant::now();
+            for _ in 0..5 {
+                f();
+            }
+            println!("{what}: {:.0} ms", t.elapsed().as_secs_f64() * 200.0);
+        };
+        let r = render_note(&text, ext, None);
+        let trees = r.filtered.as_ref().unwrap().trees.iter();
+        println!(
+            "{} pieces, {} KB of HTML, {} KB of trees",
+            r.cuts.len(),
+            r.html.len() / 1000,
+            trees.map(String::len).sum::<usize>() / 1000
+        );
+        time("rendered without", &|| drop(render_note(&plain, ext, None)));
+        time("rendered with", &|| drop(render_note(&text, ext, None)));
+        time("styled", &|| drop(crate::style::styling(&text, ext)));
+        let other = r.clone();
+        time("compared", &|| {
+            assert_eq!(patch(&r, &other).unwrap().trees.len(), 0)
+        });
+    }
+
+    /// A note that asks to be numbered has its blocks' trees beside its
+    /// HTML, which is the same as without; a figure added at the top changes
+    /// no other piece.
+    #[test]
+    fn a_numbered_note_has_its_trees() {
         let ext = extensions(DEFAULT_FORMAT).unwrap();
-        let rest = "![b](b.png){#fig:b}\n\nSee @fig:b.\n\n[$$x$$]{#eq:x}\n";
-        let html = |head: &str, body: &str| render_note(&format!("{head}{body}"), ext, None).html;
-        let head = "---\nxref: true\n---\n\n";
-        let before = html(head, rest);
-        assert!(before.contains("data-xref=\"figure\""), "{before}");
-        assert!(before.contains("data-xref-to=\"fig:b\""), "{before}");
-        assert!(before.contains("\\label{eq:x}"), "{before}");
-        let after = html(head, &format!("![a](a.png){{#fig:a}}\n\n{rest}"));
-        assert!(after.ends_with(&before), "{after}");
-        // and a note that does not ask for it is read as before
-        assert_eq!(html("", rest), render(rest, ext).html);
+        let rest =
+            "![b](b.png){#fig:b}\n\nSee @fig:b.\n\n\\begin{center} a \\end{center}\n\nn^[x]\n";
+        let of = |head: &str, body: &str| render_note(&format!("{head}{body}"), ext, None);
+        let head = "---\ntitle: T\nxref: {within: section}\n---\n\n";
+        let before = of(head, rest);
+        let f = before.filtered.clone().unwrap();
+        assert_eq!(f.run, ["pandoc-xref"]);
+        assert!(
+            f.meta.starts_with("{\"title\":") && f.meta.contains("\"within\""),
+            "{}",
+            f.meta
+        );
+        // the title, four blocks, the end
+        assert_eq!(f.trees.len(), before.cuts.len());
+        assert_eq!((f.trees[0].as_str(), f.trees[5].as_str()), ("[]", "null"));
+        for tree in &f.trees[1..5] {
+            let tree: Vec<serde_json::Value> = serde_json::from_str(tree).unwrap();
+            assert_eq!(tree.len(), 1);
+        }
+        let plain = of("---\ntitle: T\n---\n\n", rest);
+        assert_eq!((&before.html, plain.filtered), (&plain.html, None));
+        let after = of(head, &format!("![a](a.png){{#fig:a}}\n\n{rest}"));
+        let p = patch(&before, &after).unwrap();
+        assert_eq!((p.keep, p.trees.len()), ([1, 5], 1));
+        // raw TeX, of which there is no HTML
+        let after = of(head, &rest.replace("} a", "} b"));
+        assert_eq!(before.html, after.html);
+        let p = patch(&before, &after).unwrap();
+        assert_eq!((p.keep, p.trees.len()), ([3, 2], 1));
+        // numbered or not: every block is another
+        assert_eq!(patch(&before, &of("", rest)), None);
+        // the note's own word
+        let asks = |head: &str| of(&format!("---\n{head}\n---\n"), rest).filtered.is_some();
+        assert!(asks("xref: true") && asks("amsthm: {plain: [A]}"));
+        assert!(asks("xref: false\namsthm: {plain: [A]}") && !asks("xref: false"));
     }
 
     proptest::proptest! {

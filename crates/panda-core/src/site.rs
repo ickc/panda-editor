@@ -131,31 +131,33 @@ mod tests {
         std::fs::write(at("b.md"), "x\n").unwrap();
         let library = Library::open(dir.path()).unwrap();
         let ext = default_extensions();
-        let html = |config: &str, note: &str, text: &str| {
+        let meta = |config: &str, note: &str, text: &str| {
             std::fs::write(at("site/parasite.toml"), config).unwrap();
             let file = library.root().join(note);
             let numbers = Numbers::of(&library, &file, ext);
-            render_note(text, ext, numbers.as_ref()).html
+            render_note(text, ext, numbers.as_ref())
+                .filtered
+                .map_or(String::new(), |f| f.meta + ";")
         };
         let figure = "![A](a.png){#fig:a}\n\n@fig:a\n";
         let inside = "site/deep/a.md";
-        let marked = |html: String| html.contains("data-xref=");
+        let marked = |meta: String| !meta.is_empty();
         for filter in [
             "[read]\nfilters = [{ external = \"pandoc-xref\" }]\n",
             "[profiles.html]\nfilters = [{ wasm = \"filters/pandoc-xref.wasm\" }]\n",
         ] {
-            assert!(marked(html(filter, inside, figure)));
-            assert!(!marked(html(filter, "b.md", figure)));
+            assert!(marked(meta(filter, inside, figure)));
+            assert!(!marked(meta(filter, "b.md", figure)));
             // the note's own word is over the site's
             let off = format!("---\nxref: false\n---\n\n{figure}");
-            assert!(!marked(html(filter, inside, &off)));
+            assert!(!marked(meta(filter, inside, &off)));
         }
         for other in [
             "",
             "[read",
             "[read]\nfilters = [{ external = \"pandoc-crossref\" }]\n",
         ] {
-            assert!(!marked(html(other, inside, figure)));
+            assert!(!marked(meta(other, inside, figure)));
         }
         // the site's settings, and those of the header in their place
         let config =
@@ -165,12 +167,12 @@ mod tests {
             "---\nxref: {within: section}\n...\n",
         ] {
             std::fs::write(at("site/meta.yaml"), text).unwrap();
-            assert!(html(config, inside, figure).contains("data-xref-in=\"1\""));
+            assert!(meta(config, inside, figure).contains("\"within\""));
             let own = format!("---\nxref: true\n---\n\n{figure}");
-            assert!(!html(config, inside, &own).contains("data-xref-in"));
+            assert!(!meta(config, inside, &own).contains("\"within\""));
         }
         // a file outside the library is not read
         let out = config.replace("meta.yaml", "../../meta.yaml");
-        assert!(!html(&out, inside, figure).contains("data-xref-in"));
+        assert!(!meta(&out, inside, figure).contains("\"within\""));
     }
 }

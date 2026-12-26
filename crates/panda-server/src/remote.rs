@@ -961,7 +961,7 @@ async fn answer(State(near): State<Arc<Near>>, mut req: Request) -> Response {
 /// but the interface's files.
 fn is_library(path: &str) -> bool {
     matches!(path, "/ws" | "/attach" | "/healthz")
-        || ["/library/", "/output/", "/live/", "/site/"]
+        || ["/library/", "/output/", "/live/", "/tree/", "/site/"]
             .iter()
             .any(|p| path.starts_with(p))
 }

@@ -17,6 +17,8 @@ export interface RenderedEvent {
   base?: number;
   keep?: [number, number];
   gap?: number;
+  filter?: { run: string[]; meta: string };
+  trees?: string[];
 }
 
 export interface Rendering {
@@ -28,6 +30,10 @@ export interface Rendering {
    * `inner`, one number a block: `gap << 3 | kind`); absent when no piece
    * has one. */
   inner?: number[][];
+  version: number;
+  /** The filters it goes through before it is shown, and the note's
+   * metadata for them (filtering.ts); absent: none. */
+  filter?: { run: string[]; meta: string };
 }
 
 /** `inner` as each of `pieces` pieces' blocks: a count, then the blocks;
@@ -45,20 +51,20 @@ export function innerGroups(inner: readonly number[] | undefined, pieces: number
 }
 
 /** A rendering, its `inner` only when a piece has a block. */
-function rendering(html: string, blocks: number[], inner: number[][] | null): Rendering {
-  return inner !== null && inner.some((g) => g.length > 0) ? { html, blocks, inner } : { html, blocks };
+function rendering(version: number, filter: Rendering["filter"], html: string, blocks: number[], inner: number[][] | null): Rendering {
+  return { html, blocks, version, ...(inner !== null && inner.some((g) => g.length > 0) && { inner }), ...(filter && { filter }) };
 }
 
 export class Renderings {
-  private last: (Rendering & { path: string; version: number }) | null = null;
+  private last: (Rendering & { path: string }) | null = null;
 
   /** The whole rendering after `e`; or null when `e` is a patch of a
    * rendering this page does not have (the page then asks for the whole:
    * the `render` request), or does not fit it. */
   take(e: RenderedEvent): Rendering | null {
-    const made = e.keep === undefined ? rendering(e.html, e.blocks ?? [], innerGroups(e.inner, (e.blocks?.length ?? 0) / 3)) : this.patched(e);
+    const made = e.keep === undefined ? rendering(e.version, e.filter, e.html, e.blocks ?? [], innerGroups(e.inner, (e.blocks?.length ?? 0) / 3)) : this.patched(e);
     if (made === null) return null;
-    this.last = { ...made, path: e.path, version: e.version };
+    this.last = { ...made, path: e.path };
     return made;
   }
 
@@ -66,7 +72,7 @@ export class Renderings {
    * what a tab shown again fills the preview with. */
   get current(): Rendering | null {
     const last = this.last;
-    return last === null ? null : rendering(last.html, last.blocks, last.inner ?? null);
+    return last === null ? null : rendering(last.version, last.filter, last.html, last.blocks, last.inner ?? null);
   }
 
   /** Forgets the rendering (its document is too large to preview). */
@@ -92,6 +98,6 @@ export class Renderings {
     // each piece's inner blocks: those of the kept ones, the patch's
     const inner = old.inner ?? Array.from({ length: pieces }, () => []);
     const added = innerGroups(e.inner, between.length / 3) ?? Array.from({ length: between.length / 3 }, () => []);
-    return rendering(old.html.slice(0, headEnd) + e.html + old.html.slice(tailStart), blocks, [...inner.slice(0, head), ...added, ...inner.slice(pieces - tail)]);
+    return rendering(e.version, e.filter ?? old.filter, old.html.slice(0, headEnd) + e.html + old.html.slice(tailStart), blocks, [...inner.slice(0, head), ...added, ...inner.slice(pieces - tail)]);
   }
 }

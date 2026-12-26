@@ -679,6 +679,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/library/{*path}", get(library_file))
         .route("/output/{*path}", get(output_image))
         .route("/live/{*path}", get(live_output))
+        .route("/tree/{*path}", get(note_trees))
         .route("/attach", post(attach));
     #[cfg(feature = "site-view")]
     let app = app
@@ -839,6 +840,17 @@ const PREVIEW_CSP: &str = "default-src 'none'; img-src 'self' blob:; style-src '
 const FRAME_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; \
      style-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'; \
      frame-ancestors 'self'";
+/// The sealed frame that runs filters (`assets/runner-frame-….html`;
+/// DESIGN, "Filters in a sealed frame"): scripts and WebAssembly, with no
+/// origin, one Worker made of its own text (which has this policy too), and
+/// nothing in or out. Its own `<meta>` policy adds the hash of its script.
+const RUNNER_CSP: &str = "sandbox allow-scripts; default-src 'none'; \
+     script-src 'unsafe-inline' 'wasm-unsafe-eval'; worker-src blob:; base-uri 'none'; \
+     form-action 'none'; frame-ancestors 'self'";
+/// The filters' frame's file, as the build names it.
+fn is_runner_frame(rel: &str) -> bool {
+    built_page(rel, "assets/runner-frame-")
+}
 /// The sealed frame's file, as the build names it.
 fn is_figure_frame(rel: &str) -> bool {
     built_page(rel, "assets/figure-frame-")
@@ -1129,6 +1141,7 @@ fn content_type(path: &Path) -> &'static str {
     match ext.as_str() {
         "html" => "text/html; charset=utf-8",
         "js" | "mjs" => "text/javascript; charset=utf-8",
+        "wasm" => "application/wasm",
         "css" => "text/css; charset=utf-8",
         "json" | "map" => "application/json",
         "md" | "markdown" | "txt" => "text/plain; charset=utf-8",
@@ -1259,6 +1272,53 @@ async fn output_image(
     res
 }
 
+/// `GET /tree/PATH`: the open note's blocks as pandoc's JSON, a line for
+/// each piece of its last rendering, whose version is in `x-panda-version`
+/// (DESIGN, "Filters in the preview"): what the page's filters are given.
+/// Asked for once when a note is opened; then typing sends what changed.
+async fn note_trees(
+    State(state): State<Arc<AppState>>,
+    UrlPath(path): UrlPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let file = match state.docs.library().resolve_document(&path) {
+        Ok((file, _)) => file,
+        Err(e) => return refusal(&e),
+    };
+    let docs = state.docs.clone();
+    let gzip = ui::accepts_gzip(&headers);
+    let made = tokio::task::spawn_blocking(move || {
+        let (version, trees) = docs.trees(&file)?;
+        // (five times the size of the HTML, and a tenth when compressed)
+        Some(match gzip.then(|| ui::gzipped(trees.as_bytes())) {
+            Some(Ok(z)) => (version, true, z),
+            _ => (version, false, trees.into_bytes()),
+        })
+    });
+    let Some((version, zipped, bytes)) = made.await.ok().flatten() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut res = axum::body::Body::from(bytes).into_response();
+    let h = res.headers_mut();
+    if zipped {
+        h.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(LIBRARY_CSP),
+    );
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        HeaderName::from_static("x-panda-version"),
+        HeaderValue::from(version),
+    );
+    res
+}
+
 /// `GET /live/PATH?cell=N&hash=H`: what a live opening of the cell `N` of
 /// the open notebook `PATH` hands its frame (2026-11-28; DESIGN, "Live
 /// outputs"), as JSON (`{"before": [...], "outputs": [...]}`, each
@@ -1364,6 +1424,7 @@ impl Interface {
             "preview.html" => Some(PREVIEW_CSP),
             rel if is_figure_frame(rel) => Some(FRAME_CSP),
             rel if is_live_frame(rel) => Some(LIVE_CSP),
+            rel if is_runner_frame(rel) => Some(RUNNER_CSP),
             _ => None,
         };
         match library::confine(&self.root, rel) {

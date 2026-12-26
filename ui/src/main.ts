@@ -27,6 +27,7 @@ import { FileActions, nearest } from "./fileops";
 import { FilePlaces } from "./places";
 import { Filter, QuickOpen } from "./finder";
 import { focusBack, followFocus, here } from "./focus";
+import { Filtering } from "./filtering";
 import { Follow } from "./follow";
 import { TableEditor, tableButton } from "./grid";
 import { GroupView } from "./groupview";
@@ -196,6 +197,8 @@ const preview = new Preview(
   () => following.previewChanged(),
   () => following.previewMoved(),
 );
+/** The notes that filters go over before they are shown. */
+const filtering = new Filtering(preview, (tab, words) => groupView.notice(tab as Tab, "filters", words));
 const following = new Follow(preview, element<HTMLIFrameElement>("preview"));
 const look = new Look(layout, preview, {
   bar: element("bar"),
@@ -816,7 +819,7 @@ function updateSite(): void {
     // the preview again, from the note's last rendering (not filled while
     // the Site view showed)
     const r = tab.renderings.current;
-    if (r !== null) preview.show(tab.path, r.html, r.blocks, undefined, r.inner);
+    if (r !== null) filtering.show(tab, r);
     following.previewChanged();
   }
   menusChanged();
@@ -850,7 +853,7 @@ const power = new Power(
  * place a tab is put on screen, and taken off it again. */
 const groupView = new GroupView(tabs.focused, {
   editor: editorBox,
-  preview,
+  preview: filtering,
   following,
   contents,
   power,
@@ -3116,7 +3119,7 @@ conn.onEvent((e) => {
       if (r === null) void conn.request({ t: "render", path: e.path }).catch(() => {});
       // (kept by the tab while the Site view is in the preview's place:
       // the preview is filled from it when it shows again)
-      else if (shown && siteView.showing === null) preview.show(e.path, r.html, r.blocks, e.keep, r.inner);
+      else if (shown && siteView.showing === null) filtering.show(tab, r, e);
       break;
     }
     case "outputs":
@@ -3143,7 +3146,7 @@ conn.onEvent((e) => {
       }
       if (e.preview) {
         tab.renderings.clear();
-        if (shown) preview.clear();
+        if (shown) filtering.clear();
       }
       groupView.notice(tab, "unshown", e.styling || e.preview ? e.message : "");
       break;

@@ -293,6 +293,11 @@ export class BlockMap {
       floor = Math.max(box.bottom + scrollY, top);
       placed.push({ ...r, top, bottom: floor });
     }
+    // (a range left in the body, and it stays until it is collected, makes
+    // WebKit walk the body's children at every change of them: 1,250 of
+    // 20,000 paragraphs replaced took 740 ms, and 1 ms without it)
+    range.setStart(this.doc, 0);
+    range.collapse(true);
     // a first block on the first line begins at the very top (above the
     // page's padding), so that the top of both panes is line 1
     if (placed[0]?.first === 1) placed[0].top = 0;

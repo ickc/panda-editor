@@ -285,6 +285,12 @@ async fn start_any(
         "<!doctype html><title>l</title>",
     )
     .unwrap();
+    // the filters' frame (DESIGN, "Filters in a sealed frame")
+    std::fs::write(
+        ui.path().join("assets/runner-frame-0123456789ab.html"),
+        "<!doctype html><title>r</title>",
+    )
+    .unwrap();
     std::fs::write(
         ui.path().join("assets/other-0123456789ab.html"),
         "<!doctype html><title>o</title>",

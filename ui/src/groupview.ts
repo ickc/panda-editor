@@ -29,10 +29,10 @@
 import type { ViewUpdate } from "@codemirror/view";
 
 import type { Contents } from "./contents";
+import type { Filtering } from "./filtering";
 import type { Follow } from "./follow";
 import type { NoticeLine } from "./notices";
 import type { Power } from "./power";
-import type { Preview } from "./preview";
 import type { Kind } from "./protocol";
 import type { Tab } from "./tab";
 import type { TabGroup } from "./tabs";
@@ -41,7 +41,7 @@ import type { TabGroup } from "./tabs";
 export interface GroupPlace {
   /** Where the tab's editor goes (`#editor`). */
   editor: HTMLElement;
-  preview: Pick<Preview, "show" | "clear">;
+  preview: Pick<Filtering, "show" | "clear">;
   following: Pick<Follow, "attach" | "detach" | "isOn" | "editorUpdated" | "previewLine" | "restorePreview">;
   contents: Pick<Contents, "attach" | "editorUpdated">;
   power: Pick<Power, "show">;
@@ -100,7 +100,7 @@ export class GroupView {
     p.power.show(tab);
     const r = tab.renderings.current;
     if (r !== null) {
-      p.preview.show(tab.path, r.html, r.blocks, undefined, r.inner);
+      p.preview.show(tab, r);
       if (!p.following.isOn && tab.previewLine !== null) p.following.restorePreview(tab.previewLine);
     }
     tab.notices.raiseOn(p.line);

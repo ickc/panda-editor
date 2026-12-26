@@ -20,6 +20,7 @@ import type { StateEffect } from "@codemirror/state";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
 
 import type { Session } from "./editor";
+import type { Filtered } from "./filtering";
 import { Folds } from "./folds";
 import { Notices } from "./notices";
 import { KernelState } from "./power";
@@ -30,6 +31,8 @@ import { Stylings } from "./spans";
 export class Tab {
   /** The preview's HTML, as the core's patches make it. */
   readonly renderings = new Renderings();
+  /** What the note's filters made of the last of them shown. */
+  filtered: Filtered | null = null;
   /** The text's styling's tokens, likewise. */
   readonly stylings = new Stylings();
   /** Contents' folded headings. */

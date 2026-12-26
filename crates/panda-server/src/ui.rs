@@ -31,6 +31,7 @@ pub struct Cached {
 fn compressible(content_type: &str) -> bool {
     content_type.starts_with("text/")
         || content_type.starts_with("application/json")
+        || content_type == "application/wasm"
         || content_type.starts_with("image/svg")
 }
 
@@ -88,7 +89,15 @@ impl Cache {
     }
 }
 
-fn accepts_gzip(headers: &HeaderMap) -> bool {
+/// `bytes` compressed, quickly rather than well.
+pub fn gzipped(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+    use std::io::Write;
+    let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    z.write_all(bytes)?;
+    z.finish()
+}
+
+pub fn accepts_gzip(headers: &HeaderMap) -> bool {
     headers
         .get_all(header::ACCEPT_ENCODING)
         .iter()
