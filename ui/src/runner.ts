@@ -44,13 +44,28 @@ export interface Step {
  *   a filter is given (DESIGN)
  * - `failed`: it ended with an error (`code`)
  * - `broke`: a fault in it (its memory at its bound, too)
+ * - `moved`: it took blocks out of their place (a note's pass)
  * - `too much`: it wrote more than is taken
  * - `too long`: it was ended */
-export type Why = "not fetched" | "not a filter" | "failed" | "broke" | "too much" | "too long";
+export type Why = "not fetched" | "not a filter" | "failed" | "broke" | "moved" | "too much" | "too long";
 
 /** What the filters said (their error output), in their order, as text of
  * theirs; `at`: which of them did not do it. */
 export type Result = { ok: true; out: Uint8Array; said: string[] } | { ok: false; why: Why; at: number; code: number; said: string[] };
+
+/** A piece of a note as HTML, and the bodies of its footnotes. */
+export interface NotePiece {
+  html: string;
+  notes: string[];
+}
+
+/** What a pass over a note says (frame/note-worker.js): which pieces came
+ * out otherwise, their HTML, how many footnotes each piece has, the
+ * footnotes' section, the raw HTML for the page's head; `same`: whether the
+ * piece typed in comes out alone as in the note. */
+export type NoteAnswer =
+  | { why: null; same: boolean | null; changed: number[]; html: string[]; notes: number[]; end: string; head: string[] }
+  | { why: Why; at: number; said: string[] };
 
 type Answer = Record<string, unknown>;
 
@@ -62,7 +77,7 @@ export class Runner {
   private readonly kept = new Map<string, Uint8Array<ArrayBuffer>>();
   private last: Promise<unknown> = Promise.resolve();
   private nextId = 1;
-  private waiting: { id: number; done: (a: Answer | null) => void } | null = null;
+  private waiting: { id: number; done: (a: Answer | null) => void; early?: (a: Answer) => void } | null = null;
   private started: ((ok: boolean) => void) | null = null;
 
   constructor(private readonly runTime = RUN_TIME) {
@@ -71,15 +86,50 @@ export class Runner {
 
   /** Runs `steps` on `input`, each on what the one before gave. */
   run(steps: readonly Step[], input: Uint8Array): Promise<Result> {
-    const r = this.last.then(() => this.now(steps, input));
+    return this.queued(() => this.now(steps, input));
+  }
+
+  /** A pass over the note the Worker keeps (`message`: note-worker.js's),
+   * its HTML written by `writer`; `early`: the piece typed in, if it is made
+   * before the rest. */
+  note(steps: readonly Step[], writer: Step, message: Record<string, unknown>, early?: (made: NotePiece) => void): Promise<NoteAnswer> {
+    return this.queued(async () => {
+      const a = await this.asked(steps, writer, message, early && ((a) => isPiece(a["made"]) && early(a["made"])));
+      if (a["why"] !== null) return a as NoteAnswer;
+      const list = (x: unknown, type: string): boolean => Array.isArray(x) && x.every((v) => typeof v === type);
+      const fits = list(a["changed"], "number") && list(a["html"], "string") && list(a["notes"], "number") && list(a["head"], "string") && typeof a["end"] === "string";
+      return fits ? (a as NoteAnswer) : { why: "broke", at: 0, said: [] };
+    });
+  }
+
+  /** One piece through `steps` by itself, as HTML; null: not made. */
+  alone(steps: readonly Step[], writer: Step, message: Record<string, unknown>): Promise<NotePiece | null> {
+    return this.queued(async () => {
+      const a = await this.asked(steps, writer, message);
+      return a["why"] === null && isPiece(a["made"]) ? a["made"] : null;
+    });
+  }
+
+  private queued<T>(what: () => Promise<T>): Promise<T> {
+    const r = this.last.then(what);
     this.last = r.catch(() => {});
     return r;
   }
 
-  private async now(steps: readonly Step[], input: Uint8Array): Promise<Result> {
-    const not = (why: Why, at: number, code = 0, said: string[] = []): Result => ({ ok: false, why, at, code, said });
-    if (steps.length === 0) return { ok: true, out: input, said: [] };
-    if (!(await this.open())) return not("not fetched", 0);
+  private async asked(steps: readonly Step[], writer: Step, message: Record<string, unknown>, early?: (a: Answer) => void): Promise<Answer> {
+    const not = await this.load([...steps, writer]);
+    if (not !== null) return { ...not, said: [] };
+    const given = steps.map((s) => ({ key: s.key, args: ["filter", ...s.args], env: s.env }));
+    const a = await this.ask({ ...message, steps: given, writer: writer.key, limits: LIMITS }, this.runTime, early);
+    if (a !== null) return a;
+    await this.restart();
+    return { why: "too long", at: 0, said: [] };
+  }
+
+  /** The frame there, and its Worker with every one of `steps`; or why
+   * not. */
+  private async load(steps: readonly Step[]): Promise<{ why: Why; at: number } | null> {
+    if (!(await this.open())) return { why: "not fetched", at: 0 };
     for (const [at, s] of steps.entries()) {
       if (this.loaded.has(s.key)) continue;
       let bytes = this.kept.get(s.key);
@@ -88,20 +138,28 @@ export class Runner {
         try {
           whole = await s.bytes();
         } catch {
-          return not("not fetched", at);
+          return { why: "not fetched", at };
         }
         const bound = withMemoryBound(whole, MEMORY / PAGE);
-        if (bound === null) return not("not a filter", at);
+        if (bound === null) return { why: "not a filter", at };
         this.kept.set(s.key, (bytes = bound));
       }
       const a = await this.ask({ load: s.key, bytes }, LOAD_TIME);
       if (a === null) {
         await this.restart();
-        return not("too long", at);
+        return { why: "too long", at };
       }
-      if (a["why"] !== null) return not("not a filter", at);
+      if (a["why"] !== null) return { why: "not a filter", at };
       this.loaded.add(s.key);
     }
+    return null;
+  }
+
+  private async now(steps: readonly Step[], input: Uint8Array): Promise<Result> {
+    const not = (why: Why, at: number, code = 0, said: string[] = []): Result => ({ ok: false, why, at, code, said });
+    if (steps.length === 0) return { ok: true, out: input, said: [] };
+    const missing = await this.load(steps);
+    if (missing !== null) return not(missing.why, missing.at);
     const a = await this.ask({ steps: steps.map((s) => ({ key: s.key, args: ["filter", ...s.args], env: s.env })), input, limits: LIMITS }, this.runTime);
     if (a === null) {
       await this.restart();
@@ -162,7 +220,7 @@ export class Runner {
   }
 
   /** The Worker's answer to `message`; null: none within `time`. */
-  private ask(message: Record<string, unknown>, time: number): Promise<Answer | null> {
+  private ask(message: Record<string, unknown>, time: number, early?: (a: Answer) => void): Promise<Answer | null> {
     const id = this.nextId++;
     return new Promise((resolve) => {
       const done = (a: Answer | null): void => {
@@ -171,7 +229,7 @@ export class Runner {
         resolve(a);
       };
       const timer = setTimeout(() => done(null), time);
-      this.waiting = { id, done };
+      this.waiting = { id, done, ...(early && { early }) };
       this.frame?.contentWindow?.postMessage({ ...message, id }, "*");
     });
   }
@@ -183,6 +241,13 @@ export class Runner {
     const a = m as Answer;
     if (a["ready"] === true) this.started?.(true);
     else if (a["dead"] === true) this.waiting?.done(null);
-    else if (this.waiting !== null && a["id"] === this.waiting.id) this.waiting.done(a);
+    else if (this.waiting !== null && a["id"] === this.waiting.id) {
+      if (a["early"] === true) this.waiting.early?.(a);
+      else this.waiting.done(a);
+    }
   }
+}
+
+function isPiece(x: unknown): x is NotePiece {
+  return typeof x === "object" && x !== null && typeof (x as NotePiece).html === "string" && Array.isArray((x as NotePiece).notes);
 }

@@ -711,6 +711,17 @@ pub enum Message {
         keep: Option<[u32; 2]>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gap: Option<u32>,
+        /// The filters the page puts the note through before it shows it
+        /// (DESIGN, "Filters in the preview"; added 2026-12-26); absent:
+        /// none, and in a patch, the same as before. The trees of a whole
+        /// rendering's pieces are `GET /tree/PATH`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<FilterBy>,
+        /// In a patch of a note that has filters, the trees of the pieces
+        /// between (`render::Filtered`); absent when they are too large to
+        /// send here: the page then asks for them all.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        trees: Vec<String>,
     },
     /// That version is on disk. `endings` is there when this save wrote a
     /// file of mixed line endings with one ending (integrity rule 4: "the
@@ -1408,6 +1419,16 @@ pub struct CellShown {
     pub run: Option<CellRun>,
 }
 
+/// The filters a note's preview goes through (DESIGN, "Filters in the
+/// preview").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilterBy {
+    /// Their names, in their order.
+    pub run: Vec<String>,
+    /// The note's metadata, as pandoc's JSON.
+    pub meta: String,
+}
+
 /// One output of a code cell, as the page shows it (`outputs`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShownOutput {
@@ -1868,6 +1889,8 @@ mod tests {
             base: None,
             keep: None,
             gap: None,
+            filter: None,
+            trees: Vec::new(),
         };
         assert_eq!(
             m.to_json(),
@@ -2193,6 +2216,8 @@ mod tests {
                 base: None,
                 keep: None,
                 gap: None,
+                filter: None,
+                trees: Vec::new(),
             },
             Message::Rendered {
                 path: "a.md".into(),
@@ -2203,6 +2228,8 @@ mod tests {
                 base: Some(3),
                 keep: Some([1, 1]),
                 gap: Some(0),
+                filter: None,
+                trees: Vec::new(),
             },
             Message::Styled {
                 path: "a.md".into(),

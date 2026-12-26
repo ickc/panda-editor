@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
-    "build": "npm run check && vite build",
+    "filters": "node filters.mjs",
+    "build": "npm run filters && npm run check && vite build",
     "dev": "vite"
   },
   "dependencies": {

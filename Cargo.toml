@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/panda-core", "crates/panda-server", "crates/panda-gitmem", "crates/panda-keychain", "crates/panda-windows"]
+members = ["crates/panda-core", "crates/panda-server", "crates/panda-gitmem", "crates/panda-keychain", "crates/panda-pieces", "crates/panda-windows"]
 # the macOS and iOS applications: workspaces of their own, built on the Mac
 # only
 exclude = ["crates/panda-app", "crates/panda-ios"]

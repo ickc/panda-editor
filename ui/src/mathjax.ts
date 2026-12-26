@@ -241,12 +241,12 @@ export class MathJaxRenderer implements MathRenderer {
 
   begin(): void {
     // the begingroup package's own reset: definitions made since are gone
-    this.typeset("\\begingroupSandbox", false, document, { prefix: "", counter: 0, labels: new Map() });
+    this.typeset("\\begingroupSandbox", false, document, { counter: 0, labels: new Map() });
   }
 
   typeset(tex: string, display: boolean, doc: Document, at: Numbering): Typeset {
     const tags = this.tags;
-    tags.formatNumber = (n) => `${at.prefix}${n}`;
+    tags.formatNumber = (n) => String(n);
     tags.allCounter = at.counter;
     tags.allLabels = Object.fromEntries(at.labels);
     tags.allIds = {};

@@ -27,3 +27,10 @@ declare module "@joplin/turndown-plugin-gfm" {
   export const tables: TurndownService.Plugin;
   export const taskListItems: TurndownService.Plugin;
 }
+
+// The programs of the preview's filters that Panda ships, by name: each
+// one's address (vite.config.ts, filters.mjs).
+declare module "virtual:filters" {
+  const addresses: Record<string, string>;
+  export default addresses;
+}

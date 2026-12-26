@@ -19,8 +19,6 @@ export interface EquationLabel {
 
 /** Where a formula sits in the document's numbering. */
 export interface Numbering {
-  /** What comes before an automatic number (`2.`: pandoc-xref's xref.js). */
-  prefix: string;
   /** Automatic equation numbers used before it. */
   counter: number;
   /** The labels it may refer to (`\ref`, `\eqref`): those defined

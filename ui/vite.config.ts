@@ -161,7 +161,7 @@ function runnerFrame(): Plugin {
   const id = "virtual:runner-frame";
   const make = (): { name: string; html: string } => {
     const read = (f: string): string => readFileSync(join(import.meta.dirname, "frame", f), "utf8");
-    const script = `const WORKER=${JSON.stringify(read("runner-worker.js"))};\n${read("runner.js")}`;
+    const script = `const WORKER=${JSON.stringify(read("runner-worker.js") + read("note-worker.js"))};\n${read("runner.js")}`;
     if (/<\/?script|<!--/i.test(script)) throw new Error('the runner holds "<script", "</script" or "<!--": it cannot be put inline');
     const hash = createHash("sha256").update(script).digest("base64");
     const policy = `default-src 'none'; script-src 'sha256-${hash}' 'wasm-unsafe-eval'; worker-src blob:; base-uri 'none'; form-action 'none'`;
@@ -190,20 +190,29 @@ function runnerFrame(): Plugin {
   };
 }
 
-/** `xref.css`: what the preview's numbers and references look like, from
- * pandoc-xref, whose script counts them (DESIGN, "Cross-references"). */
-function crossReferences(): Plugin {
-  const css = (): string => readFileSync(join(import.meta.dirname, "../../pandoc-xref/preview/xref.css"), "utf8");
+/** The programs the sealed frame runs that Panda ships (DESIGN, "Filters in
+ * the preview"), as `filters.mjs` built them: `virtual:filters`, each one's
+ * address (named by its bytes, so that a browser keeps it). */
+function shippedFilters(): Plugin {
+  const id = "virtual:filters";
+  const files = (): { name: string; address: string; bytes: Buffer }[] =>
+    ["pandoc-xref", "panda-pieces"].map((name) => {
+      const bytes = readFileSync(join(import.meta.dirname, "filters", `${name}.wasm`));
+      return { name, address: `assets/${name}-${createHash("sha256").update(bytes).digest("hex").slice(0, 16)}.wasm`, bytes };
+    });
   return {
-    name: "cross-references",
+    name: "shipped-filters",
+    resolveId: (source) => (source === id ? "\0" + id : null),
+    load: (source) => (source === "\0" + id ? `export default ${JSON.stringify(Object.fromEntries(files().map((f) => [f.name, f.address])))};` : null),
     generateBundle() {
-      this.emitFile({ type: "asset", fileName: "xref.css", source: css() });
+      for (const f of files()) this.emitFile({ type: "asset", fileName: f.address, source: f.bytes });
     },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
-        if (req.url !== "/xref.css") return next();
-        res.setHeader("Content-Type", "text/css; charset=utf-8");
-        res.end(css());
+        const f = files().find((f) => req.url === `/${f.address}`);
+        if (f === undefined) return next();
+        res.setHeader("Content-Type", "application/wasm");
+        res.end(f.bytes);
       });
     },
   };
@@ -282,7 +291,7 @@ export default defineConfig({
   // every address relative to the page's own, so that it works under a
   // secret path too (the macOS application's window: src/address.ts)
   base: "./",
-  plugins: [figureFrame(), liveFrame(), runnerFrame(), crossReferences(), shippedPackages()],
+  plugins: [figureFrame(), liveFrame(), runnerFrame(), shippedFilters(), shippedPackages()],
   resolve: {
     alias: [
       // MathJax's SVG output imports its default font through this name:

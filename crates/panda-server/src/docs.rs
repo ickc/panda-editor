@@ -44,8 +44,8 @@ use panda_core::files::{self, OpError};
 use panda_core::history::{self, History, LinkedNote, Origin};
 use panda_core::notebook::Notebook;
 use panda_core::protocol::{
-    Answer, CellShown, ErrorCode, FileEntry, KernelInfo, KernelState, LinkCount, LinksChanged,
-    LinksMode, Message, Removal, RenameInfo, Trust, Update, VersionInfo,
+    Answer, CellShown, ErrorCode, FileEntry, FilterBy, KernelInfo, KernelState, LinkCount,
+    LinksChanged, LinksMode, Message, Removal, RenameInfo, Trust, Update, VersionInfo,
 };
 use panda_core::render::{self, Extensions};
 use panda_core::shown::{self, Shown};
@@ -100,6 +100,10 @@ pub const KEEP: usize = 1000;
 /// 40 MB since 2026-11-28 (32 before): room for an opening at the bounds
 /// below, 20 + 4 + 10 MB, and the rest.
 pub const OUTBOX_LIMIT: usize = 40 << 20;
+
+/// The most trees, in bytes, that a patch carries for the page's filters
+/// (`Message::Rendered::trees`): a key's are a few kilobytes.
+const TREES_MAX: usize = 1_000_000;
 
 /// The most a document's opening may send of its text, as JSON: a 16 MB
 /// file of quotes or control characters is far more as sent. Above it the
@@ -2145,6 +2149,17 @@ impl Docs {
         doc.output_image(cell, output, mime, hash)
     }
 
+    /// The trees of the pieces of the open note `file` as last rendered,
+    /// a line for each, and the version they are of (`GET /tree/`; DESIGN,
+    /// "Filters in the preview"); `None` when it is not open or goes
+    /// through no filter.
+    pub fn trees(&self, file: &Path) -> Option<(u64, String)> {
+        let doc = lock(&self.open).get(file).cloned()?;
+        let s = lock(&doc.state);
+        let (version, r) = s.rendered.as_ref()?;
+        Some((*version, r.filtered.as_ref()?.trees.join("\n")))
+    }
+
     /// What a live opening of a cell of the open notebook `file` hands
     /// its frame (`GET /live/`; DESIGN, "Live outputs"): refused, before
     /// anything is read, in a library that is not trusted; `Ok(None)` when
@@ -4093,10 +4108,18 @@ impl Doc {
             // Every follower was sent the last rendering (on opening the
             // document, or when it was made), so what changed since is
             // enough: typing changes a block or two of a long document.
-            let patch = s
+            let mut patch = s
                 .rendered
                 .as_ref()
                 .and_then(|(base, old)| render::patch(old, &r).map(|p| (*base, p)));
+            // (its filters' metadata only when it changed)
+            let was = s.rendered.as_ref().and_then(|(_, old)| filter_by(old));
+            let meta = filter_by(&r).filter(|now| Some(now) != was.as_ref());
+            // (a paste of a book: the page asks for the trees instead)
+            let trees = (patch.as_mut())
+                .map(|(_, p)| std::mem::take(&mut p.trees))
+                .filter(|t| t.iter().map(String::len).sum::<usize>() <= TREES_MAX)
+                .unwrap_or_default();
             s.broadcast(|path| match &patch {
                 Some((base, p)) => Message::Rendered {
                     path: path.to_string(),
@@ -4107,6 +4130,8 @@ impl Doc {
                     base: Some(*base),
                     keep: Some(p.keep),
                     gap: Some(p.gap),
+                    filter: meta.clone(),
+                    trees: trees.clone(),
                 },
                 None => whole(path, version, &r),
             });
@@ -4488,7 +4513,17 @@ fn whole(path: &str, version: u64, r: &render::Rendered) -> Message {
         base: None,
         keep: None,
         gap: None,
+        filter: filter_by(r),
+        trees: Vec::new(),
     }
+}
+
+/// The filters of a rendering, as its event names them.
+fn filter_by(r: &render::Rendered) -> Option<FilterBy> {
+    r.filtered.as_ref().map(|f| FilterBy {
+        run: f.run.clone(),
+        meta: f.meta.clone(),
+    })
 }
 
 #[cfg(test)]

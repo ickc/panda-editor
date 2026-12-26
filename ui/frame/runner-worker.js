@@ -171,6 +171,10 @@ self.onmessage = (e) => {
     self.postMessage({ id: m.id, why });
     return;
   }
+  if (m.note !== undefined) {
+    noteMessage(m, (answer) => self.postMessage({ id: m.id, ...answer }));
+    return;
+  }
   // each filter's output is the next one's input
   let input = m.input;
   const said = [];

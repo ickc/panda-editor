@@ -548,6 +548,7 @@ A key in a long note sends some hundred bytes.
 - `GET /` and the interface's files, with an `ETag`; those under `assets/` carry a hash in their names and are immutable, the rest `no-cache`.
 - `GET /library/PATH`: a file of the library, for the preview's images, under a policy of `sandbox`.
 - `GET /output/PATH?cell&output&type&hash`: an image of an open notebook's outputs, only when that output has that hash, served as `image/…` alone.
+- `GET /tree/PATH` ("Filters in the preview"): an open note's blocks as pandoc's JSON.
 - `GET /live/PATH?cell&hash` ("Live outputs"); `/site/CAP/` ("The Site view"); `/engine/` ("The Site view in the App Store build").
 - `POST /attach` ("Images pasted or dropped"); `GET /healthz`.
 
@@ -650,22 +651,44 @@ With `xref` or `amsthm` in its header, a note's figures, tables, equations, list
 A note that has neither is read as before: `@` is a citation.
 A note of a para site is numbered without them when the site's `parasite.toml` has `pandoc-xref` among its filters, since that is how it will be published; the `xref` and `amsthm` of the site's `metadata-file` then hold for a note that has none (`site.rs` in panda-core; the files are only read, so a restricted library's too).
 
-**A number is never in the HTML that the core sends.**
-One figure added at the top would otherwise change every block after it, so the patch, the new nodes and their formulas would grow with the note.
-pandoc-xref's `Page` writes each block from the block and the header alone: an empty place where a number goes, and attributes that say what is counted, within which headings, and what is cited.
-pandoc-xref's `preview/xref.js`, built into the page with its `xref.css`, walks these in the document's order after each change, counts, and writes the numbers that are not what is there.
-This is before the page is painted, so no wrong number is seen, and outside the blocks' keys, so no block is made again for its number.
+**The numbers are pandoc-xref's own**: the filter that numbers the published page goes over the preview too ("Filters in the preview"), so the two cannot differ, and Panda has no code that counts.
+An equation's number is in its TeX or beside it, a reference is a link, and the styles they need come with them, as in the filter's HTML anywhere.
+`e2e/tests/xref.spec.ts` has a document of every kind.
 
-- **Equations** go to MathJax as `equation` with a `\label`, and MathJax numbers them.
-  `xref.js` says what comes before a number (`2.`), the typesetter starts its count again where that changes, and the references are written when the labels are known; until then they show `?`.
-- **A title** (`\nameref`, or a reference to a heading without a number) is copied by `xref.js` from the heading or the caption, with no note, link or id in it.
-  A formula in it is copied again once it is typeset.
-- **An equation in raw TeX** (`\begin{align}`) is counted too: MathJax numbers it, in the same count.
-- **A citation** is sent twice, as it was written and with places for the names and numbers, and the style sheet shows one: the second when every id in it is in the note.
-- The counting is pandoc-xref's, written a second time, and kept beside the first with its tests; `e2e/tests/xref.spec.ts` has a document of every kind.
-- **No other filter's script is run in the page**: it would have all that the editor may do.
-- It costs a key 4 ms in a note of 2,500 blocks and 18 ms in one of 10,000 with 3,000 references (Chromium).
 - Not done: a notebook's numbers, a heading's number before it, a reference in the title.
+
+## Filters in the preview
+
+A note's preview can go through pandoc filters built as WebAssembly, which run in the page's sealed frame ("Filters in a sealed frame").
+A filter is an ordinary one and declares nothing: the same program makes the published page.
+`pandoc-xref` is the only one so far, and is shipped with Panda (`ui/filters.mjs` builds it from the folder beside this repository).
+
+**The core sends the note without its filters**, so that a block's HTML never depends on another block and a patch stays small, and beside it what filters read:
+
+- `rendered` names the filters and carries the note's metadata (`filter`), and a patch the blocks of the pieces it brings, as pandoc's JSON (`trees`).
+- `GET /tree/PATH` gives every piece's blocks, a line for each, with the version they are of: asked once when a note is opened.
+  It is about five times the HTML, a tenth when compressed, so it is not part of a message.
+
+**The frame's Worker keeps the note** (`ui/frame/note-worker.js`), and says after a pass only which pieces came out otherwise.
+
+- Before each piece goes a raw block of a format that no filter knows, its name random: what comes out between two of them came of that piece.
+  Of 22 filters tried, 19 do the same work with them there; one that moves blocks about is refused for now, with a sentence.
+- What changed is written as HTML by pandadown, in the same Worker (`crates/panda-pieces`), with its footnotes numbered from those before it; the footnotes' section is put together from all of them.
+- `ui/tests/notefilters.test.mjs`: after any edits, what the Worker has is the note opened anew.
+
+**Two passes after a key** (`ui/src/filtering.ts`), so that typing does not wait for a long note:
+
+1. **The piece typed in, alone and at once**, in a Worker of its own, if that piece is one that comes out alone as it does within the note.
+   The Worker finds that out from the text before the key; nobody says it.
+2. **The whole note behind it**, the newest text only: the numbers and the references.
+
+- What is shown stays until there is something newer, and only pieces that differ are made again, wherever they are.
+  A formula in a piece made again keeps its drawing.
+- A note opened waits for its filters for a second at most, then is shown without them until they are done.
+  A tab keeps what they made, so it shows at once when it is turned to.
+- **A filter that fails** leaves the preview as it is without it, and the status line says which and why.
+- Of the raw HTML that filters put into a page's head, the preview takes the `<style>`s and nothing else.
+  The rest of their work is a note's HTML, which the preview trusts no more than any ("Security rules").
 
 ## A key's time in a large document
 
@@ -1510,7 +1533,7 @@ So the session sends a `kernel_info_request` every 500 ms until an IOPub message
 ## Filters in a sealed frame
 
 A pandoc filter built as WebAssembly (`wasm32-wasip1`: a program that takes a document's JSON and gives it changed) can be run by the page, on every platform alike and with no pandoc (`ui/src/runner.ts`).
-**Nothing uses it yet**: it is the first part of plugins.
+The preview's filters run so ("Filters in the preview").
 
 - **Where.**
   A Worker of one hidden frame, `sandbox="allow-scripts"`, made when a filter is first run.
