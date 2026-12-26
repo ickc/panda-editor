@@ -91,19 +91,27 @@ impl Own {
         &self.hosts
     }
 
-    /// The user when an address names none.
+    /// The user when an address names none; empty: not known.
     pub fn user(&self) -> &str {
         &self.user
     }
+
+    /// The user of a repository's address: `git`, as the hosts of
+    /// repositories have it, where neither it nor the system names one.
+    fn repository_user(&self, named: Option<&str>) -> String {
+        let user = named.unwrap_or(&self.user);
+        if user.is_empty() { "git" } else { user }.to_string()
+    }
 }
 
-/// The local user's name, as `ssh` takes it when an address names none.
+/// The local user's name, as `ssh` takes it when an address names none;
+/// empty where the system does not say.
 pub fn local_user() -> String {
     ["USER", "LOGNAME"]
         .iter()
         .filter_map(|k| std::env::var(k).ok())
         .find(|u| !u.is_empty())
-        .unwrap_or_else(|| "git".to_string())
+        .unwrap_or_default()
 }
 
 /// The algorithms Panda accepts, the host's key types it already knows for
@@ -608,7 +616,7 @@ fn connect(
 ) -> io::Result<Handle<Client>> {
     let a: Address = session.address().clone();
     let port = a.port.unwrap_or(22);
-    let user = a.user.clone().unwrap_or_else(|| own.user.clone());
+    let user = own.repository_user(a.user.as_deref());
     let key = match own.key.private() {
         Ok(k) => k,
         Err(why) => {
@@ -685,7 +693,7 @@ fn connect(
     match opened {
         Ok(h) => Ok(h),
         Err(o) => {
-            let user = a.user.clone().unwrap_or_else(|| own.user.clone());
+            let user = own.repository_user(a.user.as_deref());
             session.failed(opening_failure(o, &a.host, port, &seen, &user));
             drop_link(session);
             Err(io::Error::other("the connection could not be made"))

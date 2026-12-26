@@ -1201,7 +1201,9 @@ mod own_ssh {
             return;
         };
         let two = Two::new("exit 1");
-        let me = std::env::var("USER").unwrap_or_else(|_| panda_core::git::own::local_user());
+        // (not `USER`, which a container may not set)
+        let me = Command::new("id").arg("-un").output().unwrap().stdout;
+        let me = String::from_utf8(me).unwrap().trim().to_string();
         let w = Window::with(&two, &["--own-ssh", &me]);
         let key = w.state().await["key"].as_str().unwrap().to_string();
         let d = two.dir.path().display();
