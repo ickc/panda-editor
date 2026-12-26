@@ -335,7 +335,9 @@ export class Follow {
       this.resting ??= setTimeout(() => {
         this.resting = null;
         this.kick();
-      }, wait);
+        // (a timer's wait is in whole milliseconds, rounded down: the frame
+        // must not find the rest still on, or nothing would ask again)
+      }, Math.ceil(wait) + 1);
   }
 
   /** The preview moved by itself (a link to a place in it): the editor
