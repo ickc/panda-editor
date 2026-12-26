@@ -246,7 +246,7 @@ async fn run() -> Result<(), String> {
         served = panda_server::serve(listener, state.clone()) => served.map_err(|e| e.to_string())?,
         () = stopped() => {}
     }
-    let docs = state.docs.clone();
-    let _ = tokio::task::spawn_blocking(move || docs.flush_all()).await;
+    let ending = state.clone();
+    let _ = tokio::task::spawn_blocking(move || ending.end()).await;
     Ok(())
 }

@@ -1244,8 +1244,8 @@ async fn a_change_of_trust_ends_the_capability() {
 
 /// The bash script `text` as a filter in the site's `f/`: its path in the
 /// site.
-fn filter(s: &Server, name: &str, text: &str) -> String {
-    let at = script(&s.file("blog/f").join(name), text);
+fn filter(library: &Path, name: &str, text: &str) -> String {
+    let at = script(&library.join("blog/f").join(name), text);
     format!("f/{}", at.file_name().unwrap().to_str().unwrap())
 }
 
@@ -1258,7 +1258,7 @@ async fn only_a_trusted_library_runs_the_sites_filters() {
     let ran = mark.path().join("ran");
     std::fs::create_dir(s.file("blog/f")).unwrap();
     let filter = filter(
-        &s,
+        s.library.path(),
         "mark",
         &format!("#!/bin/sh\n: > '{}'\nexec cat\n", posix(&ran)),
     );
@@ -1455,7 +1455,7 @@ async fn a_stuck_filter_is_stopped_with_its_worker() {
         false => "echo $!",
     };
     let stuck = filter(
-        &s,
+        s.library.path(),
         "stuck",
         &format!(
             "#!/bin/sh\nin=$(cat)\ncase \"$in\" in *STUCK*) sleep 60 & {{ {number}; }} > '{}/filter'; wait;; esac\nprintf '%s' \"$in\"\n",
@@ -1506,6 +1506,129 @@ async fn a_stuck_filter_is_stopped_with_its_worker() {
     let p = page(&mut c).await;
     assert!(p["html"].as_str().unwrap().contains("fine"), "{p}");
     assert_ne!(s.state.sites.worker_pids(), worker);
+}
+
+/// What is in `dir` now, whatever goes meanwhile: folders and files.
+fn all_in(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        out.push(e.path());
+        out.extend(all_in(&e.path()));
+    }
+    out
+}
+
+/// Waits until `done`.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < PATIENCE, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// A `panda serve` whose system's temporary folder is `temp`.
+fn server_with_temp(library: &Path, data: &Path, temp: &Path) -> (Running, std::net::SocketAddr) {
+    let temp = temp.to_str().unwrap();
+    let env = [("TMPDIR", temp), ("TMP", temp), ("TEMP", temp)];
+    spawn_server_env(library, data, 0, &[], &env)
+}
+
+/// What a worker writes in the temporary folder (pandoc's copy of the
+/// note's text, a filter's own files) is the person's alone, and goes with
+/// the worker: with one stopped at the limit under a filter that never
+/// ends, and with the server.
+#[tokio::test]
+async fn a_stopped_worker_leaves_no_temporary_file() {
+    let [library, data, temp] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    make_site(library.path());
+    std::fs::create_dir(library.path().join("blog/f")).unwrap();
+    let stuck = filter(
+        library.path(),
+        "stuck",
+        "#!/bin/sh\nin=$(cat)\nmktemp > /dev/null\n\
+         case \"$in\" in *STUCK*) sleep 600;; esac\nprintf '%s' \"$in\"\n",
+    );
+    std::fs::write(
+        library.path().join("blog/parasite.toml"),
+        format!("{CONFIG}\n[read]\nfilters = [{{ external = \"{stuck}\" }}]\n"),
+    )
+    .unwrap();
+    let (server, addr) = server_with_temp(library.path(), data.path(), temp.path());
+    let mut c = Client::connect_to(addr).await;
+    c.trust().await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    let p = page(&mut c).await;
+    assert!(p["html"].is_string(), "{p}");
+    let len = NOTE.encode_utf16().count();
+    c.request(
+        json!({"t": "push", "path": "blog/posts/note.md", "version": 0,
+        "updates": [{"client": "test", "changes": insert(len, len, "STUCK")}]}),
+    )
+    .await;
+    until("the note's text in the temporary folder", || {
+        all_in(temp.path())
+            .iter()
+            .any(|f| std::fs::read(f).is_ok_and(|t| t.windows(5).any(|w| w == b"STUCK")))
+    })
+    .await;
+    let made = all_in(temp.path());
+    #[cfg(unix)]
+    for e in std::fs::read_dir(temp.path()).unwrap() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = e.unwrap().metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
+    }
+    let p = page(&mut c).await;
+    assert!(
+        p["failed"].as_str().is_some_and(|f| f.contains("stopped")),
+        "{p}"
+    );
+    // (another worker may run by now, building the site as saved: what is
+    // looked for is what the one stopped had)
+    until("the stopped worker's files removed", || {
+        !made.iter().any(|f| f.exists())
+    })
+    .await;
+    // the server asked to stop: nothing is left once it has ended
+    server.stop();
+    assert_eq!(all_in(temp.path()), Vec::<PathBuf>::new());
+}
+
+/// The same for a restricted library, whose pandoc runs in a sandbox: the
+/// worker ended (the library is trusted) while it makes a page.
+#[tokio::test]
+async fn a_restricted_worker_leaves_no_temporary_file() {
+    let [library, data, temp] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    make_site(library.path());
+    let (server, addr) = server_with_temp(library.path(), data.path(), temp.path());
+    let mut c = Client::connect_to(addr).await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    let p = page(&mut c).await;
+    assert!(p["html"].is_string(), "{p}");
+    // (long enough to be stopped while pandoc reads it)
+    let len = NOTE.encode_utf16().count();
+    let long = "\nSome *words* of a [long](x.md) note.\n".repeat(20_000);
+    c.request(
+        json!({"t": "push", "path": "blog/posts/note.md", "version": 0,
+        "updates": [{"client": "test", "changes": insert(len, len, &long)}]}),
+    )
+    .await;
+    let sandbox = || {
+        all_in(temp.path()).into_iter().find(|f| {
+            f.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("libpandoc-sandbox-"))
+        })
+    };
+    until("a sandbox's folder", || sandbox().is_some()).await;
+    let made = sandbox();
+    c.trust().await;
+    until("the sandbox's folder removed", || {
+        !made.iter().any(|f| f.exists())
+    })
+    .await;
+    server.stop();
+    assert_eq!(all_in(temp.path()), Vec::<PathBuf>::new());
 }
 
 /// The worker is a process of its own, one for the library's sites: it
@@ -1568,8 +1691,10 @@ async fn the_worker_ends_with_trust_and_idleness() {
 async fn no_worker_outlives_its_server() {
     let library = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
+    // (killed, it cannot remove its worker's temporary folder)
+    let temp = tempfile::tempdir().unwrap();
     make_site(library.path());
-    let (mut server, addr) = spawn_server(library.path(), data.path(), 0);
+    let (mut server, addr) = server_with_temp(library.path(), data.path(), temp.path());
     let mut c = Client::connect_to(addr).await;
     c.request(json!({"t": "hello", "protocol": 0, "client": "t"}))
         .await;
@@ -1695,7 +1820,7 @@ async fn a_sites_code_writing_anywhere_breaks_no_frame() {
     )
     .unwrap();
     let loud = filter(
-        &s,
+        s.library.path(),
         "loud",
         // (bash: dash, Ubuntu's sh, takes no descriptor past 9 and ends;
         // `printf` the program: a Mac's old bash, writing by its own,
@@ -1750,7 +1875,8 @@ async fn a_worker_sending_garbage_is_ended_and_started_again() {
     let exe = script(
         &dir.path().join("panda-site"),
         &format!(
-            "#!/bin/sh\nif [ -e '{0}' ] || [ \"$1\" = --prepare ]; then exec '{1}' \"$@\"; fi\n: > '{0}'\n\
+            "#!/bin/sh\nif [ -e '{0}' ] || [ \"$1\" = --prepare ]; then exec '{1}' \"$@\"; fi\n\
+             printf '%s' \"$TMPDIR\" > '{0}'\n: > \"$TMPDIR/left\"\n\
              printf 'this is not a frame at all'\nexec cat > /dev/null\n",
             posix(&once),
             posix(&worker()),
@@ -1764,6 +1890,13 @@ async fn a_worker_sending_garbage_is_ended_and_started_again() {
         p["failed"].as_str().is_some_and(|f| f.contains("worker")),
         "{p}"
     );
+    // (its temporary folder goes with it; Windows names it otherwise)
+    #[cfg(unix)]
+    {
+        let temp = PathBuf::from(std::fs::read_to_string(&once).unwrap());
+        assert!(temp.is_absolute() && temp != std::env::temp_dir());
+        until("its temporary folder removed", || !temp.exists()).await;
+    }
     let len = NOTE.encode_utf16().count();
     c.request(
         json!({"t": "push", "path": "blog/posts/note.md", "version": 0,

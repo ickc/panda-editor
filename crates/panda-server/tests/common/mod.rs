@@ -53,7 +53,7 @@ impl Drop for Server {
             let _ = std::thread::spawn(move || runtime.shutdown_timeout(Duration::from_secs(10)))
                 .join();
         }
-        self.state.docs.flush_all();
+        self.state.end();
     }
 }
 
