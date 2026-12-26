@@ -34,6 +34,7 @@ pub mod save;
 pub mod search;
 pub mod settings;
 pub mod shown;
+pub mod site;
 pub mod style;
 pub mod table;
 pub mod trust;

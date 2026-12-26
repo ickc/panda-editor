@@ -199,6 +199,7 @@ Panda's menu has it too ("Every command…"), and so does Help in the applicatio
 - [The words](words.md): what Panda calls things.
 - [Keys and menus](keys.md): every command and its keys.
 - Coming from [VS Code or Zed](from-vs-code.md), from [a Markdown editor](from-markdown-editors.md), or from [any Mac application](from-mac.md).
+- [Numbers and references](references.md): figures, tables and equations numbered, and referred to by name.
 - [Settings](settings.md): fonts, sizes, light and dark.
 - [On Windows and Linux](windows-and-linux.md): the application there, and where it keeps things.
 - [In a web browser](panda-command.md): the `panda` program, for Linux, Windows and a Mac.
