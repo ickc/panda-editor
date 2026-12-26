@@ -157,7 +157,14 @@ function runnable(module) {
   );
 }
 
+/** The page's end of the port that the frame gives first. */
+let page = null;
 self.onmessage = (e) => {
+  page = e.ports[0];
+  page.onmessage = heard;
+};
+
+function heard(e) {
   const m = e.data;
   if (m.load !== undefined) {
     let why = null;
@@ -168,11 +175,11 @@ self.onmessage = (e) => {
     } catch {
       why = "not wasm";
     }
-    self.postMessage({ id: m.id, why });
+    page.postMessage({ id: m.id, why });
     return;
   }
   if (m.note !== undefined) {
-    noteMessage(m, (answer) => self.postMessage({ id: m.id, ...answer }));
+    noteMessage(m, (answer) => page.postMessage({ id: m.id, ...answer }));
     return;
   }
   // each filter's output is the next one's input
@@ -182,10 +189,10 @@ self.onmessage = (e) => {
     const r = run(modules.get(step.key), step.args, step.env, input, m.limits);
     said.push(r.said);
     if (r.why !== null) {
-      self.postMessage({ id: m.id, why: r.why, at, code: r.code, said });
+      page.postMessage({ id: m.id, why: r.why, at, code: r.code, said });
       return;
     }
     input = r.out;
   }
-  self.postMessage({ id: m.id, why: null, out: input, said }, [input.buffer]);
-};
+  page.postMessage({ id: m.id, why: null, out: input, said }, [input.buffer]);
+}

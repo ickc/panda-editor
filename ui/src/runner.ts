@@ -79,6 +79,8 @@ export class Runner {
   private nextId = 1;
   private waiting: { id: number; done: (a: Answer | null) => void; early?: (a: Answer) => void } | null = null;
   private started: ((ok: boolean) => void) | null = null;
+  /** The way to the frame's Worker. */
+  private port: MessagePort | null = null;
 
   constructor(private readonly runTime = RUN_TIME) {
     addEventListener("message", (e) => this.heard(e));
@@ -202,6 +204,8 @@ export class Runner {
 
   private discard(): void {
     this.frame?.remove();
+    this.port?.close();
+    this.port = null;
     this.frame = null;
     this.loaded.clear();
   }
@@ -230,7 +234,7 @@ export class Runner {
       };
       const timer = setTimeout(() => done(null), time);
       this.waiting = { id, done, ...(early && { early }) };
-      this.frame?.contentWindow?.postMessage({ ...message, id }, "*");
+      this.port?.postMessage({ ...message, id });
     });
   }
 
@@ -239,12 +243,22 @@ export class Runner {
     const m: unknown = e.data;
     if (typeof m !== "object" || m === null) return;
     const a = m as Answer;
-    if (a["ready"] === true) this.started?.(true);
-    else if (a["dead"] === true) this.waiting?.done(null);
-    else if (this.waiting !== null && a["id"] === this.waiting.id) {
-      if (a["early"] === true) this.waiting.early?.(a);
-      else this.waiting.done(a);
-    }
+    if (a["ready"] === true) {
+      const port = e.ports[0];
+      if (port === undefined) return;
+      this.port?.close();
+      this.port = port;
+      port.onmessage = (e) => this.port === port && this.answered(e.data);
+      this.started?.(true);
+    } else if (a["dead"] === true) this.waiting?.done(null);
+  }
+
+  private answered(m: unknown): void {
+    if (typeof m !== "object" || m === null || this.waiting === null) return;
+    const a = m as Answer;
+    if (a["id"] !== this.waiting.id) return;
+    if (a["early"] === true) this.waiting.early?.(a);
+    else this.waiting.done(a);
   }
 }
 

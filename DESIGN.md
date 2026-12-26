@@ -687,6 +687,10 @@ A filter is an ordinary one and declares nothing: the same program makes the pub
 - A note opened waits for its filters for a second at most, then is shown without them until they are done.
   A tab keeps what they made, so it shows at once when it is turned to.
 - **A filter that fails** leaves the preview as it is without it, and the status line says which and why.
+- **What it costs** (a real document of 0.34 MB with 1,061 formulas, and 4 and 16 copies of it end to end; Chromium and WebKit, 2026-12-26).
+  A key to its preview: 19 to 21 ms, 68 ms, and 660 to 690 ms at 5.5 MB, where the preview before this took 22, 95, and 480 to 640.
+  A figure at the top to the last number it moves: 56 to 77 ms, 0.2 to 0.35 s, and 1.1 to 1.3 s.
+  Firefox takes longer to put many blocks in place at 5.5 MB (4 s, once, for a figure at the top).
 - Of the raw HTML that filters put into a page's head, the preview takes the `<style>`s and nothing else.
   The rest of their work is a note's HTML, which the preview trusts no more than any ("Security rules").
 
@@ -696,7 +700,7 @@ A key must not cost more as the note grows, up to the bounds of "Security rules"
 
 - The core sends patches; the page splices the tokens in place and replaces only the pieces that changed.
 - A container block (a list, a quotation) is changed child by child, not replaced.
-- The map of the panes is measured from the elements' boxes when it is needed, not at every key.
+- The map of the panes is measured from the elements' boxes when it is needed, not at every key, and a quarter of the time at most (`follow.ts`): in a note of megabytes, every batch of formulas drawn asks for it.
 - Formulas already typeset are kept by their input.
 - What is left linear is a single piece: a list of hundreds of kilobytes is read again whole by the core at each key.
 
@@ -1539,6 +1543,7 @@ The preview's filters run so ("Filters in the preview").
   A Worker of one hidden frame, `sandbox="allow-scripts"`, made when a filter is first run.
   The frame's policy (`RUNNER_CSP`, and its own `<meta>`) allows its one script, WebAssembly and that Worker; no request of any kind.
   The Worker inherits it.
+  The page talks to the Worker through a port of its own, which the frame hands over: a message through the frame would wait for the page's thread once more each way.
 - **What a filter is given.**
   Its arguments and environment, the document on its input, an output, and an error output of which 64 KB is kept.
   No file, no folder, no network.

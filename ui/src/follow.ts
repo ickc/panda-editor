@@ -60,6 +60,10 @@ export function editorTop(view: EditorView): number {
   return line + Math.min(1, Math.max(0, (s.scrollTop - pad - block.top) / Math.max(1, block.height)));
 }
 
+/** The preview placed in less than this many milliseconds is placed again
+ * at the next frame that asks for it. */
+const REST_ABOVE = 30;
+
 /** How many frames an editor scrolled to a place is looked at again. */
 const LOOKS = 10;
 /** The last placing asked for: a newer one ends the looks of the older. */
@@ -155,6 +159,9 @@ export class Follow {
   /** The preview's content changed: place it again at the next frame. */
   private dirty = false;
   private ticking = false;
+  /** Until when the preview is not placed again, and the timer for it. */
+  private rest = 0;
+  private resting: ReturnType<typeof setTimeout> | null = null;
   private pointerIn = false;
   /** The selection last seen in the frame (a click moves it), and
    * whether it was collapsed ("none": not looked at since the frame had
@@ -322,7 +329,13 @@ export class Follow {
   /** The preview's content changed. */
   previewChanged(): void {
     this.dirty = true;
-    this.kick();
+    const wait = this.rest - performance.now();
+    if (wait <= 0) this.kick();
+    else
+      this.resting ??= setTimeout(() => {
+        this.resting = null;
+        this.kick();
+      }, wait);
   }
 
   /** The preview moved by itself (a link to a place in it): the editor
@@ -444,11 +457,17 @@ export class Follow {
   private tick(): void {
     this.ticking = false;
     const doc = this.preview.shown();
-    const changed = this.dirty;
-    if (this.dirty) {
+    const start = performance.now();
+    const changed = this.dirty && start >= this.rest;
+    if (changed) {
       this.dirty = false;
       this.preview.mark(this.cursorLine());
       if (!this.still) this.toPreview(this.leader === "editor" && this.cursorMoved);
+      // In a note of megabytes this measures every block (150 ms and more
+      // at 5.5 MB), and while its formulas are being drawn each batch of
+      // them asks for it: a quarter of the time at most goes to it
+      const took = performance.now() - start;
+      if (took > REST_ABOVE) this.rest = performance.now() + 3 * took;
     } else if (doc !== null && this.on && this.leader === "preview") {
       const y = doc.defaultView?.scrollY ?? 0;
       if (y !== this.previewTop) {

@@ -76,6 +76,8 @@ interface Note {
   /** The pieces shown, null: none; and the run of them that the core
    * replaced since, as the least kept at the start and at the end. */
   shown: string[] | null;
+  /** The rendering whose lines the preview has with them. */
+  shownFor: Rendering | null;
   kept: [number, number] | null;
   /** Counts the changes that were not one piece for one: what is shown can
    * take a piece in its place only while it is `shownShape`. */
@@ -182,6 +184,7 @@ export class Filtering {
       // (what is shown of this note stays, but no piece of it is known to
       // be one of the new ones)
       shown: null,
+      shownFor: null,
       kept: null,
       shape: 0,
       shownShape: 0,
@@ -247,7 +250,11 @@ export class Filtering {
       for (let i = 0; i < head; i++) if (was[i] !== pieces[i]) changed.push(i);
       for (let i = pieces.length - tail; i < pieces.length; i++) if (was[i - pieces.length + was.length] !== pieces[i]) changed.push(i);
     }
+    // (nothing to show: most of what is behind a key. The preview would
+    // measure every block of a long note again)
+    if (keep !== undefined && n.kept === null && changed.length === 0 && n.shownFor === n.latest) return;
     n.shown = pieces;
+    n.shownFor = n.latest;
     n.kept = null;
     n.shownShape = n.shape;
     this.preview.show(n.tab.path, pieces.join(""), now, keep, inner, changed);

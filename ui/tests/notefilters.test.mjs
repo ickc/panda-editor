@@ -14,12 +14,14 @@ const ui = join(import.meta.dirname, "..");
 /** A Worker of the frame: its answers to a message. */
 function worker() {
   const said = [];
-  const self = { postMessage: (m) => said.push(JSON.parse(JSON.stringify(m))) };
+  const self = {};
+  const port = { postMessage: (m) => said.push(JSON.parse(JSON.stringify(m))) };
   const code = ["runner-worker.js", "note-worker.js"].map((f) => readFileSync(join(ui, "frame", f), "utf8")).join("");
   vm.runInNewContext(code, { self, TextEncoder, TextDecoder, WebAssembly, crypto });
+  self.onmessage({ ports: [port] });
   const ask = (m) => {
     said.length = 0;
-    self.onmessage({ data: { id: 1, limits: { output: 1 << 28, said: 1 << 16 }, ...m } });
+    port.onmessage({ data: { id: 1, limits: { output: 1 << 28, said: 1 << 16 }, ...m } });
     return said.slice();
   };
   for (const name of ["pandoc-xref", "panda-pieces"]) {

@@ -1105,6 +1105,39 @@ mod tests {
         }
     }
 
+    /// By hand (`FILE=note.md cargo test --release -p panda-core trees_cost --
+    /// --ignored --nocapture`): what the trees cost the core at a key
+    /// (DESIGN, "Filters in the preview").
+    #[test]
+    #[ignore]
+    fn trees_cost() {
+        let text = std::fs::read_to_string(std::env::var("FILE").unwrap()).unwrap();
+        let ext = default_extensions();
+        let plain = text.replacen("xref:", "yref:", 1);
+        let time = |what: &str, f: &dyn Fn()| {
+            let t = std::time::Instant::now();
+            for _ in 0..5 {
+                f();
+            }
+            println!("{what}: {:.0} ms", t.elapsed().as_secs_f64() * 200.0);
+        };
+        let r = render_note(&text, ext, None);
+        let trees = r.filtered.as_ref().unwrap().trees.iter();
+        println!(
+            "{} pieces, {} KB of HTML, {} KB of trees",
+            r.cuts.len(),
+            r.html.len() / 1000,
+            trees.map(String::len).sum::<usize>() / 1000
+        );
+        time("rendered without", &|| drop(render_note(&plain, ext, None)));
+        time("rendered with", &|| drop(render_note(&text, ext, None)));
+        time("styled", &|| drop(crate::style::styling(&text, ext)));
+        let other = r.clone();
+        time("compared", &|| {
+            assert_eq!(patch(&r, &other).unwrap().trees.len(), 0)
+        });
+    }
+
     /// A note that asks to be numbered has its blocks' trees beside its
     /// HTML, which is the same as without; a figure added at the top changes
     /// no other piece.
