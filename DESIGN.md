@@ -36,7 +36,7 @@ Early versions called it a vault; what is left of that name is in "Calling it a 
    Formulas are MathJax rather than KaTeX because KaTeX refused far more of a large sample of notes with formulas (`\eqref`, `\label`, the physics package); siunitx's everyday commands, which MathJax lacks, are a small part of ours (`ui/src/siunitx.ts`) that hands TeX back to MathJax's parser, so it is limited and filtered as any TeX.
    MathJax and the font in use are chunks loaded when a document first has a formula, and asked for again when that request fails (`ui/src/mathload.ts`).
 9. **Licence: GPL-2.0-or-later**, the same as pandoc's.
-   The copyright holder may license the code separately where the GPL cannot go (an app store), so every dependency, Rust or JavaScript, must be **permissive**: MIT, Apache-2.0, BSD, ISC, Zlib, Unicode, MPL-2.0, CC0-1.0, and in the page BSL-1.0 and Unlicense.
+   The copyright holder may license the code separately where the GPL cannot go (an app store), so every dependency, Rust or JavaScript, must be **permissive**: MIT, Apache-2.0, BSD, ISC, Zlib, Unicode, MPL-2.0, CC0-1.0, BSL-1.0, and in the page Unlicense.
    `cargo deny` (`deny.toml`) checks the Rust, `scripts/check-js-licences.mjs` the JavaScript the build puts in the page (`ui/dist/shipped.json`), and the build writes their texts to `third-party-licences.txt`.
    The exceptions, each by name:
    - the project's own sibling crates (pandadown, pandablack, parasite, libpandoc-rs), under the GPL as this is;
@@ -1748,6 +1748,26 @@ In a trusted library, still: the most it can do is keep **one thread stuck, unti
 - The marks are at most 100,000 or 8 MB of names; a page of commits walks for at most 2 s, then offers more; a commit's lines are shown up to 20,000; renames are looked for by likeness among at most 1,000 files.
 
 # A site's page
+
+## Plugins
+
+A plugin is a conda package with a pandoc filter in it (`share/pandoc/filters/NAME.wasm` or `.lua`), and no more: no script, no manifest of ours.
+A library's plugins are a **pixi environment**, `.panda/pixi.toml` and `.panda/pixi.lock`, in pixi's own formats: pixi reads and changes them too.
+`crates/panda-plugins` has it all but the network and the page; **so far nothing uses it**.
+
+- **One platform, `wasi-wasm32`**, conda's name for WebAssembly outside a browser: only `noarch` packages can be chosen for it.
+  So what is locked is the same on every device, and a filter that needs Python or a program cannot be chosen.
+- **Resolved by pixi's own solver** (`rattler_solve`, `rattler_conda_types`, `rattler_lock`; not its installer).
+  A version order, a match language and a lock format of our own would be a package manager to keep up.
+- **All agree with Panda's documents**: every package of pandoc-forge names the `pandoc-api` it can work with, and each solve is held to the version Panda's own documents have.
+  A lock file made elsewhere is held to the same (`Lock::agrees`), and to what `pixi.toml` asks for.
+- Adding a plugin leaves the others' versions; raising them is a thing of its own.
+- **What Panda did not write it does not change**: a `pixi.toml` with tasks, features or more platforms is read, and is pixi's to edit.
+- **The store** is a folder of the application's data, one a device, with each package as it was fetched, named by its SHA-256.
+  Nothing is unpacked there, so the one digest says all of it; it is hashed whenever it is read.
+  There is no prefix and there are no links: a filter is run from its bytes.
+  So one library cannot change what another runs.
+- Everything read is a stranger's: sizes are bounded, only https addresses with a SHA-256 are taken, and no name in a package becomes a path.
 
 ## The Site view
 
