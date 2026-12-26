@@ -887,7 +887,8 @@ async fn a_list_made_untrusting_on_disk_ends_the_connection_when_next_asked() {
     std::fs::write(s.data.path().join("trusted.json"), "{\"libraries\": []}").unwrap();
     let r = run(&mut c, version, text.find("print(1)").unwrap()).await;
     assert_eq!(r["code"], "restricted", "{r}");
-    assert_eq!(c.event("trust").await["trusted"], false);
+    // (that it was trusted may have been said twice before)
+    c.wait(|m| m["t"] == "trust" && m["trusted"] == false).await;
     c.wait(|m| m["t"] == "kernel" && m["state"] == "disconnected")
         .await;
 }
