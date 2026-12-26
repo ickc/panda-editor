@@ -18,7 +18,7 @@ const whole = {
 
 test("a whole rendering is taken as it is", () => {
   const r = new Renderings();
-  assert.deepEqual(r.take(whole), { html: whole.html, blocks: whole.blocks });
+  assert.deepEqual(r.take(whole), { html: whole.html, blocks: whole.blocks, version: 3 });
 });
 
 test("a patch replaces the pieces between", () => {
@@ -29,6 +29,7 @@ test("a patch replaces the pieces between", () => {
   assert.deepEqual(next, {
     html: "<h1>One</h1>" + "\n<p>𝑥 and 𝑦</p>" + "\n<p>Three</p>" + "\n",
     blocks: [12, 1, 0, 18, 2, 1, 13, 3, 0, 1, 0, 0],
+    version: 4,
   });
   // and the next patch is of that one: a piece added at the start
   const third = r.take({ path: "a.md", version: 5, base: 4, keep: [0, 4], gap: 2, html: "<p>new</p>\n", blocks: [11, 1, 0] });
@@ -39,9 +40,9 @@ test("a patch replaces the pieces between", () => {
 test("nothing between, and nothing kept at the end", () => {
   const r = new Renderings();
   r.take(whole);
-  assert.deepEqual(r.take({ path: "a.md", version: 4, base: 3, keep: [4, 0], gap: 0, html: "" }), { html: whole.html, blocks: whole.blocks });
+  assert.deepEqual(r.take({ path: "a.md", version: 4, base: 3, keep: [4, 0], gap: 0, html: "" }), { html: whole.html, blocks: whole.blocks, version: 4 });
   const cut = r.take({ path: "a.md", version: 5, base: 4, keep: [1, 0], gap: 0, html: "\n", blocks: [1, 0, 0] });
-  assert.deepEqual(cut, { html: "<h1>One</h1>\n", blocks: [12, 1, 0, 1, 0, 0] });
+  assert.deepEqual(cut, { html: "<h1>One</h1>\n", blocks: [12, 1, 0, 1, 0, 0], version: 5 });
 });
 
 test("a patch of another rendering is refused, and changes nothing", () => {
@@ -61,7 +62,7 @@ test("the rendering is read back whole, as the last one taken made it", () => {
   const r = new Renderings();
   assert.equal(r.current, null);
   r.take(whole);
-  assert.deepEqual(r.current, { html: whole.html, blocks: whole.blocks });
+  assert.deepEqual(r.current, { html: whole.html, blocks: whole.blocks, version: 3 });
   const next = r.take({ path: "a.md", version: 4, base: 3, keep: [1, 2], gap: 3, html: "\n<p>𝑥 and 𝑦</p>", blocks: [18, 2, 1] });
   assert.deepEqual(r.current, next);
   // a patch refused leaves it as it was
@@ -89,4 +90,17 @@ test("the blocks inside the pieces: taken, patched, read back", () => {
   assert.equal("inner" in fourth, false);
   // an `inner` that does not fit its pieces: left out
   assert.equal("inner" in r.take({ ...whole, version: 9, inner: [5, 1] }), false);
+});
+
+test("the filters a note goes through: kept by a patch, or changed by it", () => {
+  const r = new Renderings();
+  const filter = { run: ["pandoc-xref"], meta: "{}" };
+  assert.deepEqual(r.take({ ...whole, filter }).filter, filter);
+  const patch = { path: "a.md", keep: [4, 0], gap: 0, html: "" };
+  assert.deepEqual(r.take({ ...patch, version: 4, base: 3 }).filter, filter);
+  const other = { ...filter, meta: '{"xref":{"t":"MetaBool","c":true}}' };
+  assert.deepEqual(r.take({ ...patch, version: 5, base: 4, filter: other }).filter, other);
+  assert.deepEqual(r.current.filter, other);
+  // a whole rendering without any: none
+  assert.equal("filter" in r.take({ ...whole, version: 6 }), false);
 });
