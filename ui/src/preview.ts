@@ -703,7 +703,9 @@ export class Preview {
         if (link === undefined) continue;
         details.removeAttribute("open");
         this.linksFollowed++;
-        this.onLink(link);
+        // (`@Fig:a` that is `#fig:a`: pandoc-xref's xref.js says so)
+        const id = details.closest<HTMLElement>(".xref-to")?.dataset["xrefIs"];
+        this.onLink(id === undefined ? link : { ...link, href: `#${id}` });
       }
     }).observe(doc.body, { subtree: true, attributes: true, attributeFilter: ["open"] });
   }

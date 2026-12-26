@@ -33,6 +33,8 @@ As @fig:bamboo and @tbl:heights show, and [@eq:growth] explains.
 
 That reads "As Figure 1 and Table 1 show, and (Equation (1)) explains."
 `[-@fig:bamboo]` gives the number alone.
+At the start of a sentence, `@Fig:bamboo` gives the name a capital, if you have named figures "fig."
+A heading marked `{.unnumbered}` is called by its title, and `\nameref{fig:bamboo}` gives the title or the caption of anything.
 A name that nothing in the note has stays as you wrote it, as a citation does.
 
 Numbers within each section (Figure 2.1), theorems, images beside each other, listings and kinds of your own are [pandoc-xref](https://github.com/ickc/pandoc-xref)'s, whose page has them all.

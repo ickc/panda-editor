@@ -41,14 +41,16 @@ within() { # SECONDS COMMAND...: true as soon as the command is
 # the application's private folder (a debuggable build's)
 private() { adb shell run-as "$id" "$@"; }
 log() { private cat panda/bench.log 2>/dev/null; }
-said() { log | grep -qF -- "$1"; }
+# what is asked is read whole before grep looks: grep -q leaves at the first
+# match, and under pipefail the write it cuts off would fail the check
+said() { local all; all=$(log) && grep -qF -- "$1" <<<"$all"; }
 times() { log | grep -cF -- "$1"; }
 more() { [ "$(times "$1")" -gt "$2" ]; } # said more often than before
 pid() { adb shell pidof "$id" | tr -d '\r'; }
 up() { [ -n "$pid" ] && [ "$(pid)" = "$pid" ]; }
-front() { adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' | grep -q "$id"; }
+front() { local top; top=$(adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity') && grep -q "$id" <<<"$top"; }
 behind() { ! front; }
-keyboard() { adb shell dumpsys input_method | grep -q 'mInputShown=true'; }
+keyboard() { local state; state=$(adb shell dumpsys input_method) && grep -q 'mInputShown=true' <<<"$state"; }
 picture() { adb exec-out screencap -p >"$out/$1.png"; }
 open() { adb shell am start -W -n "$id/.MainActivity"; }
 note_bytes() { adb exec-out cat "$documents/$note" >"$out/on-disk.md"; }
@@ -69,7 +71,7 @@ forward() {
     adb forward "tcp:$port" "tcp:$port" >>"$out/checks.log"
 }
 forward
-answers() { curl -sf --max-time 10 "$address" | grep -qi '<title>Panda</title>'; }
+answers() { local page; page=$(curl -sf --max-time 10 "$address") && grep -qi '<title>Panda</title>' <<<"$page"; }
 closed() { [ "$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/")" = 404 ]; }
 check "its server answers with the page" answers
 check "nothing answered without the secret" closed

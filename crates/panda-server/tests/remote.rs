@@ -1317,8 +1317,10 @@ mod own_ssh {
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(runtime.block_on(w.state())["phase"], "open");
 
+        // (the far end of now: the one of the next connection writes its own
+        // number there, as soon as this one is given up)
+        let pid = std::fs::read_to_string(two.at("pid")).unwrap();
         let signal = |name: &str| {
-            let pid = std::fs::read_to_string(two.at("pid")).unwrap();
             let sent = Command::new("kill").args([name, pid.trim()]).status();
             assert!(sent.unwrap().success());
         };
