@@ -1763,7 +1763,7 @@ It speaks frames on its standard input and output (`site/wire.rs`), which it fir
 It is killed, with its process group, when a page passes the limit, when the trust changes, 60 s after the last view (`SITE_IDLE`), and when the server ends.
 One worker a library, not a site: pandoc's wasm module is loaded once a process.
 
-Its temporary folder is its own (`panda-site-…` in the system's, the person's alone; `TMPDIR`, on Windows `TMP` and `TEMP`), and its filters'.
+Its temporary folder is its own (`panda-site-…` in the system's, the person's alone; `TMPDIR`, `TMP` and `TEMP`, on every system: Git's tools and Python read the first on Windows too), and its filters'.
 pandoc writes the note's text there and removes it at the end of a call, which a killed worker never reaches, so the server removes the folder once the worker is dead, however it ended; a server that is asked to stop waits for that.
 A server killed outright leaves the folder to the system's own cleaning.
 

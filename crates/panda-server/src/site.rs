@@ -469,11 +469,10 @@ impl WorkerOpener {
     }
 }
 
-/// What names a program's temporary folder.
-const TEMP_NAMES: &[&str] = match cfg!(windows) {
-    true => &["TMP", "TEMP"],
-    false => &["TMPDIR"],
-};
+/// What names a program's temporary folder: `TMPDIR` on Unix, the others on
+/// Windows; but Git's tools and Python read `TMPDIR` first there too, and
+/// one left as the server's would lead a filter out of the worker's folder.
+const TEMP_NAMES: [&str; 3] = ["TMPDIR", "TMP", "TEMP"];
 
 /// A worker's own temporary folder, the person's alone, in the system's:
 /// pandoc writes the note's text there and removes it at the end of a call,
