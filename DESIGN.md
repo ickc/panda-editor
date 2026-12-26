@@ -657,6 +657,8 @@ This is before the page is painted, so no wrong number is seen, and outside the 
 
 - **Equations** go to MathJax as `equation` with a `\label`, and MathJax numbers them.
   `xref.js` says what comes before a number (`2.`), the typesetter starts its count again where that changes, and the references are written when the labels are known; until then they show `?`.
+- **A title** (`\nameref`, or a reference to a heading without a number) is copied by `xref.js` from the heading or the caption, with no note, link or id in it.
+  A formula in it is copied again once it is typeset.
 - **An equation in raw TeX** (`\begin{align}`) is counted too: MathJax numbers it, in the same count.
 - **A citation** is sent twice, as it was written and with places for the names and numbers, and the style sheet shows one: the second when every id in it is in the note.
 - The counting is pandoc-xref's, written a second time, and kept beside the first with its tests; `e2e/tests/xref.spec.ts` has a document of every kind.

@@ -100,6 +100,65 @@ test("a reference goes to what it names", async ({ page }, info) => {
   await expect(f.locator("#fig\\:far")).toBeInViewport();
 });
 
+test("a title is copied where it is referred to, and follows what is typed", async ({ page }, info) => {
+  const name = docName(info, "xref-titles");
+  const text = `---
+xref: {figure: {reference: fig.}}
+amsthm: {plain: [Theorem]}
+---
+
+T: @sec:no; [see @sec:no, end]; \\nameref{sec:one}; \\nameref{fig:a}; \\nameref{fig:no}; \\nameref{thm}; \\ref{sec:no}; \\nameref{eq:a}; @Fig:a; [-@Fig:a]; @fig:a; @Fig:nowhere.
+
+# Thanks *to* [all](https://example.org), $x^2$ and @fig:a^[A note.] {#sec:no .unnumbered}
+
+# One. {#sec:one}
+
+# Itself: @sec:self {#sec:self .unnumbered}
+
+![Its caption.](a.png){#fig:a}
+
+![Not counted](a.png){#fig:no .unnumbered}
+
+[$$a$$]{#eq:a}
+
+::: {#thm .Theorem}
+[Of whom]{.info} True.
+:::
+
+${"Many words. ".repeat(1500)}
+
+![Far](b.png){#fig:far}
+
+Up: @Fig:a.
+`;
+  writeDoc(name, text);
+  await page.goto(hrefOf(name));
+  const first = async () => (await shown(page, "body > p"))[0];
+  const title = (more = "") => `Thanks${more} to all, and fig. 1`;
+  const all = (title: string) => `T: ${title}; (see ${title}, end); One; Its caption; Not counted; Of whom; ; ; Fig. 1; 1; fig. 1; @Fig:nowhere.`;
+  await expect.poll(first).toBe(all(title()));
+  const itself = async () => (await shown(page, "h1"))[2];
+  expect(await itself()).toBe("Itself: Itself: @sec:self");
+  // the formula is drawn in the copy too, and the note is not copied
+  const copy = preview(page).locator(".xref-found .xref-is .xref-to[data-xref-to='sec:no']").first();
+  await expect(copy.locator(".math svg")).toHaveCount(1);
+  await expect(copy.locator(".math-pending, .footnote-ref, details details, [id^='fnref']")).toHaveCount(0);
+  await expect(copy.locator("em")).toHaveText("to");
+  // typed in the heading
+  await page.locator(".cm-line", { hasText: "# Thanks" }).click({ position: { x: 8, y: 8 } });
+  await page.keyboard.press("Home");
+  for (let i = 0; i < "# Thanks".length; i++) await page.keyboard.press("ArrowRight");
+  await page.keyboard.insertText(" too");
+  await expect.poll(first).toBe(all(title(" too")));
+  // one that refers to itself does not grow
+  expect(await itself()).toBe("Itself: Itself: @sec:self");
+  await expect(copy.locator(".math svg")).toHaveCount(1);
+  // a reference with a capital goes to the figure
+  const f = preview(page);
+  await f.locator("body > p").last().locator(".xref-to summary").click();
+  await expect(f.locator("#fig\\:a")).toBeInViewport();
+});
+
 test("a note of a site whose parasite.toml has pandoc-xref is numbered", async ({ page }, info) => {
   const dir = `t/${info.project.name}-xref-site`;
   writeDoc(`${dir}/meta.yaml`, "xref: {within: section}\n");
