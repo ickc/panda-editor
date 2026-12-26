@@ -131,6 +131,17 @@ async fn page(c: &mut Client) -> Value {
     }
 }
 
+/// The next [`page`] of the note `path`: one of the note viewed before may
+/// still be on its way.
+async fn page_of(c: &mut Client, path: &str) -> Value {
+    loop {
+        let p = page(c).await;
+        if p["path"] == path {
+            return p;
+        }
+    }
+}
+
 #[tokio::test]
 async fn hello_says_so_and_open_finds_the_site() {
     let s = server().await;
@@ -613,8 +624,7 @@ async fn a_notebook_without_a_page_says_why() {
         ("blog/work/n.ipynb", "parasite.toml leaves it out"),
     ] {
         site_on(&mut c, path).await;
-        let p = page(&mut c).await;
-        assert_eq!(p["path"], path, "{p}");
+        let p = page_of(&mut c, path).await;
         let why = p["failed"].as_str().unwrap_or_else(|| panic!("{p}"));
         assert!(why.contains("does not publish this notebook"), "{p}");
         assert!(why.contains(because), "{p}");
@@ -630,10 +640,10 @@ async fn a_notebook_without_a_page_says_why() {
     )
     .unwrap();
     site_on(&mut c, "blog/posts/bad.ipynb").await;
-    let p = page(&mut c).await;
+    let p = page_of(&mut c, "blog/posts/bad.ipynb").await;
     assert!(p["failed"].as_str().unwrap().contains("YAML"), "{p}");
     site_on(&mut c, BOOK).await;
-    let p = page(&mut c).await;
+    let p = page_of(&mut c, BOOK).await;
     let why = p["failed"].as_str().unwrap();
     assert!(why.starts_with("it is a draft, or"), "{p}");
     site_on(&mut c, "blog/posts/bad.ipynb").await;
@@ -1469,16 +1479,17 @@ async fn a_stuck_filter_is_stopped_with_its_worker() {
     .unwrap();
     // (time enough for the filter to write its number: Git's bash takes a
     // second or more to start on Windows)
-    s.state.sites.set_limits(
-        Duration::from_secs(if cfg!(windows) { 8 } else { 2 }),
-        Duration::from_secs(60),
-        Duration::from_secs(60),
-    );
+    let limit = |render| {
+        let minute = Duration::from_secs(60);
+        s.state.sites.set_limits(render, minute, minute);
+    };
+    limit(Duration::from_secs(60));
     let mut c = Client::connect(&s).await;
     c.trust().await;
     site_on(&mut c, "blog/posts/note.md").await;
     let p = page(&mut c).await;
     assert!(p["html"].is_string(), "{p}");
+    limit(Duration::from_secs(if cfg!(windows) { 8 } else { 2 }));
     let worker = s.state.sites.worker_pids();
     assert_eq!(worker.len(), 1);
     let len = NOTE.encode_utf16().count();
@@ -1497,14 +1508,18 @@ async fn a_stuck_filter_is_stopped_with_its_worker() {
         .parse()
         .unwrap();
     assert!(ends(filter).await, "the filter still runs");
-    // the next text: a new worker, a page
+    // the next text: a new worker, a page (however slow the machine is)
+    limit(Duration::from_secs(60));
     c.request(
         json!({"t": "push", "path": "blog/posts/note.md", "version": 1,
         "updates": [{"client": "test", "changes": [len, [5, "fine"]]}]}),
     )
     .await;
     let p = page(&mut c).await;
-    assert!(p["html"].as_str().unwrap().contains("fine"), "{p}");
+    assert!(
+        p["html"].as_str().is_some_and(|h| h.contains("fine")),
+        "{p}"
+    );
     assert_ne!(s.state.sites.worker_pids(), worker);
 }
 
@@ -1616,7 +1631,8 @@ async fn a_stopped_worker_leaves_no_temporary_file() {
 }
 
 /// The same for a restricted library, whose pandoc runs in a sandbox: the
-/// worker ended (the library is trusted) while it makes a page.
+/// worker ended (the library is trusted) while it makes a page, and the
+/// server asked to stop while that worker's folder is being removed.
 #[tokio::test]
 async fn a_restricted_worker_leaves_no_temporary_file() {
     let [library, data, temp] = [(); 3].map(|()| tempfile::tempdir().unwrap());
@@ -1641,9 +1657,13 @@ async fn a_restricted_worker_leaves_no_temporary_file() {
         })
     };
     until("a sandbox's folder", || sandbox().is_some()).await;
-    let made: Vec<PathBuf> = sandbox().into_iter().collect();
+    // (enough in it that its removal takes a moment)
+    let more = sandbox().unwrap().parent().unwrap().join("more");
+    std::fs::create_dir(&more).unwrap();
+    for n in 0..1000 {
+        std::fs::write(more.join(n.to_string()), "").unwrap();
+    }
     c.trust().await;
-    removed("the sandbox's folder", &made).await;
     server.stop();
     assert_eq!(all_in(temp.path()), Vec::<PathBuf>::new());
 }
