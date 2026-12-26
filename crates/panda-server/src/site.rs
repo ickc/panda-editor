@@ -54,7 +54,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use panda_core::processes::{self, Started};
 use panda_core::protocol::{ErrorCode, Message};
-use panda_core::{Kind, Library};
+use panda_core::Kind;
 use sha2::{Digest, Sha256};
 
 use crate::AppState;
