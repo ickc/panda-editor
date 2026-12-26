@@ -1527,6 +1527,29 @@ async fn until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
+/// Waits until none of `made` is there; says what is left, and why.
+async fn removed(what: &str, made: &[PathBuf]) {
+    let start = Instant::now();
+    while made.iter().any(|f| f.exists()) {
+        if start.elapsed() > PATIENCE {
+            let left: Vec<String> = made
+                .iter()
+                .rev()
+                .filter(|f| f.exists())
+                .map(|f| {
+                    let how = match f.is_dir() {
+                        true => std::fs::remove_dir(f),
+                        false => std::fs::remove_file(f),
+                    };
+                    format!("{}: removed now: {how:?}", f.display())
+                })
+                .collect();
+            panic!("{what} not removed:\n{}", left.join("\n"));
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// A `panda serve` whose system's temporary folder is `temp`.
 fn server_with_temp(library: &Path, data: &Path, temp: &Path) -> (Running, std::net::SocketAddr) {
     let temp = temp.to_str().unwrap();
@@ -1586,10 +1609,7 @@ async fn a_stopped_worker_leaves_no_temporary_file() {
     );
     // (another worker may run by now, building the site as saved: what is
     // looked for is what the one stopped had)
-    until("the stopped worker's files removed", || {
-        !made.iter().any(|f| f.exists())
-    })
-    .await;
+    removed("the stopped worker's files", &made).await;
     // the server asked to stop: nothing is left once it has ended
     server.stop();
     assert_eq!(all_in(temp.path()), Vec::<PathBuf>::new());
@@ -1621,12 +1641,9 @@ async fn a_restricted_worker_leaves_no_temporary_file() {
         })
     };
     until("a sandbox's folder", || sandbox().is_some()).await;
-    let made = sandbox();
+    let made: Vec<PathBuf> = sandbox().into_iter().collect();
     c.trust().await;
-    until("the sandbox's folder removed", || {
-        !made.iter().any(|f| f.exists())
-    })
-    .await;
+    removed("the sandbox's folder", &made).await;
     server.stop();
     assert_eq!(all_in(temp.path()), Vec::<PathBuf>::new());
 }

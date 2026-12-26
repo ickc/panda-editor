@@ -500,11 +500,18 @@ impl Process {
     /// Waits for it, [killed](Started::kill), and removes its folder.
     fn finish(mut self) {
         let _ = self.started.child.wait();
+        let temp = self.temp.path();
         let until = std::time::Instant::now() + TEMP_REMOVE_TIME;
-        while std::fs::remove_dir_all(self.temp.path()).is_err()
-            && self.temp.path().exists()
-            && std::time::Instant::now() < until
+        while let Err(e) = std::fs::remove_dir_all(temp)
+            && temp.exists()
         {
+            if std::time::Instant::now() >= until {
+                eprintln!(
+                    "panda: {}, a Site view worker's temporary folder, could not be removed ({e})",
+                    temp.display()
+                );
+                return;
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
     }
