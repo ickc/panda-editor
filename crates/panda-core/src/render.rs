@@ -5,6 +5,8 @@
 pub use pandadown::Extensions;
 use pandadown::Options;
 
+use crate::site::Numbers;
+
 /// The format every library reads unless its settings say otherwise.
 pub const DEFAULT_FORMAT: &str = "pfm";
 
@@ -252,9 +254,28 @@ pub fn render(text: &str, extensions: Extensions) -> Rendered {
 /// the preview follows the text there too. Only the header is read a
 /// second time (the lines before the first block): a long note costs no
 /// more than before.
-pub fn render_note(text: &str, extensions: Extensions) -> Rendered {
+///
+/// With an `xref` or an `amsthm` in the header, or in a `site` that numbers
+/// its notes, the figures, tables, equations, listings and theorems are numbered and referred to as
+/// pandoc-xref does it (DESIGN, "Cross-references"): the HTML has places
+/// for the numbers, which the page counts (pandoc-xref's
+/// `preview/xref.js`), so that a
+/// block's HTML never depends on the other blocks.
+pub fn render_note(text: &str, extensions: Extensions, site: Option<&Numbers>) -> Rendered {
     let opts = Options::new(extensions);
-    let mut pieces = pandadown::markdown_to_html_blocks(text, &opts);
+    let mut pieces = pandadown::markdown_to_html_blocks_with(text, &opts, |meta| {
+        for (key, value) in site.iter().flat_map(|s| &s.meta) {
+            if !meta.contains_key(key) {
+                meta.insert(key.clone(), value.clone());
+            }
+        }
+        let mut page = pandoc_xref::Page::new(meta, site.is_some_and(|s| s.always));
+        move |blocks: &mut Vec<pandadown::panir::Block>| {
+            if let Some(page) = &mut page {
+                page.blocks(blocks);
+            }
+        }
+    });
     if let Some(header) = title_block(text, &pieces, &opts) {
         // (a piece begins with the line ending that separates it from the
         // one before: the first had none)
@@ -550,7 +571,7 @@ mod tests {
     #[test]
     fn title_block_first() {
         let text = "---\ntitle: The *words*\nsubtitle: what they mean\nauthor:\n- Ann\n- Bo & Co\ndate: 2026-12-02\n---\n\n# One\n\nText.\n";
-        let r = render_note(text, default_extensions());
+        let r = render_note(text, default_extensions(), None);
         assert_eq!(
             r.piece(0).0,
             "<header id=\"title-block-header\">\n<h1 class=\"title\">The <em>words</em></h1>\n<p class=\"subtitle\">what they mean</p>\n<p class=\"author\">Ann</p>\n<p class=\"author\">Bo &amp; Co</p>\n<p class=\"date\">2026-12-02</p>\n</header>"
@@ -564,13 +585,17 @@ mod tests {
         let plain = render(text, default_extensions());
         assert_eq!(r.html, format!("{}\n{}", r.piece(0).0, plain.html));
         // one author, no subtitle; pfm's `%` title block too
-        let r = render_note("---\ntitle: T\nauthor: Ann\n---\nx\n", default_extensions());
+        let r = render_note(
+            "---\ntitle: T\nauthor: Ann\n---\nx\n",
+            default_extensions(),
+            None,
+        );
         assert!(r.html.starts_with("<header id=\"title-block-header\">\n<h1 class=\"title\">T</h1>\n<p class=\"author\">Ann</p>\n</header>\n<p>x</p>"), "{}", r.html);
         assert_eq!(
             &r.blocks[..6],
             &[r.piece(0).0.encode_utf16().count() as u32, 1, 3, 9, 1, 0]
         );
-        let r = render_note("% T\n% Ann\n\nx\n", default_extensions());
+        let r = render_note("% T\n% Ann\n\nx\n", default_extensions(), None);
         assert!(
             r.html
                 .starts_with("<header id=\"title-block-header\">\n<h1 class=\"title\">T</h1>"),
@@ -578,7 +603,7 @@ mod tests {
             r.html
         );
         // a header with only its title, and nothing after it
-        let r = render_note("---\ntitle: T\n---\n", default_extensions());
+        let r = render_note("---\ntitle: T\n---\n", default_extensions(), None);
         assert!(r.html.starts_with("<header"), "{}", r.html);
     }
 
@@ -595,7 +620,7 @@ mod tests {
             "\n\nx\n",
         ] {
             assert_eq!(
-                render_note(text, default_extensions()),
+                render_note(text, default_extensions(), None),
                 render(text, default_extensions()),
                 "{text:?}"
             );
@@ -959,10 +984,10 @@ mod tests {
             for kb in [100, 500, 1500] {
                 let text = make(kb);
                 let ext = default_extensions();
-                let r = render_note(&text, ext);
+                let r = render_note(&text, ext, None);
                 let anchors = crate::style::styling(&text, ext).anchors;
                 let t_render = time(&|| {
-                    render_note(&text, ext);
+                    render_note(&text, ext, None);
                 });
                 let t_style = time(&|| {
                     crate::style::styling(&text, ext);
@@ -978,7 +1003,7 @@ mod tests {
                 let mut next = text.clone();
                 next.insert(mid, 'z');
                 let new = with_inner(
-                    render_note(&next, ext),
+                    render_note(&next, ext, None),
                     &crate::style::styling(&next, ext).anchors,
                 );
                 let key = patch(&full, &new)
@@ -991,6 +1016,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// With `xref` in the header, a figure added at the top changes no
+    /// other block: the numbers are the page's to count.
+    #[test]
+    fn a_figure_added_changes_one_block() {
+        let ext = extensions(DEFAULT_FORMAT).unwrap();
+        let rest = "![b](b.png){#fig:b}\n\nSee @fig:b.\n\n[$$x$$]{#eq:x}\n";
+        let html = |head: &str, body: &str| render_note(&format!("{head}{body}"), ext, None).html;
+        let head = "---\nxref: true\n---\n\n";
+        let before = html(head, rest);
+        assert!(before.contains("data-xref=\"figure\""), "{before}");
+        assert!(before.contains("data-xref-to=\"fig:b\""), "{before}");
+        assert!(before.contains("\\label{eq:x}"), "{before}");
+        let after = html(head, &format!("![a](a.png){{#fig:a}}\n\n{rest}"));
+        assert!(after.ends_with(&before), "{after}");
+        // and a note that does not ask for it is read as before
+        assert_eq!(html("", rest), render(rest, ext).html);
     }
 
     proptest::proptest! {

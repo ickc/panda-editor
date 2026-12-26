@@ -101,7 +101,7 @@ rev() { git -C "$1" rev-parse HEAD; }
 {
     echo "panda for $platform"
     echo "panda-editor $(rev .)"
-    for r in pandadown pandablack parasite; do echo "$r $(rev "../$r")"; done
+    for r in pandadown pandablack pandoc-xref parasite; do echo "$r $(rev "../$r")"; done
     echo "libpandoc $libpandoc_release"
     cat "$target/release/rustc.version"
     echo "node $(node --version)"
