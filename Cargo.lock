@@ -3325,6 +3325,7 @@ dependencies = [
  "native-tls",
  "notify",
  "panda-core",
+ "panda-plugins",
  "panda-windows",
  "parasite",
  "russh",

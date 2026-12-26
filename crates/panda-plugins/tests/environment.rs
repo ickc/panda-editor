@@ -5,7 +5,9 @@ use panda_plugins::manifest::{Manifest, with, without};
 use panda_plugins::package::{self, Kind};
 use panda_plugins::store::{Sha, Store};
 use serde_json::{Value, json};
-use std::io::Write;
+
+mod made;
+use made::conda;
 
 const CHANNEL: &str = "https://prefix.dev/pandoc-forge";
 
@@ -220,38 +222,6 @@ fn the_first_channel_that_has_a_package_is_its_channel() {
     let lock = resolve(&m, &[own, forge()], None, "1.24").unwrap();
     assert_eq!(names(&lock), ["list-table 0.9", "pandoc-api 1.24"]);
     assert!(lock.packages()[0].url.starts_with(mine));
-}
-
-fn tar_zst(files: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut tar = tar::Builder::new(Vec::new());
-    for (name, bytes) in files {
-        let mut h = tar::Header::new_gnu();
-        h.set_size(bytes.len() as u64);
-        h.set_mode(0o644);
-        // (set by hand: the crate refuses the names of a hostile package)
-        h.as_gnu_mut().unwrap().name[..name.len()].copy_from_slice(name.as_bytes());
-        h.set_cksum();
-        tar.append(&h, *bytes).unwrap();
-    }
-    ruzstd::encoding::compress_to_vec(
-        tar.into_inner().unwrap().as_slice(),
-        ruzstd::encoding::CompressionLevel::Fastest,
-    )
-}
-
-fn conda(files: &[(&str, &[u8])], about: &Value) -> Vec<u8> {
-    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let plain =
-        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    zip.start_file("metadata.json", plain).unwrap();
-    zip.write_all(b"{\"conda_pkg_format_version\": 2}").unwrap();
-    zip.start_file("pkg-x-1.0-b_0.tar.zst", plain).unwrap();
-    zip.write_all(&tar_zst(files)).unwrap();
-    zip.start_file("info-x-1.0-b_0.tar.zst", plain).unwrap();
-    let about = serde_json::to_vec(about).unwrap();
-    zip.write_all(&tar_zst(&[("info/about.json", &about)]))
-        .unwrap();
-    zip.finish().unwrap().into_inner()
 }
 
 #[test]

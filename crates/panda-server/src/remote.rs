@@ -961,9 +961,16 @@ async fn answer(State(near): State<Arc<Near>>, mut req: Request) -> Response {
 /// but the interface's files.
 fn is_library(path: &str) -> bool {
     matches!(path, "/ws" | "/attach" | "/healthz")
-        || ["/library/", "/output/", "/live/", "/tree/", "/site/"]
-            .iter()
-            .any(|p| path.starts_with(p))
+        || [
+            "/library/",
+            "/output/",
+            "/live/",
+            "/tree/",
+            "/plugin/",
+            "/site/",
+        ]
+        .iter()
+        .any(|p| path.starts_with(p))
 }
 
 /// What of a request goes over: what the server reads. Not the cookies.

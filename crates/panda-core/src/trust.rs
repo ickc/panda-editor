@@ -116,34 +116,70 @@ fn file(data: &Path) -> PathBuf {
 
 /// The list, or why it cannot be believed. A missing list is empty.
 fn read(data: &Path) -> Result<List, String> {
-    let path = file(data);
-    let meta = match fs::symlink_metadata(&path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(List::default()),
-        Err(e) => return Err(format!("it cannot be read ({e})")),
+    let Some(bytes) = read_mine(&file(data))? else {
+        return Ok(List::default());
     };
-    if !meta.is_file() {
-        return Err("it is not a plain file".into());
-    }
-    if private::others(&path)
-        .map_err(|e| format!("it cannot be read ({e})"))?
-        .write
-    {
-        return Err("others than its owner may write it".into());
-    }
-    let mut bytes = Vec::new();
-    File::open(&path)
-        .and_then(|f| f.take(FILE_MAX + 1).read_to_end(&mut bytes))
-        .map_err(|e| format!("it cannot be read ({e})"))?;
-    if bytes.len() as u64 > FILE_MAX {
-        return Err(format!("it is larger than {} MB", FILE_MAX >> 20));
-    }
     let list: List =
         serde_json::from_slice(&bytes).map_err(|e| format!("it is not a list of places ({e})"))?;
     if list.libraries.len() > LIBRARIES_MAX {
         return Err(format!("it holds more than {LIBRARIES_MAX} libraries"));
     }
     Ok(list)
+}
+
+/// The bytes of a list that says what may run: a plain file that nobody but
+/// its owner may write, or why it is not believed; `None` without one.
+pub(crate) fn read_mine(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("it cannot be read ({e})")),
+    };
+    if !meta.is_file() {
+        return Err("it is not a plain file".into());
+    }
+    if private::others(path)
+        .map_err(|e| format!("it cannot be read ({e})"))?
+        .write
+    {
+        return Err("others than its owner may write it".into());
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|f| f.take(FILE_MAX + 1).read_to_end(&mut bytes))
+        .map_err(|e| format!("it cannot be read ({e})"))?;
+    if bytes.len() as u64 > FILE_MAX {
+        return Err(format!("it is larger than {} MB", FILE_MAX >> 20));
+    }
+    Ok(Some(bytes))
+}
+
+/// Holds the lock `name` of the data folder, made when there is none.
+pub(crate) fn lock_mine(data: &Path, name: &str) -> io::Result<File> {
+    private::make_folder(data)?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(data.join(name))?;
+    // (a file system without locks: written all the same)
+    let _ = lock.lock();
+    Ok(lock)
+}
+
+/// Writes such a list, whole, its owner's alone.
+pub(crate) fn write_mine(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    // the person's alone before it is written: `write_atomic` keeps the
+    // permissions of the file it replaces
+    match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    if fs::symlink_metadata(path)?.is_file() {
+        private::only_mine(path)?;
+    }
+    save::write_atomic(path, bytes)
 }
 
 /// Why the list in `data` cannot be believed (and so nothing is trusted),
@@ -178,14 +214,7 @@ pub fn is_trusted(data: &Path, root: &Path) -> Result<bool, String> {
 /// [`LIBRARIES_MAX`], the oldest are dropped.
 pub fn set(data: &Path, root: &Path, trusted: bool) -> io::Result<()> {
     let here = place(root)?;
-    private::make_folder(data)?;
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(data.join(LOCK_FILE))?;
-    // (a file system without locks: written all the same)
-    let _ = lock.lock();
+    let _lock = lock_mine(data, LOCK_FILE)?;
     let mut list = read(data).unwrap_or_default();
     list.libraries.retain(|p| p.path != here.path);
     if trusted {
@@ -193,19 +222,8 @@ pub fn set(data: &Path, root: &Path, trusted: bool) -> io::Result<()> {
         let over = list.libraries.len().saturating_sub(LIBRARIES_MAX);
         list.libraries.drain(..over);
     }
-    let path = file(data);
-    // the person's alone before it is written: `write_atomic` keeps the
-    // permissions of the file it replaces
-    match OpenOptions::new().write(true).create_new(true).open(&path) {
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(e),
-    }
-    if fs::symlink_metadata(&path)?.is_file() {
-        private::only_mine(&path)?;
-    }
     let bytes = serde_json::to_vec_pretty(&list).map_err(io::Error::other)?;
-    save::write_atomic(&path, &bytes)
+    write_mine(&file(data), &bytes)
 }
 
 #[cfg(test)]

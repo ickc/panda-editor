@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod allowed;
 pub mod changes;
 pub mod coordinated;
 pub mod csv;

@@ -13,7 +13,7 @@
 /** The marks' format: no note can have written it. */
 const MARK = `panda-${Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("")}`;
 const markOf = (text) => `{"t":"RawBlock","c":["${MARK}","${text}"]}`;
-const documentOf = (meta, blocks) => `{"pandoc-api-version":[1,23,1],"meta":${meta},"blocks":[${blocks}]}`;
+const documentOf = (meta, blocks) => `{"pandoc-api-version":[1,24],"meta":${meta},"blocks":[${blocks}]}`;
 
 /** A filter did not do it: what the page is told. */
 class Failed extends Error {

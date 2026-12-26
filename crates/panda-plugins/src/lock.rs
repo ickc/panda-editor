@@ -1,7 +1,6 @@
 //! `.panda/pixi.lock`: which packages the library's environment is, as
 //! pixi writes it, resolved by the solver that pixi uses.
 
-use std::path::Path;
 use std::time::Duration;
 
 use rattler_conda_types::{
@@ -141,6 +140,15 @@ impl Lock {
         file.finish().render_to_string().map_err(|e| bad(&e))
     }
 
+    /// What is left for `manifest`, which asks for less than before: from
+    /// the packages there are, so without a channel's index.
+    pub fn less(&self, manifest: &Manifest, api: &str) -> Result<Self, String> {
+        let index = Index {
+            records: self.records.clone(),
+        };
+        resolve(manifest, &[index], Some(self), api)
+    }
+
     /// The packages, by their names.
     pub fn packages(&self) -> Vec<Locked> {
         let mut out: Vec<Locked> = self
@@ -277,28 +285,4 @@ pub fn offers(channels: &[String], indexes: &[Index], api: &str) -> Vec<Offer> {
             Some(Offer { locked })
         })
         .collect()
-}
-
-/// Reads the two files of a library's environment, where it has them.
-pub fn read_folder(folder: &Path) -> Result<Option<(Manifest, Option<Lock>)>, String> {
-    let read = |name: &str, max: usize| -> Result<Option<String>, String> {
-        let path = folder.join(name);
-        match std::fs::metadata(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(format!("{name}: {e}")),
-            Ok(m) if !m.is_file() => Err(format!("{name}: not a file")),
-            Ok(m) if m.len() > max as u64 => Err(format!("{name}: too large")),
-            Ok(_) => std::fs::read_to_string(&path)
-                .map(Some)
-                .map_err(|e| format!("{name}: {e}")),
-        }
-    };
-    let Some(manifest) = read("pixi.toml", crate::manifest::MAX)? else {
-        return Ok(None);
-    };
-    let manifest = Manifest::read(&manifest)?;
-    let lock = read("pixi.lock", MAX)?
-        .map(|l| Lock::read(&l))
-        .transpose()?;
-    Ok(Some((manifest, lock)))
 }

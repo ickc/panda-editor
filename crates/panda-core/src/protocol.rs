@@ -355,6 +355,42 @@ pub enum Request {
         id: u64,
         trusted: bool,
     },
+    /// This library's plugins (added 2026-12-26; DESIGN, "Plugins"), where
+    /// `hello` says `plugins`. Answered with [`Plugins`], as are the four
+    /// after the next; every page is told what changed (`plugins`).
+    Plugins {
+        id: u64,
+    },
+    /// Those there are to add, asked of the library's channels.
+    #[serde(rename = "plugins-offered")]
+    PluginsOffered {
+        id: u64,
+    },
+    /// Adds one: fetched, allowed on this device, and written in the
+    /// library's `.panda/pixi.toml` and `pixi.lock`.
+    #[serde(rename = "plugin-add")]
+    PluginAdd {
+        id: u64,
+        name: String,
+    },
+    #[serde(rename = "plugin-remove")]
+    PluginRemove {
+        id: u64,
+        name: String,
+    },
+    /// Raises them to the newest versions that agree.
+    #[serde(rename = "plugins-update")]
+    PluginsUpdate {
+        id: u64,
+    },
+    /// Allows the package of this digest on this device, fetching it if it
+    /// is not here, or no longer.
+    #[serde(rename = "plugin-allow")]
+    PluginAllow {
+        id: u64,
+        sha256: String,
+        allowed: bool,
+    },
     /// Connects an open notebook to a kernel on the Jupyter server at
     /// `address`, with `token` (added 2026-11-29; DESIGN, "Power mode: a
     /// Jupyter server"): the token is kept for this notebook's connection
@@ -587,6 +623,12 @@ impl Request {
             | Request::Look { id, .. }
             | Request::SettingsFile { id }
             | Request::Trust { id, .. }
+            | Request::Plugins { id }
+            | Request::PluginsOffered { id }
+            | Request::PluginAdd { id, .. }
+            | Request::PluginRemove { id, .. }
+            | Request::PluginsUpdate { id }
+            | Request::PluginAllow { id, .. }
             | Request::KernelConnect { id, .. }
             | Request::KernelRun { id, .. }
             | Request::KernelInterrupt { id, .. }
@@ -821,6 +863,9 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
+    /// This library's plugins changed (added 2026-12-26; DESIGN,
+    /// "Plugins"): told to every page of it.
+    Plugins(Plugins),
     /// A notebook's kernel (added 2026-11-29; DESIGN, "Power mode: a
     /// Jupyter server"): its state whenever it changes, and after `open`
     /// when one is connected. `message`, in live events only: something
@@ -906,6 +951,63 @@ pub struct Trust {
     /// Drafts or a library started trusted (always). Empty otherwise.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fixed: String,
+}
+
+/// A library's plugins (the answers to the `plugins` requests, the
+/// `plugins` event; DESIGN, "Plugins").
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plugins {
+    /// Those `.panda/pixi.toml` asks for, in its order, which is the order
+    /// they run in.
+    pub plugins: Vec<Plugin>,
+    /// Why none of them runs, in words, when none does for one reason.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    /// Why Panda does not change them, when it does not.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fixed: String,
+}
+
+/// One of them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plugin {
+    pub name: String,
+    pub version: String,
+    /// The SHA-256 of its package, which is what the person allows.
+    pub sha256: String,
+    /// The address it is fetched from.
+    pub from: String,
+    pub state: PluginState,
+    /// Why it cannot run (`unusable`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    /// What its package says of it, once it is here.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub home: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub licence: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PluginState {
+    /// Notes go through it.
+    On,
+    /// The person did not allow it on this device.
+    NotAllowed,
+    /// Allowed, and its package is not on this device.
+    Missing,
+    /// It has no filter that Panda can run.
+    Unusable,
+}
+
+/// A plugin there is to add (`plugins-offered`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginOffer {
+    pub name: String,
+    pub version: String,
 }
 
 /// A notebook's kernel as the page is told of it (`kernel`).
@@ -1040,6 +1142,10 @@ pub enum Answer {
         /// 2026-11-28; DESIGN, "Trusting a library"); missing, it is not.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         trust: Option<Trust>,
+        /// A library's plugins can be added, allowed and run here (added
+        /// 2026-12-26; DESIGN, "Plugins"): the page asks for them.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        plugins: bool,
         /// An application around this server lists the person's libraries
         /// and switches between them (added 2026-12-01; DESIGN, "The
         /// library switcher"): the page then offers the switcher.
@@ -1295,6 +1401,12 @@ pub enum Answer {
     /// order (the current one first).
     Libraries {
         libraries: Vec<LibraryRow>,
+    },
+    /// The `plugins` requests (added 2026-12-26).
+    Plugins(Plugins),
+    /// `plugins-offered`.
+    PluginsOffered {
+        offered: Vec<PluginOffer>,
     },
     /// `site` (added 2026-12-10): the site's folder in the library (`""`:
     /// its root); its pages follow as `site-page` events. `site` with `on`
@@ -1684,6 +1796,9 @@ pub enum ErrorCode {
     /// kernel connected, a build that cannot run code (added 2026-11-29):
     /// in words for the person, never with the token.
     Kernel,
+    /// A library's plugins could not be listed, fetched or changed (added
+    /// 2026-12-26; DESIGN, "Plugins"): the message says why.
+    Plugin,
     /// What runs code, asked in a library that is restricted on this
     /// device (added 2026-11-28; DESIGN, "Trusting a library"); or a
     /// change of trust that cannot be made here (a file opened alone): the

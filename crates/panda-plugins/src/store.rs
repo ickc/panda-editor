@@ -8,6 +8,7 @@
 //! cannot change what another library's stand for.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
 
@@ -57,14 +58,27 @@ impl Store {
         self.path(sha).is_file()
     }
 
-    /// The package, if it is there and is what its name says.
+    /// The package, if it is there and is what its name says. That it was
+    /// asked for is kept, to the day, as its file's time ([`Store::sweep`]).
     pub fn get(&self, sha: &Sha) -> Option<Vec<u8>> {
         let path = self.path(sha);
-        if std::fs::metadata(&path).ok()?.len() > package::MAX as u64 {
+        let meta = std::fs::metadata(&path).ok()?;
+        if meta.len() > package::MAX as u64 {
             return None;
         }
         let bytes = std::fs::read(&path).ok()?;
-        (Sha::of(&bytes) == *sha).then_some(bytes)
+        if Sha::of(&bytes) != *sha {
+            return None;
+        }
+        let day = Duration::from_secs(24 * 3600);
+        if meta
+            .modified()
+            .is_ok_and(|t| t.elapsed().is_ok_and(|t| t > day))
+            && let Ok(f) = std::fs::File::options().write(true).open(&path)
+        {
+            let _ = f.set_modified(SystemTime::now());
+        }
+        Some(bytes)
     }
 
     /// Keeps a package that was fetched, if it is the one meant.
@@ -91,9 +105,9 @@ impl Store {
             })
     }
 
-    /// Takes away what is not in `keep` and was not written for `age`, and
-    /// what a fetch left unfinished.
-    pub fn sweep(&self, keep: &[Sha], age: std::time::Duration) -> usize {
+    /// Takes away what no library asked for in `age`, and what a fetch left
+    /// unfinished.
+    pub fn sweep(&self, age: Duration) -> usize {
         let Ok(files) = std::fs::read_dir(&self.folder) else {
             return 0;
         };
@@ -101,18 +115,16 @@ impl Store {
         for f in files.flatten() {
             let name = f.file_name();
             let Some(name) = name.to_str() else { continue };
-            let kept = match name.strip_suffix(".conda").and_then(Sha::parse) {
-                Some(sha) => keep.contains(&sha),
-                // (only what this wrote is ever removed)
-                None => !(name.starts_with('.') && name.ends_with(".part")),
-            };
+            // (only what this wrote is ever removed)
+            let ours = name.strip_suffix(".conda").and_then(Sha::parse).is_some()
+                || (name.starts_with('.') && name.ends_with(".part"));
             let old = f
                 .metadata()
                 .and_then(|m| m.modified())
                 .ok()
                 .and_then(|t| t.elapsed().ok())
                 .is_some_and(|t| t >= age);
-            if !kept && old && std::fs::remove_file(f.path()).is_ok() {
+            if ours && old && std::fs::remove_file(f.path()).is_ok() {
                 gone += 1;
             }
         }
@@ -123,7 +135,6 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn a_digest_is_a_digest() {
@@ -165,9 +176,21 @@ mod tests {
         store.put(&b, b"b").unwrap();
         std::fs::write(dir.path().join(".x.part"), "").unwrap();
         std::fs::write(dir.path().join("a person's.txt"), "").unwrap();
-        assert_eq!(store.sweep(&[], Duration::from_secs(3600)), 0);
-        assert_eq!(store.sweep(std::slice::from_ref(&a), Duration::ZERO), 2);
-        assert!(store.has(&a) && !store.has(&b));
+        let file = std::fs::File::options()
+            .write(true)
+            .open(store.path(&a))
+            .unwrap();
+        let hour = Duration::from_secs(3600);
+        file.set_modified(SystemTime::now() - 100 * 24 * hour)
+            .unwrap();
+        // a library asks for it: it is used, whenever it was fetched
+        assert!(store.get(&a).is_some());
+        assert_eq!(store.sweep(hour), 0);
+        file.set_modified(SystemTime::now() - 100 * 24 * hour)
+            .unwrap();
+        assert_eq!(store.sweep(hour), 1);
+        assert!(!store.has(&a) && store.has(&b));
+        assert_eq!(store.sweep(Duration::ZERO), 2);
         assert!(dir.path().join("a person's.txt").is_file());
     }
 }
