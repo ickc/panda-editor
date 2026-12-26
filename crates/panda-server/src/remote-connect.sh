@@ -4,10 +4,13 @@
 # for another code. Sent on one line, in single quotes, to whatever shell the
 # person has there: the comments are taken out and the lines joined by spaces,
 # so each statement ends in a semicolon, and there is no single quote, no
-# backslash and no exclamation mark (a test looks).
+# backslash and no exclamation mark (a test looks). The `panda` of the Mac's
+# application only opens files in it: not that one.
 PATH="$PATH:$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin";
 export PATH;
-command -v panda >/dev/null && exec panda connect;
+p=$(command -v panda);
+[ -L "$p" ] && p=$(readlink "$p");
+case "$p" in "" | *.app/Contents/Resources/bin/panda) ;; *) exec panda connect;; esac;
 at="${XDG_DATA_HOME:-$HOME/.local/share}/panda-remote";
 [ -x "$at/panda/panda" ] && exec "$at/panda/panda" connect;
 [ "$0" = install ] || exit 127;

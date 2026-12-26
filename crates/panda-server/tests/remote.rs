@@ -473,7 +473,14 @@ async fn the_settings_and_the_keys_are_this_computers() {
 fn panda_is_fetched_where_it_is_missing() {
     let two = Two::new("there");
     let d = two.dir.path().display().to_string();
-    std::fs::remove_file(two.at("there/.local/bin/panda")).unwrap();
+    let command = two.at("there/.local/bin/panda");
+    std::fs::remove_file(&command).unwrap();
+    // (the Mac's application has a command of that name, which opens files in
+    // it: as good as none)
+    let bin = two.at("Panda.app/Contents/Resources/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    script(&bin.join("panda"), "exit 2");
+    std::os::unix::fs::symlink(bin.join("panda"), command).unwrap();
     // the release: an archive under each platform's name
     std::fs::create_dir(two.at("releases")).unwrap();
     let make = "cd releases && for p in linux-x86_64 linux-aarch64 macos-arm64 macos-x86_64; do \

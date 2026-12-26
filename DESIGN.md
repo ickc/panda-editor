@@ -916,6 +916,7 @@ browser ─ HTTP/1.1, loopback, a secret path ─ panda open ═ ssh ═ panda c
   Two that differ say so.
 
 **Panda is fetched where it is missing** (`remote-connect.sh`), from its releases, checked against their `SHA256SUMS`, into `~/.local/share/panda-remote`; it says so in the terminal.
+(The `panda` that the Mac's application installs only opens files in it, and counts as missing.)
 `"remote": {"install": false}` in the settings, or `--remote-install false`, forbids it.
 
 - The one command `ssh` runs there looks for `panda`, fetches it and starts it: a second `ssh` would ask for a second code.
