@@ -523,6 +523,18 @@ impl Conn {
                 )
                 .await;
             }
+            Request::Duplicate { id, path } => {
+                self.run(
+                    id,
+                    move |s| s.docs.duplicate(&path),
+                    |path| Answer::Made {
+                        path,
+                        links: None,
+                        changed: None,
+                    },
+                )
+                .await;
+            }
             Request::Rename {
                 id,
                 from,

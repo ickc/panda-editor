@@ -102,9 +102,74 @@ pub fn note(name: &str) -> String {
     }
 }
 
+/// The names a copy of the file `name` is given, the first free one taken,
+/// as VS Code and the Finder count them: `a copy.md`, `a copy 2.md`…, and of
+/// `a copy.md` itself `a copy 2.md` on. `end` follows the extension (`.txt`
+/// for a file of text that only its whole name says is one). A name too
+/// long for [`MAX_BYTES`] is cut before ` copy`, by whole characters.
+pub fn copies<'a>(name: &'a str, end: &'a str) -> impl Iterator<Item = String> + 'a {
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) if dot > 0 => name.split_at(dot),
+        _ => (name, ""),
+    };
+    // `a copy` and `a copy 3` count on
+    let counted = |stem: &'a str| {
+        let (rest, n) = stem.rsplit_once(' ')?;
+        let n: u32 = n.parse().ok().filter(|n| (1..1_000_000).contains(n))?;
+        Some((rest.strip_suffix(" copy")?, n + 1))
+    };
+    let (base, first) = counted(stem)
+        .or_else(|| Some((stem.strip_suffix(" copy")?, 2)))
+        .filter(|(base, _)| !base.is_empty())
+        .unwrap_or((stem, 1));
+    (first..).map(move |n| {
+        let number = match n {
+            1 => String::new(),
+            n => format!(" {n}"),
+        };
+        let tail = format!(" copy{number}{extension}{end}");
+        let mut cut = base.len().min(MAX_BYTES.saturating_sub(tail.len()));
+        while !base.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        format!("{}{tail}", &base[..cut])
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copys_names_count_on_and_fit() {
+        let first_two = |name: &str| copies(name, "").take(2).collect::<Vec<_>>();
+        assert_eq!(first_two("a.md"), ["a copy.md", "a copy 2.md"]);
+        assert_eq!(first_two("a copy.md"), ["a copy 2.md", "a copy 3.md"]);
+        assert_eq!(first_two("a copy 7.md"), ["a copy 8.md", "a copy 9.md"]);
+        assert_eq!(first_two("a.tar.md")[0], "a.tar copy.md");
+        assert_eq!(first_two("Makefile")[0], "Makefile copy");
+        assert_eq!(
+            copies("Makefile", ".txt").next().unwrap(),
+            "Makefile copy.txt"
+        );
+        // not a copy's name: nothing before " copy", or no number of one
+        assert_eq!(first_two("copy.md")[0], "copy copy.md");
+        assert_eq!(first_two("a copy 0.md")[0], "a copy 0 copy.md");
+        assert_eq!(first_two("chapter 2.md")[0], "chapter 2 copy.md");
+        // at the limit: cut before " copy", never inside a character
+        for name in [
+            format!("{}.md", "a".repeat(MAX_BYTES - 3)),
+            format!("{}.md", "é".repeat((MAX_BYTES - 3) / 2)),
+            format!("{}.md", "日".repeat((MAX_BYTES - 3) / 3)),
+        ] {
+            for copy in copies(&name, "").take(12) {
+                assert!(copy.len() <= MAX_BYTES, "{} {copy}", copy.len());
+                assert!(copy.len() > MAX_BYTES - 3, "{} {copy}", copy.len());
+                assert_eq!(check(&copy), Ok(()), "{copy}");
+                assert!(copy.contains(" copy") && copy.ends_with(".md"), "{copy}");
+            }
+        }
+    }
 
     #[test]
     fn good_names() {

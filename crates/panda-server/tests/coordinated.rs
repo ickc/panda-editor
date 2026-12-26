@@ -337,6 +337,20 @@ async fn making_renaming_moving_and_removing_are_coordinated() {
         .await;
     assert_eq!(made["path"], "new/idea.md", "{made}");
     assert_eq!(t.calls(), ["write new", "write new/idea.md"]);
+    // a copy: the file read, the copy written
+    let copy = c
+        .request(json!({"t": "duplicate", "path": "new/idea.md"}))
+        .await;
+    assert_eq!(copy["path"], "new/idea copy.md", "{copy}");
+    let calls = t.calls();
+    for want in ["read new/idea.md", "write new/idea copy.md"] {
+        assert!(calls.iter().any(|c| c == want), "{calls:?}");
+    }
+    assert!(calls.iter().all(|c| !c.starts_with("nested")), "{calls:?}");
+    assert_eq!(
+        std::fs::read_to_string(t.s.file("new/idea copy.md")).unwrap(),
+        "# Idea\n"
+    );
     let folder = c
         .request(json!({"t": "create-folder", "path": "box"}))
         .await;

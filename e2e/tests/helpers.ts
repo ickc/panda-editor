@@ -181,6 +181,7 @@ const ACTIONS: Record<string, string> = {
   folder: "New folder",
   rename: "Rename…",
   move: "Move…",
+  duplicate: "Duplicate",
   remove: "Remove…",
   removed: "Removed, renamed…",
 };

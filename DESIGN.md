@@ -210,6 +210,21 @@ Refused, with a sentence that says why (`bad-name`):
 
 A new name with no extension that says a kind gets `.md`; an item renamed keeps its kind's extension.
 
+### Duplicate
+
+A file, not a folder, copied beside itself under the first free of `a copy.md`, `a copy 2.md`…, and of `a copy.md` itself `a copy 2.md` on, as VS Code and the Finder name them (`names::copies`).
+It is the file as it is on disk, what is typed saved first: every byte, and its permissions (not macOS's tags or other extended attributes, which a save does not keep either).
+It is opened as a new note is.
+
+- A name taken in another case or Unicode normalization is taken on every system.
+  A file of text that its whole name says is one is `Makefile copy.txt`, so that it stays listed; a name too long for 255 bytes is cut before ` copy`.
+- The copy goes to a hidden temporary beside it, then by a rename that replaces nothing (`save::copy_new`): never over a file, never half of one under its name.
+  It is streamed, so its size is not capped; in a coordinated library it is read whole, within the cap of what is opened.
+- A symbolic link to a file of the library is copied as that file's text, a file of its own; one that leads out is refused.
+- The copy's history begins with it (a file over the cap has none yet).
+  No link is rewritten: beside the original, relative links lead where they did.
+- A notebook's copy has the same cell ids, which are unique within a file only; a note holds no identifier of Panda's.
+
 ### What an operation guarantees
 
 - Every open document under the item is settled first, its locks held until the history has recorded the move: a change on disk since the core last saw it refuses the operation (`changed`); typing not yet saved is saved.

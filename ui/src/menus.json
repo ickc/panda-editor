@@ -43,6 +43,7 @@
         { "command": "files.new_folder", "title": "New Folder…", "when": ["writable-library"] },
         { "command": "files.rename", "title": "Rename…", "when": ["writable-library", "file-chosen"] },
         { "command": "files.move", "title": "Move To…", "when": ["writable-library", "file-chosen"] },
+        { "command": "files.duplicate", "title": "Duplicate", "when": ["writable-library", "file-chosen"] },
         { "command": "files.remove", "title": "Remove…", "when": ["writable-library", "file-chosen"] },
         "-",
         { "app": "show-drafts", "title": "Show Drafts in Finder", "for": ["mac"] },

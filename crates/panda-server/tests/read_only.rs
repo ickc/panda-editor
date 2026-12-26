@@ -131,6 +131,7 @@ async fn every_write_is_refused_and_nothing_is_made() {
     for request in [
         json!({"t": "create", "path": "new.md", "text": "x"}),
         json!({"t": "create-folder", "path": "box"}),
+        json!({"t": "duplicate", "path": "words.md"}),
         json!({"t": "rename", "from": "words.md", "to": "renamed.md"}),
         json!({"t": "rename", "from": "words.md", "to": "box/words.md"}),
         json!({"t": "remove", "path": "words.md"}),

@@ -126,6 +126,13 @@ pub enum Request {
         #[serde(default)]
         links: LinksMode,
     },
+    /// Copies the file at `path`, as it is on disk (what is typed saved
+    /// first), beside it: `a copy.md`, `a copy 2.md`…, never over anything;
+    /// refused for a folder (added 2026-12-26). Answered as `create`.
+    Duplicate {
+        id: u64,
+        path: String,
+    },
     /// The renames that changed links and are not undone, newest first.
     Renames {
         id: u64,
@@ -552,6 +559,7 @@ impl Request {
             | Request::Merge { id, .. }
             | Request::Create { id, .. }
             | Request::CreateFolder { id, .. }
+            | Request::Duplicate { id, .. }
             | Request::Rename { id, .. }
             | Request::Remove { id, .. }
             | Request::Removals { id }
@@ -1150,7 +1158,7 @@ pub enum Answer {
     Removals {
         removals: Vec<Removal>,
     },
-    /// `create`, `create-folder`, `rename`, `undo-rename`: the path made
+    /// `create`, `create-folder`, `duplicate`, `rename`, `undo-rename`: the path made
     /// (the note's with its extension).
     Made {
         path: String,
@@ -1793,6 +1801,7 @@ mod tests {
             r#"{"t":"reveal","id":49,"path":"a/b.md"}"#,
             r#"{"t":"copy-path","id":50,"path":"a","relative":true}"#,
             r#"{"t":"open-folder","id":51,"remote":true}"#,
+            r#"{"t":"duplicate","id":52,"path":"a/c.md"}"#,
         ];
         for (i, c) in cases.iter().enumerate() {
             let r = parse_request(c).unwrap();

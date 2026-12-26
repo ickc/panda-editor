@@ -1540,6 +1540,47 @@ impl Docs {
         Ok(rel)
     }
 
+    /// `duplicate`: a copy of the file beside it, whose history begins with
+    /// it; its path. What is typed in the file is saved first.
+    pub fn duplicate(&self, path: &str) -> Result<String, Refusal> {
+        self.alone("make a copy beside it")?;
+        self.not_own(path)?;
+        let _one = lock(&self.loading);
+        let library = self.library();
+        let (file, _) = library
+            .resolve_document(path)
+            .map_err(|e| (e.code(), format!("{path}: {e}")))?;
+        let docs = self.docs_under(&file);
+        let _io: Vec<_> = docs.iter().map(|d| lock(&d.io)).collect();
+        let _states = docs
+            .iter()
+            .map(|d| d.settle())
+            .collect::<Result<Vec<_>, _>>()?;
+        // (never where a note is open whose file another program removed:
+        // its next edit writes it again)
+        let rel = library
+            .duplicate(path, |at| lock(&self.open).contains_key(at))
+            .map_err(refusal)?;
+        if let Ok((copy, _)) = library.resolve_document(&rel)
+            && let Some(key) = library.key(&copy)
+        {
+            // (a file over the cap is copied, not read into the history)
+            let mut large = 0;
+            let bytes = history_copy(&copy, &mut large);
+            self.shared.db(|h| {
+                // (a journal of an earlier file of that name is not this one's)
+                h.forget(&key)?;
+                if let Some(bytes) = &bytes {
+                    h.record(&key, bytes, Origin::Saved)?;
+                }
+                Ok(())
+            });
+            said_large(large, &rel, "copied");
+        }
+        self.tell_made(&rel, vec![]);
+        Ok(rel)
+    }
+
     /// `POST /attach`: an image pasted or dropped into the note `note`,
     /// saved beside it (`Library::attach_image` decides its name and checks
     /// it); its path. Its bytes are a version of its history (`saved`), so

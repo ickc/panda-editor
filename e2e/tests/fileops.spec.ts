@@ -157,6 +157,40 @@ test("rename in place (F2) and move (the path), by keyboard; another page follow
   await Promise.all([ca.close(), cb.close()]);
 });
 
+test("Duplicate: a copy beside the file, what was just typed in it, opened", async ({ page }, info) => {
+  const dir = `t/${info.project.name}-duplicate`;
+  writeDoc(`${dir}/a.md`, "# A\r\n");
+  writeDoc(`${dir}/box/in.md`, "");
+  await open(page, `${dir}/a.md`, "# A\n");
+  await toEnd(page);
+  await page.keyboard.type("typed");
+  // at once, the save not waited for
+  await item(page, `${dir}/a.md`).locator("> .row").click({ button: "right" });
+  await menuItem(page, "Duplicate").click();
+  await expect(page.locator("#file")).toHaveText(`${dir}/a copy.md`);
+  await expect.poll(() => editorText(page)).toBe("# A\ntyped");
+  await expect(page.locator(".cm-content")).toBeFocused();
+  await expect(item(page, `${dir}/a copy.md`)).toBeAttached();
+  expect(readDoc(`${dir}/a copy.md`).toString()).toBe("# A\r\ntyped");
+  expect(readDoc(`${dir}/a.md`).toString()).toBe("# A\r\ntyped");
+  // the copy is a note of its own
+  await page.keyboard.press("Control+End");
+  await toEnd(page);
+  await page.keyboard.type(" more");
+  await expectOnDisk(`${dir}/a copy.md`, "# A\r\ntyped more");
+  expect(readDoc(`${dir}/a.md`).toString()).toBe("# A\r\ntyped");
+  // by "⋯", and of a copy: the number counts on
+  await item(page, `${dir}/a copy.md`).locator("> .row").click();
+  await action(page, "duplicate").click();
+  await expect(page.locator("#file")).toHaveText(`${dir}/a copy 2.md`);
+  expect(exists(`${dir}/a copy 2.md`)).toBe(true);
+  // a folder is not copied
+  await focusItem(page, `${dir}/box`);
+  await page.keyboard.press("Shift+F10");
+  await expect(menuItem(page, "Duplicate")).toHaveAttribute("aria-disabled", "true");
+  await page.keyboard.press("Escape");
+});
+
 test("by pointer: new note, new folder, rename, move, remove", async ({ page }, info) => {
   const dir = `t/${info.project.name}-pointer`;
   writeDoc(`${dir}/a.md`, "# A\n");

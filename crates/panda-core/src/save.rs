@@ -10,9 +10,9 @@
 //! it is on Windows too, where no folder can be flushed (`save/windows.rs`).
 
 use std::fs::{self, File};
-use std::io;
 #[cfg(not(windows))]
 use std::io::Write;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -141,6 +141,68 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
         ));
     }
     write_atomic(path, bytes)
+}
+
+/// Copies the file `from` to `to`, where nothing is (`AlreadyExists`
+/// otherwise, by [`rename_new`]): through a hidden temporary beside `to`, so
+/// that no half of a copy is ever under its name, in pieces, whatever its
+/// size. The copy has the file's bytes as they were counted when it was
+/// opened (a file that changes size meanwhile is not copied) and its
+/// permissions; a symbolic link at `from` is not followed.
+pub fn copy_new(from: &Path, to: &Path) -> io::Result<()> {
+    let dir = to
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no folder"))?;
+    let name = to
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
+    let mut read = File::options();
+    read.read(true);
+    #[cfg(unix)]
+    {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        // (nor waited for: a pipe put in its place would be, for ever)
+        read.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
+    }
+    let source = patiently(|| read.open(from))?;
+    let meta = source.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file"));
+    }
+    let tmp = dir.join(temporary_name(
+        &name.to_string_lossy(),
+        std::process::id(),
+        next(),
+    ));
+    let mut write = File::options();
+    write.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        // (nobody else's until it has the file's own permissions)
+        use std::os::unix::fs::OpenOptionsExt;
+        write.mode(0o600);
+    }
+    let mut copy = write.open(&tmp)?;
+    let done = (|| {
+        let copied = io::copy(&mut source.take(meta.len() + 1), &mut copy)?;
+        if copied != meta.len() {
+            return Err(io::Error::other("it changed while it was being copied"));
+        }
+        copy.set_permissions(meta.permissions())?;
+        copy.sync_all()?;
+        rename_new(&tmp, to)
+    })();
+    if done.is_err() {
+        drop(copy);
+        let _ = fs::remove_file(&tmp);
+        return done;
+    }
+    // (on Windows, where no folder is flushed: the file, under its new name)
+    if cfg!(windows) {
+        copy.sync_all()?;
+    }
+    sync_dir(dir)
 }
 
 /// As [`write_atomic`], for a file whose folder Panda may not write in (a

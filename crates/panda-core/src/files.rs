@@ -11,6 +11,7 @@
 //! going (a rename that changes only the case of a name takes two, through
 //! a hidden name that the next start finishes: `save.rs`).
 
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -18,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::kind::{Kind, kind_of};
-use crate::library::{Library, confine, lists, under_dependencies};
+use crate::library::{Library, confine, lists, read_capped, under_dependencies};
 use crate::names;
 use crate::paths;
 use crate::protocol::ErrorCode;
@@ -315,6 +316,69 @@ impl Library {
         })?;
         sync_parent(&t.path);
         Ok(t.rel)
+    }
+
+    /// Copies the file `rel`, as it is on disk, beside itself under the
+    /// first free of its copies' names ([`names::copies`]; `taken`: paths
+    /// on disk that are not to be used though nothing is there). Returns the
+    /// copy's path. A symbolic link to a file of the library is copied as
+    /// the file it leads to; one that leads out is refused. A folder is not
+    /// copied.
+    pub fn duplicate(&self, rel: &str, taken: impl Fn(&Path) -> bool) -> Result<String, OpError> {
+        let (source, kind) = self
+            .resolve_document(rel)
+            .map_err(|e| OpError::new(e.code(), format!("{rel}: {e}")))?;
+        let (dir, name) = split(rel);
+        // (beside the name listed, not beside what a link leads to)
+        let folder = if dir.is_empty() {
+            self.root().to_path_buf()
+        } else {
+            confine(self.root(), dir).map_err(|e| OpError::new(e.code(), format!("{rel}: {e}")))?
+        };
+        // the folder's names, as a file system that ignores case has them
+        let mut there: HashSet<String> = fs::read_dir(&folder)
+            .map_err(|e| OpError::io(rel, &e))?
+            .flatten()
+            .map(|e| names::key(&e.file_name().to_string_lossy()))
+            .collect();
+        // a file of text that its whole name says is one (`Makefile`) is
+        // `Makefile copy.txt`, so that it stays listed
+        let listed = names::copies(name, "")
+            .next()
+            .is_some_and(|copy| kind_of(&copy) == Some(kind));
+        let end = if listed { "" } else { ".txt" };
+        for copy in names::copies(name, end) {
+            if there.contains(&names::key(&copy)) {
+                continue;
+            }
+            let t = self.target(&join(dir, &copy), None)?;
+            if taken(&t.path) {
+                continue;
+            }
+            let written = match self.coordinated() {
+                None => save::copy_new(&source, &t.path),
+                // (the system's coordination takes whole files: read within
+                // the cap, written through Panda's own folder)
+                Some(c) => {
+                    let bytes = c
+                        .read(&source, read_capped)
+                        .map_err(|e| OpError::io(rel, &e))?;
+                    c.write(&t.path, |at| c.put(at, &bytes, true))
+                }
+            };
+            match written {
+                Ok(()) => return Ok(t.rel),
+                // (made by another program since the folder was read)
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    there.insert(names::key(&copy));
+                }
+                Err(e) => return Err(OpError::io(rel, &e)),
+            }
+        }
+        Err(OpError::new(
+            ErrorCode::Exists,
+            format!("no free name for a copy of {rel}"),
+        ))
     }
 
     /// Moves `item` to `to` (from [`Library::target`] with `moving` this
