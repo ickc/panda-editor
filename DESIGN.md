@@ -346,6 +346,7 @@ Each rule has tests; the files named hold most of them.
 - **Power mode** ("Power mode: a Jupyter server"): code runs only on a person's act on that run.
   The token is in memory for that notebook's connection only, sent in the `Authorization` header only, never written or logged; redirects are never followed; `https` is always verified; every answer is bounded (1 MB and 30 s an answer, 16 MB a message, 8 MB of outputs a cell). (`kernel.rs`, `jupyter.rs`)
 - **Plotly figures** are drawn by Panda's own plotly.js in a sealed frame with no origin, and shown only as an `<img>` after only the drawing is kept ("Plotly figures as pictures"). (`figures.spec.ts`)
+- **A filter** built as WebAssembly runs in a sealed frame with no origin, which nothing leaves, with its time, memory and output bounded ("Filters in a sealed frame"). (`runner.spec.ts`)
 - **Live outputs**: nothing of an output runs until the person's act, one at a time, in a frame with no origin; a cell's own scripts only in a trusted library ("Live outputs"). (`live.spec.ts`)
 - **A git repository is hostile input read by C code** ("What a hostile repository can do"): only in a trusted library, no program a configuration names ever run, nothing followed or opened outside the library, time and memory bounded.
 - **A page cannot make Panda write to a repository** unless the process was started with `--git` or is an application's; otherwise `.git` is unchanged byte for byte by any request. (`git_write.rs`)
@@ -1505,6 +1506,28 @@ Outputs are put in at most every 250 ms, saved when a cell ends and every 10 s w
 So the session sends a `kernel_info_request` every 500 ms until an IOPub message answers one.
 
 **The restricted build** (`--no-default-features`) has no network client; `hello` has no `power`, and every `kernel-*` request is refused in words.
+
+## Filters in a sealed frame
+
+A pandoc filter built as WebAssembly (`wasm32-wasip1`: a program that takes a document's JSON and gives it changed) can be run by the page, on every platform alike and with no pandoc (`ui/src/runner.ts`).
+**Nothing uses it yet**: it is the first part of plugins.
+
+- **Where.**
+  A Worker of one hidden frame, `sandbox="allow-scripts"`, made when a filter is first run.
+  The frame's policy (`RUNNER_CSP`, and its own `<meta>`) allows its one script, WebAssembly and that Worker; no request of any kind.
+  The Worker inherits it.
+- **What a filter is given.**
+  Its arguments and environment, the document on its input, an output, and an error output of which 64 KB is kept.
+  No file, no folder, no network.
+  Its clock and its random numbers are always 0, so the same note gives the same page.
+  A program that imports anything but WASI's functions is refused before it runs.
+- **Its bounds**: 10 s for all the filters of one run, 512 MB of memory each, 256 MB of output.
+  A web engine takes a memory's bound only from the module, so it is written into the module's bytes (`wasmmemory.ts`); a module of shared or 64-bit memory is refused.
+  A run that takes too long is ended with its Worker, which the frame does, so the page never waits; the next run has a new one.
+- **Its output is a stranger's**: bytes, which whoever asked for them has to doubt as a note's own.
+
+`runner.spec.ts` builds its programs byte by byte, good and hostile (an endless loop, all the memory there is, output without end), and tries a script's ways out from a Worker of the frame.
+Not tried: a real iPhone, and Lockdown Mode, which has no WebAssembly.
 
 ## Plotly figures as pictures
 

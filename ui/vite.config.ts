@@ -151,6 +151,45 @@ function liveFrame(): Plugin {
   };
 }
 
+/** The sealed frame that runs filters (DESIGN, "Filters in a sealed
+ * frame"): one page, `assets/runner-frame-<hash>.html`, whose one script
+ * is frame/runner.js with frame/runner-worker.js in it as text. Its own
+ * policy runs that script only, by its hash, and WebAssembly (the server
+ * adds its own: RUNNER_CSP). The page names it through
+ * `virtual:runner-frame`; it is fetched when a filter is first run. */
+function runnerFrame(): Plugin {
+  const id = "virtual:runner-frame";
+  const make = (): { name: string; html: string } => {
+    const read = (f: string): string => readFileSync(join(import.meta.dirname, "frame", f), "utf8");
+    const script = `const WORKER=${JSON.stringify(read("runner-worker.js"))};\n${read("runner.js")}`;
+    if (/<\/?script|<!--/i.test(script)) throw new Error('the runner holds "<script", "</script" or "<!--": it cannot be put inline');
+    const hash = createHash("sha256").update(script).digest("base64");
+    const policy = `default-src 'none'; script-src 'sha256-${hash}' 'wasm-unsafe-eval'; worker-src blob:; base-uri 'none'; form-action 'none'`;
+    const html =
+      `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">` +
+      `<title>Filters</title></head><body><script>${script}</script></body></html>\n`;
+    const name = `assets/runner-frame-${createHash("sha256").update(html).digest("hex").slice(0, 12)}.html`;
+    return { name, html };
+  };
+  return {
+    name: "runner-frame",
+    resolveId: (source) => (source === id ? "\0" + id : null),
+    load: (source) => (source === "\0" + id ? `export default ${JSON.stringify(make().name)};` : null),
+    generateBundle() {
+      const { name, html } = make();
+      this.emitFile({ type: "asset", fileName: name, source: html });
+    },
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const { name, html } = make();
+        if (req.url !== `/${name}`) return next();
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.end(html);
+      });
+    },
+  };
+}
+
 /** `xref.css`: what the preview's numbers and references look like, from
  * pandoc-xref, whose script counts them (DESIGN, "Cross-references"). */
 function crossReferences(): Plugin {
@@ -243,7 +282,7 @@ export default defineConfig({
   // every address relative to the page's own, so that it works under a
   // secret path too (the macOS application's window: src/address.ts)
   base: "./",
-  plugins: [figureFrame(), liveFrame(), crossReferences(), shippedPackages()],
+  plugins: [figureFrame(), liveFrame(), runnerFrame(), crossReferences(), shippedPackages()],
   resolve: {
     alias: [
       // MathJax's SVG output imports its default font through this name:

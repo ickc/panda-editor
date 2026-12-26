@@ -839,6 +839,17 @@ const PREVIEW_CSP: &str = "default-src 'none'; img-src 'self' blob:; style-src '
 const FRAME_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; \
      style-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'; \
      frame-ancestors 'self'";
+/// The sealed frame that runs filters (`assets/runner-frame-….html`;
+/// DESIGN, "Filters in a sealed frame"): scripts and WebAssembly, with no
+/// origin, one Worker made of its own text (which has this policy too), and
+/// nothing in or out. Its own `<meta>` policy adds the hash of its script.
+const RUNNER_CSP: &str = "sandbox allow-scripts; default-src 'none'; \
+     script-src 'unsafe-inline' 'wasm-unsafe-eval'; worker-src blob:; base-uri 'none'; \
+     form-action 'none'; frame-ancestors 'self'";
+/// The filters' frame's file, as the build names it.
+fn is_runner_frame(rel: &str) -> bool {
+    built_page(rel, "assets/runner-frame-")
+}
 /// The sealed frame's file, as the build names it.
 fn is_figure_frame(rel: &str) -> bool {
     built_page(rel, "assets/figure-frame-")
@@ -1364,6 +1375,7 @@ impl Interface {
             "preview.html" => Some(PREVIEW_CSP),
             rel if is_figure_frame(rel) => Some(FRAME_CSP),
             rel if is_live_frame(rel) => Some(LIVE_CSP),
+            rel if is_runner_frame(rel) => Some(RUNNER_CSP),
             _ => None,
         };
         match library::confine(&self.root, rel) {
