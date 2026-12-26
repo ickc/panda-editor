@@ -70,6 +70,8 @@ pub struct Setup {
     pub path: Box<dyn Fn() -> Option<OsString> + Send + Sync>,
     /// The program that is [`askpass`] when it is started so.
     pub askpass: PathBuf,
+    /// What connects where no `ssh` can be started.
+    pub own_ssh: Option<super::OwnSsh>,
     /// What the application does for the library's page.
     pub host: Option<Arc<dyn Host>>,
     /// The key ([`kept`]) of the library to connect to at once.
@@ -103,14 +105,16 @@ struct Shown {
     said: Vec<String>,
     /// What `ssh` asks, the oldest first: one at a time is shown.
     asked: Vec<Question>,
+    /// The computer whose key is not the one Panda's own SSH knows.
+    changed: Option<String>,
 }
 
 #[derive(Clone)]
 struct Question {
     id: u64,
     text: String,
-    /// `secret`, `yes` (yes or no) or `note` (nothing to answer: a key to
-    /// touch).
+    /// `secret`, `text` (shown as it is typed), `yes` (yes or no) or `note`
+    /// (nothing to answer: a key to touch).
     kind: &'static str,
 }
 
@@ -124,6 +128,9 @@ pub(crate) struct Window {
     acts: mpsc::Sender<Act>,
     answers: Mutex<HashMap<u64, oneshot::Sender<String>>>,
     next: AtomicU64,
+    /// The public half of the key Panda's own SSH signs in with, or why there
+    /// is none; made when the page first asks.
+    key: tokio::sync::OnceCell<Option<Result<String, String>>>,
 }
 
 /// A question that is over, however it ends: answered, `ssh` gone, or the
@@ -164,6 +171,7 @@ impl Window {
             acts,
             answers: Mutex::default(),
             next: AtomicU64::new(1),
+            key: tokio::sync::OnceCell::new(),
         };
         Ok((window, Acts(taken)))
     }
@@ -236,6 +244,7 @@ impl Window {
                 None => StatusCode::BAD_REQUEST.into_response(),
             },
             (&Method::POST, "cancel") => self.act(Act::Cancel),
+            (&Method::POST, "forget") => self.forget_host(),
             (&Method::POST, "answer") => match body(req).await {
                 Some(v) => {
                     let to = v["id"]
@@ -272,6 +281,7 @@ impl Window {
             .asked
             .first()
             .map(|q| json!({ "id": q.id, "text": q.text, "kind": q.kind }));
+        let key = self.key.get_or_init(|| self.key()).await;
         let state = json!({
             "version": s.version,
             "phase": s.phase,
@@ -280,6 +290,10 @@ impl Window {
             "why": s.why,
             "said": s.said,
             "asked": asked,
+            "changed": s.changed,
+            "own": self.setup.own_ssh.is_some(),
+            "key": key.as_ref().and_then(|k| k.as_ref().ok()),
+            "no-key": key.as_ref().and_then(|k| k.as_ref().err()),
             "kept": choices(&self.setup.data).iter().map(written).collect::<Vec<_>>(),
         });
         let json = [(header::CONTENT_TYPE, "application/json")];
@@ -305,22 +319,87 @@ impl Window {
             _ if text.contains("(yes/no") => "yes",
             _ => "secret",
         };
+        Some(unkept(match self.ask(text, kind).await {
+            Some(answer) => answer.into_response(),
+            None => StatusCode::GONE.into_response(),
+        }))
+    }
+
+    /// Asks the person; `None`: the question is over with no answer.
+    async fn ask(&self, text: String, kind: &'static str) -> Option<String> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (to, answered) = oneshot::channel();
         lock(&self.answers).insert(id, to);
         let _over = Asked(self, id);
         self.show(|s| s.asked.push(Question { id, text, kind }));
         self.setup.events.asks();
-        Some(unkept(match answered.await {
-            Ok(answer) => answer.into_response(),
-            Err(_) => StatusCode::GONE.into_response(),
-        }))
+        answered.await.ok()
+    }
+
+    // ---- Panda's own SSH ----
+
+    /// What asks here for Panda's own SSH.
+    #[cfg(feature = "own-ssh")]
+    pub(super) fn asks(self: &Arc<Self>) -> panda_core::git::run::Asks {
+        use panda_core::git::run::Kind;
+        let window = Arc::downgrade(self);
+        Arc::new(move |q| {
+            let window = window.clone();
+            Box::pin(async move {
+                let kind = match q.kind {
+                    Kind::Secret => "secret",
+                    Kind::Text => "text",
+                    Kind::YesNo => "yes",
+                };
+                window.upgrade()?.ask(asked_text(&q.text), kind).await
+            })
+        })
+    }
+
+    #[cfg(feature = "own-ssh")]
+    async fn key(&self) -> Option<Result<String, String>> {
+        use panda_core::git::key::openssh;
+        let own = self.setup.own_ssh.clone()?;
+        // (the Keychain may take its time)
+        let key = tokio::task::spawn_blocking(move || own.key().public().map(|k| openssh(&k)));
+        Some(key.await.unwrap_or_else(|e| Err(e.to_string())))
+    }
+
+    #[cfg(not(feature = "own-ssh"))]
+    async fn key(&self) -> Option<Result<String, String>> {
+        None
+    }
+
+    /// The computer whose key has changed is as one never seen: the next
+    /// connection shows its new key and asks.
+    fn forget_host(&self) -> Response {
+        let changed = self.shown.borrow().changed.clone();
+        #[cfg(feature = "own-ssh")]
+        if let (Some(own), Some(host)) = (&self.setup.own_ssh, &changed) {
+            if let Err(why) = own.hosts().forget(host) {
+                self.show(|s| s.why = Some(why));
+                return StatusCode::CONFLICT.into_response();
+            }
+            self.show(|s| (s.changed, s.why) = (None, None));
+            return StatusCode::NO_CONTENT.into_response();
+        }
+        let _ = changed;
+        StatusCode::CONFLICT.into_response()
     }
 
     // ---- the connection ----
 
     fn remote(&self, choice: &Choice) -> Result<Remote, String> {
         let target = choice.target()?;
+        #[cfg(feature = "own-ssh")]
+        if let Some(own) = &self.setup.own_ssh
+            && own.user().is_empty()
+            && std::iter::once(choice.host.as_str())
+                .chain(choice.jump.split(',').filter(|j| !j.is_empty()))
+                .any(|at| !at.contains('@'))
+        {
+            return Err("Write who you are there too: USER@HOST.".into());
+        }
         let jump = match choice.jump.as_str() {
             "" => None,
             j => Some(super::jump(j).map_err(|_| {
@@ -336,12 +415,13 @@ impl Window {
             install: settings.remote.install,
             git: true,
             application: true,
+            own_ssh: self.setup.own_ssh.clone(),
         })
     }
 
     /// A connection the person asked for, who may cancel it (`None`).
     async fn connect(
-        &self,
+        self: &Arc<Self>,
         remote: &Remote,
         path: &Option<OsString>,
         acts: &mut Acts,
@@ -351,6 +431,7 @@ impl Window {
             s.phase = "connecting";
             s.host = remote.host().to_string();
             s.why = None;
+            s.changed = None;
             s.said.clear();
         });
         let done = tokio::select! {
@@ -359,7 +440,12 @@ impl Window {
         };
         // (`ssh` is gone: whatever it still asks is answered by nothing)
         lock(&self.answers).clear();
-        self.show(|s| s.asked.clear());
+        self.show(|s| {
+            s.asked.clear();
+            if let Some(Err(no)) = &done {
+                s.changed = no.changed.clone();
+            }
+        });
         done
     }
 
@@ -491,9 +577,8 @@ fn unkept(mut res: Response) -> Response {
 impl Choice {
     fn target(&self) -> Result<Target, String> {
         let host = self.host.strip_prefix("ssh://").unwrap_or(&self.host);
-        let at = host_of(host).ok_or(
-            "The computer is written HOST, USER@HOST or USER@HOST:PORT, or by its name in ~/.ssh/config.",
-        )?;
+        let at =
+            host_of(host).ok_or("The computer is written HOST, USER@HOST or USER@HOST:PORT.")?;
         // (a path that begins nowhere begins in the home folder, where `ssh`
         // begins)
         let path = match self.path.as_str() {

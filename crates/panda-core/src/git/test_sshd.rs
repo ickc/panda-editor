@@ -74,6 +74,8 @@ struct Shared {
     /// A file of OpenSSH public key lines also taken, read at each
     /// signing in (the launch check: the key added as a person adds it).
     allow_file: Mutex<Option<PathBuf>>,
+    /// A password also taken, and a code asked for after it.
+    password: Mutex<Option<(String, Option<String>)>>,
 }
 
 /// A server, on `127.0.0.1:port`, ended when dropped.
@@ -112,6 +114,7 @@ impl Sshd {
             log: log.to_path_buf(),
             opened: Mutex::new(Vec::new()),
             allow_file: Mutex::new(None),
+            password: Mutex::new(None),
         });
         let s = shared.clone();
         rt.spawn(async move {
@@ -172,6 +175,19 @@ impl Sshd {
     /// signing in.
     pub fn allow_file(&self, file: &Path) {
         *self.shared.allow_file.lock().unwrap() = Some(file.to_path_buf());
+    }
+
+    /// `password` taken too, and `code` asked for after it, if there is one.
+    pub fn password(&self, password: &str, code: Option<&str>) {
+        let both = (password.to_string(), code.map(str::to_string));
+        *self.shared.password.lock().unwrap() = Some(both);
+    }
+
+    /// Every connection dropped, and none taken.
+    pub fn stop(&mut self) {
+        if let Some(rt) = self.rt.take() {
+            end(rt);
+        }
     }
 
     /// What the client answered to each channel the server opened.
@@ -265,7 +281,10 @@ impl Shared {
         server::Config {
             keys: self.keys.lock().unwrap().clone(),
             preferred,
-            methods: MethodSet::from(&[MethodKind::PublicKey][..]),
+            methods: match *self.password.lock().unwrap() {
+                None => MethodSet::from(&[MethodKind::PublicKey][..]),
+                Some(_) => MethodSet::from(&[MethodKind::PublicKey, MethodKind::Password][..]),
+            },
             auth_rejection_time: Duration::from_millis(10),
             auth_rejection_time_initial: Some(Duration::ZERO),
             inactivity_timeout: Some(Duration::from_secs(120)),
@@ -345,6 +364,72 @@ impl server::Handler for Handler {
         self.shared
             .log(&format!("{} {user}", if ok { "auth" } else { "refused" }));
         Ok(if ok { Auth::Accept } else { Auth::reject() })
+    }
+
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        let taken = self.shared.password.lock().unwrap().clone();
+        let right = taken.as_ref().is_some_and(|(p, _)| p == password);
+        let said = if right { "right" } else { "wrong" };
+        self.shared.log(&format!("password {user} {said}"));
+        Ok(match taken {
+            Some((_, None)) if right => Auth::Accept,
+            Some((_, Some(_))) if right => Auth::Reject {
+                proceed_with_methods: Some(MethodSet::from(&[MethodKind::KeyboardInteractive][..])),
+                partial_success: true,
+            },
+            // (russh would not take a second one, as every server does)
+            _ => Auth::Reject {
+                proceed_with_methods: Some(MethodSet::from(
+                    &[MethodKind::PublicKey, MethodKind::Password][..],
+                )),
+                partial_success: false,
+            },
+        })
+    }
+
+    async fn auth_keyboard_interactive<'a>(
+        &'a mut self,
+        user: &str,
+        _submethods: &str,
+        response: Option<server::Response<'a>>,
+    ) -> Result<Auth, Self::Error> {
+        let Some(mut response) = response else {
+            return Ok(Auth::Partial {
+                name: "".into(),
+                instructions: "The code of your device.".into(),
+                prompts: vec![("Code: ".into(), true)].into(),
+            });
+        };
+        let taken = self.shared.password.lock().unwrap().clone();
+        let code = taken.and_then(|(_, code)| code);
+        let right = response.next().map(|b| b.to_vec()) == code.map(String::into_bytes);
+        let said = if right { "right" } else { "wrong" };
+        self.shared.log(&format!("code {user} {said}"));
+        Ok(if right { Auth::Accept } else { Auth::reject() })
+    }
+
+    /// The way to another computer (a jump host's).
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host: &str,
+        port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.shared.log(&format!("to {host}:{port}"));
+        let there = tokio::net::TcpStream::connect((host, port as u16)).await;
+        // (dropped: refused)
+        if let Ok(mut there) = there {
+            reply.accept().await;
+            tokio::spawn(async move {
+                let mut here = channel.into_stream();
+                let _ = tokio::io::copy_bidirectional(&mut here, &mut there).await;
+            });
+        }
+        Ok(())
     }
 
     async fn channel_open_session(

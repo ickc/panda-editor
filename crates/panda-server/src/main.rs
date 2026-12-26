@@ -282,6 +282,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             install: remote_install.unwrap_or_else(|| installs(settings.as_deref())),
             git,
             application: false,
+            own_ssh: None,
         };
         return Ok(Args::OpenRemote(
             remote,

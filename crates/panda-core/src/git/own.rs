@@ -45,6 +45,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use super::hosts::{self, KnownHosts, Verdict};
 
 use super::key::{Key, KeyStore};
+use super::run::Person;
 use super::ssh::{Address, Ended, Failure, Session, clean};
 
 /// Panda's own SSH: its key and its known hosts, for the process.
@@ -88,6 +89,11 @@ impl Own {
 
     pub fn hosts(&self) -> &KnownHosts {
         &self.hosts
+    }
+
+    /// The user when an address names none.
+    pub fn user(&self) -> &str {
+        &self.user
     }
 }
 
@@ -290,15 +296,35 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Metered<S> {
 }
 
 /// What the host's key was found to be, by the handshake.
-type Seen = Arc<Mutex<Option<(Verdict, PublicKey)>>>;
+pub(super) type Seen = Arc<Mutex<Option<(Verdict, PublicKey)>>>;
 
 /// russh's client: the host's key checked; every channel the host opens
 /// towards Panda refused (a dropped reply is a refusal).
-struct Client {
+pub(super) struct Client {
     host: String,
     port: u16,
     own: Arc<Own>,
     seen: Seen,
+    /// Asked about a new host's key, if anyone is.
+    person: Option<Person>,
+}
+
+impl Client {
+    pub(super) fn new(
+        host: &str,
+        port: u16,
+        own: Arc<Own>,
+        seen: Seen,
+        person: Option<Person>,
+    ) -> Client {
+        Client {
+            host: host.to_string(),
+            port,
+            own,
+            seen,
+            person,
+        }
+    }
 }
 
 impl client::Handler for Client {
@@ -313,7 +339,14 @@ impl client::Handler for Client {
             return Ok(false);
         };
         let v = self.own.hosts.verdict(&self.host, self.port, key);
-        let ok = v == Verdict::Known;
+        let ok = match (&v, &self.person) {
+            (Verdict::Known, _) => true,
+            (Verdict::New, Some(person)) => {
+                person.trusts(&self.host, self.port, key).await
+                    && self.own.hosts.add(&self.host, self.port, key).is_ok()
+            }
+            _ => false,
+        };
         *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = Some((v, key.clone()));
         Ok(ok)
     }
@@ -592,12 +625,7 @@ fn connect(
         nodelay: true,
         ..client::Config::default()
     });
-    let handler = Client {
-        host: a.host.clone(),
-        port,
-        own: own.clone(),
-        seen: seen.clone(),
-    };
+    let handler = Client::new(&a.host, port, own.clone(), seen.clone(), None);
     let meter = session.own.meter.clone();
     let limit = session.limits().connect;
     let host = a.host.clone();
@@ -666,14 +694,20 @@ fn connect(
 }
 
 /// How opening the connection failed.
-enum Opening {
+pub(super) enum Opening {
     Offline(String),
     NotAnswering(String),
     Ssh(russh::Error),
     AuthRefused,
 }
 
-fn opening_failure(o: Opening, host: &str, port: u16, seen: &Seen, user: &str) -> Failure {
+pub(super) fn opening_failure(
+    o: Opening,
+    host: &str,
+    port: u16,
+    seen: &Seen,
+    user: &str,
+) -> Failure {
     match o {
         Opening::Offline(e) => Failure::Offline(clean(&e, 200)),
         Opening::NotAnswering(e) => Failure::NotAnswering(clean(&e, 200)),

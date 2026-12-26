@@ -1013,3 +1013,174 @@ async fn through_openssh_and_a_jump_host() {
     let opened = c.request(json!({"t": "open", "path": "a b.md"})).await;
     assert_eq!(opened["text"], "one\ntwo\nthree\n");
 }
+
+// ---- Panda's own SSH (the App Store's build and the phone's) ----
+
+#[cfg(feature = "own-ssh")]
+#[path = "../../panda-core/src/git/test_sshd.rs"]
+mod test_sshd;
+#[cfg(feature = "own-ssh")]
+#[path = "../../panda-core/src/test_system.rs"]
+mod test_system;
+
+#[cfg(feature = "own-ssh")]
+mod own_ssh {
+    use super::*;
+    use test_sshd::{Serve, Sshd};
+
+    /// A computer that runs what it is asked in `two`'s other home folder.
+    fn server(two: &Two, log: &str) -> Sshd {
+        let s = Sshd::start(two.dir.path(), Vec::new(), &two.at(log));
+        let d = two.dir.path().display();
+        s.serve(Serve::Script(format!(
+            "echo $$ > '{d}/pid'; exec env -i HOME='{d}/there' PATH='{d}/tools:/usr/bin:/bin' sh -c \"exec $last\""
+        )));
+        s
+    }
+
+    fn log(two: &Two, of: &str) -> String {
+        std::fs::read_to_string(two.at(of)).unwrap_or_default()
+    }
+
+    /// The far end killed.
+    fn end(two: &Two) {
+        let pid = std::fs::read_to_string(two.at("pid")).unwrap();
+        let killed = Command::new("kill").args(["-KILL", pid.trim()]).status();
+        assert!(killed.unwrap().success());
+    }
+
+    async fn reads(w: &Window, text: &str) {
+        let mut c = Client::connect_under(w.addr, &w.secret).await;
+        let opened = c.request(json!({"t": "open", "path": "a b.md"})).await;
+        assert_eq!(opened["text"], text);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_password_and_a_code_through_a_jump_host() {
+        // (no `ssh` is ever started)
+        let two = Two::new("exit 1");
+        let mut inner = server(&two, "inner.log");
+        let gate = server(&two, "gate.log");
+        inner.password("it's a $ecret ", Some("123456"));
+        gate.password("gate's", None);
+        let w = Window::with(&two, &["--own-ssh", "me"]);
+        let s = w.state().await;
+        assert_eq!(s["own"], true);
+        let key = s["key"].as_str().unwrap().to_string();
+        assert!(key.starts_with("ssh-ed25519 "), "{s}");
+        let open = json!({
+            "host": format!("her@127.0.0.1:{}", inner.port),
+            "path": "notes",
+            "jump": format!("127.0.0.1:{}", gate.port),
+        });
+
+        // a new host that is not the one meant: nothing is said to it
+        w.post("open", open.clone()).await;
+        let print = panda_core::git::hosts::fingerprint(&gate.host_key());
+        let s = w.until(|s| !s["asked"].is_null()).await;
+        assert_eq!(s["asked"]["kind"], "yes");
+        assert!(s["asked"]["text"].as_str().unwrap().contains(&print), "{s}");
+        w.answer("no").await;
+        let s = w.until(|s| s["phase"] == "form").await;
+        assert!(s["why"].as_str().unwrap().contains("not accepted"), "{s}");
+        assert!(!log(&two, "gate.log").contains("password"));
+
+        w.post("open", open.clone()).await;
+        assert!(w.answer("yes").await.contains(&format!(":{}", gate.port)));
+        assert_eq!(w.answer("gate's").await, "secret: me@127.0.0.1’s password:");
+        assert!(w.answer("yes").await.contains(&format!(":{}", inner.port)));
+        // a wrong password is asked for again; a code is seen as it is typed
+        for password in ["wrong", "it's a $ecret "] {
+            assert_eq!(
+                w.answer(password).await,
+                "secret: her@127.0.0.1’s password:"
+            );
+        }
+        assert_eq!(
+            w.answer("123456").await,
+            "text: (her@127.0.0.1) The code of your device.\nCode:"
+        );
+        w.until(|s| s["phase"] == "open").await;
+        assert!(log(&two, "gate.log").contains(&format!("to 127.0.0.1:{}", inner.port)));
+        assert!(
+            log(&two, "inner.log")
+                .contains("password her wrong\npassword her right\ncode her right\n")
+        );
+        assert!(!two.at("args").exists(), "no `ssh` was started");
+        let mut c = Client::connect_under(w.addr, &w.secret).await;
+        typed(&mut c, "two").await;
+        let note = two.at("there/notes/a b.md");
+        wait_for("saved", || {
+            std::fs::read_to_string(&note).unwrap() == "one\ntwo\n"
+        });
+        let kept = std::fs::read_to_string(two.at("data/remote.json")).unwrap();
+        assert!(
+            !kept.contains("ecret") && !kept.contains("123456"),
+            "{kept}"
+        );
+
+        // lost: what it would be asked for, it is not tried with
+        inner.stop();
+        drop(gate);
+        let s = w.until(|s| s["phase"] == "lost").await;
+        assert!(s["asked"].is_null(), "{s}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn with_the_key_known_there_nothing_is_asked_again() {
+        let two = Two::new("exit 1");
+        let gate = server(&two, "gate.log");
+        let inner = server(&two, "inner.log");
+        let w = Window::with(&two, &["--own-ssh", "me"]);
+        // (the line as the page gives it, put where the servers read it)
+        let key = w.state().await["key"].as_str().unwrap().to_string();
+        std::fs::write(two.at("allowed"), format!("{key}\n")).unwrap();
+        gate.allow_file(&two.at("allowed"));
+        let open = json!({
+            "host": format!("127.0.0.1:{}", inner.port),
+            "path": "notes",
+            "jump": format!("127.0.0.1:{}", gate.port),
+        });
+        // a computer that takes keys only, and not this one
+        w.post("open", open.clone()).await;
+        w.answer("yes").await;
+        w.answer("yes").await;
+        let s = w.until(|s| s["phase"] == "form").await;
+        assert!(
+            s["why"].as_str().unwrap().contains("authorized_keys"),
+            "{s}"
+        );
+        inner.allow_file(&two.at("allowed"));
+        w.post("open", open.clone()).await;
+        w.until(|s| s["phase"] == "open").await;
+        reads(&w, "one\n").await;
+
+        // the way there is gone, then back: connected again with no question
+        let far = log(&two, "inner.log").matches("auth me").count();
+        end(&two);
+        wait_for("signed in again", || {
+            log(&two, "inner.log").matches("auth me").count() > far
+        });
+        w.until(|s| s["phase"] == "open").await;
+        reads(&w, "one\n").await;
+
+        // another key at its address: refused, whatever is said, until the
+        // person has Panda forget the one it knows
+        inner.new_host_key();
+        end(&two);
+        let s = w
+            .until(|s| !s["changed"].is_null() || !s["why"].is_null())
+            .await;
+        assert_eq!(s["phase"], "lost");
+        w.post("open", json!({})).await;
+        let s = w.until(|s| !s["changed"].is_null()).await;
+        assert!(s["why"].as_str().unwrap().contains("reading along"), "{s}");
+        assert!(s["asked"].is_null());
+        w.post("forget", json!({})).await;
+        w.post("open", json!({})).await;
+        let print = panda_core::git::hosts::fingerprint(&inner.host_key());
+        assert!(w.answer("yes").await.contains(&print));
+        w.until(|s| s["phase"] == "open").await;
+        reads(&w, "one\n").await;
+    }
+}

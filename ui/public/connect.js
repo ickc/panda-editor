@@ -52,12 +52,14 @@ function ask(q) {
   at("question").textContent = q.text;
   const field = at("answer");
   field.value = "";
-  field.type = "password";
+  field.type = q.kind === "text" ? "text" : "password";
   at("see").checked = false;
-  field.hidden = at("seen").hidden = q.kind !== "secret";
+  const typed = q.kind === "secret" || q.kind === "text";
+  field.hidden = !typed;
+  at("seen").hidden = q.kind !== "secret";
   at("yes").hidden = q.kind === "note";
   at("yes").textContent = q.kind === "yes" ? "Yes" : "Continue";
-  (q.kind === "secret" ? field : q.kind === "yes" ? at("no") : at("cancel")).focus();
+  (typed ? field : q.kind === "yes" ? at("no") : at("cancel")).focus();
 }
 
 function show(s) {
@@ -66,12 +68,20 @@ function show(s) {
   at("lost").hidden = s.phase !== "lost";
   why(at("form"), s.why);
   why(at("lost"), s.why);
+  for (const b of document.querySelectorAll(".forget")) b.hidden = s.changed === null;
   at("doing").textContent = s.phase === "open" ? `Connected to ${s.host}` : s.host ? `Connecting to ${s.host}…` : "Connecting…";
   at("said").textContent = s.said.join("\n");
   ask(s.phase === "connecting" ? s.asked : null);
   if (s.phase === phase) return;
   phase = s.phase;
   if (phase === "form") {
+    at("with").textContent = s.own
+      ? "Over SSH. It asks for your password or code there, unless it knows Panda’s key."
+      : "Over SSH, with your own ssh, its keys and its settings.";
+    at("host").placeholder = s.own ? "me@box" : "me@box, or a name in ~/.ssh/config";
+    at("key").hidden = !s.own;
+    at("line").textContent = s.key ?? s["no-key"] ?? "";
+    at("copy").hidden = s.key === null;
     kept(s.kept);
     if (s.to.host !== "") fill(s.to);
     at("host").focus();
@@ -91,6 +101,13 @@ at("asked").addEventListener("submit", (e) => {
 });
 at("see").addEventListener("change", () => (at("answer").type = at("see").checked ? "text" : "password"));
 for (const id of ["cancel", "no"]) at(id).addEventListener("click", () => void post("cancel"));
+for (const b of document.querySelectorAll(".forget")) b.addEventListener("click", () => void post("forget"));
+at("copy").addEventListener("click", () => {
+  // (the page's address is no secure context everywhere: no clipboard API)
+  getSelection().selectAllChildren(at("line"));
+  document.execCommand("copy");
+  at("copy").textContent = "Copied";
+});
 at("again").addEventListener("click", () => void post("open"));
 
 void (async () => {
