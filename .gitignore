@@ -2,6 +2,8 @@
 /crates/panda-ios/gen
 node_modules/
 dist/
+# the programs the preview's filters are (ui/filters.mjs)
+/ui/filters/
 .pixi/
 test-results/
 playwright-report/

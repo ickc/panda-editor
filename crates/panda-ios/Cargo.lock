@@ -2924,7 +2924,6 @@ dependencies = [
  "panda-windows",
  "pandablack",
  "pandadown",
- "pandoc-xref",
  "ropey",
  "rusqlite",
  "russh",
@@ -2955,6 +2954,7 @@ version = "0.1.0"
 dependencies = [
  "block2",
  "jni",
+ "libc",
  "objc2",
  "objc2-foundation",
  "objc2-ui-kit",
@@ -3025,13 +3025,6 @@ dependencies = [
  "saphyr-parser",
  "serde_json",
  "unicode-normalization",
-]
-
-[[package]]
-name = "pandoc-xref"
-version = "0.2.0"
-dependencies = [
- "panir",
 ]
 
 [[package]]

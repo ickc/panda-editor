@@ -398,6 +398,17 @@ async fn http_routes_and_headers() {
     assert!(frame.contains("img-src data: blob:; base-uri 'none'; form-action 'none'"));
     let (_, other) = http_get(s.addr, "/assets/other-0123456789ab.html", &[]).await;
     assert!(!other.contains("allow-scripts"), "{other}");
+    // the filters' frame: WebAssembly and its own Worker, nothing else
+    let (status, runner) = http_get(s.addr, "/assets/runner-frame-0123456789ab.html", &[]).await;
+    assert_eq!(status, 200);
+    assert!(
+        runner.contains(
+            "content-security-policy: sandbox allow-scripts; default-src 'none'; \
+             script-src 'unsafe-inline' 'wasm-unsafe-eval'; worker-src blob:; base-uri 'none'; \
+             form-action 'none'; frame-ancestors 'self'\r\n"
+        ),
+        "{runner}"
+    );
     // the live frame (DESIGN, "Live outputs"): no origin, inline scripts,
     // the library hosts only, nothing of this server, no connection; and
     // no feature of the browser's

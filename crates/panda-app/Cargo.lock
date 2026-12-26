@@ -4382,7 +4382,6 @@ dependencies = [
  "panda-windows",
  "pandablack",
  "pandadown",
- "pandoc-xref",
  "ropey",
  "rusqlite",
  "russh",
@@ -4480,13 +4479,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pandoc-xref"
-version = "0.2.0"
-dependencies = [
- "panir",
-]
-
-[[package]]
 name = "pango"
 version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4523,7 +4515,7 @@ dependencies = [
 
 [[package]]
 name = "parasite"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",

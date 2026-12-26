@@ -2770,7 +2770,6 @@ dependencies = [
  "panda-windows",
  "pandablack",
  "pandadown",
- "pandoc-xref",
  "proptest",
  "ropey",
  "rusqlite",
@@ -2805,6 +2804,14 @@ dependencies = [
  "core-foundation-sys",
  "security-framework-sys",
  "zeroize",
+]
+
+[[package]]
+name = "panda-pieces"
+version = "0.1.0"
+dependencies = [
+ "pandadown",
+ "serde_json",
 ]
 
 [[package]]
@@ -2873,13 +2880,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pandoc-xref"
-version = "0.2.0"
-dependencies = [
- "panir",
-]
-
-[[package]]
 name = "panir"
 version = "0.2.0"
 source = "git+https://github.com/ickc/panir?rev=bc3c8bfa9e43809e33b6cde6dbc8aa209dfb44cb#bc3c8bfa9e43809e33b6cde6dbc8aa209dfb44cb"
@@ -2891,7 +2891,7 @@ dependencies = [
 
 [[package]]
 name = "parasite"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",

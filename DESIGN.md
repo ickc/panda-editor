@@ -346,6 +346,7 @@ Each rule has tests; the files named hold most of them.
 - **Power mode** ("Power mode: a Jupyter server"): code runs only on a person's act on that run.
   The token is in memory for that notebook's connection only, sent in the `Authorization` header only, never written or logged; redirects are never followed; `https` is always verified; every answer is bounded (1 MB and 30 s an answer, 16 MB a message, 8 MB of outputs a cell). (`kernel.rs`, `jupyter.rs`)
 - **Plotly figures** are drawn by Panda's own plotly.js in a sealed frame with no origin, and shown only as an `<img>` after only the drawing is kept ("Plotly figures as pictures"). (`figures.spec.ts`)
+- **A filter** built as WebAssembly runs in a sealed frame with no origin, which nothing leaves, with its time, memory and output bounded ("Filters in a sealed frame"). (`runner.spec.ts`)
 - **Live outputs**: nothing of an output runs until the person's act, one at a time, in a frame with no origin; a cell's own scripts only in a trusted library ("Live outputs"). (`live.spec.ts`)
 - **A git repository is hostile input read by C code** ("What a hostile repository can do"): only in a trusted library, no program a configuration names ever run, nothing followed or opened outside the library, time and memory bounded.
 - **A page cannot make Panda write to a repository** unless the process was started with `--git` or is an application's; otherwise `.git` is unchanged byte for byte by any request. (`git_write.rs`)
@@ -547,6 +548,7 @@ A key in a long note sends some hundred bytes.
 - `GET /` and the interface's files, with an `ETag`; those under `assets/` carry a hash in their names and are immutable, the rest `no-cache`.
 - `GET /library/PATH`: a file of the library, for the preview's images, under a policy of `sandbox`.
 - `GET /output/PATH?cell&output&type&hash`: an image of an open notebook's outputs, only when that output has that hash, served as `image/…` alone.
+- `GET /tree/PATH` ("Filters in the preview"): an open note's blocks as pandoc's JSON.
 - `GET /live/PATH?cell&hash` ("Live outputs"); `/site/CAP/` ("The Site view"); `/engine/` ("The Site view in the App Store build").
 - `POST /attach` ("Images pasted or dropped"); `GET /healthz`.
 
@@ -649,22 +651,48 @@ With `xref` or `amsthm` in its header, a note's figures, tables, equations, list
 A note that has neither is read as before: `@` is a citation.
 A note of a para site is numbered without them when the site's `parasite.toml` has `pandoc-xref` among its filters, since that is how it will be published; the `xref` and `amsthm` of the site's `metadata-file` then hold for a note that has none (`site.rs` in panda-core; the files are only read, so a restricted library's too).
 
-**A number is never in the HTML that the core sends.**
-One figure added at the top would otherwise change every block after it, so the patch, the new nodes and their formulas would grow with the note.
-pandoc-xref's `Page` writes each block from the block and the header alone: an empty place where a number goes, and attributes that say what is counted, within which headings, and what is cited.
-pandoc-xref's `preview/xref.js`, built into the page with its `xref.css`, walks these in the document's order after each change, counts, and writes the numbers that are not what is there.
-This is before the page is painted, so no wrong number is seen, and outside the blocks' keys, so no block is made again for its number.
+**The numbers are pandoc-xref's own**: the filter that numbers the published page goes over the preview too ("Filters in the preview"), so the two cannot differ, and Panda has no code that counts.
+An equation's number is in its TeX or beside it, a reference is a link, and the styles they need come with them, as in the filter's HTML anywhere.
+`e2e/tests/xref.spec.ts` has a document of every kind.
 
-- **Equations** go to MathJax as `equation` with a `\label`, and MathJax numbers them.
-  `xref.js` says what comes before a number (`2.`), the typesetter starts its count again where that changes, and the references are written when the labels are known; until then they show `?`.
-- **A title** (`\nameref`, or a reference to a heading without a number) is copied by `xref.js` from the heading or the caption, with no note, link or id in it.
-  A formula in it is copied again once it is typeset.
-- **An equation in raw TeX** (`\begin{align}`) is counted too: MathJax numbers it, in the same count.
-- **A citation** is sent twice, as it was written and with places for the names and numbers, and the style sheet shows one: the second when every id in it is in the note.
-- The counting is pandoc-xref's, written a second time, and kept beside the first with its tests; `e2e/tests/xref.spec.ts` has a document of every kind.
-- **No other filter's script is run in the page**: it would have all that the editor may do.
-- It costs a key 4 ms in a note of 2,500 blocks and 18 ms in one of 10,000 with 3,000 references (Chromium).
 - Not done: a notebook's numbers, a heading's number before it, a reference in the title.
+
+## Filters in the preview
+
+A note's preview can go through pandoc filters built as WebAssembly, which run in the page's sealed frame ("Filters in a sealed frame").
+A filter is an ordinary one and declares nothing: the same program makes the published page.
+`pandoc-xref` is the only one so far, and is shipped with Panda (`ui/filters.mjs` builds it from the folder beside this repository).
+
+**The core sends the note without its filters**, so that a block's HTML never depends on another block and a patch stays small, and beside it what filters read:
+
+- `rendered` names the filters and carries the note's metadata (`filter`), and a patch the blocks of the pieces it brings, as pandoc's JSON (`trees`).
+- `GET /tree/PATH` gives every piece's blocks, a line for each, with the version they are of: asked once when a note is opened.
+  It is about five times the HTML, a tenth when compressed, so it is not part of a message.
+
+**The frame's Worker keeps the note** (`ui/frame/note-worker.js`), and says after a pass only which pieces came out otherwise.
+
+- Before each piece goes a raw block of a format that no filter knows, its name random: what comes out between two of them came of that piece.
+  Of 22 filters tried, 19 do the same work with them there; one that moves blocks about is refused for now, with a sentence.
+- What changed is written as HTML by pandadown, in the same Worker (`crates/panda-pieces`), with its footnotes numbered from those before it; the footnotes' section is put together from all of them.
+- `ui/tests/notefilters.test.mjs`: after any edits, what the Worker has is the note opened anew.
+
+**Two passes after a key** (`ui/src/filtering.ts`), so that typing does not wait for a long note:
+
+1. **The piece typed in, alone and at once**, in a Worker of its own, if that piece is one that comes out alone as it does within the note.
+   The Worker finds that out from the text before the key; nobody says it.
+2. **The whole note behind it**, the newest text only: the numbers and the references.
+
+- What is shown stays until there is something newer, and only pieces that differ are made again, wherever they are.
+  A formula in a piece made again keeps its drawing.
+- A note opened waits for its filters for a second at most, then is shown without them until they are done.
+  A tab keeps what they made, so it shows at once when it is turned to.
+- **A filter that fails** leaves the preview as it is without it, and the status line says which and why.
+- **What it costs** (a real document of 0.34 MB with 1,061 formulas, and 4 and 16 copies of it end to end; Chromium and WebKit, 2026-12-26).
+  A key to its preview: 19 to 21 ms, 68 ms, and 660 to 690 ms at 5.5 MB, where the preview before this took 22, 95, and 480 to 640.
+  A figure at the top to the last number it moves: 56 to 77 ms, 0.2 to 0.35 s, and 1.1 to 1.3 s.
+  Firefox takes longer to put many blocks in place at 5.5 MB (4 s, once, for a figure at the top).
+- Of the raw HTML that filters put into a page's head, the preview takes the `<style>`s and nothing else.
+  The rest of their work is a note's HTML, which the preview trusts no more than any ("Security rules").
 
 ## A key's time in a large document
 
@@ -672,7 +700,7 @@ A key must not cost more as the note grows, up to the bounds of "Security rules"
 
 - The core sends patches; the page splices the tokens in place and replaces only the pieces that changed.
 - A container block (a list, a quotation) is changed child by child, not replaced.
-- The map of the panes is measured from the elements' boxes when it is needed, not at every key.
+- The map of the panes is measured from the elements' boxes when it is needed, not at every key, and a quarter of the time at most (`follow.ts`): in a note of megabytes, every batch of formulas drawn asks for it.
 - Formulas already typeset are kept by their input.
 - What is left linear is a single piece: a list of hundreds of kilobytes is read again whole by the core at each key.
 
@@ -1506,6 +1534,29 @@ So the session sends a `kernel_info_request` every 500 ms until an IOPub message
 
 **The restricted build** (`--no-default-features`) has no network client; `hello` has no `power`, and every `kernel-*` request is refused in words.
 
+## Filters in a sealed frame
+
+A pandoc filter built as WebAssembly (`wasm32-wasip1`: a program that takes a document's JSON and gives it changed) can be run by the page, on every platform alike and with no pandoc (`ui/src/runner.ts`).
+The preview's filters run so ("Filters in the preview").
+
+- **Where.**
+  A Worker of one hidden frame, `sandbox="allow-scripts"`, made when a filter is first run.
+  The frame's policy (`RUNNER_CSP`, and its own `<meta>`) allows its one script, WebAssembly and that Worker; no request of any kind.
+  The Worker inherits it.
+  The page talks to the Worker through a port of its own, which the frame hands over: a message through the frame would wait for the page's thread once more each way.
+- **What a filter is given.**
+  Its arguments and environment, the document on its input, an output, and an error output of which 64 KB is kept.
+  No file, no folder, no network.
+  Its clock and its random numbers are always 0, so the same note gives the same page.
+  A program that imports anything but WASI's functions is refused before it runs.
+- **Its bounds**: 10 s for all the filters of one run, 512 MB of memory each, 256 MB of output.
+  A web engine takes a memory's bound only from the module, so it is written into the module's bytes (`wasmmemory.ts`); a module of shared or 64-bit memory is refused.
+  A run that takes too long is ended with its Worker, which the frame does, so the page never waits; the next run has a new one.
+- **Its output is a stranger's**: bytes, which whoever asked for them has to doubt as a note's own.
+
+`runner.spec.ts` builds its programs byte by byte, good and hostile (an endless loop, all the memory there is, output without end), and tries a script's ways out from a Worker of the frame.
+Not tried: a real iPhone, and Lockdown Mode, which has no WebAssembly.
+
 ## Plotly figures as pictures
 
 A figure's output is data (`application/vnd.plotly.v1+json`); it is drawn by Panda's plotly.js and shown as a picture, in both panes, in any library, since no code of the notebook runs.
@@ -1764,7 +1815,7 @@ It is killed, with its process group, when a page passes the limit, when the tru
 One worker a library, not a site: pandoc's wasm module is loaded once a process.
 
 Its temporary folder is its own (`panda-site-…` in the system's, the person's alone; `TMPDIR`, `TMP` and `TEMP`, on every system: Git's tools and Python read the first on Windows too), and its filters'.
-pandoc writes the note's text there and removes it at the end of a call, which a killed worker never reaches, so the server removes the folder once the worker is dead, however it ended; a server that is asked to stop waits for that.
+pandoc writes the note's text there and removes it at the end of a call, which a killed worker never reaches, so the server removes the folder once the worker is dead, however it ended; a server that is asked to stop waits for that, for the workers it stopped earlier too (`END_TIME` at most).
 A server killed outright leaves the folder to the system's own cleaning.
 
 ### Preparing

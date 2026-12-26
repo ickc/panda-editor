@@ -848,6 +848,13 @@ export type ServerEvent =
       base?: number;
       keep?: [number, number];
       gap?: number;
+      /** The filters the note goes through before it is shown, and its
+       * metadata for them, as pandoc's JSON; in a patch, only when it
+       * changed (added 2026-12-26; filtering.ts). */
+      filter?: { run: string[]; meta: string };
+      /** In such a note's patch, the blocks of the pieces between as
+       * pandoc's JSON; absent when too large (`GET /tree/PATH`). */
+      trees?: string[];
     }
   /** Where the text's syntax is, at `version`, as tokens (spans.ts): two
    * numbers each, how far past the token before (UTF-16 code units) and

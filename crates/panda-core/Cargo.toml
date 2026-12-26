@@ -26,9 +26,6 @@ pandadown = { path = "../../../pandadown", features = ["taskpaper-regex"] }
 # the formatter (DESIGN, "Formatting"): panblack's `.panblack.yaml` and
 # guarantee on pandadown, a sibling folder too; GPL-2.0-or-later
 pandablack = { path = "../../../pandablack/crates/pandablack" }
-# numbers and cross-references in the preview (DESIGN, "Cross-references"),
-# a sibling folder too
-pandoc-xref = { path = "../../../pandoc-xref" }
 ropey.workspace = true
 serde.workspace = true
 serde_json.workspace = true
