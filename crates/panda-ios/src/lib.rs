@@ -384,9 +384,21 @@ pub fn run() {
                     shell::Servers::stop(s, |s| s.running.stop());
                 }
                 shell.log.say("stopped");
+                #[cfg(target_os = "android")]
+                end_now();
             }
             _ => {}
         });
+}
+
+/// Ends the process without C's `exit` (tao's, after [`RunEvent::Exit`]):
+/// that destroys what Android's drawing threads still use, and they abort.
+/// All is on disk by then.
+#[cfg(target_os = "android")]
+#[allow(unsafe_code)]
+fn end_now() -> ! {
+    // SAFETY: `_exit` takes any status, and touches no memory of ours
+    unsafe { libc::_exit(0) }
 }
 
 // ---- opening a library
