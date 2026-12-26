@@ -557,7 +557,7 @@ mod tests {
     #[test]
     fn a_file_of_pandas_own_in_the_library() {
         let dir = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(dir.path()).unwrap();
+        let root = paths::real(dir.path()).unwrap();
         assert_eq!(read_own(&root, "pixi.toml", None).unwrap(), None);
         write_own(&root, "pixi.toml", "a = 1\n", None).unwrap();
         write_own(&root, "pixi.toml", "a = 2\n", None).unwrap();
@@ -574,7 +574,7 @@ mod tests {
     #[test]
     fn never_written_through_a_link_out() {
         let dir = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(dir.path()).unwrap();
+        let root = paths::real(dir.path()).unwrap();
         let (library, out) = (root.join("library"), root.join("out"));
         fs::create_dir_all(&library).unwrap();
         fs::create_dir_all(&out).unwrap();
