@@ -50,6 +50,7 @@ type Fetched = Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send>>;
 pub type Get = Box<dyn Fn(String, Option<String>, usize) -> Fetched + Send + Sync>;
 
 /// The plugins as they are now.
+#[derive(Default)]
 pub struct Now {
     told: Plugins,
     /// The filters that every note goes through, each `SHA256/NAME`.
@@ -63,7 +64,8 @@ pub struct Library {
     /// The device's data folder, for all libraries.
     data: PathBuf,
     store: Store,
-    now: Mutex<Option<(Stamp, Arc<Now>)>>,
+    /// (without a stamp: what was not read, to be tried again)
+    now: Mutex<Option<(Option<Stamp>, Arc<Now>)>>,
     /// One change at a time.
     changing: tokio::sync::Mutex<()>,
     get: OnceLock<Get>,
@@ -92,10 +94,32 @@ struct Asked {
     lock: Option<Lock>,
 }
 
-fn asked(shared: &Shared) -> Result<Asked, String> {
+/// Why they cannot be told. `unread`: a file was not read (iCloud Drive
+/// has not fetched it, say), which another try may do; else it is not
+/// understood, until it is changed.
+struct Cannot {
+    why: String,
+    unread: bool,
+}
+
+impl From<String> for Cannot {
+    fn from(why: String) -> Self {
+        Cannot { why, unread: false }
+    }
+}
+
+impl std::fmt::Display for Cannot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+fn asked(shared: &Shared) -> Result<Asked, Cannot> {
     let read = |name: &str| {
-        read_own(shared.library.root(), name, shared.library.coordinated())
-            .map_err(|e| format!(".panda/{name}: {e}"))
+        read_own(shared.library.root(), name, shared.library.coordinated()).map_err(|e| Cannot {
+            why: format!(".panda/{name}: {e}"),
+            unread: true,
+        })
     };
     let text = read(MANIFEST)?;
     let manifest = match &text {
@@ -177,12 +201,18 @@ impl Library {
         let stamp = self.stamp(shared);
         let mut kept = self.now.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((s, now)) = &*kept
-            && *s == stamp
+            && *s == Some(stamp)
         {
             return now.clone();
         }
-        let now = Arc::new(self.read(shared));
-        let was = kept.replace((stamp, now.clone()));
+        // (no `pixi.toml`, as in most libraries: nothing is read, which a
+        // file coordinator would be asked for)
+        let (now, unread) = match stamp[0] {
+            None => (Now::default(), false),
+            Some(_) => self.read(shared),
+        };
+        let now = Arc::new(now);
+        let was = kept.replace(((!unread).then_some(stamp), now.clone()));
         drop(kept);
         if let Some((_, was)) = was {
             if was.told != now.told {
@@ -195,19 +225,32 @@ impl Library {
         now
     }
 
-    fn read(&self, shared: &Shared) -> Now {
+    /// (and whether they could not be read)
+    fn read(&self, shared: &Shared) -> (Now, bool) {
+        match asked(shared) {
+            Ok(a) => (self.of(&a), false),
+            Err(Cannot { why, unread }) => {
+                let told = Plugins {
+                    fixed: why.clone(),
+                    note: why,
+                    ..Plugins::default()
+                };
+                (
+                    Now {
+                        told,
+                        run: Vec::new(),
+                    },
+                    unread,
+                )
+            }
+        }
+    }
+
+    fn of(&self, a: &Asked) -> Now {
         let mut told = Plugins::default();
         let none = |told| Now {
             told,
             run: Vec::new(),
-        };
-        let a = match asked(shared) {
-            Ok(a) => a,
-            Err(why) => {
-                told.fixed = why.clone();
-                told.note = why;
-                return none(told);
-            }
         };
         if let Some(what) = &a.manifest.foreign {
             told.fixed = format!(
