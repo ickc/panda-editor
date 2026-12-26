@@ -470,7 +470,7 @@ struct Pipe {
 
 /// What carries a connection.
 enum Carrier {
-    Ssh(Child),
+    Ssh(Box<Child>),
     #[cfg(feature = "own-ssh")]
     Own(panda_core::git::run::Running),
 }
@@ -631,7 +631,7 @@ impl Remote {
             return Err(NoLink::person("`ssh` could not be started"));
         };
         Ok(Started {
-            carrier: Carrier::Ssh(child),
+            carrier: Carrier::Ssh(Box::new(child)),
             input: Box::new(input),
             output: Box::new(output),
             heard,
