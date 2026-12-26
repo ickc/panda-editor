@@ -237,6 +237,15 @@ tfoot tr:first-child > :is(td, th) {
 figure {
   text-align: center;
 }
+/* (a listing's code, an algorithm's text, as pandoc-xref marks them; the
+   caption stays centred) */
+figure:is(.listing, .algorithm),
+figure pre {
+  text-align: start;
+}
+figure > figcaption {
+  text-align: center;
+}
 figure > img,
 figure > p > img {
   display: block;

@@ -90,6 +90,17 @@ test("numbers and references are pandoc-xref's, and follow what is typed", async
   );
 });
 
+test("a listing's code begins at the left, its caption in the middle", async ({ page }, info) => {
+  const name = docName(info, "xref-listing");
+  writeDoc(name, "---\nxref: true\n---\n\n::: {#lst:a .listing}\n```\nfor all\n  one\n```\n\nCode.\n:::\n\nSee @lst:a.\n\n![One](a.png){#fig:a}\n");
+  await page.goto(hrefOf(name));
+  const f = preview(page);
+  await expect(f.locator("body > p")).toHaveText(/See Listing\s1\./);
+  await expect(f.locator("figure.listing pre")).toHaveCSS("text-align", "start");
+  await expect(f.locator("figure.listing > figcaption")).toHaveCSS("text-align", "center");
+  await expect(f.locator("#fig\\:a")).toHaveCSS("text-align", "center");
+});
+
 test("a reference goes to what it names", async ({ page }, info) => {
   const name = docName(info, "xref-link");
   const text = `${head}See @fig:far.\n\n${"Many words. ".repeat(1500)}\n\n![Far](a.png){#fig:far}\n`;
@@ -238,11 +249,12 @@ test("typing in a numbered note: each key shows, and it ends as the note opened 
   await expect(p.last()).toContainText(/see Figure\s301\.301/);
   await expect(preview(page).locator("#fn301")).toContainText("Note 299.");
   await expect(preview(page).locator("#fn1")).toContainText("First.");
-  // what is there is what the note opened anew gives
+  // what is there is what the note opened anew gives (but for the mark of
+  // the cursor's block, which leaves an empty `class` where it was)
   const html = () =>
     page.evaluate(() => {
       const d = (document.getElementById("preview") as HTMLIFrameElement).contentDocument!;
-      return Array.from(d.body.children, (e) => e.outerHTML.replace(/ class="panda-here"/, "")).join("\n");
+      return Array.from(d.body.children, (e) => e.outerHTML.replace(/^(<[^>]*?) class="(panda-here)?"/, "$1")).join("\n");
     });
   const typed = await html();
   await page.reload();
