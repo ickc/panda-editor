@@ -360,6 +360,7 @@ actions = new FileActions(
     if (on) removingHere.push(p);
     else removingHere.splice(removingHere.indexOf(p), 1);
   },
+  (p) => tabs.find(p)?.session.synced() ?? Promise.resolve(),
 );
 const reportDialog = new ReportDialog(element<HTMLDialogElement>("report"), (t) => status.say(t));
 // (the record on stays on across a reload, so that what goes wrong at a
@@ -1053,6 +1054,7 @@ const app: AppCommands = {
         ["files.new_folder", "folder"],
         ["files.rename", "rename"],
         ["files.move", "move"],
+        ["files.duplicate", "duplicate"],
         ["files.remove", "remove"],
         ["files.removed", "removed"],
       ] as const

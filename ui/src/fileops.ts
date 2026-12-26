@@ -78,6 +78,8 @@ export class FileActions {
      * core's `trashed` events of the notes open under it come between,
      * and are this page's own doing (main.ts says them as an answer). */
     private readonly removing: (path: string, on: boolean) => void = () => {},
+    /** Resolves when what this page typed in `path` is the core's. */
+    private readonly typed: (path: string) => Promise<void> = () => Promise.resolve(),
   ) {
     bar.addEventListener("click", (e) => {
       const b = (e.target as Element).closest<HTMLButtonElement>("button[data-action]");
@@ -116,6 +118,8 @@ export class FileActions {
         null,
         { label: "Rename…", keys: "F2", disabled: none, run: run("rename") },
         { label: "Move…", keys: "", disabled: none, run: run("move") },
+        // (after Rename, as the Finder has it; a folder is not copied)
+        { label: "Duplicate", keys: "", disabled: t === null || t.kind === "folder", run: run("duplicate") },
         { label: "Remove…", keys: "Delete", disabled: none, run: run("remove") },
         null,
         // (after the actions on names: the menu's first and last items, and
@@ -167,7 +171,7 @@ export class FileActions {
   }
 
   /** The note or the folder chosen in the files, if one is (what Rename…,
-   * Move… and Remove… act on). */
+   * Move…, Duplicate and Remove… act on). */
   get chosen(): Target | null {
     return this.target;
   }
@@ -189,6 +193,8 @@ export class FileActions {
         return this.rename(false);
       case "move":
         return this.rename(true);
+      case "duplicate":
+        return void this.duplicate();
       case "remove":
         return void this.remove();
       case "removed":
@@ -254,6 +260,20 @@ export class FileActions {
         return why(e);
       }
     });
+  }
+
+  /** A copy of the file beside it, opened as a new note is. */
+  private async duplicate(): Promise<void> {
+    const t = this.target;
+    if (t === null) return this.say("Choose a note in the files first.");
+    if (t.kind === "folder") return this.say(`${t.path} is a folder: only a file is duplicated.`);
+    try {
+      await this.typed(t.path);
+      const a = await this.conn.request({ t: "duplicate", path: t.path });
+      this.made(a.path);
+    } catch (e) {
+      this.say(`${t.path} was not duplicated: ${why(e)}`);
+    }
   }
 
   /** Shows which notes' links a rename of `from` to `to` would change;

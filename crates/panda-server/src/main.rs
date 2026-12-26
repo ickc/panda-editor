@@ -38,7 +38,8 @@ const USAGE: &str =
        panda export-git FOLDER [--data DIR] [-o FILE] [--author \"Name <address>\"]
 
 open: opens a folder of Markdown files, or one note, for editing in a
-browser: prints the address to open and runs until Ctrl-C. PATH is a folder
+browser: prints the address to open and runs until Ctrl-C. The address holds
+a secret, new at each run: without it nothing is answered. PATH is a folder
 (the library), or a file: a note of the nearest folder above it that Panda
 has opened before, or else of its own folder. Without --tailnet it listens
 on the loopback address only (127.0.0.1), on a free port (or --port N).
@@ -539,14 +540,17 @@ async fn open_path(args: OpenArgs) -> std::io::Result<()> {
         Some(port) => {
             let tailnet = open::tailnet()?;
             open::port_is_free(&tailnet, port)?;
-            Some((port, tailnet, settings::random_id()?))
+            Some((port, tailnet))
         }
         None => None,
     };
+    // a secret path, new at each run: another program or account of this
+    // computer that finds the port gets nothing
+    let secret = settings::random_id()?;
     let state = AppState::new(Config {
-        allow_login: tailnet.as_ref().map(|(_, t, _)| t.login.clone()),
-        tailnet_name: tailnet.as_ref().map(|(_, t, _)| t.name.clone()),
-        secret: tailnet.as_ref().map(|(_, _, secret)| secret.clone()),
+        allow_login: tailnet.as_ref().map(|(_, t)| t.login.clone()),
+        tailnet_name: tailnet.as_ref().map(|(_, t)| t.name.clone()),
+        secret: Some(secret.clone()),
         ..opened(library, data, args.ui, args.settings, args.git)
     })?;
     // the loopback address only (DESIGN, "Security rules")
@@ -554,14 +558,15 @@ async fn open_path(args: OpenArgs) -> std::io::Result<()> {
         tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, args.port))).await?;
     let local = listener.local_addr()?;
     let address = match &tailnet {
-        Some((port, t, secret)) => {
-            open::publish(*port, local.port(), secret)?;
+        // (Tailscale adds the secret: no browser's address holds it)
+        Some((port, t)) => {
+            open::publish(*port, local.port(), &secret)?;
             match port {
                 443 => format!("https://{}/", t.name),
                 _ => format!("https://{}:{port}/", t.name),
             }
         }
-        None => format!("http://{local}/"),
+        None => format!("http://{local}/{secret}/"),
     };
     println!("panda: {}", state.docs.library().root().display());
     println!(
@@ -569,7 +574,7 @@ async fn open_path(args: OpenArgs) -> std::io::Result<()> {
         note.as_deref().map(open::fragment).unwrap_or_default()
     );
     match &tailnet {
-        Some((_, t, _)) => println!(
+        Some((_, t)) => println!(
             "panda: for the machines of your tailnet, as {} only; Ctrl-C stops it",
             t.login
         ),
@@ -585,7 +590,7 @@ async fn open_path(args: OpenArgs) -> std::io::Result<()> {
     // what is not on disk yet goes there before the process ends
     let docs = state.docs.clone();
     let _ = tokio::task::spawn_blocking(move || docs.flush_all()).await;
-    if let Some((port, _, _)) = &tailnet
+    if let Some((port, _)) = &tailnet
         && let Err(e) = open::unpublish(*port)
     {
         eprintln!("panda: {e}: `tailscale serve --https={port} off` takes the port back");

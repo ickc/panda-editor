@@ -759,8 +759,8 @@ mod tests {
         // each command once
         let unique: HashSet<&&str> = commands.iter().collect();
         assert_eq!(unique.len(), commands.len());
-        // about forty of the page's commands
-        assert!((30..=50).contains(&commands.len()), "{}", commands.len());
+        // about fifty of the page's commands
+        assert!((30..=60).contains(&commands.len()), "{}", commands.len());
     }
 
     #[test]

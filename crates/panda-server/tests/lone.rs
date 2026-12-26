@@ -328,6 +328,7 @@ async fn whatever_would_write_beside_the_file_is_refused() {
     for r in [
         json!({"t": "create", "path": "new.md", "text": "x"}),
         json!({"t": "create-folder", "path": "sub"}),
+        json!({"t": "duplicate", "path": "note.md"}),
         json!({"t": "rename", "from": "note.md", "to": "renamed.md"}),
         json!({"t": "rename", "from": "note.md", "to": "renamed.md", "links": "ask"}),
         json!({"t": "rename", "from": "note.md", "to": "renamed.md", "links": "change"}),

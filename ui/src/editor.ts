@@ -388,7 +388,7 @@ export class Session {
   }
 
   /** Resolves when everything typed is confirmed by the core. */
-  private synced(): Promise<void> {
+  synced(): Promise<void> {
     if (sendableUpdates(this.view.state).length === 0) return Promise.resolve();
     if (!this.following || this.conn.status !== "open") return Promise.reject(new ConnectionLost());
     return new Promise((resolve, reject) => {

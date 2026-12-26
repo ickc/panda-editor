@@ -48,11 +48,18 @@ fn spawn_open(path: &Path, data: &Path) -> (Running, Vec<String>) {
     (Running(child), lines)
 }
 
-/// The address's server and its `#fragment`.
-fn address_of(line: &str) -> (SocketAddr, String) {
+/// The address's server, its secret and its `#fragment`.
+fn address_of(line: &str) -> (SocketAddr, String, String) {
     let rest = line.trim().strip_prefix("http://").unwrap();
     let (host, after) = rest.split_once('/').unwrap();
-    (host.parse().unwrap(), after.to_string())
+    let (secret, fragment) = after.split_once('/').unwrap();
+    assert_eq!(secret.len(), 32, "{line}");
+    assert!(secret.bytes().all(|b| b.is_ascii_hexdigit()), "{line}");
+    (
+        host.parse().unwrap(),
+        secret.to_string(),
+        fragment.to_string(),
+    )
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -63,15 +70,55 @@ async fn a_folder_is_opened_and_its_address_printed() {
     let (_running, lines) = spawn_open(library.path(), data.path());
     let root = panda_core::paths::real(library.path()).unwrap();
     assert_eq!(lines[0], format!("panda: {}", root.display()));
-    let (addr, fragment) = address_of(&lines[1]);
+    let (addr, secret, fragment) = address_of(&lines[1]);
     assert!(addr.ip().is_loopback());
     assert_ne!(addr.port(), 0);
     assert_eq!(fragment, "");
-    let (status, _) = http_get(addr, "/healthz", &[]).await;
+    let (status, _) = http_get(addr, &format!("/{secret}/healthz"), &[]).await;
     assert_eq!(status, 200);
-    let mut c = Client::connect_to(addr).await;
+    let mut c = Client::connect_under(addr, &secret).await;
     let opened = c.request(json!({"t": "open", "path": "a.md"})).await;
     assert_eq!(opened["text"], "one\n");
+
+    // nothing without the secret, or with another
+    let wrong = "0".repeat(32);
+    for path in [
+        "/".to_string(),
+        "/healthz".to_string(),
+        "/ws".to_string(),
+        "/library/a.md".to_string(),
+        format!("/{wrong}/healthz"),
+        format!("/{wrong}/library/a.md"),
+        format!("/{}/healthz", &secret[..31]),
+    ] {
+        let (status, body) = http_get(addr, &path, &[]).await;
+        assert_eq!(status, 404, "{path}");
+        assert!(!body.contains("one\n"), "{path}");
+    }
+    let origin = format!("http://{addr}");
+    assert!(try_connect(addr, Some(&origin)).await.is_err());
+
+    // another run, another secret; and it is written in neither folder
+    let other = tempfile::tempdir().unwrap();
+    let (_second, lines) = spawn_open(library.path(), other.path());
+    assert_ne!(address_of(&lines[1]).1, secret);
+    for folder in [library.path(), data.path()] {
+        assert!(!holds(folder, secret.as_bytes()), "{}", folder.display());
+    }
+}
+
+/// Whether a file under `folder` holds `bytes`, or has them in its name.
+fn holds(folder: &Path, bytes: &[u8]) -> bool {
+    std::fs::read_dir(folder).unwrap().any(|entry| {
+        let path = entry.unwrap().path();
+        let found = |in_: &[u8]| in_.windows(bytes.len()).any(|w| w == bytes);
+        found(path.as_os_str().as_encoded_bytes())
+            || if path.is_dir() {
+                holds(&path, bytes)
+            } else {
+                std::fs::read(&path).is_ok_and(|b| found(&b))
+            }
+    })
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -87,9 +134,9 @@ async fn a_note_is_opened_in_its_library_and_a_closed_terminal_saves_and_stops()
         lines[0],
         format!("panda: {}", root.join("sub dir").display())
     );
-    let (addr, fragment) = address_of(&lines[1]);
+    let (addr, secret, fragment) = address_of(&lines[1]);
     assert_eq!(fragment, "#a%20b.md");
-    let mut c = Client::connect_to(addr).await;
+    let mut c = Client::connect_under(addr, &secret).await;
     let opened = c.request(json!({"t": "open", "path": "a b.md"})).await;
     let version = opened["version"].as_u64().unwrap();
     let pushed = c
@@ -127,7 +174,7 @@ async fn a_note_is_opened_in_its_library_and_a_closed_terminal_saves_and_stops()
         lines[0],
         format!("panda: {}", root.join("sub dir").display())
     );
-    assert_eq!(address_of(&lines[1]).1, "#deeper/c.md");
+    assert_eq!(address_of(&lines[1]).2, "#deeper/c.md");
 }
 
 #[test]

@@ -65,10 +65,10 @@ test("the page tells the application what its menus say, when it changes", async
   await expect.poll(() => editorText(page)).toBe(NOTE);
   // the document view: Show Whitespace greyed, the note's commands not;
   // spelling ticked (on at first), the preview's words Hide
-  await expect.poll(() => last(p).off).toContain("view.whitespace");
+  // (the state told before the note is open greys both)
+  await expect.poll(() => ["view.whitespace", "format.strong"].map((c) => last(p).off.includes(c))).toEqual([true, false]);
   expect(last(p).off).toContain("edit.undo");
   expect(last(p).off).toContain("edit.redo");
-  expect(last(p).off).not.toContain("format.strong");
   expect(last(p).off).not.toContain("find.open");
   expect(last(p).on).toContain("view.spelling");
   expect(last(p).on).toContain("view.show_document");

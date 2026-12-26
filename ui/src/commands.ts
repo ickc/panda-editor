@@ -1728,6 +1728,7 @@ export const TITLES: Readonly<Record<string, string>> = {
   "files.new_folder": "Files: a new folder beside the chosen note",
   "files.rename": "Files: rename the chosen note or folder",
   "files.move": "Files: move the chosen note or folder",
+  "files.duplicate": "Files: duplicate the chosen file",
   "files.remove": "Files: remove the chosen note or folder",
   "files.removed": "Files: the notes removed, and the renames",
   // (in an application, the words of its own system: places.ts)

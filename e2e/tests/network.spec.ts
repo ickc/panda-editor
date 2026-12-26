@@ -10,7 +10,7 @@
 //   with it, opens when it is back;
 // - a socket that looks open but carries nothing is given up and a new one
 //   made (connection.ts);
-// - an address that begins to serve another folder (one `panda open`
+// - an address that begins to serve another folder (one `panda serve`
 //   stopped, another started on the same port, the page
 //   kept): the page starts again on it, unless it holds typing the
 //   first folder never had, which then goes nowhere but stays to be copied.

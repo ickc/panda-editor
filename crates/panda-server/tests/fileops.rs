@@ -733,3 +733,195 @@ async fn a_restart_after_a_rename_replays_the_journal_at_the_new_name() {
     assert_eq!(r["accepted"], true);
     child.kill();
 }
+
+/// `duplicate`'s answer, which is a path made.
+async fn duplicated(c: &mut Client, path: &str) -> String {
+    let a = c.request(json!({"t": "duplicate", "path": path})).await;
+    assert_eq!(a["t"], "ok", "{path}: {a}");
+    a["path"].as_str().unwrap().to_string()
+}
+
+/// Every file under `dir`, hidden ones too, but Panda's own folder.
+fn names_under(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = files_under(dir)
+        .iter()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .filter(|p| !p.starts_with(".panda"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_is_duplicated_beside_itself_byte_for_byte() {
+    let s = start().await;
+    let mut c = Client::connect(&s).await;
+    let mut other = Client::connect(&s).await;
+    let bytes = |rel: &str| std::fs::read(s.file(rel)).unwrap();
+
+    assert_eq!(duplicated(&mut c, "a.md").await, "a copy.md");
+    other.wait(|m| present(m, "a copy.md")).await;
+    assert_eq!(duplicated(&mut c, "a.md").await, "a copy 2.md");
+    // a copy's copy counts on
+    assert_eq!(duplicated(&mut c, "a copy.md").await, "a copy 3.md");
+    for copy in ["a copy.md", "a copy 2.md", "a copy 3.md"] {
+        assert_eq!(bytes(copy), bytes("a.md"), "{copy}");
+    }
+    // as on the disk: line endings, a mark at the start, bytes that are no
+    // UTF-8
+    std::fs::write(s.file("sub/mixed.md"), "\u{feff}one\r\ntwo\nthree").unwrap();
+    for (from, to) in [
+        ("crlf.md", "crlf copy.md"),
+        ("latin1.md", "latin1 copy.md"),
+        ("sub/mixed.md", "sub/mixed copy.md"),
+    ] {
+        assert_eq!(duplicated(&mut c, from).await, to);
+        assert_eq!(bytes(to), bytes(from), "{from}");
+    }
+    // other kinds: a table, a file that only its whole name says is text
+    std::fs::write(s.file("t.csv"), "a,b\r\n").unwrap();
+    std::fs::write(s.file("Makefile"), "all:\n").unwrap();
+    assert_eq!(duplicated(&mut c, "t.csv").await, "t copy.csv");
+    assert_eq!(duplicated(&mut c, "Makefile").await, "Makefile copy.txt");
+    assert_eq!(
+        duplicated(&mut c, "Makefile copy.txt").await,
+        "Makefile copy 2.txt"
+    );
+    assert_eq!(bytes("Makefile copy.txt"), b"all:\n");
+    let l = c.request(json!({"t": "list"})).await;
+    assert!(l.to_string().contains("\"Makefile copy.txt\""), "{l}");
+
+    // the copy opens, with a history of its own that begins with it
+    let o = c.request(json!({"t": "open", "path": "a copy.md"})).await;
+    assert_eq!(o["t"], "ok", "{o}");
+    let v = c
+        .request(json!({"t": "versions", "path": "a copy.md"}))
+        .await;
+    assert_eq!(origins(&v), [pair("a copy.md", "saved")], "{v}");
+
+    // nothing else was left: no temporary
+    assert!(
+        !names_under(s.library.path())
+            .iter()
+            .any(|n| n.contains(".panda-"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_duplicate_saves_what_is_typed_first() {
+    let s = start_with(Duration::from_secs(60), None).await;
+    let mut c = Client::connect(&s).await;
+    let o = c.request(json!({"t": "open", "path": "a.md"})).await;
+    let at = utf16_len(o["text"].as_str().unwrap());
+    let r = c
+        .request(json!({"t": "push", "path": "a.md", "version": o["version"],
+            "updates": [{"client": "c", "changes": insert(at, at, "typed")}]}))
+        .await;
+    assert_eq!(r["accepted"], true, "{r}");
+    assert_eq!(duplicated(&mut c, "a.md").await, "a copy.md");
+    let text = std::fs::read_to_string(s.file("a copy.md")).unwrap();
+    assert!(text.ends_with("typed"), "{text:?}");
+    assert_eq!(std::fs::read_to_string(s.file("a.md")).unwrap(), text);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_duplicate_is_never_over_anything_and_stays_in_the_library() {
+    let s = start().await;
+    let mut c = Client::connect(&s).await;
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("o.md"), "outside\n").unwrap();
+    std::fs::create_dir(s.file("folder.md")).unwrap();
+    // names taken: in another case, by a folder, by a link to nowhere
+    std::fs::write(s.file("A Copy.md"), "mine\n").unwrap();
+    std::fs::create_dir(s.file("a copy 2.md")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.path().join("gone.md"), s.file("a copy 3.md")).unwrap();
+    #[cfg(not(unix))]
+    std::fs::write(s.file("a copy 3.md"), "").unwrap();
+    assert_eq!(duplicated(&mut c, "a.md").await, "a copy 4.md");
+    assert_eq!(
+        std::fs::read_to_string(s.file("A Copy.md")).unwrap(),
+        "mine\n"
+    );
+    assert!(!outside.path().join("gone.md").exists());
+
+    // two pages at once: two copies
+    let mut other = Client::connect(&s).await;
+    let (x, y) = tokio::join!(
+        duplicated(&mut c, "sub/b.md"),
+        duplicated(&mut other, "sub/b.md")
+    );
+    let mut both = [x, y];
+    both.sort();
+    assert_eq!(both, ["sub/b copy 2.md", "sub/b copy.md"]);
+
+    for (path, code) in [
+        ("folder.md", "not-found"),
+        ("sub", "not-found"),
+        ("nothing.md", "not-found"),
+        ("../o.md", "outside-library"),
+        (".panda/library.toml", "outside-library"),
+    ] {
+        let a = c.request(json!({"t": "duplicate", "path": path})).await;
+        assert_eq!(a["t"], "error", "{path}: {a}");
+        assert_eq!(a["code"], code, "{path}: {a}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        symlink(outside.path().join("o.md"), s.file("out.md")).unwrap();
+        symlink(outside.path(), s.file("away")).unwrap();
+        for path in ["out.md", "away/o.md"] {
+            refused(
+                &mut c,
+                json!({"t": "duplicate", "path": path}),
+                "outside-library",
+                "",
+            )
+            .await;
+        }
+        assert_eq!(names_under(outside.path()), ["o.md"]);
+        // a link to a file of the library: its text, as a file of its own
+        symlink("crlf.md", s.file("link.md")).unwrap();
+        assert_eq!(duplicated(&mut c, "link.md").await, "link copy.md");
+        let meta = std::fs::symlink_metadata(s.file("link copy.md")).unwrap();
+        assert!(meta.is_file());
+        assert_eq!(
+            std::fs::read(s.file("link copy.md")).unwrap(),
+            b"one\r\ntwo\r\n"
+        );
+        // the file's own permissions
+        std::fs::write(s.file("private.md"), "p\n").unwrap();
+        std::fs::set_permissions(s.file("private.md"), std::fs::Permissions::from_mode(0o400))
+            .unwrap();
+        assert_eq!(duplicated(&mut c, "private.md").await, "private copy.md");
+        let meta = std::fs::metadata(s.file("private copy.md")).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o400);
+    }
+}
+
+/// A name as long as the system takes is cut to make room for " copy"; a
+/// file over the cap of what is read is copied all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_name_and_a_large_file_are_duplicated() {
+    let s = start().await;
+    let mut c = Client::connect(&s).await;
+    let long = format!("{}.md", "é".repeat(126));
+    assert_eq!(long.len(), 255);
+    std::fs::write(s.file(&long), "long\n").unwrap();
+    for number in ["", " 2"] {
+        let copy = duplicated(&mut c, &long).await;
+        assert!(copy.len() <= 255, "{copy}");
+        assert!(copy.ends_with(&format!("é copy{number}.md")), "{copy}");
+        assert_eq!(std::fs::read_to_string(s.file(&copy)).unwrap(), "long\n");
+    }
+
+    let large = vec![b'x'; (panda_core::library::FILE_MAX + 7) as usize];
+    std::fs::write(s.file("large.md"), &large).unwrap();
+    assert_eq!(duplicated(&mut c, "large.md").await, "large copy.md");
+    assert_eq!(std::fs::read(s.file("large copy.md")).unwrap(), large);
+    let v = c
+        .request(json!({"t": "versions", "path": "large copy.md"}))
+        .await;
+    assert_eq!(v["versions"], json!([]), "{v}");
+}

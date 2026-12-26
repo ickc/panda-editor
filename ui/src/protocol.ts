@@ -168,6 +168,8 @@ export type Request =
    * extension that says a kind; its folders made). */
   | { t: "create"; path: string; text?: string }
   | { t: "create-folder"; path: string }
+  /** A copy of the file beside it (`a copy.md`), as it is on disk. */
+  | { t: "duplicate"; path: string }
   /** A file or a folder renamed or moved (a note keeps a Markdown
    * extension, a file of text its own unless the name says a kind). `links`: what becomes of the links to what moves (and the
    * relative links of the notes it moves): left (`keep`, as when not
@@ -682,7 +684,7 @@ export interface MergeAnswer {
   folder?: string;
 }
 
-/** The answer to `create`, `create-folder`, `rename` and `undo-rename`:
+/** The answer to `create`, `create-folder`, `duplicate`, `rename` and `undo-rename`:
  * the path made. */
 export interface MadeAnswer {
   path: string;
@@ -788,6 +790,7 @@ export interface Answers {
   merge: MergeAnswer;
   create: MadeAnswer;
   "create-folder": MadeAnswer;
+  duplicate: MadeAnswer;
   rename: MadeAnswer;
   renames: { renames: RenameInfo[] };
   "undo-rename": MadeAnswer;
