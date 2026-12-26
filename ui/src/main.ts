@@ -2842,7 +2842,7 @@ conn.onReady((hello) => {
   const unknown = applySettings(hello.settings);
   opensSettings = hello["settings-file"] === true;
   // (after the settings: the switcher's key is the application's block's)
-  switcher.hello(hello.library, hello.libraries === true, hello.manual === true);
+  switcher.hello(hello.library, hello.libraries === true, hello.manual === true, hello.remote === true);
   places.hello(hello.places);
   // (a read-only library, Panda's manual: the text takes no typing, and
   // the status line says so where it says Saved)

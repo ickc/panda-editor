@@ -112,6 +112,7 @@ A file that cannot be read or has no valid `id` is said and left as it is; then,
 
 **The data folder** is `--data DIR`, by default `$XDG_DATA_HOME/panda` or `~/.local/share/panda` on Linux, `~/Library/Application Support/panda` on macOS, `%LOCALAPPDATA%\panda` on Windows.
 The history is `DIR/ID/history.sqlite`, beside a `lock` that one server holds for its life: a second server on the same library and data folder is refused.
+A library's folder there (`DIR/ID`) holds its notes' text, so it is made the person's alone (mode 0700), one that was open to others too; the data folder is, when Panda makes it.
 **A data folder inside the library, a library inside the data folder, or one folder for both is refused** at start, after links are followed and before anything is made.
 A data folder that cannot be used for another reason does not stop the server: history and journal are kept in memory for that run, and the person is told what that costs.
 
@@ -119,9 +120,23 @@ A data folder that cannot be used for another reason does not stop the server: h
 The identifier is in a file of the library, so a folder made by anyone can carry another library's, and would see its removed notes.
 So the database records the library's canonical root (`meta`'s `root`), and `settings::history_folder` decides at start: a database that records this root or none is this library's; one that records another root which is still a library with this identifier belongs to that one, and this folder gets a history of its own, `DIR/ID.HASH`, the person told once; one whose root is gone was moved, and adopts the new root.
 
+## A data folder on a network
+
+A cluster's login computers share one home folder, over NFS, Lustre or the like, and a person who comes back may be given another of them.
+
+- **One server at a time.** The lock beside the history holds between the computers where the file system carries locks (NFS 4).
+  Some are mounted with locks that reach no other computer, and nothing tells.
+  So on a network's file system (`paths::on_network`) the server also writes a file, `in-use`, every 5 s, and another server is refused while it is younger than 25 s by the file server's own clock (`owner.rs`).
+- **No WAL there** (`History::setup`): SQLite says it is not for a network's file system, and it is not.
+  Tried on two computers with one NFS home and no locks: one stood still, the other took over, and when the first went on it wrote what it had held back over the other's database, which was damaged.
+  With `journal_mode = TRUNCATE` each commit is whole on the server at once, and the same trial leaves the database sound.
+- **What it costs**: a key's time to its journal is 6 to 8 ms there for 4 ms with WAL, on a file server of the same machine.
+- **After a computer stops dead**, the library opens on another in 30 s, or in two minutes with NFS 4's locks, which the server keeps for a dead computer for 90 s (`HELD_AGAIN`). What was typed and acknowledged is there.
+- **A change made from another computer** is not told by the system: it is seen when the note is opened, and merged when it is saved.
+
 ## The history database
 
-SQLite (`rusqlite`, SQLite built in), WAL, `synchronous = FULL`, and `fullfsync` on macOS.
+SQLite (`rusqlite`, SQLite built in), WAL (but see "A data folder on a network"), `synchronous = FULL`, and `fullfsync` on macOS.
 All of its SQL is in `history.rs`.
 
 - `texts`: every text kept, by the SHA-256 of its bytes (the file's bytes exactly); up to 256 KB whole, larger ones in pieces.
@@ -286,6 +301,7 @@ Each rule has tests; the files named hold most of them.
   (`server.rs`)
 - **A secret path** for a server behind `tailscale serve` (`panda open --tailnet`, `panda serve --secret-file FILE`): nothing is answered outside it, compared in constant time.
   It keeps out a program that reaches the loopback port and names the person's login; not another account of the machine, which can read Tailscale's configuration.
+  A library over SSH is under one too, on this computer.
   The file must be the person's alone and hold 32 to 128 letters, digits, `-` or `_`; the secret is never on a command line. (`open.rs`)
 - **Every answer says `Cross-Origin-Resource-Policy: same-origin`**, and a library's file is served under a policy of `sandbox`, so that an HTML or SVG file opened on its own runs nothing in the server's origin.
 - **A frame's navigation made by a document of no origin or of another site is refused on every route** (`Sec-Fetch-Dest` a frame and `Sec-Fetch-Site` not `same-origin`): a live output or a figure sending itself here reaches nothing.
@@ -844,6 +860,76 @@ Without `--tailnet` it serves this machine only.
 With `--tailnet PORT` it asks Tailscale for the machine's name and owner, admits only that login, and serves under a secret path new at each run, which Tailscale adds itself, so that no browser's address holds it.
 Ctrl-C, SIGTERM and SIGHUP save first.
 Started with nothing after its name in a window of its own (a double click on Windows), it says what to type and waits for Enter.
+
+## A library over SSH
+
+`panda open ssh://[USER@]HOST[:PORT]/PATH` opens a folder or a note of another computer (`remote.rs`, the feature `remote`).
+The system's `ssh` starts `panda connect` there, and the two speak HTTP/2 over its standard input and output.
+Keys, passwords, codes, known hosts, jump hosts and encryption are `ssh`'s, as set up for a terminal.
+
+```text
+browser ─ HTTP/1.1, loopback, a secret path ─ panda open ═ ssh ═ panda connect ─ the library
+```
+
+- **The far end is the ordinary server.** The library, its own settings, its history, its trust, its git and its Jupyter server are the other computer's.
+  It opens no port, and serves this one connection.
+- **The path is never in a command line.** `ssh` is asked for one command, `panda connect`; which folder is said over the connection.
+  So any name of a folder will do, and a key can be allowed that command alone: `restrict,command="panda connect"`.
+  That is no confinement: who holds the key may open and change any folder of the account.
+- **Nothing is forwarded**, whatever `~/.ssh/config` asks for other logins: no agent, no X11, no port.
+- **The other computer is not trusted with this one.**
+  The page is always this computer's own files.
+  Of what comes over, only named headers are given on, and a `sandbox` policy is added to every answer: a cookie, a script, or a page with an origin of this machine's, cannot come from there.
+  The Site view's pages alone run scripts, at an address without the secret.
+  The near end takes the page's requests from its own page only (`Origin`), as the server does.
+  A browser's cookies for 127.0.0.1 are every port's, so none is sent over.
+  A secret path, new at each run, keeps out the other accounts and programs of this computer.
+- **A connection lost is made again.** Each end asks after 10 s of silence whether the other is there, and gives it up after 20 s more; the page keeps what is typed, as when a server restarts.
+  The far end saves when its connection ends, and a library still held by the last one is waited for (45 s).
+- **Signing in is tried again by itself only where nothing need be asked.**
+  A refusal stops the trying until the person presses Enter: a computer's guards shut out who fails again and again.
+  (`BatchMode` does not reach the `ssh` of a jump host, so what that one asks then is answered by nothing.)
+- `--jump HOST` is `ssh -J`; a `ProxyJump` in `~/.ssh/config` needs no option.
+- Before HTTP/2 each end says one line of JSON with the number of this way of talking (`remote::WIRE`); what a shell prints at its start is skipped.
+  Two that differ say so.
+
+**Panda is fetched where it is missing** (`remote-connect.sh`), from its releases, checked against their `SHA256SUMS`, into `~/.local/share/panda-remote`; it says so in the terminal.
+`"remote": {"install": false}` in the settings, or `--remote-install false`, forbids it.
+
+- The one command `ssh` runs there looks for `panda`, fetches it and starts it: a second `ssh` would ask for a second code.
+- The other computer fetches it itself, with `curl` or `wget`; one without a way out has it installed by hand.
+- It is not brought up to date by itself: when the two are too different to talk, they say so, and the folder is removed by hand.
+
+### Whose settings
+
+**The person's settings and keys are those of the computer they sit at**, as in VS Code and Zed.
+The library's own (`.panda/library.toml`) come with it.
+
+- The page has one WebSocket and speaks as to any server; **the near end reads its messages** (`remote/page.rs`) and answers itself what is this computer's: the settings and the keymap, changed or watched; what the page remembers on this device; and what the application does (the library switcher, the settings file, the manual, the menus' state).
+  `hello`'s answer is given this computer's values on its way back.
+- **None of it goes over**: the other computer learns no name of a library here, and can ask nothing of the application.
+  A message of its that could be read in two ways, or that answers what it was not asked, is not given on.
+- The library's tabs and last note stay with the library, and so does the address of its Jupyter server, which the other computer connects to.
+- One thing is sent: the name and address for commits (`git` in the settings), used there where git names no one.
+- The other computer's `settings.json` and `keymap.json` are not read for the page.
+  Neither VS Code's nor Zed's settings of the other computer, over the person's, have a counterpart: Panda has no setting that a computer would need its own value of.
+
+### In the applications
+
+File > Open Remote… (`remote/window.rs`; `crates/panda-app/src/remote.rs`), on Windows, Linux and the Mac's GitHub build.
+
+- The near end runs in the application, and the library has a window as any other, named as VS Code names one: `notes [SSH: box]`.
+- **A small window stands in for the terminal** (`connect.html`, served by the near end itself): where to connect, what `ssh` asks, `ssh`'s own words when it fails.
+  It comes back when a lost connection cannot be made again without the person; closed, File > Open Remote… in the library's window brings it back.
+- **`ssh` asks through its `SSH_ASKPASS`**, which is the application's own program started again (`askpass`).
+  It hands the question to the near end, under a secret that opens nothing else, and prints the answer.
+  An answer is kept nowhere, and a question ends with its `ssh`.
+  The computer's name stays in sight above the question, whose words may be the other computer's.
+- **What is kept** is where the person connected: the last ten computers, folders and jump hosts (`remote.json`).
+  They are in the library switcher and in Open Recent by their addresses, `ssh://box/~/notes`, in the switcher with an icon of their own; chosen, the small window connects at once.
+  The next launch opens none of them by itself: it might ask for a code.
+- **Not in the App Store build**, whose sandbox lets it start no `ssh`: the item is not in its menus.
+- Save As… does not reach a library there yet, and the file manager and the path on the computer are not offered there: the files are not on this one.
 
 ## Images pasted or dropped
 

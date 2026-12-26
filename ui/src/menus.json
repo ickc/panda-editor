@@ -27,6 +27,7 @@
         "-",
         { "app": "open", "title": "Open…", "key": "secondary-o" },
         { "app": "open-folder", "title": "Open Folder…", "key": "secondary-shift-o" },
+        { "app": "open-remote", "title": "Open Remote…" },
         { "command": "note.quick_open", "title": "Open Quickly…", "key": "secondary-p" },
         { "system": "open_recent" },
         { "command": "library.switch", "title": "Switch Library…", "key": "ctrl-r" },

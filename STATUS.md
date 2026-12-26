@@ -37,6 +37,7 @@ The page is tested in WebKit, Chromium and Firefox.
 | Outlines | TaskPaper files, with an outliner's keys, `@done` and TaskPaper 3's queries |
 | Finding | files by name, words in every note, the headings of the note |
 | Git | what changed, Commit…, a note's changes discarded, and Sync now over SSH |
+| Over SSH | `panda open ssh://HOST/PATH`: a folder of another computer in the browser here, through your own `ssh`, jump hosts and codes to type included; new, from a terminal only, both computers Linux in the tests |
 | Site view | a note as [para](https://github.com/ickc/parasite) builds its page, with the whole site behind it: lists, tags, search; in the desktop applications and in the releases of `panda` |
 
 ## What does not

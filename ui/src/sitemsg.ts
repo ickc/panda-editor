@@ -150,3 +150,8 @@ export function headingIds(lines: readonly string[], words: readonly string[]): 
   }
   return out;
 }
+
+/** Whether `frame` is where a Site view's frame loads pages from: never
+ * another address of the server's, whatever a server says (a library of
+ * another computer's is not trusted with this one's page). */
+export const isSiteFrame = (frame: string): boolean => /^\/site\/[0-9A-Za-z_-]+\/$/.test(frame);

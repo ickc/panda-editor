@@ -27,7 +27,8 @@
 //!   `texts`); for every other kind `file` is empty and the text is the
 //!   file.
 //!
-//! Each change is one transaction; the database is in WAL mode with
+//! Each change is one transaction; the database is in WAL mode (not on a
+//! network's file system: `setup`) with
 //! `synchronous = FULL`, so a commit that returned is on the disk (rule 3:
 //! a push is acknowledged after its commit).
 
@@ -591,7 +592,8 @@ pub struct History {
 impl History {
     /// Opens (or makes) the database at `path`, and checks it.
     pub fn open(path: &Path) -> Result<History> {
-        History::setup(Connection::open(path)?)
+        let network = path.parent().is_some_and(crate::paths::on_network);
+        History::setup(Connection::open(path)?, network)
     }
 
     /// Opens the database at `path`; if it cannot be opened (it is not a
@@ -653,7 +655,7 @@ impl History {
     /// A database in memory: the history and journal of this run only (the
     /// data folder could not be used).
     pub fn in_memory() -> Result<History> {
-        History::setup(Connection::open_in_memory()?)
+        History::setup(Connection::open_in_memory()?, false)
     }
 
     /// Opens an existing database for reading only (`panda export-git`):
@@ -689,10 +691,16 @@ impl History {
         self.whole_max = n;
     }
 
-    fn setup(db: Connection) -> Result<History> {
+    /// `network`: the database is on a network's file system, where WAL
+    /// is not for use (SQLite's documentation): it holds writes back in
+    /// memory that other computers do not share, and a computer that stood
+    /// still and went on wrote them over another's (DESIGN, "A data folder
+    /// on a network"). There each commit is written whole, at once.
+    fn setup(db: Connection, network: bool) -> Result<History> {
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         too_new(&db)?;
-        db.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))?;
+        let journal = if network { "TRUNCATE" } else { "WAL" };
+        db.pragma_update_and_check(None, "journal_mode", journal, |r| r.get::<_, String>(0))?;
         // every commit flushed to the disk: rule 3 against a power cut too
         db.pragma_update(None, "synchronous", "FULL")?;
         // macOS's fsync does not reach the disk's own cache; F_FULLFSYNC

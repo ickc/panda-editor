@@ -11,6 +11,9 @@ pub mod kernel;
 pub mod manual;
 pub mod menubar;
 pub mod open;
+mod owner;
+#[cfg(feature = "remote")]
+pub mod remote;
 pub mod shell;
 #[cfg(feature = "site-view")]
 pub mod site;
@@ -34,7 +37,7 @@ use axum::extract::{Path as UrlPath, Query, Request, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use panda_core::history::History;
 use panda_core::images::{self, IMAGE_MAX};
 use panda_core::memory::Memory;
@@ -212,7 +215,7 @@ pub struct Config {
 
 pub struct AppState {
     pub docs: Arc<Docs>,
-    ui: PathBuf,
+    ui: Interface,
     allow_login: Option<String>,
     tailnet_name: Option<String>,
     secret: Option<String>,
@@ -232,7 +235,6 @@ pub struct AppState {
     /// send them: the others wait, so that what is held in memory is
     /// bounded.
     uploads: tokio::sync::Semaphore,
-    ui_files: ui::Cache,
     /// What the page remembers, when it is kept here (`Config::memory`).
     pub(crate) memory: Option<std::sync::Mutex<Memory>>,
     /// The person's settings file.
@@ -241,7 +243,7 @@ pub struct AppState {
     pub(crate) application: bool,
     _user_watcher: Option<user::Watcher>,
     /// Held for the server's life: one server per library and data folder.
-    _lock: Option<File>,
+    _lock: Option<Lock>,
     /// What tells of other programs' changes (the system, or on iOS the
     /// application: `watch`); none when the library is not watched.
     watcher: Option<watch::Watcher>,
@@ -256,23 +258,60 @@ pub struct AppState {
 
 /// Locks the library's folder in the data folder, so that a second server on
 /// the same library and data folder does not share its journal. (The lock
-/// goes with the process, however it ends.)
-fn lock_folder(dir: &Path) -> std::io::Result<Option<File>> {
+/// goes with the process, however it ends. On a network's file system,
+/// where a lock may reach no other computer, a record beside it: `owner`.)
+fn lock_folder(dir: &Path) -> std::io::Result<Option<Lock>> {
+    // (the one error of this kind: `remote::connect` waits for the lock)
+    let taken = || {
+        std::io::Error::new(
+            std::io::ErrorKind::ResourceBusy,
+            format!(
+                "another panda serves this library with the data folder {}",
+                dir.display()
+            ),
+        )
+    };
     let file = File::options()
         .create(true)
         .truncate(false)
         .write(true)
         .open(dir.join("lock"))?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(std::fs::TryLockError::WouldBlock) => Err(std::io::Error::other(format!(
-            "another panda serves this library with the data folder {}",
-            dir.display()
-        ))),
+    let file = match file.try_lock() {
+        Ok(()) => Some(file),
+        Err(std::fs::TryLockError::WouldBlock) => return Err(taken()),
         // a file system without locks: go on, unprotected
         Err(std::fs::TryLockError::Error(e)) => {
             eprintln!("panda: {} cannot be locked ({e})", dir.display());
-            Ok(None)
+            None
+        }
+    };
+    let owner = match panda_core::paths::on_network(dir) {
+        true => match owner::Owner::take(dir) {
+            Ok(owner) => Some(owner.ok_or_else(taken)?),
+            Err(e) => {
+                eprintln!("panda: {} cannot be marked in use ({e})", dir.display());
+                None
+            }
+        },
+        false => None,
+    };
+    Ok(Some(Lock { owner, file }))
+}
+
+/// A data folder that is one server's ([`lock_folder`]).
+struct Lock {
+    owner: Option<owner::Owner>,
+    file: Option<File>,
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // (let go of before the lock is)
+        self.owner = None;
+        // said, not left to the file's closing: a process that this one is
+        // starting has the file too, until its program runs
+        if let Some(file) = &self.file {
+            let _ = file.unlock();
         }
     }
 }
@@ -486,15 +525,16 @@ impl AppState {
             data_dir.as_deref().map(|d| d.join(git::JOURNAL_FILE)),
         ));
         let user_watcher = match user.path() {
-            Some(_) => match user::watch(user.clone(), docs.clone()) {
-                Ok(w) => Some(w),
-                Err(e) => {
-                    eprintln!(
-                        "panda: the settings file is not watched ({e}): it is read at the next start"
-                    );
-                    None
-                }
-            },
+            Some(_) => {
+                let (d, own) = (docs.clone(), docs.clone());
+                let tell = move |m: &panda_core::Message| d.shared().tell_all(m);
+                // (the file open as a document, which the macOS application's
+                // Drafts shows, `Library::with_own`, follows a change made by
+                // another program)
+                user::watch(user.clone(), tell, move || own.own_touched())
+                    .inspect_err(|e| eprintln!("{}", user::unwatched(e)))
+                    .ok()
+            }
             None => None,
         };
         let instance = docs.shared().instance();
@@ -533,7 +573,7 @@ impl AppState {
             docs,
             // (missing is allowed: the WebSocket works without the
             // interface, and its files answer 404)
-            ui: real(&config.ui).unwrap_or(config.ui),
+            ui: Interface::new(config.ui),
             allow_login: config.allow_login,
             tailnet_name: config.tailnet_name,
             secret: config.secret,
@@ -542,7 +582,6 @@ impl AppState {
             notes,
             data_dir,
             uploads: tokio::sync::Semaphore::new(UPLOADS_AT_ONCE),
-            ui_files: ui::Cache::default(),
             memory,
             user,
             application: config.application,
@@ -627,7 +666,8 @@ pub fn router(state: Arc<AppState>) -> Router {
     let secret = state.secret.clone();
     let app = Router::new()
         .route("/healthz", get(|| async { "ok\n" }))
-        .route("/ws", get(websocket))
+        // (GET, or over HTTP/2 a CONNECT: the upgrade checks which)
+        .route("/ws", any(websocket))
         .route("/library/{*path}", get(library_file))
         .route("/output/{*path}", get(output_image))
         .route("/live/{*path}", get(live_output))
@@ -889,6 +929,11 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
     } else {
         (StatusCode::FORBIDDEN, "forbidden\n").into_response()
     };
+    headers_of_every_answer(&mut res);
+    res
+}
+
+fn headers_of_every_answer(res: &mut Response) {
     let h = res.headers_mut();
     // no other site may embed what this server answers (an image, a
     // script, a library's file), whatever it is
@@ -905,7 +950,6 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
     // (the interface's built files say they may be kept: `ui.rs`)
     h.entry(header::CACHE_CONTROL)
         .or_insert(HeaderValue::from_static("no-cache"));
-    res
 }
 
 /// Whether a request is a frame's navigation that a document of no
@@ -1275,50 +1319,89 @@ async fn ui_file(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
-    if method != Method::GET && method != Method::HEAD {
-        return StatusCode::METHOD_NOT_ALLOWED.into_response();
-    }
-    let rel = match uri.path().trim_start_matches('/') {
-        "" => "index.html",
-        rel => rel,
-    };
-    let csp = match rel {
-        "index.html" => Some(PAGE_CSP),
-        "preview.html" => Some(PREVIEW_CSP),
-        rel if is_figure_frame(rel) => Some(FRAME_CSP),
-        rel if is_live_frame(rel) => Some(LIVE_CSP),
-        _ => None,
-    };
-    match library::confine(&state.ui, rel) {
-        Ok(file) => {
-            let file_type = content_type(&file);
-            let mut res = ui::respond(&state.ui_files, file, rel, file_type, csp, &headers).await;
-            if is_live_frame(rel) {
-                res.headers_mut().insert(
-                    HeaderName::from_static("permissions-policy"),
-                    HeaderValue::from_static(LIVE_PERMISSIONS),
-                );
-                // reached by a loopback name, the origin only, never the
-                // path (which can hold the secret path): it says nothing,
-                // and OpenStreetMap's tile server refused Firefox's
-                // requests that named no page (folium's maps); reached by any other
-                // name (the tailnet's: a private name), nothing, as every
-                // other answer (`guard`, which keeps what is set here)
-                let loopback = headers
-                    .get(header::HOST)
-                    .and_then(|h| h.to_str().ok())
-                    .is_some_and(is_loopback_host);
-                res.headers_mut().insert(
-                    header::REFERRER_POLICY,
-                    HeaderValue::from_static(if loopback {
-                        "strict-origin"
-                    } else {
-                        "no-referrer"
-                    }),
-                );
-            }
-            res
+    state.ui.answer(&method, &uri, &headers).await
+}
+
+/// The built interface (`ui/dist`), as it is sent: of a server, and of the
+/// near end of a library over SSH (`remote`), which has no library of its
+/// own.
+struct Interface {
+    root: PathBuf,
+    files: ui::Cache,
+}
+
+impl Interface {
+    /// (A folder that is missing is allowed: its files answer 404.)
+    fn new(root: PathBuf) -> Interface {
+        Interface {
+            root: real(&root).unwrap_or(root),
+            files: ui::Cache::default(),
         }
-        Err(e) => refusal(&e),
+    }
+
+    async fn answer(&self, method: &Method, uri: &Uri, headers: &HeaderMap) -> Response {
+        if *method != Method::GET && *method != Method::HEAD {
+            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        }
+        let rel = match uri.path().trim_start_matches('/') {
+            "" => "index.html",
+            rel => rel,
+        };
+        let csp = match rel {
+            "index.html" | "connect.html" => Some(PAGE_CSP),
+            "preview.html" => Some(PREVIEW_CSP),
+            rel if is_figure_frame(rel) => Some(FRAME_CSP),
+            rel if is_live_frame(rel) => Some(LIVE_CSP),
+            _ => None,
+        };
+        match library::confine(&self.root, rel) {
+            Ok(file) => {
+                let file_type = content_type(&file);
+                let mut res = ui::respond(&self.files, file, rel, file_type, csp, headers).await;
+                if is_live_frame(rel) {
+                    res.headers_mut().insert(
+                        HeaderName::from_static("permissions-policy"),
+                        HeaderValue::from_static(LIVE_PERMISSIONS),
+                    );
+                    // reached by a loopback name, the origin only, never the
+                    // path (which can hold the secret path): it says nothing,
+                    // and OpenStreetMap's tile server refused Firefox's
+                    // requests that named no page (folium's maps); reached by any other
+                    // name (the tailnet's: a private name), nothing, as every
+                    // other answer (`guard`, which keeps what is set here)
+                    let loopback = headers
+                        .get(header::HOST)
+                        .and_then(|h| h.to_str().ok())
+                        .is_some_and(is_loopback_host);
+                    res.headers_mut().insert(
+                        header::REFERRER_POLICY,
+                        HeaderValue::from_static(if loopback {
+                            "strict-origin"
+                        } else {
+                            "no-referrer"
+                        }),
+                    );
+                }
+                res
+            }
+            Err(e) => refusal(&e),
+        }
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+
+    #[test]
+    fn a_librarys_lock_ends_with_its_server_whatever_still_has_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = lock_folder(dir.path()).unwrap().unwrap();
+        // (as a process this one starts has it, until its program runs)
+        let childs = lock.file.as_ref().unwrap().try_clone().unwrap();
+        assert!(lock_folder(dir.path()).is_err());
+        drop(lock);
+        assert!(lock_folder(dir.path()).is_ok());
+        drop(childs);
     }
 }

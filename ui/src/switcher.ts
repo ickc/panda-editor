@@ -49,14 +49,16 @@ export function waitsFor(notes: readonly string[]): string {
 }
 
 /** A row's icon: a folder, Panda's own folder (its mark), a file alone
- * (the tree's note icon). */
-const ICONS = { folder: "folder", panda: "mark", file: "file-text" } as const;
+ * (the tree's note icon), a folder of another computer. */
+const ICONS = { folder: "folder", panda: "mark", file: "file-text", remote: "server" } as const;
 
 export class LibrarySwitcher {
   /** Whether an application around the server switches libraries. */
   private hosted = false;
   /** Whether it opens Panda's manual. */
   private manual = false;
+  /** Whether it opens folders of other computers. */
+  private remote = false;
   private name = "";
   /** The list asked for last: what a row's failure is drawn into. */
   private rows: LibraryRow[] = [];
@@ -88,11 +90,13 @@ export class LibrarySwitcher {
   }
 
   /** A `hello`: the library's name, whether the switcher is there, and
-   * whether the application opens the manual. */
-  hello(name: string, hosted: boolean, manual = false): void {
+   * whether the application opens the manual, and other computers'
+   * folders. */
+  hello(name: string, hosted: boolean, manual = false, remote = false): void {
     this.name = name;
     this.hosted = hosted;
     this.manual = manual;
+    this.remote = remote;
     this.show();
   }
 
@@ -172,7 +176,8 @@ export class LibrarySwitcher {
       items.push(item);
     }
     const openFolder = { label: "Open a folder…", keys: "", run: () => void this.openFolder(null) };
-    const listed: MenuItems = [...items, null, openFolder];
+    const elsewhere = { label: "Open a folder on another computer…", keys: "", run: () => void this.openFolder(null, true) };
+    const listed: MenuItems = [...items, null, openFolder, ...(this.remote ? [elsewhere] : [])];
     const narrow = this.host.narrow();
     if (narrow) this.host.reveal();
     // (the files hidden: under the bar, where the name would be)
@@ -234,10 +239,11 @@ export class LibrarySwitcher {
     }
   }
 
-  /** The application's folder picker; at `row`'s place to pick it again. */
-  private async openFolder(row: LibraryRow | null): Promise<void> {
+  /** The application's folder picker; at `row`'s place to pick it again;
+   * `remote`: its question which other computer. */
+  private async openFolder(row: LibraryRow | null, remote = false): Promise<void> {
     try {
-      await this.host.conn.request(row === null ? { t: "open-folder" } : { t: "open-folder", library: row.token });
+      await this.host.conn.request(remote ? { t: "open-folder", remote } : row === null ? { t: "open-folder" } : { t: "open-folder", library: row.token });
     } catch (e) {
       this.host.say(e instanceof ProtocolError ? e.message : "The folder picker cannot be shown: Panda’s server is not reachable.");
     }

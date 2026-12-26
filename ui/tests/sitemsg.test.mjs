@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { MAX_HEADINGS, MAX_HREF, autoId, frameMessage, headingIds, headOf, linkTarget } from "../src/sitemsg.ts";
+import { MAX_HEADINGS, MAX_HREF, autoId, frameMessage, headingIds, headOf, isSiteFrame, linkTarget } from "../src/sitemsg.ts";
 
 const frame = { name: "the frame's window" };
 const from = (data, over = {}) => frameMessage({ source: frame, origin: "null", data, ...over }, frame);
@@ -132,4 +132,11 @@ test("headings' ids, as pandoc's manual says", () => {
     headingIds(["# Intro", "## Intro", "# Other {#mine}", "# Intro", "# Classes {.unnumbered #given}", "## Intro-1"], ["Intro", "Intro", "Other", "Intro", "Classes", "Intro-1"]),
     ["intro", "intro-1", "mine", "intro-2", "given", "intro-1-1"],
   );
+});
+
+test("a frame's address is the Site view's, never another of the server's", () => {
+  assert.ok(isSiteFrame("/site/0a1b2c/"));
+  for (const f of ["", "/", "library/", "/library/", "/s3cret/library/", "/site/", "/site//", "/site/../library/", "/site/a/b/", "//evil.example/", "https://evil.example/site/a/", "javascript:x"]) {
+    assert.ok(!isSiteFrame(f), f);
+  }
 });
