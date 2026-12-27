@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use panda_core::protocol::{ErrorCode, Trust};
 use panda_core::trust;
@@ -56,6 +57,10 @@ pub struct Gate {
     /// restricted it and the list could not be written.
     held: AtomicBool,
     state: watch::Sender<bool>,
+    /// Held from reading the list until `state` says what was read: else
+    /// what one thread read before the person's choice could be written
+    /// over what another read after it.
+    asking: Mutex<()>,
 }
 
 impl Gate {
@@ -66,6 +71,7 @@ impl Gate {
             source,
             held: AtomicBool::new(false),
             state: watch::Sender::new(false),
+            asking: Mutex::new(()),
         };
         gate.now();
         gate
@@ -74,6 +80,7 @@ impl Gate {
     /// What holds now (the list read again), why the list is not believed
     /// if it is not, and whether that changed since it was last asked.
     pub fn now(&self) -> (Trust, Option<String>, bool) {
+        let _one = self.one_at_a_time();
         let (trusted, fixed, note) = match &self.source {
             Source::Shell => (true, SHELL.to_string(), None),
             Source::Alone => (false, ALONE.to_string(), None),
@@ -97,6 +104,10 @@ impl Gate {
             changed
         });
         (Trust { trusted, fixed }, note, changed)
+    }
+
+    fn one_at_a_time(&self) -> MutexGuard<'_, ()> {
+        self.asking.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The refusal of what would run code in a library that is not
@@ -127,6 +138,7 @@ impl Gate {
         };
         if !trusted {
             // (restricted for this run whatever the disk says, from now)
+            let _one = self.one_at_a_time();
             self.held.store(true, Ordering::SeqCst);
             self.state.send_replace(false);
         }
@@ -157,5 +169,51 @@ impl Gate {
     /// when it is not).
     pub fn watch(&self) -> watch::Receiver<bool> {
         self.state.subscribe()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Others ask all the while the person trusts and restricts: what they
+    /// read before is never what holds after.
+    #[test]
+    fn what_was_read_before_a_choice_is_not_what_holds_after_it() {
+        let data = tempfile::tempdir().unwrap();
+        let library = tempfile::tempdir().unwrap();
+        let root = library.path().canonicalize().unwrap();
+        let gate = Gate::new(&root, Source::List(Some(data.path().to_path_buf())));
+        let done = AtomicBool::new(false);
+        let taken_back = AtomicBool::new(false);
+        let mut changed_after = 0;
+        std::thread::scope(|s| {
+            for _ in 0..3 {
+                s.spawn(|| {
+                    while !done.load(Ordering::SeqCst) {
+                        // (only the person restricts here, and that is no
+                        // news to who asks)
+                        let (now, _, changed) = gate.now();
+                        if changed && !now.trusted {
+                            taken_back.store(true, Ordering::SeqCst);
+                        }
+                        std::thread::yield_now();
+                    }
+                });
+            }
+            let mut state = gate.watch();
+            for i in 0..300 {
+                let trusted = i % 2 == 0;
+                let set = gate.set(trusted).map(|t| t.trusted).ok();
+                let holds = *state.borrow_and_update();
+                std::thread::sleep(std::time::Duration::from_micros(200));
+                if set != Some(trusted) || holds != trusted || state.has_changed().unwrap() {
+                    changed_after += 1;
+                }
+            }
+            done.store(true, Ordering::SeqCst);
+        });
+        assert_eq!(changed_after, 0, "of 300 choices");
+        assert!(!taken_back.load(Ordering::SeqCst));
     }
 }
