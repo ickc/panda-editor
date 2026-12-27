@@ -234,6 +234,23 @@
         </div>
       </form>
     </dialog>
+    <!-- The library's plugins (plugins.ts). -->
+    <dialog id="plugins" aria-labelledby="plugins-title">
+      <div class="head">
+        <h2 id="plugins-title">Plugins</h2>
+        <button type="button" class="close">Close</button>
+      </div>
+      <p class="summary">Pandoc filters that the preview of this library’s notes goes through, in this order. They run sealed off: they get the note, and no file, no network and nothing of this device.</p>
+      <p class="note" role="status"></p>
+      <ul class="installed" aria-label="Plugins of this library"></ul>
+      <div class="choices start">
+        <button type="button" class="browse">Add a plugin…</button>
+        <button type="button" class="update">Update</button>
+      </div>
+      <ul class="offered" aria-label="Plugins to add"></ul>
+      <p class="busy summary" role="status"></p>
+      <p class="error" role="alert"></p>
+    </dialog>
     <!-- The lost connection of another computer's library, where the
          application has one window (remote.ts). -->
     <dialog id="remote-lost" aria-label="The connection to the other computer">

@@ -7,11 +7,15 @@
 pub mod docs;
 pub mod git;
 pub mod host;
+#[cfg(any(feature = "plugins", feature = "site-store"))]
+mod https;
 pub mod kernel;
 pub mod manual;
 pub mod menubar;
 pub mod open;
 mod owner;
+#[cfg(feature = "plugins")]
+pub mod plugins;
 #[cfg(feature = "remote")]
 pub mod remote;
 pub mod shell;
@@ -516,6 +520,21 @@ impl AppState {
             format,
             format_on_save: settings.format_on_save,
         });
+        // (a file opened alone has no folder that Panda reads; without a
+        // data folder nothing can be kept, nor allowed)
+        #[cfg(feature = "plugins")]
+        if docs.library().lone().is_none()
+            && let Some(data) = data_dir.as_deref().and_then(Path::parent)
+        {
+            let open = Arc::downgrade(&docs);
+            let changed = move || {
+                if let Some(d) = open.upgrade() {
+                    d.show_again();
+                }
+            };
+            let library = plugins::Library::new(data, changed);
+            let _ = docs.shared().plugins.set(Arc::new(library));
+        }
         // the library's git, read on its own thread (DESIGN, "Git in
         // Panda"), shown with or without `--git`, written to only with it
         let _ = docs.shared().git.set(git::Git::start(
@@ -681,6 +700,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/live/{*path}", get(live_output))
         .route("/tree/{*path}", get(note_trees))
         .route("/attach", post(attach));
+    #[cfg(feature = "plugins")]
+    let app = app.route("/plugin/{sha}/{name}", get(plugins::filter));
     #[cfg(feature = "site-view")]
     let app = app
         .route("/site/{cap}/", get(site::serve_root))

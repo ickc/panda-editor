@@ -103,11 +103,14 @@ const fetched = async (name: string): Promise<Uint8Array> => {
   if (!r.ok) throw new Error(`${r.status}`);
   return new Uint8Array(await r.arrayBuffer());
 };
-const shipped = (name: string, args: string[]): Step | null => {
-  const address = (filterNames as Record<string, string>)[name];
+/** A filter by its name: one built into Panda, or `SHA256/NAME`, a
+ * plugin's of the library, which the server has under that address while
+ * the person allows it (DESIGN, "Plugins"). */
+const stepOf = (name: string, args: string[]): Step | null => {
+  const address = name.includes("/") ? `plugin/${name.split("/").map(encodeURIComponent).join("/")}` : (filterNames as Record<string, string>)[name];
   return address === undefined ? null : { key: address, bytes: () => fetched(address), args, env: {} };
 };
-const WRITER = shipped("panda-pieces", [])!;
+const WRITER = stepOf("panda-pieces", [])!;
 
 const WORDS: Record<Why, string> = {
   "not fetched": "could not be loaded",
@@ -283,7 +286,7 @@ export class Filtering {
     const filter = n.latest.filter!;
     const steps: Step[] = [];
     for (const name of filter.run) {
-      const s = shipped(name, ["html"]);
+      const s = stepOf(name, ["html"]);
       if (s === null) return this.failed(n, name, "not fetched");
       steps.push(s);
     }
@@ -383,7 +386,7 @@ export class Filtering {
     n.tab.filtered = null;
     this.unfiltered(n);
     const last = said?.trim().split("\n").at(-1)?.slice(0, 200) ?? "";
-    this.say(n.tab, `The preview is without ${filter || "its filters"}: it ${WORDS[why]}${last === "" ? "" : ` (${last})`}.`);
+    this.say(n.tab, `The preview is without ${filter.replace(/^.*\//, "") || "its filters"}: it ${WORDS[why]}${last === "" ? "" : ` (${last})`}.`);
   }
 
   private async trees(path: string): Promise<{ version: number; trees: string[] } | null> {
@@ -403,7 +406,7 @@ export class Filtering {
     const { shape } = n;
     const before = n.made.notes.slice(0, at).reduce((a, b) => a + b, 0);
     const make = async (): Promise<void> => {
-      const steps = filter!.run.map((name) => shipped(name, ["html"])!);
+      const steps = filter!.run.map((name) => stepOf(name, ["html"])!);
       const made = await this.quick.alone(steps, WRITER, { note: "alone", meta: filter!.meta, tree, before });
       if (made !== null && this.note === n && n.shape === shape) this.placed(n, at, version, made);
     };

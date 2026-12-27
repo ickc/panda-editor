@@ -627,13 +627,15 @@ async fn while_the_server_writes_each_export_is_one_consistent_state() {
     }
 }
 
-/// Peak resident memory of a process, in KiB, from Linux's `/proc` (none
-/// elsewhere, or once the process is gone).
-fn peak_kib(pid: u32) -> Option<u64> {
+/// The memory a process has asked for and uses now, in KiB, from Linux's
+/// `/proc` (none elsewhere, or once the process is gone). Not the pages of
+/// the program's own file, which are more the larger the program is,
+/// whatever it does.
+fn own_kib(pid: u32) -> Option<u64> {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     status
         .lines()
-        .find_map(|l| l.strip_prefix("VmHWM:"))
+        .find_map(|l| l.strip_prefix("RssAnon:"))
         .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
 }
 
@@ -687,7 +689,7 @@ fn a_few_thousand_versions_stream_in_bounded_memory() {
         .unwrap();
     let mut peak = None;
     while child.try_wait().unwrap().is_none() {
-        peak = peak_kib(child.id()).or(peak);
+        peak = peak.max(own_kib(child.id()));
         std::thread::sleep(Duration::from_millis(2));
     }
     let took = start.elapsed();
@@ -695,7 +697,7 @@ fn a_few_thousand_versions_stream_in_bounded_memory() {
     let size = std::fs::metadata(&out).unwrap().len();
     eprintln!(
         "{VERSIONS} versions of {FILES} files (made in {made:.1?}): exported in {took:.2?}, \
-         a stream of {:.1} MB, peak memory {}",
+         a stream of {:.1} MB, its own memory at most {}",
         size as f64 / 1e6,
         peak.map_or("not measured here".to_string(), |k| format!(
             "{:.1} MB",
@@ -706,7 +708,8 @@ fn a_few_thousand_versions_stream_in_bounded_memory() {
     assert!(size > 90_000_000, "{size}");
     // ...but only one at a time in memory
     if let Some(k) = peak {
-        assert!(k < 40 * 1024, "peak {k} KiB");
+        // (6 MB with glibc, 15 to 18 on musl)
+        assert!(k < 32 * 1024, "{k} KiB");
     }
     assert!(
         cfg!(all(target_os = "macos", target_arch = "x86_64")) || took < Duration::from_secs(60),

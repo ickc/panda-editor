@@ -22,6 +22,8 @@ required-features = ["site"]
 
 [dependencies]
 panda-core.workspace = true
+# a library's plugins (the `plugins` feature)
+panda-plugins = { workspace = true, optional = true }
 axum.workspace = true
 tokio.workspace = true
 tower.workspace = true
@@ -80,7 +82,18 @@ rustix = { version = "1", features = ["process", "stdio"], optional = true }
 panda-windows.workspace = true
 
 [features]
-default = ["jupyter", "remote"]
+default = ["jupyter", "plugins", "remote"]
+# A library's plugins (DESIGN, "Plugins"): fetched from their channel when
+# the person asks, kept in the data folder, handed to the page. Not in the
+# restricted build, which has no network client.
+plugins = [
+    "dep:panda-plugins",
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:http-body-util",
+    "dep:native-tls",
+    "dep:tokio-native-tls",
+]
 # A library of another computer over SSH (DESIGN, "A library over SSH"):
 # `panda open ssh://HOST/PATH` here, `panda connect` there; HTTP/2 between
 # the two, through the system's `ssh`, or Panda's own (`own-ssh`). Not in the
@@ -164,12 +177,22 @@ tokio-native-tls.workspace = true
 # example `own_ssh_host` of the browser tests
 russh.workspace = true
 tokio = { workspace = true, features = ["process", "io-util"] }
+# made-up plugins (panda-plugins' tests/made, by `#[path]`)
+ruzstd = "0.9.1"
+sha2.workspace = true
+tar = { version = "0.4", default-features = false }
+zip = { version = "9.9", default-features = false }
 
 # Panda's own SSH's made-up application (the browser tests and the Mac
 # bench): only where it is built in
 [[example]]
 name = "own_ssh_host"
 required-features = ["own-ssh"]
+
+# A library whose plugins come from a made-up channel (the browser tests')
+[[example]]
+name = "plugins_host"
+required-features = ["plugins"]
 
 # The desktop applications' "Open Remote…" without its window (the tests')
 [[example]]

@@ -271,6 +271,64 @@ fn rename_old(root: &Path, c: Option<&Coordinated>) -> bool {
 /// Makes the settings file with a new identifier.
 fn create(root: &Path, c: Option<&Coordinated>) -> io::Result<String> {
     let id = random_id()?;
+    let dir = own_folder(root, c)?;
+    let text = format!("{NEW_FILE}\nid = \"{id}\"\nformat = \"{DEFAULT_FORMAT}\"\n");
+    let file = root.join(SETTINGS_FILE);
+    match c {
+        None => save::write_atomic(&file, text.as_bytes())?,
+        Some(c) => c.write(&file, |at| c.put(at, text.as_bytes(), false))?,
+    }
+    ignore_trash(&dir, c);
+    Ok(id)
+}
+
+/// The largest file of Panda's own in a library that is read.
+const OWN_MAX: u64 = 1 << 20;
+
+/// A file of the library's `.panda` folder beside the settings (the
+/// plugins'), as they are read: never through a link that leaves the
+/// library's disk. `None`: there is none.
+pub fn read_own(root: &Path, name: &str, c: Option<&Coordinated>) -> io::Result<Option<String>> {
+    let file = root.join(".panda").join(name);
+    let get = |at: &Path| {
+        let mut text = String::new();
+        io::Read::read_to_string(
+            &mut io::Read::take(fs::File::open(at)?, OWN_MAX + 1),
+            &mut text,
+        )?;
+        match text.len() as u64 > OWN_MAX {
+            true => Err(io::Error::other("it is too large")),
+            false => Ok(text),
+        }
+    };
+    let read = match c {
+        None if !paths::stays_on_disk(root, &file) => {
+            Err(io::Error::other("it leads to another disk or a server"))
+        }
+        None => get(&file),
+        Some(c) => c.read(&file, get),
+    };
+    match read {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Writes one, whole or not at all, making the folder when there is none.
+pub fn write_own(root: &Path, name: &str, text: &str, c: Option<&Coordinated>) -> io::Result<()> {
+    let dir = own_folder(root, c)?;
+    let file = dir.join(name);
+    match c {
+        None => save::write_atomic(&file, text.as_bytes()),
+        Some(c) => c.write(&file, |at| c.put(at, text.as_bytes(), false)),
+    }?;
+    ignore_trash(&dir, c);
+    Ok(())
+}
+
+/// The library's `.panda` folder, made when there is none.
+fn own_folder(root: &Path, c: Option<&Coordinated>) -> io::Result<PathBuf> {
     let dir = root.join(".panda");
     match c {
         None => fs::create_dir_all(&dir)?,
@@ -281,14 +339,7 @@ fn create(root: &Path, c: Option<&Coordinated>) -> io::Result<String> {
     if !paths::real_in(root, &dir)?.starts_with(root) {
         return Err(io::Error::other(".panda leads out of the library"));
     }
-    let text = format!("{NEW_FILE}\nid = \"{id}\"\nformat = \"{DEFAULT_FORMAT}\"\n");
-    let file = root.join(SETTINGS_FILE);
-    match c {
-        None => save::write_atomic(&file, text.as_bytes())?,
-        Some(c) => c.write(&file, |at| c.put(at, text.as_bytes(), false))?,
-    }
-    ignore_trash(&dir, c);
-    Ok(id)
+    Ok(dir)
 }
 
 /// Git's ignore file of the library's `.panda` folder (which the caller has
@@ -502,6 +553,35 @@ pub fn library_data_dir(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_of_pandas_own_in_the_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = paths::real(dir.path()).unwrap();
+        assert_eq!(read_own(&root, "pixi.toml", None).unwrap(), None);
+        write_own(&root, "pixi.toml", "a = 1\n", None).unwrap();
+        write_own(&root, "pixi.toml", "a = 2\n", None).unwrap();
+        assert_eq!(
+            read_own(&root, "pixi.toml", None).unwrap().unwrap(),
+            "a = 2\n"
+        );
+        assert!(root.join(".panda/.gitignore").is_file());
+        fs::write(root.join(".panda/big"), " ".repeat(2 << 20)).unwrap();
+        assert!(read_own(&root, "big", None).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn never_written_through_a_link_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = paths::real(dir.path()).unwrap();
+        let (library, out) = (root.join("library"), root.join("out"));
+        fs::create_dir_all(&library).unwrap();
+        fs::create_dir_all(&out).unwrap();
+        std::os::unix::fs::symlink(&out, library.join(".panda")).unwrap();
+        assert!(write_own(&library, "pixi.toml", "x", None).is_err());
+        assert!(!out.join("pixi.toml").exists());
+    }
     use crate::test_system::{Access, access};
 
     #[test]

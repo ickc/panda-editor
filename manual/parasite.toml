@@ -44,6 +44,9 @@ text = "Formatting"
 href = "references.md"
 text = "Numbers and references"
 [[nav]]
+href = "plugins.md"
+text = "Plugins"
+[[nav]]
 text = "Coming from"
 menu = [
     { href = "from-vs-code.md", text = "VS Code or Zed" },

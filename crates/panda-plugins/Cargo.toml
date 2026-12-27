@@ -1,0 +1,30 @@
+[package]
+name = "panda-plugins"
+description = "A library's plugins: a pixi environment of pandoc filters, resolved, locked and kept"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# pixi's own (BSD-3-Clause): conda's versions and match expressions, the
+# solver, the lock file. Not its installer (DESIGN, "Plugins"). The three
+# belong together: raise them at once.
+rattler_conda_types = { version = "0.61", default-features = false }
+rattler_lock = { version = "0.36", default-features = false }
+rattler_solve = { version = "17", default-features = false, features = ["resolvo"] }
+serde_json.workspace = true
+sha2.workspace = true
+toml_edit = "0.25"
+# a `.conda` is a zip of zstd tars; pure Rust (the Site view's too)
+zip = { version = "9.9", default-features = false }
+ruzstd = "0.9.1"
+tar = { version = "0.4", default-features = false }
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -308,6 +308,10 @@ pub struct Shared {
     /// `format_on_save` (DESIGN, "Formatting"); set once by the server at
     /// start (unset: `pfm`, and the person's setting).
     pub formatting: std::sync::OnceLock<Formatting>,
+    /// The library's plugins (DESIGN, "Plugins"); set once by the server at
+    /// start (unset: none).
+    #[cfg(feature = "plugins")]
+    pub plugins: std::sync::OnceLock<Arc<crate::plugins::Library>>,
 }
 
 /// What Format Document needs of the library's settings.
@@ -344,6 +348,20 @@ impl Shared {
             ));
         }
         Ok(())
+    }
+
+    /// The filters of the library's plugins that the note at `file` goes
+    /// through; none in a para site, whose own say what its pages are.
+    fn plugins_for(&self, file: &Path) -> Vec<String> {
+        #[cfg(feature = "plugins")]
+        if let Some(p) = self.plugins.get() {
+            let run = p.now(self).run.clone();
+            if !run.is_empty() && panda_core::site::site_of(&self.library, file).is_none() {
+                return run;
+            }
+        }
+        let _ = file;
+        Vec::new()
     }
 
     /// Runs `f` on the database. When it fails, the run goes on with a
@@ -1019,6 +1037,8 @@ impl Docs {
                 git: std::sync::OnceLock::new(),
                 on_save: std::sync::OnceLock::new(),
                 formatting: std::sync::OnceLock::new(),
+                #[cfg(feature = "plugins")]
+                plugins: std::sync::OnceLock::new(),
             }),
             open: Mutex::new(HashMap::new()),
             loading: Mutex::new(()),
@@ -1253,6 +1273,15 @@ impl Docs {
         self.library()
             .key_of(path)
             .map_err(|e| (e.code(), e.to_string()))
+    }
+
+    /// The previews made again, of every open document: what they go
+    /// through changed, not their text.
+    pub fn show_again(&self) {
+        let docs: Vec<Arc<Doc>> = lock(&self.open).values().cloned().collect();
+        for doc in docs {
+            doc.restyle();
+        }
     }
 
     /// The person's own files (`Library::with_own`), open as documents, are
@@ -4080,7 +4109,8 @@ impl Doc {
                     _ if outline => render::render_taskpaper(&text),
                     _ => {
                         let site = Numbers::of(&shared.library, &file, extensions);
-                        render::render_note(&text, extensions, site.as_ref())
+                        let plugins = shared.plugins_for(&file);
+                        render::render_note(&text, extensions, site.as_ref(), &plugins)
                     }
                 };
                 render::with_inner(r, &anchors)

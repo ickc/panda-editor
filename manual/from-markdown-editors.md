@@ -43,4 +43,5 @@ The keys below are a Mac's; elsewhere Ctrl takes Cmd's place.
 
 - A key or a command for a highlight, a footnote, a formula or a horizontal rule: you type their Markdown.
 - Focus mode and typewriter mode.
-- Plugins, a graph of the notes, publishing and syncing.
+- A graph of the notes, publishing and syncing.
+- Plugins that change the editor itself: Panda's [plugins](plugins.md) are pandoc filters.

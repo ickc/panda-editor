@@ -177,6 +177,38 @@ async fn opening_and_saving_are_coordinated_and_the_temporary_is_never_in_the_li
     t.nothing_temporary();
 }
 
+/// A library's plugins: their files read in coordinated reads when there
+/// are any (the test above: a library without them has no such call), and a
+/// read refused, as of a file that is not fetched yet, is tried again.
+#[cfg(feature = "plugins")]
+#[tokio::test]
+async fn the_plugins_files_are_read_through_the_coordinator_and_again_when_refused() {
+    let t = start(false).await;
+    let manifest = "[workspace]\nname = \"a\"\nchannels = [\"https://prefix.dev/pandoc-forge\"]\nplatforms = [\"wasi-wasm32\"]\n\n[dependencies]\na = \"*\"\n";
+    std::fs::write(t.root().join(".panda/pixi.toml"), manifest).unwrap();
+    let mut c = Client::connect(&t.s).await;
+    t.calls();
+    *t.rec.refuse.lock().unwrap() = true;
+    let now = c.request(json!({"t": "plugins"})).await;
+    let note = now["note"].as_str().unwrap();
+    assert!(note.contains("pixi.toml: the coordinator refused"), "{now}");
+    *t.rec.refuse.lock().unwrap() = false;
+    let now = c.request(json!({"t": "plugins"})).await;
+    let note = now["note"].as_str().unwrap();
+    assert!(note.contains("not chosen yet"), "{now}");
+    assert_eq!(
+        t.calls(),
+        [
+            "read .panda/pixi.toml refused",
+            "read .panda/pixi.toml",
+            "read .panda/pixi.lock",
+        ]
+    );
+    // understood: not read again
+    c.request(json!({"t": "plugins"})).await;
+    assert_eq!(t.calls(), Vec::<String>::new());
+}
+
 /// The temporary folder on another disk than the library: the rename
 /// across disks is refused, so the save is, which proves the temporary is
 /// made there and not beside the note; the file is as it was, the text

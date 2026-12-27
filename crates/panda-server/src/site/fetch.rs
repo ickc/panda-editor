@@ -17,12 +17,10 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use http_body_util::{BodyExt, Empty, Limited};
-use hyper::body::Bytes;
-use hyper_util::rt::TokioIo;
 use sha2::{Digest, Sha256};
+
+use crate::https::get;
 
 /// A conda package holding pandoc's wasm, on a prefix.dev channel.
 #[derive(Clone, Copy, Debug)]
@@ -59,9 +57,6 @@ const INDEX_MAX: usize = 64 << 20;
 const PACKAGE_MAX: usize = 64 << 20;
 const FILE_MAX: u64 = 256 << 20;
 
-/// How long one request may take.
-const REQUEST_TIME: Duration = Duration::from_secs(120);
-
 /// Panda's caches: `~/Library/Caches/panda` on macOS (in the App Sandbox
 /// the container's), else `$XDG_CACHE_HOME/panda` or `~/.cache/panda`.
 pub fn cache_dir() -> Option<PathBuf> {
@@ -86,12 +81,12 @@ pub async fn fetch(cache: &Path, p: Package) -> Result<PathBuf, String> {
     if to.is_file() {
         return Ok(to);
     }
-    let index = get(&format!("{}repodata.json", p.channel), INDEX_MAX).await?;
+    let index = get(&format!("{}repodata.json", p.channel), None, INDEX_MAX).await?;
     let index: serde_json::Value =
         serde_json::from_slice(&index).map_err(|e| format!("the channel’s index: {e}"))?;
     let (file, sha) = choose(&index, &p)
         .ok_or_else(|| format!("{} has no {} {}", p.channel, p.name, p.version))?;
-    let package = get(&format!("{}{file}", p.channel), PACKAGE_MAX).await?;
+    let package = get(&format!("{}{file}", p.channel), None, PACKAGE_MAX).await?;
     let got = hex(&Sha256::digest(&package));
     if got != sha {
         return Err(format!(
@@ -168,82 +163,6 @@ fn unpack(package: &[u8], want: &str) -> Result<Vec<u8>, String> {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// An https GET, following up to five redirects (to https only), its body
-/// up to `max` bytes.
-async fn get(url: &str, max: usize) -> Result<Vec<u8>, String> {
-    let mut url = url.to_string();
-    for _ in 0..6 {
-        let uri: hyper::Uri = url.parse().map_err(|_| format!("{url}: not an address"))?;
-        if uri.scheme_str() != Some("https") {
-            return Err(format!("{url}: not https"));
-        }
-        let host = uri
-            .host()
-            .ok_or_else(|| format!("{url}: no host"))?
-            .to_string();
-        let port = uri.port_u16().unwrap_or(443);
-        let once = async {
-            let tcp = tokio::net::TcpStream::connect((host.as_str(), port))
-                .await
-                .map_err(|e| format!("{host}: {e}"))?;
-            let tls = native_tls::TlsConnector::builder()
-                .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
-                .build()
-                .map_err(|e| format!("this system’s TLS: {e}"))?;
-            let tls = tokio_native_tls::TlsConnector::from(tls)
-                .connect(&host, tcp)
-                .await
-                .map_err(|e| format!("{host}: {e}"))?;
-            let (mut sender, conn) =
-                hyper::client::conn::http1::handshake::<_, Empty<Bytes>>(TokioIo::new(tls))
-                    .await
-                    .map_err(|e| format!("{host}: {e}"))?;
-            tokio::spawn(async move {
-                let _ = conn.await;
-            });
-            let path = uri.path_and_query().map_or("/", |p| p.as_str());
-            let req = hyper::Request::get(path)
-                .header(hyper::header::HOST, &host)
-                .header(hyper::header::USER_AGENT, "Panda")
-                .body(Empty::new())
-                .map_err(|e| e.to_string())?;
-            let res = sender
-                .send_request(req)
-                .await
-                .map_err(|e| format!("{host}: {e}"))?;
-            let status = res.status();
-            if status.is_redirection() {
-                let to = res
-                    .headers()
-                    .get(hyper::header::LOCATION)
-                    .and_then(|l| l.to_str().ok())
-                    .ok_or_else(|| format!("{url}: a redirect without an address"))?;
-                return Ok(Err(to.to_string()));
-            }
-            if !status.is_success() {
-                return Err(format!("{url}: {status}"));
-            }
-            let body = Limited::new(res.into_body(), max)
-                .collect()
-                .await
-                .map_err(|e| format!("{url}: {e}"))?;
-            Ok(Ok(body.to_bytes().to_vec()))
-        };
-        match tokio::time::timeout(REQUEST_TIME, once).await {
-            Err(_) => return Err(format!("{url}: no answer in {} s", REQUEST_TIME.as_secs())),
-            Ok(Err(e)) => return Err(e),
-            Ok(Ok(Ok(body))) => return Ok(body),
-            Ok(Ok(Err(to))) => {
-                url = match to.starts_with('/') {
-                    true => format!("https://{host}{to}"),
-                    false => to,
-                };
-            }
-        }
-    }
-    Err("too many redirects".into())
 }
 
 #[cfg(test)]

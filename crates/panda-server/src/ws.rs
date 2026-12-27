@@ -319,6 +319,10 @@ impl Conn {
                     kinds: panda_core::kind::all_names(),
                     power: crate::kernel::POWER,
                     trust: Some(trust),
+                    #[cfg(feature = "plugins")]
+                    plugins: self.state.docs.shared().plugins.get().is_some(),
+                    #[cfg(not(feature = "plugins"))]
+                    plugins: false,
                     libraries: self.state.switcher.is_some(),
                     remote: self.state.switcher.as_ref().is_some_and(|s| s.has_remote()),
                     manual: self.state.switcher.as_ref().is_some_and(|s| s.has_manual()),
@@ -805,6 +809,26 @@ impl Conn {
                     |()| Answer::Done {},
                 )
                 .await;
+            }
+            Request::Plugins { id }
+            | Request::PluginsOffered { id }
+            | Request::PluginAdd { id, .. }
+            | Request::PluginRemove { id, .. }
+            | Request::PluginsUpdate { id }
+            | Request::PluginAllow { id, .. } => {
+                #[cfg(feature = "plugins")]
+                if let Some(p) = self.state.docs.shared().plugins.get() {
+                    // (off this connection's path: it may wait for a channel)
+                    let (p, docs, tx) = (p.clone(), self.state.docs.clone(), self.tx.clone());
+                    tokio::spawn(async move {
+                        tx.send(&match p.answer(&docs, request).await {
+                            Ok(answer) => Message::ok(id, answer),
+                            Err((code, message)) => Message::error(Some(id), code, &message),
+                        });
+                    });
+                    return;
+                }
+                self.refuse(Some(id), ErrorCode::Plugin, "There are no plugins here.");
             }
             Request::KernelConnect { .. }
             | Request::KernelRun { .. }

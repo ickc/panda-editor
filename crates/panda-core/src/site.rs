@@ -135,7 +135,7 @@ mod tests {
             std::fs::write(at("site/parasite.toml"), config).unwrap();
             let file = library.root().join(note);
             let numbers = Numbers::of(&library, &file, ext);
-            render_note(text, ext, numbers.as_ref())
+            render_note(text, ext, numbers.as_ref(), &[])
                 .filtered
                 .map_or(String::new(), |f| f.meta + ";")
         };

@@ -292,7 +292,17 @@ pub fn render(text: &str, extensions: Extensions) -> Rendered {
 /// "Cross-references"), which the page runs: the HTML is the note's without
 /// it, so a block's HTML never depends on the other blocks, and the blocks'
 /// trees go with it.
-pub fn render_note(text: &str, extensions: Extensions, site: Option<&Numbers>) -> Rendered {
+///
+/// `plugins`: the filters of the library's plugins that every note goes
+/// through (DESIGN, "Plugins"), before pandoc-xref, so that it numbers what
+/// they make; none in a site, whose own filters say what its pages are.
+pub fn render_note(
+    text: &str,
+    extensions: Extensions,
+    site: Option<&Numbers>,
+    plugins: &[String],
+) -> Rendered {
+    let mut run = plugins.to_vec();
     let opts = Options::new(extensions);
     let mut head = None;
     let mut trees = Vec::new();
@@ -302,7 +312,10 @@ pub fn render_note(text: &str, extensions: Extensions, site: Option<&Numbers>) -
                 meta.insert(key.clone(), value.clone());
             }
         }
-        let asked = numbered(meta, site.is_some_and(|s| s.always));
+        if numbered(meta, site.is_some_and(|s| s.always)) {
+            run.push(XREF.into());
+        }
+        let asked = !run.is_empty();
         if asked {
             head = Some(meta_json(meta));
         }
@@ -316,11 +329,7 @@ pub fn render_note(text: &str, extensions: Extensions, site: Option<&Numbers>) -
     let mut filtered = head.map(|meta| {
         // (the end, if it writes anything)
         trees.resize(pieces.len(), "null".into());
-        Filtered {
-            run: vec![XREF.into()],
-            meta,
-            trees,
-        }
+        Filtered { run, meta, trees }
     });
     if let Some(header) = title_block(text, &pieces, &opts) {
         // (a piece begins with the line ending that separates it from the
@@ -353,6 +362,16 @@ fn numbered(meta: &Meta, always: bool) -> bool {
         Some(_) => true,
         None => always || meta.contains_key("amsthm"),
     }
+}
+
+/// The version of pandoc's documents that [`tree_json`] writes, `1.24`: what
+/// a filter is told, and what a library's plugins must be for.
+pub fn api_version() -> String {
+    let v: Vec<String> = pandadown::panir::PANDOC_API_VERSION
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    v.join(".")
 }
 
 /// Blocks as pandoc's JSON has them, a list.
@@ -658,7 +677,7 @@ mod tests {
     #[test]
     fn title_block_first() {
         let text = "---\ntitle: The *words*\nsubtitle: what they mean\nauthor:\n- Ann\n- Bo & Co\ndate: 2026-12-02\n---\n\n# One\n\nText.\n";
-        let r = render_note(text, default_extensions(), None);
+        let r = render_note(text, default_extensions(), None, &[]);
         assert_eq!(
             r.piece(0).0,
             "<header id=\"title-block-header\">\n<h1 class=\"title\">The <em>words</em></h1>\n<p class=\"subtitle\">what they mean</p>\n<p class=\"author\">Ann</p>\n<p class=\"author\">Bo &amp; Co</p>\n<p class=\"date\">2026-12-02</p>\n</header>"
@@ -676,13 +695,14 @@ mod tests {
             "---\ntitle: T\nauthor: Ann\n---\nx\n",
             default_extensions(),
             None,
+            &[],
         );
         assert!(r.html.starts_with("<header id=\"title-block-header\">\n<h1 class=\"title\">T</h1>\n<p class=\"author\">Ann</p>\n</header>\n<p>x</p>"), "{}", r.html);
         assert_eq!(
             &r.blocks[..6],
             &[r.piece(0).0.encode_utf16().count() as u32, 1, 3, 9, 1, 0]
         );
-        let r = render_note("% T\n% Ann\n\nx\n", default_extensions(), None);
+        let r = render_note("% T\n% Ann\n\nx\n", default_extensions(), None, &[]);
         assert!(
             r.html
                 .starts_with("<header id=\"title-block-header\">\n<h1 class=\"title\">T</h1>"),
@@ -690,7 +710,7 @@ mod tests {
             r.html
         );
         // a header with only its title, and nothing after it
-        let r = render_note("---\ntitle: T\n---\n", default_extensions(), None);
+        let r = render_note("---\ntitle: T\n---\n", default_extensions(), None, &[]);
         assert!(r.html.starts_with("<header"), "{}", r.html);
     }
 
@@ -707,7 +727,7 @@ mod tests {
             "\n\nx\n",
         ] {
             assert_eq!(
-                render_note(text, default_extensions(), None),
+                render_note(text, default_extensions(), None, &[]),
                 render(text, default_extensions()),
                 "{text:?}"
             );
@@ -1071,10 +1091,10 @@ mod tests {
             for kb in [100, 500, 1500] {
                 let text = make(kb);
                 let ext = default_extensions();
-                let r = render_note(&text, ext, None);
+                let r = render_note(&text, ext, None, &[]);
                 let anchors = crate::style::styling(&text, ext).anchors;
                 let t_render = time(&|| {
-                    render_note(&text, ext, None);
+                    render_note(&text, ext, None, &[]);
                 });
                 let t_style = time(&|| {
                     crate::style::styling(&text, ext);
@@ -1090,7 +1110,7 @@ mod tests {
                 let mut next = text.clone();
                 next.insert(mid, 'z');
                 let new = with_inner(
-                    render_note(&next, ext, None),
+                    render_note(&next, ext, None, &[]),
                     &crate::style::styling(&next, ext).anchors,
                 );
                 let key = patch(&full, &new)
@@ -1121,7 +1141,7 @@ mod tests {
             }
             println!("{what}: {:.0} ms", t.elapsed().as_secs_f64() * 200.0);
         };
-        let r = render_note(&text, ext, None);
+        let r = render_note(&text, ext, None, &[]);
         let trees = r.filtered.as_ref().unwrap().trees.iter();
         println!(
             "{} pieces, {} KB of HTML, {} KB of trees",
@@ -1129,13 +1149,47 @@ mod tests {
             r.html.len() / 1000,
             trees.map(String::len).sum::<usize>() / 1000
         );
-        time("rendered without", &|| drop(render_note(&plain, ext, None)));
-        time("rendered with", &|| drop(render_note(&text, ext, None)));
+        time("rendered without", &|| {
+            drop(render_note(&plain, ext, None, &[]))
+        });
+        time("rendered with", &|| {
+            drop(render_note(&text, ext, None, &[]))
+        });
         time("styled", &|| drop(crate::style::styling(&text, ext)));
         let other = r.clone();
         time("compared", &|| {
             assert_eq!(patch(&r, &other).unwrap().trees.len(), 0)
         });
+    }
+
+    #[test]
+    fn the_filters_are_told_the_documents_version() {
+        let worker = include_str!("../../../ui/frame/note-worker.js");
+        let told = format!(
+            "{{\"pandoc-api-version\":[{}],",
+            api_version().replace('.', ",")
+        );
+        assert!(worker.contains(&told), "{told}");
+    }
+
+    #[test]
+    fn a_librarys_plugins_come_before_the_numbers() {
+        let ext = default_extensions();
+        let plugins = ["ab/list-table".to_string()];
+        let run = |text: &str, plugins: &[String]| {
+            render_note(text, ext, None, plugins)
+                .filtered
+                .map(|f| (f.run, f.trees.len()))
+        };
+        assert_eq!(run("x\n", &[]), None);
+        assert_eq!(run("x\n", &plugins), Some((plugins.to_vec(), 2)));
+        let both = run("---\nxref: true\n---\n\nx\n", &plugins).unwrap();
+        assert_eq!(both.0, ["ab/list-table", "pandoc-xref"]);
+        // the HTML is the note's without them
+        assert_eq!(
+            render_note("x\n", ext, None, &plugins).html,
+            render_note("x\n", ext, None, &[]).html
+        );
     }
 
     /// A note that asks to be numbered has its blocks' trees beside its
@@ -1146,7 +1200,7 @@ mod tests {
         let ext = extensions(DEFAULT_FORMAT).unwrap();
         let rest =
             "![b](b.png){#fig:b}\n\nSee @fig:b.\n\n\\begin{center} a \\end{center}\n\nn^[x]\n";
-        let of = |head: &str, body: &str| render_note(&format!("{head}{body}"), ext, None);
+        let of = |head: &str, body: &str| render_note(&format!("{head}{body}"), ext, None, &[]);
         let head = "---\ntitle: T\nxref: {within: section}\n---\n\n";
         let before = of(head, rest);
         let f = before.filtered.clone().unwrap();
