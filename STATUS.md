@@ -31,7 +31,7 @@ The page is tested in WebKit, Chromium and Firefox.
 | Safety | atomic saves; typing on the disk before it is acknowledged; `panda open` answers only under a secret path, new at each run; a change made by another program followed or merged; every version kept in a history, restored from the page, and exported to Git |
 | Editing | the text styled by the reader that makes the preview; markup hidden and formulas, images, task boxes drawn in place; several cursors; images pasted or dropped; HTML pasted as Markdown; spelling, with the system's checker; keys that can be changed |
 | Preview | pandoc's HTML, with formulas and coloured code, scrolled with the text; figures, tables, equations and theorems numbered and referred to, in a note that asks for it; no document's code runs in it |
-| Tables | grid and pipe tables in the text and in a table editor; CSV and TSV files in the same grid |
+| Tables | grid and pipe tables in the text and in a table editor; CSV and TSV files in the same grid; blocks of cells copied from and pasted from a spreadsheet |
 | Formatting | a whole document or library in pandablack's style, when asked for |
 | Notebooks | a Jupyter notebook as Jupytext's Markdown, with its outputs; cells run on a Jupyter server that you name, in a library that you trust |
 | Outlines | TaskPaper files, with an outliner's keys, `@done` and TaskPaper 3's queries |

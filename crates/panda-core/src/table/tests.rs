@@ -1164,3 +1164,55 @@ fn a_table_above_the_bound_is_refused_in_words() {
     let fits = format!("{sep}{}", format!("{row}{sep}").repeat(100));
     assert!(apply_with(&fits, ext, 3, None, &op(Op::Read), flags).is_ok());
 }
+
+fn block(rows: &[&[&str]]) -> Op {
+    Op::Paste {
+        cells: rows
+            .iter()
+            .map(|r| r.iter().map(|v| v.to_string()).collect())
+            .collect(),
+    }
+}
+
+#[test]
+fn a_block_pasted_grows_a_pipe_table() {
+    let (out, done) = ed(PIPE, [2, 1], block(&[&["x", "y|z"], &["", "w"]])).unwrap();
+    assert_eq!(done.became_grid, None, "{out}");
+    assert_eq!(done.cell, Some([2, 1]));
+    assert_eq!(
+        texts(&out),
+        ["a", "b", "", "1", "2", "", "3", "x", r"y\|z", "", "", "w"],
+        "{out}"
+    );
+    assert!(out.contains(r"y\|z"), "{out}");
+}
+
+#[test]
+fn a_pasted_line_break_makes_a_grid_table() {
+    let (out, done) = ed(PIPE, [1, 0], block(&[&["one\r\ntwo"]])).unwrap();
+    assert_eq!(
+        done.became_grid.as_deref(),
+        Some("a cell of more than one line")
+    );
+    assert_eq!(texts(&out)[2], "one\\\ntwo", "{out}");
+}
+
+#[test]
+fn a_block_is_not_pasted_over_a_merged_cell() {
+    let (grid, _) = ed(PIPE, [1, 0], Op::Merge { rows: 1, cols: 2 }).unwrap();
+    let refused = ed(&grid, [0, 0], block(&[&["x"], &["y"]])).unwrap_err();
+    assert!(refused.contains("merged cell"), "{refused}");
+    // one value goes into a merged cell; a block beside it is put
+    let (out, _) = ed(&grid, [1, 0], block(&[&["x"]])).unwrap();
+    assert_eq!(cells(&out)[2], (1, 0, 1, 2, "x".into()), "{out}");
+    let (out, _) = ed(&grid, [2, 0], block(&[&["p", "q"], &["r", "s"]])).unwrap();
+    assert_eq!(cells(&out).len(), 7, "{out}");
+}
+
+#[test]
+fn a_block_too_large_or_that_would_break_the_table_is_refused() {
+    let many: Vec<Vec<String>> = vec![vec!["x".into()]; MAX_ROWS];
+    let refused = ed(PIPE, [1, 0], Op::Paste { cells: many }).unwrap_err();
+    assert!(refused.contains("too large"), "{refused}");
+    assert!(ed(PIPE, [1, 0], Op::Paste { cells: Vec::new() }).is_err());
+}

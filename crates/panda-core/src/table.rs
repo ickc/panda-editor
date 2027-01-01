@@ -121,6 +121,12 @@ pub enum Op {
     SetText {
         text: String,
     },
+    /// A block of values (rows of cells) put from the cell on, as a
+    /// spreadsheet's paste (the table editor's): each value a cell's text,
+    /// the table grown where the block goes past its edge; one edit.
+    Paste {
+        cells: Vec<Vec<String>>,
+    },
     /// The cells of `rows` by `cols` from the cell merged (the table
     /// editor's).
     Merge {
@@ -783,6 +789,10 @@ pub fn apply_with(
                     .map_err(|e| model_err(e, "cell"))?;
                 (n, (r0, c0), None)
             }
+            Op::Paste { cells } => {
+                let n = paste(&base, [r0, c0], cells)?;
+                (n, (r0, c0), None)
+            }
             Op::Merge { rows, cols } => {
                 let n = base
                     .merge(r0, c0, *rows, *cols)
@@ -805,8 +815,117 @@ pub fn apply_with(
         intended: intended.as_deref(),
         caption: caption.as_deref(),
         flags,
+        exact: matches!(op, ByteOp::Other(Op::Paste { .. })),
     };
     write(text, &t, &new, &opts, &want)
+}
+
+/// A block's rows and columns: its rows, and its longest row's values.
+pub(crate) fn block_size(cells: &[Vec<String>]) -> Result<[usize; 2], Refused> {
+    match (cells.len(), cells.iter().map(Vec::len).max().unwrap_or(0)) {
+        (0, _) | (_, 0) => refuse("There is nothing to paste."),
+        (h, w) => Ok([h, w]),
+    }
+}
+
+/// A pasted value as the text of a note's cell: a line break in it is a
+/// hard line break (a blank line parts paragraphs), and in a pipe table a
+/// `|` is escaped.
+fn pasted_text(value: &str, pipe: bool) -> String {
+    let value = value.replace("\r\n", "\n").replace('\r', "\n");
+    let mut paragraphs: Vec<Vec<&str>> = vec![Vec::new()];
+    for line in value.lines().map(str::trim) {
+        match (line.is_empty(), paragraphs.last_mut()) {
+            (false, Some(p)) => p.push(line),
+            (true, Some(p)) if !p.is_empty() => paragraphs.push(Vec::new()),
+            _ => {}
+        }
+    }
+    paragraphs.retain(|p| !p.is_empty());
+    let out = paragraphs
+        .iter()
+        .map(|p| p.join("\\\n"))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+        .replace('\t', "    ");
+    if !pipe {
+        return out;
+    }
+    // (a `|` that has no backslash of its own already)
+    let mut escaped = String::with_capacity(out.len());
+    let mut backslashes = 0;
+    for c in out.chars() {
+        if c == '|' && backslashes % 2 == 0 {
+            escaped.push('\\');
+        }
+        backslashes = if c == '\\' { backslashes + 1 } else { 0 };
+        escaped.push(c);
+    }
+    escaped
+}
+
+/// `t` with the block `cells` put from the place `[r0, c0]` on.
+fn paste(t: &Table, [r0, c0]: [usize; 2], cells: &[Vec<String>]) -> Result<Table, Refused> {
+    let [h, w] = block_size(cells)?;
+    let (nrows, ncols) = (t.rows.len(), t.columns.len());
+    let (rows, cols) = (nrows.max(r0 + h), ncols.max(c0 + w));
+    if rows > MAX_ROWS || rows.saturating_mul(cols) > MAX_CELLS {
+        return Err(Refused::new(format!(
+            "The table would be too large for the table’s commands ({rows} rows, {cols} columns; they work on up to {MAX_ROWS} rows and {MAX_CELLS} cells): nothing was pasted."
+        )));
+    }
+    // (one value goes into the cell it is pasted on, merged or not)
+    let merged = |c: &Cell| {
+        (c.row_span > 1 || c.col_span > 1)
+            && c.row < r0 + h
+            && r0 < c.row + c.row_span
+            && c.col < c0 + w
+            && c0 < c.col + c.col_span
+    };
+    if (h, w) != (1, 1) && t.cells.iter().any(merged) {
+        return refuse(
+            "A merged cell is where the block would go: split it first. Nothing was pasted.",
+        );
+    }
+    let mut n = t.clone();
+    // (the first new column and row by the model, which knows what they
+    // are; the rest beside them, so that a large block is not a copy of
+    // the table for each)
+    if cols > ncols {
+        n = n
+            .insert_column(ncols)
+            .map_err(|e| Refused::new(why(&e, "column")))?;
+        let column = n.columns[ncols].clone();
+        for c in ncols + 1..cols {
+            n.columns.push(column.clone());
+            n.cells.extend((0..nrows).map(|r| Cell::empty(r, c)));
+        }
+    }
+    if rows > nrows {
+        n = n
+            .insert_row(nrows)
+            .map_err(|e| Refused::new(why(&e, "row")))?;
+        let row = n.rows[nrows].clone();
+        let (part, _) = n.part_of(nrows).unwrap_or_default();
+        for r in nrows + 1..rows {
+            n.rows.push(row.clone());
+            n.parts[part].rows += 1;
+            n.cells.extend((0..cols).map(|c| Cell::empty(r, c)));
+        }
+    }
+    n.cells.sort_by_key(|c| (c.row, c.col));
+    let pipe = t.kind == TableKind::Pipe;
+    for cell in &mut n.cells {
+        // (the cell the block begins in may begin above or before it)
+        let (r, c) = (cell.row.max(r0), cell.col.max(c0));
+        let covers = r < cell.row + cell.row_span && c < cell.col + cell.col_span;
+        if covers && r < r0 + h && c < c0 + w {
+            cell.text = pasted_text(cells[r - r0].get(c - c0).map_or("", String::as_str), pipe);
+            cell.lines.clear();
+            cell.align = Alignment::AlignDefault;
+        }
+    }
+    Ok(n)
 }
 
 /// What a caption's text begins with: its `Table:` or `:` and the spaces
@@ -1243,6 +1362,8 @@ struct Want<'a> {
     intended: Option<&'a str>,
     caption: Option<&'a str>,
     flags: Flags,
+    /// The table read back must have the very cells written.
+    exact: bool,
 }
 
 /// The edit that writes `new` where `old` is in `text`, with the cursor
@@ -1293,6 +1414,13 @@ fn write(
                     "The table could not be written so that it reads back: nothing was changed.",
                 );
             };
+            // (values pasted must read back as the cells they were given
+            // to: one that drew a border would not)
+            if want.exact && !same_cells(&new.as_grid(), &t2) {
+                return refuse(
+                    "What was pasted cannot be written in this table so that it reads back: nothing was pasted.",
+                );
+            }
             (written, after, t2)
         }
     };

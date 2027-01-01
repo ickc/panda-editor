@@ -542,6 +542,7 @@ fn operate(
         | Op::DeleteRow
         | Op::DeleteRows { .. }
         | Op::MoveRow { .. } => operate_rows(text, ix, d, cell, op),
+        Op::Paste { cells } => paste(text, ix, d, cell, cells),
         Op::InsertColumn { .. } | Op::DeleteColumn | Op::MoveColumn { .. } => {
             operate_columns(text, ix, d, cell, op)
         }
@@ -678,6 +679,87 @@ fn operate_rows(
     Ok(Done {
         text: (out != text).then_some(out),
         cell,
+        end,
+    })
+}
+
+/// A block of values put from `cell` on: the rows it covers written again
+/// (a value that is a field's own keeps the field's quoting), rows added
+/// where it goes past the last. Where it goes past the last column, the
+/// full rows grow with it, as when a column is inserted.
+fn paste(
+    text: &str,
+    ix: &Index,
+    d: Delimiter,
+    [r, c]: [usize; 2],
+    cells: &[Vec<String>],
+) -> Result<Done, Refused> {
+    let [h, w] = crate::table::block_size(cells)?;
+    if r.saturating_add(h) > MAX_ROWS {
+        return Err(too_many_rows());
+    }
+    if c.saturating_add(w) > MAX_COLUMNS {
+        return Err(too_many_columns());
+    }
+    let real = ix.rows();
+    let ncols = ix.columns();
+    let grows = c + w > ncols;
+    let lo = if grows { 0 } else { r.min(real) };
+    let hi = if grows { real } else { (r + h).min(real) };
+    let mut rows: Vec<Vec<String>> = (lo..hi).map(|k| raw_fields(text, d, ix, k)).collect();
+    if grows {
+        for row in &mut rows {
+            if row.len() == ncols {
+                row.resize(c + w, String::new());
+            }
+        }
+    }
+    while lo + rows.len() < r + h {
+        rows.push(vec![String::new(); ncols.max(c + w)]);
+    }
+    for (i, values) in cells.iter().enumerate() {
+        let row = &mut rows[r + i - lo];
+        let now = (r + i < real).then(|| read_row(text, d, ix.starts[r + i] as usize).fields);
+        for j in 0..w {
+            let value = values.get(j).map_or("", String::as_str);
+            let norm = value.replace("\r\n", "\n").replace('\r', "\n");
+            if let Some(f) = now.as_ref().and_then(|f| f.get(c + j))
+                && f.value == norm
+            {
+                continue;
+            }
+            // (a row is not made longer for nothing)
+            if row.len() <= c + j {
+                if value.is_empty() {
+                    continue;
+                }
+                row.resize(c + j + 1, String::new());
+            }
+            row[c + j] = encode(value, d)?;
+        }
+    }
+    let from = if lo < real {
+        ix.starts[lo] as usize
+    } else {
+        text.len()
+    };
+    let to = if hi == real {
+        text.len()
+    } else {
+        ix.starts[hi] as usize - 1
+    };
+    let mut out = String::with_capacity(text.len() + 64);
+    out.push_str(&text[..from]);
+    let places = join(&rows, d, &mut out);
+    if hi == real && (ix.trailing || last_empty(&rows)) {
+        out.push('\n');
+    }
+    out.push_str(&text[to..]);
+    let (start, ends) = &places[r - lo];
+    let end = ends.get(c).or(ends.last()).copied().unwrap_or(*start);
+    Ok(Done {
+        text: (out != text).then_some(out),
+        cell: [r, c],
         end,
     })
 }

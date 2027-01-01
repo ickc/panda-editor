@@ -55,6 +55,7 @@ import { TITLES } from "./commands";
 import { type Formula, formulasOf, liveMath, math } from "./drawing";
 import { type IconName, iconButton } from "./icons";
 import { closeMenu, type MenuItems, type MenuPlace, menuOpen, showMenu } from "./menu";
+import { type Block, cellValue, clipboardBlock, fill, writeHtml, writeTsv } from "./cellblock";
 import type { TableAnswer, TableModel, TableOp, TableWindow, TableWindowAsk } from "./protocol";
 import { record } from "./record";
 import { syntaxOf } from "./styling";
@@ -218,6 +219,10 @@ function wentTo(before: string[], after: string[], i: number): number | null {
   const first = after.indexOf(own!);
   return first >= 0 && first === after.lastIndexOf(own!) ? first : null;
 }
+
+/** The most cells copied at once, and filled by a paste: what the core
+ * answers at once (`csv::MAX_ANSWER_CELLS`, measured in the grid). */
+const MOST_COPIED = 20_000;
 
 export class TableEditor {
   private view: EditorView | null = null;
@@ -432,6 +437,30 @@ export class TableEditor {
       if (this.press !== null && Math.hypot(e.clientX - this.press.x, e.clientY - this.press.y) > 10) this.cancelPress();
     });
     for (const name of ["pointerup", "pointercancel"]) this.table.addEventListener(name, () => this.cancelPress());
+    // a block of cells copied and pasted (cellblock.ts). Firefox's and
+    // WebKit's events go where the page's selection is, which is the text
+    // behind the grid (or the body), not the focused cell: they are heard
+    // on the document before the text hears them, and kept from it, or a
+    // paste on a cell would also type into the note. WebKit asks first
+    // whether a place that takes no text has them (`beforecopy`,
+    // `beforepaste`).
+    const clipboard = (name: string, take: (e: Event) => void) =>
+      document.addEventListener(
+        name,
+        (e) => {
+          if (!this.onGrid()) return;
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          take(e);
+        },
+        true,
+      );
+    clipboard("beforecopy", () => {});
+    clipboard("beforepaste", () => {});
+    clipboard("copy", (e) => this.copy(e as ClipboardEvent));
+    // (a cut copies: the cells keep their values)
+    clipboard("cut", () => {});
+    clipboard("paste", (e) => this.paste(e as ClipboardEvent));
     // the text's keys for the table's commands (undo, a row moved) act from
     // a cell, a button or the panel, not where something is typed (Escape
     // is the page's while the editor is open: `escape`)
@@ -746,7 +775,7 @@ export class TableEditor {
 
   /** An operation on the selected cell (or `cell`): its edit applied as
    * one step of undo, the grid the table after it. */
-  private operate(op: TableOp, cell?: Point): void {
+  private operate(op: TableOp, cell?: Point, block?: [number, number]): void {
     void this.enqueue(async () => {
       const view = this.view;
       const c = cell ?? this.activePoint();
@@ -761,7 +790,11 @@ export class TableEditor {
       if (this.view !== view) return;
       if (r !== null && typeof r === "object") {
         this.took(r.answer, r.moved);
-        if (r.answer.cell !== undefined) this.anchor = this.focus = r.answer.cell;
+        if (r.answer.cell !== undefined) {
+          const [row, col] = (this.anchor = this.focus = r.answer.cell);
+          // (what was pasted is selected, its first cell the active one)
+          if (block !== undefined) this.anchor = [row + block[0] - 1, col + block[1] - 1];
+        }
         this.render();
         this.focusActive();
       } else {
@@ -1646,6 +1679,75 @@ export class TableEditor {
       this.render();
       this.focusActive();
     });
+  }
+
+  // ---- a block of cells
+
+  /** Whether the clipboard's keys are the grid's: the focus in the
+   * editor's panel, not where something is typed (a text area or the
+   * caption keeps the system's). */
+  private onGrid(): boolean {
+    const at = document.activeElement;
+    return this.view !== null && at !== null && this.panel.contains(at) && !/^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName);
+  }
+
+  /** What is on the clipboard put from the selection's first cell on: one
+   * step of undo. */
+  private paste(e: ClipboardEvent): void {
+    if (e.clipboardData === null || this.editing !== null || this.activePoint() === null) return;
+    let block = clipboardBlock(e.clipboardData);
+    if (block === null || this.view === null || this.view.state.readOnly) return;
+    const r = this.rect();
+    const first = this.cellAt([r.r0, r.c0]);
+    const [rows, cols] = [r.r1 - r.r0 + 1, r.c1 - r.c0 + 1];
+    // (a selection that is one cell, merged or not, is not filled)
+    if (first === null || first.rows !== rows || first.cols !== cols) {
+      if (rows * cols > MOST_COPIED) {
+        this.host.say(`A paste fills a selection of up to ${MOST_COPIED.toLocaleString("en")} cells: nothing was pasted.`);
+        return;
+      }
+      block = fill(block, rows, cols);
+    }
+    this.operate({ do: "paste", cells: block }, [r.r0, r.c0], [block.length, block[0]!.length]);
+  }
+
+  /** The selected cells on the clipboard, as a spreadsheet has them. */
+  private copy(e: ClipboardEvent): void {
+    const m = this.model;
+    const view = this.view;
+    if (e.clipboardData === null || m === null || view === null || this.editing !== null || this.activePoint() === null) return;
+    const r = this.rect();
+    if ((r.r1 - r.r0 + 1) * (r.c1 - r.c0 + 1) > MOST_COPIED) {
+      this.host.say(`Up to ${MOST_COPIED.toLocaleString("en")} cells are copied at once: nothing was copied.`);
+      return;
+    }
+    // (a merged cell's value is at its first place)
+    const values = (model: TableModel): Block => {
+      const at = new Map(model.cells.map((c) => [`${c.row},${c.col}`, this.csv ? c.text : cellValue(c.text)]));
+      return Array.from({ length: r.r1 - r.r0 + 1 }, (_, i) =>
+        Array.from({ length: r.c1 - r.c0 + 1 }, (_, j) => at.get(`${r.r0 + i},${r.c0 + j}`) ?? ""),
+      );
+    };
+    const w = m.window;
+    const held = w === undefined || (r.c0 >= w.columns[0] && r.c1 < w.columns[1] && (r.r1 === 0 || (Math.max(1, r.r0) >= w.rows[0] && r.r1 < w.rows[1])));
+    if (held) {
+      const block = values(m);
+      e.clipboardData.setData("text/plain", writeTsv(block));
+      e.clipboardData.setData("text/html", writeHtml(block));
+      return;
+    }
+    // (a windowed grid's cells that are not here: asked for, and the
+    // clipboard given the promise of them while the key still counts)
+    const ask = { row: Math.max(1, r.r0), rows: r.r1 - r.r0 + 1, columns: [r.c0, r.c1 + 1] as [number, number] };
+    const text = readTable(view, () => Math.min(this.at, view.state.doc.length), undefined, undefined, () => ask).then((a) => {
+      const table = a !== null && typeof a === "object" ? a.table : undefined;
+      const got = table?.window;
+      if (table === undefined || got === undefined || got.columns[1] <= r.c1 || got.rows[1] <= r.r1) throw new Error("not read");
+      return new Blob([writeTsv(values(table))], { type: "text/plain" });
+    });
+    void Promise.resolve()
+      .then(() => navigator.clipboard.write([new ClipboardItem({ "text/plain": text })]))
+      .catch(() => this.host.say("The cells could not be copied: select fewer, those on the screen."));
   }
 
   // ---- editing a cell

@@ -355,6 +355,7 @@ export type TableOp =
   | { do: "align"; align: "default" | "left" | "center" | "right" }
   | { do: "to-grid" }
   | { do: "set-text"; text: string }
+  | { do: "paste"; cells: string[][] }
   | { do: "merge"; rows: number; cols: number }
   | { do: "split" }
   | { do: "new" }

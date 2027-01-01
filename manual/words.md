@@ -81,6 +81,8 @@ Characters of no width (a zero-width space, a word joiner, a byte-order mark) ar
 : Not a view but a panel over one table inside a note: its cells in a grid, as in a spreadsheet.
   Option-Cmd-Enter (Ctrl-Alt-Enter elsewhere) opens it when the cursor is in a table.
 
+  With a cell selected, paste puts a block of cells copied from a spreadsheet there, the table growing to hold it; select several cells (Shift and the arrows, or drag) to copy them to one.
+
 ![The table editor open over a note.](pictures/table.png)
 
 ## Tabs

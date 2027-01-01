@@ -73,6 +73,7 @@ ui_() {
     node --test ui/tests/notefilters.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/rendering.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/spans.test.mjs >/dev/null
+    node --experimental-strip-types --test ui/tests/cellblock.test.mjs >/dev/null
     node --experimental-strip-types --test ui/tests/keys.test.mjs >/dev/null
     # what the formatting commands write at lines' beginnings (lists.ts)
     node --experimental-strip-types --test ui/tests/format.test.mjs >/dev/null
