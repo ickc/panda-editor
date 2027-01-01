@@ -5,7 +5,7 @@ and Android, and there is `panda`, a program that serves a folder to a browser
 on the same machine. The last one is the quickest to build, on Linux, macOS
 and Windows.
 
-It needs Rust 1.97, Node 22 or later and npm, and six repositories beside
+It needs Rust 1.98, Node 22 or later and npm, and six repositories beside
 this one, which it builds with:
 
 ```sh
