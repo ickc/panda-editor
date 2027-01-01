@@ -54,7 +54,7 @@ libpandoc-sys = { git = "https://github.com/ickc/libpandoc-rs", rev = "f0ede6a77
 # (the worker's `--prepare`: libpandoc.wasm compiled ahead, in a process of
 # its own; the same revision)
 libpandoc = { git = "https://github.com/ickc/libpandoc-rs", rev = "f0ede6a771fce0b17c4ed8a588b58a854303e955", features = ["wasm"], optional = true }
-# (`site-store`: pandoc-forge's pandoc-wasm package unpacked, a `.conda`:
+# (`site-store`: pandoc-forge's libpandoc-wasm package unpacked, a `.conda`:
 # a zip of zstd tars; pure Rust)
 zip = { version = "9.9", default-features = false, optional = true }
 ruzstd = { version = "0.9.1", optional = true }

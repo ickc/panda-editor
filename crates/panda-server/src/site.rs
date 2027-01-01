@@ -247,17 +247,27 @@ pub trait Opener: Send + Sync {
     /// Readies what opening a site with `trusted` needs, before the first
     /// (a restricted library's libpandoc.wasm compiled, once; `limit` at
     /// most), calling `preparing` if that takes a while (it is being done,
-    /// here or by another caller this one waits for). Done, or failed, it
-    /// is not done again; failed, `open` is asked all the same, and says why
-    /// if the site cannot be opened then.
+    /// here or by another caller this one waits for), with a length in bytes
+    /// if it is a download. Done, or failed, it is not done again; failed,
+    /// `open` is asked all the same, and says why if the site cannot be
+    /// opened then, unless [`Opener::failed`] does.
     fn prepare(
         &self,
         _trusted: bool,
         _limit: Duration,
-        _preparing: &dyn Fn(),
+        _preparing: &dyn Fn(Option<u64>),
     ) -> Result<(), String> {
         Ok(())
     }
+    /// Why no site can be opened until the person tries again
+    /// ([`Opener::retry`]), in sentences for them (`site-store`: pandoc
+    /// could not be fetched).
+    fn failed(&self) -> Option<String> {
+        None
+    }
+    /// The person asks for the Site view, or presses Retry: what
+    /// [`Opener::failed`] says may be tried once more.
+    fn retry(&self) {}
     /// The site in `root`, as `trusted` says, its cache in `cache`.
     fn open(&self, root: &Path, trusted: bool, cache: &Path) -> Result<Arc<dyn Pages>, String>;
     /// Ends what it runs (a worker still opening a site included).
@@ -387,7 +397,7 @@ impl WorkerOpener {
 
     /// `panda-site --prepare`, `limit` at most (killed then); `preparing`
     /// called when it says it compiles.
-    fn run_prepare(&self, limit: Duration, preparing: &dyn Fn()) -> Result<(), String> {
+    fn run_prepare(&self, limit: Duration, preparing: &dyn Fn(Option<u64>)) -> Result<(), String> {
         use std::io::BufRead;
         let mut cmd = self.command();
         cmd.arg("--prepare")
@@ -414,7 +424,7 @@ impl WorkerOpener {
             let left = until.saturating_duration_since(std::time::Instant::now());
             match says.recv_timeout(left.min(Duration::from_millis(100))) {
                 Ok(line) if line == "preparing" && !self.preparing.swap(true, Ordering::SeqCst) => {
-                    preparing();
+                    preparing(None);
                 }
                 Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
                 // (its output closed: it is ending)
@@ -570,13 +580,18 @@ fn relay(mut err: impl std::io::Read) {
 }
 
 impl Opener for WorkerOpener {
-    fn prepare(&self, trusted: bool, limit: Duration, preparing: &dyn Fn()) -> Result<(), String> {
+    fn prepare(
+        &self,
+        trusted: bool,
+        limit: Duration,
+        preparing: &dyn Fn(Option<u64>),
+    ) -> Result<(), String> {
         if trusted {
             return Ok(());
         }
         // (another caller preparing: this one waits for it, and says so)
         if self.preparing.load(Ordering::SeqCst) {
-            preparing();
+            preparing(None);
         }
         let mut done = lock(&self.prepared);
         if done.is_some() {
@@ -938,8 +953,10 @@ struct Made {
     /// It failed as its worker ended.
     lost: bool,
     /// The failure is all there is to say: no page of the site is shown
-    /// ([`Pages::refusal`]).
+    /// ([`Pages::refusal`], [`Opener::failed`]).
     alone: bool,
+    /// Asking for the Site view again may mend it.
+    retry: bool,
 }
 
 /// A connection's Site view of one note or notebook.
@@ -1169,6 +1186,10 @@ impl Sites {
                 .clone()
         };
         lock(&slot.state).views += 1;
+        // (chosen, or its Retry pressed: this and nothing else tries again)
+        if let Some(o) = self.opener() {
+            o.retry();
+        }
         let view = Arc::new(View {
             sites: Arc::downgrade(self),
             conn,
@@ -1651,6 +1672,7 @@ impl Slot {
                 warnings: None,
                 lost: false,
                 alone: false,
+                retry: false,
             };
         }
         let opened = match opened.filter(|o| o.trusted == trusted && o.pages.alive()) {
@@ -1665,10 +1687,23 @@ impl Slot {
                     lock(&self.state).preparing = true;
                     let limit = *lock(&sites.prepare_limit);
                     let version = job.version;
-                    let r = o.prepare(trusted, limit, &|| job.view.preparing(version));
+                    let r = o.prepare(trusted, limit, &|size| job.view.preparing(version, size));
                     lock(&self.state).preparing = false;
                     if let Err(e) = r {
                         eprintln!("panda: the Site view: {e}");
+                    }
+                    if let Some(why) = o.failed() {
+                        return Made {
+                            view: job.view.clone(),
+                            version: job.version,
+                            trusted,
+                            url: String::new(),
+                            page: Some(Err(why)),
+                            warnings: None,
+                            lost: false,
+                            alone: true,
+                            retry: true,
+                        };
                     }
                 }
                 job.view.opening(job.version);
@@ -1702,6 +1737,7 @@ impl Slot {
                             warnings: None,
                             lost: false,
                             alone: false,
+                            retry: false,
                         };
                     }
                 }
@@ -1717,6 +1753,7 @@ impl Slot {
                 warnings: None,
                 lost: false,
                 alone: true,
+                retry: false,
             };
         }
         let url = opened.pages.page_url(&job.source).unwrap_or_default();
@@ -1746,6 +1783,7 @@ impl Slot {
             warnings,
             lost,
             alone: false,
+            retry: false,
         }
     }
 
@@ -1859,8 +1897,10 @@ impl View {
             failed: None,
             slow: false,
             alone: false,
+            retry: false,
             opening: false,
             preparing: false,
+            fetching: None,
             warnings: None,
         };
         f(&mut m);
@@ -1873,8 +1913,10 @@ impl View {
             failed: m.failed,
             slow: m.slow,
             alone: m.alone,
+            retry: m.retry,
             opening: m.opening,
             preparing: m.preparing,
+            fetching: m.fetching,
             warnings: m.warnings,
         });
     }
@@ -2030,8 +2072,11 @@ impl View {
         self.send(version, |m| m.opening = true);
     }
 
-    fn preparing(&self, version: u64) {
-        self.send(version, |m| m.preparing = true);
+    fn preparing(&self, version: u64, fetching: Option<u64>) {
+        self.send(version, |m| {
+            m.preparing = true;
+            m.fetching = fetching;
+        });
     }
 
     /// A render's result (not overtaken), unless the view ended. One made
@@ -2088,6 +2133,7 @@ impl View {
             Err(why) => self.send(version, |m| {
                 m.failed = Some(why);
                 m.alone = made.alone;
+                m.retry = made.retry;
                 m.warnings = warnings;
             }),
         }
@@ -2251,8 +2297,10 @@ struct SitePage {
     failed: Option<String>,
     slow: bool,
     alone: bool,
+    retry: bool,
     opening: bool,
     preparing: bool,
+    fetching: Option<u64>,
     warnings: Option<Vec<String>>,
 }
 

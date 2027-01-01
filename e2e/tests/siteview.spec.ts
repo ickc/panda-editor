@@ -347,6 +347,49 @@ test.describe("the Site view", () => {
     await expect(page.locator("#site-frame")).toHaveAttribute("src", "about:blank");
   });
 
+  test("pandoc fetched (the App Store's build): said with its size; failed, its words alone and a Retry, which asks again once", async ({ page }, info) => {
+    test.setTimeout(150_000);
+    const server = own("restricted");
+    const notes = writeSite(server.library, `fetch-${info.project.name}`, { a: SECTIONS });
+    // (the server's pages made that build's: fetching, then failed, until
+    // the Site view is asked for again)
+    let failing = false;
+    let asked = 0;
+    const words = "The Site view needs pandoc, which could not be fetched: no network.";
+    await page.routeWebSocket(/\/ws$/, (ws) => {
+      const to = ws.connectToServer();
+      ws.onMessage((m) => {
+        if (failing && typeof m === "string" && (JSON.parse(m) as { t?: string }).t === "site") {
+          asked += 1;
+          failing = false;
+        }
+        to.send(m);
+      });
+      to.onMessage((m) => {
+        if (!failing || typeof m !== "string" || !m.includes('"t":"site-page"')) return ws.send(m);
+        const { t, path: of, version } = JSON.parse(m) as Record<string, unknown>;
+        ws.send(JSON.stringify({ t, path: of, version, frame: "", preparing: true, fetching: 16_400_000 }));
+        setTimeout(() => ws.send(JSON.stringify({ t, path: of, version, frame: "", failed: words, alone: true, retry: true })), 1_500);
+      });
+    });
+    await openAt(page, server.url, notes["a"]!);
+    if ((await page.locator("body").getAttribute("data-site")) !== "on") await chooseSite(page, "Intro text.");
+    else await expect(site(page).locator("body")).toContainText("Intro text.", { timeout: 60_000 });
+    failing = true;
+    await page.locator(".cm-content").click();
+    await page.keyboard.type("x");
+    const notice = page.locator("#notice .states");
+    await expect(notice).toContainText("a download of 17 MB", { timeout: 30_000 });
+    await expect(notice).toContainText(words);
+    await expect(notice).not.toContainText("could not make this page");
+    await expect(page.locator("#site-frame")).toHaveAttribute("src", "about:blank");
+    expect(asked).toBe(0);
+    await notice.getByRole("button", { name: "Retry" }).click();
+    await expect(site(page).locator("body")).toContainText("Intro text.", { timeout: 60_000 });
+    await expect(notice).not.toContainText(words);
+    expect(asked).toBe(1);
+  });
+
   test("a page made again: only the blocks that changed, the scroll, typeset formulas and the page's state kept; a new head is a load", async ({ page }, info) => {
     test.setTimeout(150_000);
     const engine = info.project.name;

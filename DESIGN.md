@@ -1978,8 +1978,20 @@ So in the build `site-store`, para runs in the application's process and **pando
   For `pandoc-xref` the remedy is in the site: para has it built in (`{ builtin = "pandoc-xref" }`), and that runs here and in a restricted library.
 - **`ENGINE_IDLE`, 10 minutes**: the engine is kept that long after its last site, since WebKit keeps no compiled module between web views and a new one takes 2 to 3 s; idle, it holds about 600 MB.
   Its window is made with background throttling off, or WebKit suspends it.
-- **libpandoc.wasm** is found by `PANDA_LIBPANDOC_WASM`, then in the bundle, then fetched (`site/fetch.rs`, off: `FETCHED` is `None`).
-  It is GPL-2.0-or-later and not this project's to license: a build on GitHub may carry it, **a build submitted to the App Store must not**, and has to fetch it instead.
+- **libpandoc.wasm is not in the bundle but fetched, once**, at the first Site view (`site/fetch.rs`).
+  It is GPL, which the store's terms do not allow to be distributed through the store.
+  The release workflow fails if the built application holds it, by its name or as any large wasm module (`site.sh no-pandoc`).
+  `PANDA_LIBPANDOC_WASM` names one to use instead, for tests.
+  - **One file, pinned**: the conda package `libpandoc-wasm` on pandoc-forge, whose address, size and SHA-256 are constants of the build (`PANDOC`), so the channel's index is never read and the channel cannot give another file.
+    The digest is checked before anything is unpacked, and the wasm's own after.
+    A new libpandoc changes the constants with `scripts/libpandoc.sh`.
+  - **Kept in the caches' folder**, written beside its place and renamed into it; the files of other versions, and what a crash left half written, are then removed.
+    The kept file's digest is looked at once a process, before its first use: 28 ms for its 62 MB on a desktop (37 ms the first time), beside the 2 to 3 s that compiling takes.
+    Without it, a damaged file would fail at every start, with nothing the person could do.
+  - **What failed is said in place of the page**: the server not reached, the file not there, the download broken off, another file than the one expected, the disk full.
+    Beside it is **Retry**. Nothing else tries again but choosing the Site view anew: not typing, and no timer.
+  - **Once for the process**, whose windows are each a library with a server of its own: a second Site view waits for the first one's fetch and has its answer.
+  - There is no progress bar, no mirror and no resuming: it is one download of about 17 MB.
 
 # Words, tests and releases
 

@@ -27,6 +27,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use parasite::webview::{Broker, FileAnswer, FileOp, WebView};
 
+use super::fetch::Fetcher;
 use super::whole::Whole;
 use super::{Built, Opener, Pages, Resource, SITE_OPEN_TIME, SITE_TIME};
 use crate::AppState;
@@ -72,24 +73,24 @@ const PAGE: &str = include_str!("../../engine/page.html");
 const MAIN: &str = include_str!("../../engine/main.js");
 const WORKER: &str = include_str!("../../engine/worker.js");
 
-/// The libpandoc.wasm the page runs: `PANDA_LIBPANDOC_WASM` (the tests', a server run by
-/// hand), else the one in the bundle's `Resources` (or beside the
-/// program), else, once fetching is switched on ([`super::fetch::FETCHED`]),
-/// the fetched one in Panda's caches, fetched when first needed.
-fn wasm_path() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("PANDA_LIBPANDOC_WASM") {
-        return Some(PathBuf::from(p));
-    }
-    let exe = std::env::current_exe().ok();
-    if let Some(p) = exe.as_deref().and_then(super::wasm_beside) {
-        return Some(p);
-    }
-    let package = super::fetch::FETCHED?;
-    super::fetch::cache_dir().map(|c| super::fetch::fetched(&c, &package))
+/// The libpandoc.wasm the page runs: `PANDA_LIBPANDOC_WASM` (the tests', a
+/// server run by hand), else the one fetched into Panda's caches when first
+/// needed ([`super::fetch`]). The application's bundle has none: it is GPL.
+enum Wasm {
+    Given(PathBuf),
+    Fetched(Arc<Fetcher>),
 }
 
-/// Said when this build has no pandoc for the Site view: none in the
-/// bundle, and fetching off (or not done yet).
+impl Wasm {
+    fn path(&self) -> PathBuf {
+        match self {
+            Wasm::Given(p) => p.clone(),
+            Wasm::Fetched(f) => f.path(),
+        }
+    }
+}
+
+/// Said when the libpandoc.wasm that was there is not any more.
 const NO_PANDOC: &str = "pandoc for the Site view is not on this computer.";
 
 /// The most of a filter's name said, in characters: it is a file's of the
@@ -166,7 +167,7 @@ fn said(name: &str) -> String {
 /// Opens sites in this process, with pandoc in the engine page.
 pub struct StoreOpener {
     broker: Arc<Broker>,
-    wasm: Option<PathBuf>,
+    wasm: Wasm,
     host: Mutex<Option<Arc<dyn Host>>>,
     /// The sites opened and not let go: the page is shown while there is
     /// one, and [`ENGINE_IDLE`] after.
@@ -185,18 +186,26 @@ pub struct StoreOpener {
 }
 
 impl StoreOpener {
-    /// `None` when this build has no libpandoc.wasm to run (none given,
-    /// none in the bundle, fetching off): then it has no Site view.
+    /// `None` with no libpandoc.wasm given and no folder to keep a fetched
+    /// one in: then this build has no Site view.
     pub fn new() -> Option<Arc<StoreOpener>> {
-        wasm_path().map(StoreOpener::with_wasm)
+        let wasm = match std::env::var_os("PANDA_LIBPANDOC_WASM") {
+            Some(p) => Wasm::Given(p.into()),
+            None => Wasm::Fetched(Fetcher::shared()?),
+        };
+        Some(StoreOpener::running(wasm))
     }
 
-    /// Running `wasm`.
+    #[cfg(test)]
     fn with_wasm(wasm: PathBuf) -> Arc<StoreOpener> {
+        StoreOpener::running(Wasm::Given(wasm))
+    }
+
+    fn running(wasm: Wasm) -> Arc<StoreOpener> {
         Arc::new_cyclic(|me| StoreOpener {
             // with no page, a call waits the worker's first page's time
             broker: Broker::new(SITE_TIME, SITE_OPEN_TIME),
-            wasm: Some(wasm),
+            wasm,
             host: Mutex::new(None),
             open: AtomicUsize::new(0),
             turns: AtomicU64::new(0),
@@ -285,40 +294,34 @@ impl StoreOpener {
 }
 
 impl Opener for StoreOpener {
-    /// pandoc's wasm fetched if it is not here and fetching is on (said as
-    /// preparing).
-    fn prepare(&self, _trusted: bool, limit: Duration, preparing: &dyn Fn()) -> Result<(), String> {
-        let Some(path) = &self.wasm else {
-            return Err(NO_PANDOC.into());
-        };
-        if path.is_file() {
-            return Ok(());
+    /// pandoc's wasm fetched, if it is not here (said as preparing).
+    fn prepare(
+        &self,
+        _trusted: bool,
+        limit: Duration,
+        preparing: &dyn Fn(Option<u64>),
+    ) -> Result<(), String> {
+        match &self.wasm {
+            Wasm::Given(_) => Ok(()),
+            Wasm::Fetched(f) => f.ready(limit, &|size| preparing(Some(size))),
         }
-        let Some(package) = super::fetch::FETCHED else {
-            return Err(NO_PANDOC.into());
-        };
-        let cache = path.parent().ok_or(NO_PANDOC)?.to_path_buf();
-        preparing();
-        let handle = tokio::runtime::Handle::try_current().map_err(|e| e.to_string())?;
-        let began = std::time::Instant::now();
-        let got = handle.block_on(async {
-            tokio::time::timeout(limit, super::fetch::fetch(&cache, package))
-                .await
-                .map_err(|_| format!("fetching pandoc took longer than {} s", limit.as_secs()))?
-        });
-        match &got {
-            Ok(p) => eprintln!(
-                "panda: pandoc's wasm fetched into {} in {:.1} s",
-                p.display(),
-                began.elapsed().as_secs_f64()
-            ),
-            Err(e) => eprintln!("panda: pandoc's wasm could not be fetched: {e}"),
+    }
+
+    fn failed(&self) -> Option<String> {
+        match &self.wasm {
+            Wasm::Given(_) => None,
+            Wasm::Fetched(f) => f.failed(),
         }
-        got.map(|_| ())
+    }
+
+    fn retry(&self) {
+        if let Wasm::Fetched(f) = &self.wasm {
+            f.retry();
+        }
     }
 
     fn open(&self, root: &Path, trusted: bool, cache: &Path) -> Result<Arc<dyn Pages>, String> {
-        if !self.wasm.as_deref().is_some_and(Path::is_file) {
+        if !self.wasm.path().is_file() {
             return Err(NO_PANDOC.into());
         }
         self.take();
@@ -471,7 +474,7 @@ fn store(state: &AppState) -> Option<Arc<StoreOpener>> {
 }
 
 async fn wasm(State(state): State<Arc<AppState>>) -> Response {
-    let Some(path) = store(&state).and_then(|s| s.wasm.clone()) else {
+    let Some(path) = store(&state).map(|s| s.wasm.path()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     match tokio::fs::read(&path).await {

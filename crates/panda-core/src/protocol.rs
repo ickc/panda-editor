@@ -915,6 +915,11 @@ pub enum Message {
         /// a program), so none shown before stays.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         alone: bool,
+        /// With `failed`: trying again may mend it, and nothing does until
+        /// this connection asks for the Site view again (`site`; added
+        /// 2027-01-01: pandoc could not be fetched, the App Store build's).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        retry: bool,
         /// The site is being opened (its config and theme read, the first
         /// time or after a change): no page yet, one follows.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -925,6 +930,11 @@ pub enum Message {
         /// follows.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         preparing: bool,
+        /// With `preparing`: it is pandoc being fetched, once, a download
+        /// of so many bytes (added 2027-01-01; DESIGN, "The Site view in
+        /// the App Store build").
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fetching: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         warnings: Option<Vec<String>>,
     },

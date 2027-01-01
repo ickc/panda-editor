@@ -2019,12 +2019,17 @@ struct SlowToPrepare {
 }
 
 impl Opener for SlowToPrepare {
-    fn prepare(&self, trusted: bool, _limit: Duration, preparing: &dyn Fn()) -> Result<(), String> {
+    fn prepare(
+        &self,
+        trusted: bool,
+        _limit: Duration,
+        preparing: &dyn Fn(Option<u64>),
+    ) -> Result<(), String> {
         let mut done = self.prepared.lock().unwrap();
         if trusted || *done {
             return Ok(());
         }
-        preparing();
+        preparing(None);
         std::thread::sleep(self.prepare);
         *self.prepares.lock().unwrap() += 1;
         *done = true;
@@ -2083,6 +2088,101 @@ async fn preparing_is_said_and_not_counted_as_slow() {
         }
     }
     assert_eq!(*prepares.lock().unwrap(), 1);
+}
+
+/// A made-up site whose opener has something to fetch, which fails the
+/// first time (as the App Store build's pandoc with no network).
+struct FailsOnce {
+    inner: Fake,
+    /// How many times it was fetched, and why the last failed.
+    state: Arc<Mutex<(u32, Option<String>)>>,
+}
+
+impl Opener for FailsOnce {
+    fn prepare(
+        &self,
+        _trusted: bool,
+        _limit: Duration,
+        preparing: &dyn Fn(Option<u64>),
+    ) -> Result<(), String> {
+        let mut s = self.state.lock().unwrap();
+        if s.0 > 1 {
+            return Ok(());
+        }
+        if let Some(why) = &s.1 {
+            return Err(why.clone());
+        }
+        preparing(Some(16_000_000));
+        s.0 += 1;
+        if s.0 == 1 {
+            s.1 = Some("No network.".into());
+            return Err("No network.".into());
+        }
+        Ok(())
+    }
+
+    fn failed(&self) -> Option<String> {
+        self.state.lock().unwrap().1.clone()
+    }
+
+    fn retry(&self) {
+        self.state.lock().unwrap().1 = None;
+    }
+
+    fn open(&self, root: &Path, trusted: bool, cache: &Path) -> Result<Arc<dyn Pages>, String> {
+        self.inner.open(root, trusted, cache)
+    }
+}
+
+/// What could not be fetched is said, alone and with Retry; typing does not
+/// try again, and asking for the Site view again does.
+#[tokio::test]
+async fn a_failed_fetch_is_tried_again_only_when_asked() {
+    let s = server().await;
+    let state = Arc::new(Mutex::new((0, None)));
+    s.state.sites.set_opener(Arc::new(FailsOnce {
+        inner: Fake {
+            files: vec![],
+            slow: Duration::ZERO,
+            opened: Arc::default(),
+        },
+        state: state.clone(),
+    }));
+    let mut c = Client::connect(&s).await;
+    site_on(&mut c, "blog/posts/note.md").await;
+    let m = c.event("site-page").await;
+    assert_eq!(
+        (&m["preparing"], &m["fetching"]),
+        (&json!(true), &json!(16_000_000)),
+        "{m}"
+    );
+    let said = |m: &Value| {
+        assert_eq!(m["failed"], "No network.", "{m}");
+        assert_eq!(
+            (&m["alone"], &m["retry"]),
+            (&json!(true), &json!(true)),
+            "{m}"
+        );
+    };
+    let m = c.event("site-page").await;
+    said(&m);
+    let len = NOTE.encode_utf16().count();
+    let a = c
+        .request(
+            json!({"t": "push", "path": "blog/posts/note.md", "version": m["version"],
+            "updates": [{"client": "test", "changes": insert(len, len, "x")}]}),
+        )
+        .await;
+    assert_eq!(a["accepted"], true, "{a}");
+    said(&c.event("site-page").await);
+    assert_eq!(state.lock().unwrap().0, 1);
+    let a = c
+        .request(json!({"t": "site", "path": "blog/posts/note.md"}))
+        .await;
+    assert_eq!(a["t"], "ok", "{a}");
+    let p = page(&mut c).await;
+    assert!(p["html"].is_string(), "{p}");
+    assert_eq!(state.lock().unwrap().0, 2);
 }
 
 /// The worker's program prepares once (`panda-site --prepare`, here made
