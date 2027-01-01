@@ -26,6 +26,10 @@ pandadown = { path = "../../../pandadown", features = ["taskpaper-regex"] }
 # the formatter (DESIGN, "Formatting"): panblack's `.panblack.yaml` and
 # guarantee on pandadown, a sibling folder too; GPL-2.0-or-later
 pandablack = { path = "../../../pandablack/crates/pandablack" }
+# a note's included files and CSV tables in its preview (DESIGN, "Included
+# files and CSV tables"): sibling folders too; BSD-3-Clause
+panclude = { path = "../../../panclude/rust" }
+csv-table = { path = "../../../csv-table" }
 ropey.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -1039,6 +1039,13 @@ const app: AppCommands = {
   // the sides (panels.ts, layout.ts) and the view's switches
   ...rightSidebar.commands(),
   "view.preview": togglePreview,
+  "view.refresh": () => {
+    const tab = current();
+    if (tab === null || previewSwitch.isAbsent) return false;
+    if (siteView.showing !== null) siteView.refresh();
+    else conn.request({ t: "render", path: tab.path, fresh: true }).catch((e: unknown) => status.say(e instanceof Error ? e.message : String(e)));
+    return true;
+  },
   "view.site": () => {
     if (!siteOffered()) return false;
     switchSite();

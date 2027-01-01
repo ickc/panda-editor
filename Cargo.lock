@@ -989,6 +989,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "csv-table"
+version = "0.1.0"
+dependencies = [
+ "panir",
+]
+
+[[package]]
 name = "ctr"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3234,15 +3241,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8dfa810b158f3ac364e5acd43ca4a6020a6e729d40c15ce1bed1d911237a52e5"
 
 [[package]]
+name = "panclude"
+version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+ "panir",
+]
+
+[[package]]
 name = "panda-core"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "csv-table",
  "flate2",
  "getrandom 0.4.3",
  "git2",
  "libz-sys",
  "log",
+ "panclude",
  "panda-gitmem",
  "panda-windows",
  "pandablack",

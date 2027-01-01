@@ -57,7 +57,7 @@ Rules of thumb behind the rest: good use with fewer features, so in doubt a feat
 ## Architecture
 
 ```
-engine     pandadown (Markdown to HTML, spans), panir (the tree), pandablack (the formatter)   sibling folders
+engine     pandadown (Markdown to HTML, spans), panir (the tree), pandablack (the formatter), panclude and csv-table (files and CSV in a note)   sibling folders
 core       crates/panda-core      library, documents, history, rendering, git: plain synchronous Rust
 carrier    crates/panda-server    HTTP and WebSocket over the core (`panda serve`, `panda open`)
 shells     crates/panda-app (macOS, Windows, Linux), crates/panda-ios (iOS, Android)   Tauri around the carrier, on the loopback address
@@ -454,7 +454,7 @@ The types are in `crates/panda-core/src/protocol.rs` and `ui/src/protocol.ts`; a
 | `push` | `path`, `version`, `updates` (`client`, `changes`) | `accepted`: `false` when `version` is not the document's, and nothing is applied |
 | `pull` | `path`, `version` | `version`, `updates` after the one given |
 | `close` | `path` | |
-| `render`, `style` | `path` | then a whole `rendered` or `styled` event, for a page that got a patch of one it does not have |
+| `render`, `style` | `path` | then a whole `rendered` or `styled` event, for a page that got a patch of one it does not have; `render` with `fresh`: made again, the included files read again, and sent as after a key |
 | `versions` | `path` | `versions` across the file's names, newest first: `n`, `path`, `time` (ms), `origin` (`opened`, `saved`, `disk`, `merged`, `restored`, `removed`, `renamed`), `size` |
 | `fetch` | `path`, `n` | `text`: that version's bytes exactly; a notebook's as its text |
 | `restore` | `path`, `n` | the current text is saved first, then the document becomes the version's bytes; a removed note is made again |
@@ -703,6 +703,41 @@ A filter is an ordinary one and declares nothing: the same program makes the pub
   Firefox takes longer to put many blocks in place at 5.5 MB (4 s, once, for a figure at the top).
 - Of the raw HTML that filters put into a page's head, the preview takes the `<style>`s and nothing else.
   The rest of their work is a note's HTML, which the preview trusts no more than any ("Security rules").
+
+## Included files and CSV tables
+
+The preview shows what a note takes from other files with [panclude](https://github.com/ickc/panclude)'s `include` attribute, and makes tables of [csv-table](https://github.com/ickc/csv-table)'s code blocks and divs.
+`includes.rs` in panda-core does both, with those repositories' own Rust libraries.
+
+- **In the core, on each top-level block, before it is written.**
+  The filters in the page's frame have no files, and a block's HTML still depends on no other block, so a patch stays small.
+  The filters' trees have the included content, so pandoc-xref numbers it.
+- **What is read**: any text in a code block, with panclude's `encoding`; in a div, Markdown by pandadown (pandoc's `markdown` as the library's own format), CSV and TSV.
+  A notebook or another format in a div is not: the preview says so in the element's place, and the Site view and pandoc do it.
+  A note's metadata, a notebook's cells and a TaskPaper outline include nothing in the preview.
+- **Only files of the library**, by `Library::resolve`: inside its folder as written and with links resolved, no hidden name, and the sizes that the library opens.
+  A file opened alone includes none.
+- **A restricted library gains nothing by it**: no program runs, nothing outside the folder is read, and what is included is shown under the same rules as the note's own text ("Security rules").
+- **1 MB of other files in a note at most** (`INCLUDED_MAX`), each counted as often as it is included, since files that include others twice double at each level.
+  What is past it is said.
+- **A key reads no file.** What was read is kept, as text and as blocks, until one of the files changes.
+- **A changed file refreshes the preview.**
+  Nothing more is watched for it: the library's watcher already tells of every file, and the core asks whether an open note has read it, by itself or through a file it includes, or has looked for it in vain.
+- **Refresh Preview** (`view.refresh`; Cmd-R, and F5, in the applications) reads the files again for where watching does not work (some network folders), as opening the note does; in the Site view it opens the view again, which builds the site again.
+  A browser keeps both keys, and loads the page again, which opens the note.
+
+**What it costs** (`cargo run --release -p panda-core --example includes_key`, the core's part of a key, 2027-01-01; a note of 150 paragraphs takes 0.3 ms):
+
+| the note includes | a key | its files read again |
+|---|---|---|
+| a CSV table of 50 rows | 0.3 ms | 0.3 ms |
+| ten of them | 0.8 ms | 0.7 ms |
+| a CSV table of 5,000 rows | 6 ms | 5 ms |
+| a CSV table of 27,500 rows (1 MB) | 45 ms | 45 ms |
+| Markdown, 20 KB | 0.4 ms | 0.9 ms |
+| 20 files, one in another | 0.4 ms | 0.5 ms |
+
+Asking whether a changed file is one of a note's takes 45 ns, and 1 µs with the 20 files.
 
 ## A key's time in a large document
 

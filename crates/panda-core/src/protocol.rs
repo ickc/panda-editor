@@ -73,10 +73,13 @@ pub enum Request {
     },
     /// The whole rendering of a followed document again (a `rendered`
     /// event to this connection): for a page that got a patch of a
-    /// rendering it does not have.
+    /// rendering it does not have. `fresh`: the preview is made again, the
+    /// files it includes read again, and sent as after a key.
     Render {
         id: u64,
         path: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fresh: bool,
     },
     /// All the tokens of a followed document's styling again (a `styled`
     /// event to this connection): for a page that got a patch of tokens it

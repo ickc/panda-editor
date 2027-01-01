@@ -215,6 +215,12 @@ export class SiteView {
     });
   }
 
+  /** The person asked for the page again (`view.refresh`): the view is
+   * started again, so the site is built again too. */
+  refresh(): void {
+    if (this.path !== null) this.start(this.path);
+  }
+
   /** The connection was lost: the server's view with it (the page asks
    * again once it is back: `show`). */
   lost(): void {

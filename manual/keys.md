@@ -112,6 +112,7 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 
 - Show Sidebar / Hide Sidebar
 - Show Preview / Hide Preview (Shift-Cmd-V)
+- Refresh Preview (Cmd-R)
 - Site View
 - Show Right Sidebar / Hide Right Sidebar (Option-Cmd-B)
 - Contents
@@ -328,6 +329,7 @@ There is no Panda menu and no Window menu; these items are only there:
 | View: show whitespace (on or off) |  |  | `view.whitespace` |
 | View: show or close the right sidebar | Option-Cmd-B | Ctrl-Alt-B | `view.right` |
 | View: show or hide the preview | Shift-Cmd-V | Ctrl-Shift-V | `view.preview` |
+| View: refresh the preview, and the files it includes | Cmd-R (app), F5 (app) | F5 (app) | `view.refresh` |
 | View: Site view or preview (a note or notebook of a para site) |  |  | `view.site` |
 | View: this note’s contents in the right sidebar (again: closed) |  |  | `view.contents` |
 | View: this note’s history in the right sidebar (again: closed) |  |  | `view.history` |

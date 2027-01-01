@@ -439,9 +439,12 @@ impl Conn {
                     doc.pull(id, version, &self.tx);
                 }
             }
-            Request::Render { id, path } => {
+            Request::Render { id, path, fresh } => {
                 if let Some(doc) = self.followed(id, &path) {
-                    doc.render_whole(id, &path, &self.tx);
+                    match fresh {
+                        true => doc.refresh(id, &self.tx),
+                        false => doc.render_whole(id, &path, &self.tx),
+                    }
                 }
             }
             Request::Style { id, path } => {
