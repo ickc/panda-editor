@@ -11,7 +11,7 @@
 
 import { expect, type Page } from "@playwright/test";
 
-import { docName, fromMenu, hrefOf, preview, summary, test, toEnd, writeDoc } from "./helpers";
+import { docName, expectOnDisk, fromMenu, hrefOf, preview, summary, test, toEnd, writeDoc } from "./helpers";
 
 /** A long document: sections with prose, tables, display formulas, code
  * and images of known height. Returns its text and each heading's line. */
@@ -341,6 +341,46 @@ test("the preview keeps its place through an edit above it", async ({ page }, in
   await expect(preview(page).locator("p", { hasText: "Added paragraph 29" })).toHaveCount(1);
   await settled(page);
   await expect.poll(top).toBeLessThan(3);
+});
+
+test("a click in the same frame as a change of the preview is a click; a selection the change moved is not", async ({ page }, info) => {
+  const name = docName(info, "follow-click-change");
+  const text = "# Clicks\n\nA first paragraph.\n\nA second one.\n\nThe end.\n";
+  writeDoc(name, text);
+  await page.goto(hrefOf(name));
+  const f = preview(page);
+  await expect(f.locator("p")).toHaveCount(3);
+  await settled(page);
+  // no frame of the page's until both have happened: the click, and a
+  // change of the file shown in the preview
+  await page.evaluate(() => {
+    const w = window as unknown as { letFrames: () => void };
+    const real = window.requestAnimationFrame;
+    const held: FrameRequestCallback[] = [];
+    window.requestAnimationFrame = (c) => held.push(c);
+    w.letFrames = () => {
+      window.requestAnimationFrame = real;
+      held.forEach((c) => real.call(window, c));
+    };
+  });
+  await f.locator("p", { hasText: "A second one" }).click({ delay: 60 });
+  writeDoc(name, `${text}\nAdded.\n`);
+  await expect(f.locator("p", { hasText: "Added." })).toHaveCount(1);
+  await expect(page.locator(".cm-content")).not.toBeFocused();
+  await page.evaluate(() => (window as unknown as { letFrames: () => void }).letFrames());
+  await expect(page.locator(".cm-content")).toBeFocused();
+  await page.keyboard.type("@");
+  await expect(page.locator(".cm-line", { hasText: "@A second one." })).toHaveCount(1);
+  await expectOnDisk(name, `${text}\nAdded.\n`.replace("A second", "@A second"));
+  // the paragraph clicked (the selection is in it) taken out by a change,
+  // the pointer still over the preview: the cursor stays where it is
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  writeDoc(name, `${text}\nAdded.\n`.replace("A second one.", "- now a list"));
+  await expect(f.locator("li", { hasText: "now a list" })).toHaveCount(1);
+  await page.waitForTimeout(500);
+  await page.keyboard.type("@");
+  await expect(page.locator(".cm-line", { hasText: "@" })).toHaveText(/^T@he end\.$/);
 });
 
 test("a click on a block puts the cursor at its first line; a link is followed", async ({ page }, info) => {
