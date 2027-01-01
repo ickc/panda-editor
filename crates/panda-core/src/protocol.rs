@@ -1940,7 +1940,6 @@ mod tests {
             r#"{"t":"kernel-disconnect","id":28,"path":"a/n.ipynb"}"#,
             r#"{"t":"kernel-shutdown","id":29,"path":"a/n.ipynb"}"#,
             r#"{"t":"kernel-run","id":30,"path":"a/n.ipynb","version":7,"all":true}"#,
-            r#"{"t":"kernel-run","id":37,"path":"a/n.ipynb","version":7,"at":3,"from":"above"}"#,
             r#"{"t":"trust","id":31,"trusted":true}"#,
             r#"{"t":"libraries","id":32}"#,
             r#"{"t":"switch","id":33,"library":"0a1b"}"#,
@@ -1963,6 +1962,7 @@ mod tests {
             r#"{"t":"copy-path","id":50,"path":"a","relative":true}"#,
             r#"{"t":"open-folder","id":51,"remote":true}"#,
             r#"{"t":"duplicate","id":52,"path":"a/c.md"}"#,
+            r#"{"t":"kernel-run","id":53,"path":"a/n.ipynb","version":7,"at":3,"from":"above"}"#,
         ];
         for (i, c) in cases.iter().enumerate() {
             let r = parse_request(c).unwrap();

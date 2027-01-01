@@ -482,7 +482,7 @@ The types are in `crates/panda-core/src/protocol.rs` and `ui/src/protocol.ts`; a
 | request | fields | answer |
 |---|---|---|
 | `kernel-connect` | `path`, `address`, `token`, `kernel` | `kernel`, or `kernels`, `default` and `wanted` for the person to choose, nothing being started |
-| `kernel-run` | `path`, `version`, `at` or `all` | `queued`; the notebook is saved first, and what runs is the source at that version |
+| `kernel-run` | `path`, `version`, `at` (with `from`: `above`, `below` or `here`) or `all` | `queued`; the notebook is saved first, and what runs is the source at that version |
 | `kernel-interrupt`, `-restart`, `-disconnect`, `-shutdown` | `path` | |
 | `git-base` | `path` | `git-commit`, `text` in the last commit |
 | `git-log` | `path`, `from` | `commits`, 50 a page, `next` |
