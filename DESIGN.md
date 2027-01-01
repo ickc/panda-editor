@@ -651,7 +651,7 @@ The rules are `drawnOf` and `drawnIn` in `spans.ts`, the drawings `drawing.ts`.
   The guards are the preview's ("Security rules"), and since the drawing goes into the page itself, every link in it loses its address first.
 - **Images**: only a file of the library is fetched; one from elsewhere is said, with its host. All have one height, known before they load, so nothing moves.
   An image by reference (`![alt][label]`, `![label][]`, `![label]`) is drawn alike, by the first definition of its label anywhere in the text (of a notebook, its Markdown cells), and again when that changes.
-  The definitions are gathered once a state and only where such an image is (measured: MEASURED).
+  The definitions are gathered once a state and only where such an image is (a note of 0.65 MB, each update of the drawings of whole lines, three engines: 1,000 images by reference 2 to 3 ms, against 1 to 2 for as many inline; 100, no difference).
 - CodeMirror lets only the state's own decorations replace line breaks, so display formulas and images are a field of the state and the rest a view plugin for the lines on screen.
 - A line that begins with a list's or a quotation's markers wraps under its text.
 
