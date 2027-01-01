@@ -151,9 +151,10 @@ test("the menus' commands: each one the page has, taken when the application ask
     return new Map<string, string>(rows);
   };
   const listed = await commandList();
-  // (the application's own block gives Cmd-Shift-T to tab.reopen, which a
-  // browser keeps for itself: shell.rs's test checks that one)
-  const applicationsKeys = new Set(["tab.reopen"]);
+  // (the application's own block gives Cmd-Shift-T to tab.reopen and Cmd-R
+  // to view.refresh, which a browser keeps for itself: shell.rs's test
+  // checks those)
+  const applicationsKeys = new Set(["tab.reopen", "view.refresh"]);
   // (the library switcher is offered only with an application around the
   // server, which this page's has not: switcher.spec.ts runs it, with its
   // key, Ctrl-R, the application's block's)

@@ -200,6 +200,7 @@ Panda's menu has it too ("Every command…"), and so does Help in the applicatio
 - [Keys and menus](keys.md): every command and its keys.
 - Coming from [VS Code or Zed](from-vs-code.md), from [a Markdown editor](from-markdown-editors.md), or from [any Mac application](from-mac.md).
 - [Numbers and references](references.md): figures, tables and equations numbered, and referred to by name.
+- [Other files in a note](including.md): a program's source, a part of a text or a CSV table, shown where the note names it.
 - [Plugins](plugins.md): more ways of writing, one library at a time.
 - [Settings](settings.md): fonts, sizes, light and dark.
 - [On Windows and Linux](windows-and-linux.md): the application there, and where it keeps things.

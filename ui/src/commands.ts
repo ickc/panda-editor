@@ -1480,7 +1480,7 @@ export function availableIn(name: string, kind: Kind): boolean {
   if (notebookOnly(name)) return kind === "notebook";
   // (a note made a notebook: "Save a copy as a notebook")
   if (name === "note.copy_notebook") return kind === "markdown";
-  if (name === "link.follow" || name === "view.preview" || name === "view.contents") return kind !== "text" && kind !== "csv";
+  if (name === "link.follow" || name === "view.preview" || name === "view.refresh" || name === "view.contents") return kind !== "text" && kind !== "csv";
   // (a notebook's Markdown cells are Markdown: lists, formats, tables)
   return kind === "markdown" || kind === "notebook" || !markdownOnly(name);
 }
@@ -1721,6 +1721,7 @@ export const TITLES: Readonly<Record<string, string>> = {
   "debug.report": "Save a report (for an issue)",
   "view.right": "View: show or close the right sidebar",
   "view.preview": "View: show or hide the preview",
+  "view.refresh": "View: refresh the preview, and the files it includes",
   "view.site": "View: Site view or preview (a note or notebook of a para site)",
   "view.contents": "View: this note’s contents in the right sidebar (again: closed)",
   "view.history": "View: this note’s history in the right sidebar (again: closed)",

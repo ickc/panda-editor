@@ -125,8 +125,9 @@ export type Request =
   | { t: "pull"; path: string; version: number }
   | { t: "close"; path: string }
   /** The whole rendering again, as a `rendered` event: for a page that got
-   * a patch of a rendering it does not have. */
-  | { t: "render"; path: string }
+   * a patch of a rendering it does not have. `fresh`: made again, with the
+   * files it includes read again, and sent as after a key. */
+  | { t: "render"; path: string; fresh?: boolean }
   /** All the tokens of the text's styling again, as a `styled` event: for a
    * page that got a patch of tokens it does not have. */
   | { t: "style"; path: string }

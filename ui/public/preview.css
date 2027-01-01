@@ -440,6 +440,7 @@ pre.nb-error {
   color: var(--seal);
 }
 .nb-cut,
+.panda-not-included,
 .nb-unshown {
   margin: 0.2rem 0;
   color: var(--muted);

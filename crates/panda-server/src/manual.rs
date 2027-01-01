@@ -30,6 +30,7 @@ pub const FILES: &[(&str, &[u8])] = files![
     "keys.md",
     "formatting.md",
     "from-vs-code.md",
+    "including.md",
     "from-markdown-editors.md",
     "from-mac.md",
     "windows-and-linux.md",

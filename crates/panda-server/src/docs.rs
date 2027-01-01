@@ -42,6 +42,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use panda_core::coordinated::Coordinated;
 use panda_core::files::{self, OpError};
 use panda_core::history::{self, History, LinkedNote, Origin};
+use panda_core::includes::Includes;
 use panda_core::notebook::Notebook;
 use panda_core::protocol::{
     Answer, CellShown, ErrorCode, FileEntry, FilterBy, KernelInfo, KernelState, LinkCount,
@@ -871,6 +872,9 @@ pub struct Doc {
     /// Told of the same as the renderer (`wake`): what follows the text
     /// beside the preview (the Site view: `site.rs`) waits on it.
     changes: tokio::sync::watch::Sender<()>,
+    /// What the preview has of other files (the renderer's; held while it
+    /// renders, and never with another lock taken inside).
+    includes: Mutex<Option<Includes>>,
 }
 
 #[derive(Clone)]
@@ -1117,6 +1121,7 @@ impl Docs {
             Some(doc) => {
                 // the fallback where watching does not work
                 doc.check_if_touched();
+                doc.refresh_if_reads(&[self.library().root().to_path_buf()]);
                 doc
             }
             None => {
@@ -1310,6 +1315,9 @@ impl Docs {
         let mut gone: Vec<String> = Vec::new();
         let mut folders: Vec<String> = Vec::new();
         let docs: Vec<Arc<Doc>> = lock(&self.open).values().cloned().collect();
+        for doc in &docs {
+            doc.refresh_if_reads(paths);
+        }
         for path in paths {
             let Ok(rel) = path.strip_prefix(&root) else {
                 continue;
@@ -2570,6 +2578,7 @@ impl Doc {
             io: Mutex::new(()),
             render: Notify::new(),
             changes: tokio::sync::watch::Sender::new(()),
+            includes: Mutex::new(None),
         });
         doc.shared.alive.fetch_add(1, Ordering::SeqCst);
         // (must run within the runtime: `open` runs on its blocking threads)
@@ -2758,6 +2767,31 @@ impl Doc {
             Some((version, r)) => tx.send(&whole(path, *version, r)),
             None => self.wake(),
         }
+    }
+
+    /// `render` with `fresh`: the preview made again, the files it includes
+    /// read again (DESIGN, "Included files and CSV tables"). What changed is
+    /// sent to every page that follows it. Call it off the async threads: it
+    /// waits for a rendering under way.
+    pub fn refresh(&self, id: u64, tx: &Outbox) {
+        if let Err((code, message)) = self.styled_kind() {
+            return tx.send(&Message::error(Some(id), code, message));
+        }
+        tx.send(&Message::ok(id, Answer::Done {}));
+        if let Some(f) = &mut *lock(&self.includes) {
+            f.refresh();
+        }
+        self.restyle();
+    }
+
+    /// [`Doc::refresh`], if the preview has any of these files (each may be
+    /// a folder, whose files changed).
+    fn refresh_if_reads(&self, paths: &[PathBuf]) {
+        match &mut *lock(&self.includes) {
+            Some(f) if f.reads(paths) => f.refresh(),
+            _ => return,
+        }
+        self.restyle();
     }
 
     /// `style`: all the styling's tokens again, to this connection (a
@@ -4086,7 +4120,7 @@ impl Doc {
                 s.shown = shown.clone();
             }
             let path = self.key();
-            let (shared, file) = (self.shared.clone(), self.file());
+            let (this, shared, file) = (self.clone(), self.shared.clone(), self.file());
             let r = match tokio::task::spawn_blocking(move || {
                 let r = match (layout, shown) {
                     (Some(layout), Some(shown)) => {
@@ -4110,7 +4144,14 @@ impl Doc {
                     _ => {
                         let site = Numbers::of(&shared.library, &file, extensions);
                         let plugins = shared.plugins_for(&file);
-                        render::render_note(&text, extensions, site.as_ref(), &plugins)
+                        let files = &mut *lock(&this.includes);
+                        if !files.as_ref().is_some_and(|f| f.is_of(&file)) {
+                            *files = Includes::new(&shared.library, &file, extensions)
+                                .inspect_err(|e| eprintln!("panda: no includes: {e}"))
+                                .ok();
+                        }
+                        let files = files.as_mut().map(|f| (&shared.library, f));
+                        render::render_note(&text, extensions, site.as_ref(), &plugins, files)
                     }
                 };
                 render::with_inner(r, &anchors)

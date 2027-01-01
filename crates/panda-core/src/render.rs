@@ -6,6 +6,8 @@ pub use pandadown::Extensions;
 use pandadown::Options;
 use pandadown::panir::{Block, Meta, MetaValue, Pandoc};
 
+use crate::includes::{Includes, Step};
+use crate::library::Library;
 use crate::site::Numbers;
 
 /// The format every library reads unless its settings say otherwise.
@@ -296,12 +298,19 @@ pub fn render(text: &str, extensions: Extensions) -> Rendered {
 /// `plugins`: the filters of the library's plugins that every note goes
 /// through (DESIGN, "Plugins"), before pandoc-xref, so that it numbers what
 /// they make; none in a site, whose own filters say what its pages are.
+///
+/// `files`: the library and what the note includes of it, whose files are
+/// then in the note's HTML and trees, as its CSV tables are ([`includes`]).
+///
+/// [`includes`]: crate::includes
 pub fn render_note(
     text: &str,
     extensions: Extensions,
     site: Option<&Numbers>,
     plugins: &[String],
+    files: Option<(&Library, &mut Includes)>,
 ) -> Rendered {
+    let mut step = Step::new(text, files);
     let mut run = plugins.to_vec();
     let opts = Options::new(extensions);
     let mut head = None;
@@ -319,8 +328,10 @@ pub fn render_note(
         if asked {
             head = Some(meta_json(meta));
         }
+        step.meta(meta);
         let trees = &mut trees;
         move |blocks: &mut Vec<Block>| {
+            step.block(blocks);
             if asked {
                 trees.push(tree_json(blocks));
             }
@@ -677,7 +688,7 @@ mod tests {
     #[test]
     fn title_block_first() {
         let text = "---\ntitle: The *words*\nsubtitle: what they mean\nauthor:\n- Ann\n- Bo & Co\ndate: 2026-12-02\n---\n\n# One\n\nText.\n";
-        let r = render_note(text, default_extensions(), None, &[]);
+        let r = render_note(text, default_extensions(), None, &[], None);
         assert_eq!(
             r.piece(0).0,
             "<header id=\"title-block-header\">\n<h1 class=\"title\">The <em>words</em></h1>\n<p class=\"subtitle\">what they mean</p>\n<p class=\"author\">Ann</p>\n<p class=\"author\">Bo &amp; Co</p>\n<p class=\"date\">2026-12-02</p>\n</header>"
@@ -696,13 +707,14 @@ mod tests {
             default_extensions(),
             None,
             &[],
+            None,
         );
         assert!(r.html.starts_with("<header id=\"title-block-header\">\n<h1 class=\"title\">T</h1>\n<p class=\"author\">Ann</p>\n</header>\n<p>x</p>"), "{}", r.html);
         assert_eq!(
             &r.blocks[..6],
             &[r.piece(0).0.encode_utf16().count() as u32, 1, 3, 9, 1, 0]
         );
-        let r = render_note("% T\n% Ann\n\nx\n", default_extensions(), None, &[]);
+        let r = render_note("% T\n% Ann\n\nx\n", default_extensions(), None, &[], None);
         assert!(
             r.html
                 .starts_with("<header id=\"title-block-header\">\n<h1 class=\"title\">T</h1>"),
@@ -710,7 +722,13 @@ mod tests {
             r.html
         );
         // a header with only its title, and nothing after it
-        let r = render_note("---\ntitle: T\n---\n", default_extensions(), None, &[]);
+        let r = render_note(
+            "---\ntitle: T\n---\n",
+            default_extensions(),
+            None,
+            &[],
+            None,
+        );
         assert!(r.html.starts_with("<header"), "{}", r.html);
     }
 
@@ -727,7 +745,7 @@ mod tests {
             "\n\nx\n",
         ] {
             assert_eq!(
-                render_note(text, default_extensions(), None, &[]),
+                render_note(text, default_extensions(), None, &[], None),
                 render(text, default_extensions()),
                 "{text:?}"
             );
@@ -1091,10 +1109,10 @@ mod tests {
             for kb in [100, 500, 1500] {
                 let text = make(kb);
                 let ext = default_extensions();
-                let r = render_note(&text, ext, None, &[]);
+                let r = render_note(&text, ext, None, &[], None);
                 let anchors = crate::style::styling(&text, ext).anchors;
                 let t_render = time(&|| {
-                    render_note(&text, ext, None, &[]);
+                    render_note(&text, ext, None, &[], None);
                 });
                 let t_style = time(&|| {
                     crate::style::styling(&text, ext);
@@ -1110,7 +1128,7 @@ mod tests {
                 let mut next = text.clone();
                 next.insert(mid, 'z');
                 let new = with_inner(
-                    render_note(&next, ext, None, &[]),
+                    render_note(&next, ext, None, &[], None),
                     &crate::style::styling(&next, ext).anchors,
                 );
                 let key = patch(&full, &new)
@@ -1141,7 +1159,7 @@ mod tests {
             }
             println!("{what}: {:.0} ms", t.elapsed().as_secs_f64() * 200.0);
         };
-        let r = render_note(&text, ext, None, &[]);
+        let r = render_note(&text, ext, None, &[], None);
         let trees = r.filtered.as_ref().unwrap().trees.iter();
         println!(
             "{} pieces, {} KB of HTML, {} KB of trees",
@@ -1150,10 +1168,10 @@ mod tests {
             trees.map(String::len).sum::<usize>() / 1000
         );
         time("rendered without", &|| {
-            drop(render_note(&plain, ext, None, &[]))
+            drop(render_note(&plain, ext, None, &[], None))
         });
         time("rendered with", &|| {
-            drop(render_note(&text, ext, None, &[]))
+            drop(render_note(&text, ext, None, &[], None))
         });
         time("styled", &|| drop(crate::style::styling(&text, ext)));
         let other = r.clone();
@@ -1177,7 +1195,7 @@ mod tests {
         let ext = default_extensions();
         let plugins = ["ab/list-table".to_string()];
         let run = |text: &str, plugins: &[String]| {
-            render_note(text, ext, None, plugins)
+            render_note(text, ext, None, plugins, None)
                 .filtered
                 .map(|f| (f.run, f.trees.len()))
         };
@@ -1187,8 +1205,8 @@ mod tests {
         assert_eq!(both.0, ["ab/list-table", "pandoc-xref"]);
         // the HTML is the note's without them
         assert_eq!(
-            render_note("x\n", ext, None, &plugins).html,
-            render_note("x\n", ext, None, &[]).html
+            render_note("x\n", ext, None, &plugins, None).html,
+            render_note("x\n", ext, None, &[], None).html
         );
     }
 
@@ -1200,7 +1218,8 @@ mod tests {
         let ext = extensions(DEFAULT_FORMAT).unwrap();
         let rest =
             "![b](b.png){#fig:b}\n\nSee @fig:b.\n\n\\begin{center} a \\end{center}\n\nn^[x]\n";
-        let of = |head: &str, body: &str| render_note(&format!("{head}{body}"), ext, None, &[]);
+        let of =
+            |head: &str, body: &str| render_note(&format!("{head}{body}"), ext, None, &[], None);
         let head = "---\ntitle: T\nxref: {within: section}\n---\n\n";
         let before = of(head, rest);
         let f = before.filtered.clone().unwrap();

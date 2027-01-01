@@ -35,6 +35,9 @@ text = "A tour"
 href = "words.md"
 text = "The words"
 [[nav]]
+href = "including.md"
+text = "Other files in a note"
+[[nav]]
 href = "keys.md"
 text = "Keys and menus"
 [[nav]]

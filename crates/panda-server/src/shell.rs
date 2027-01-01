@@ -415,7 +415,9 @@ fn run(
 /// else to open: Cmd-W is not the page's there, so File > Close Tab closes
 /// its window at once. Ctrl-R is the library switcher's
 /// (`library.switch`: VS Code's Open Recent key, on every platform; DESIGN,
-/// "The library switcher"), which a browser keeps for reloading the page.
+/// "The library switcher"), which a browser keeps for reloading the page;
+/// so it keeps Cmd-R and F5, which refresh the preview here (`view.refresh`:
+/// DESIGN, "Included files and CSV tables").
 /// Cmd-1 to Cmd-8 show the tab of that number and Cmd-9 the last
 /// (`tab.show_last`): Safari's, Chrome's and Firefox's rule for their own
 /// tabs, which keep the keys in a browser (Ctrl-1 to
@@ -436,6 +438,8 @@ pub fn keys(lone: bool) -> Vec<KeyBlock> {
             bind("secondary-shift-[", Some("tab.previous")),
             bind("secondary-shift-t", Some("tab.reopen")),
             bind("ctrl-r", Some("library.switch")),
+            bind("cmd-r", Some("view.refresh")),
+            bind("f5", Some("view.refresh")),
             bind("secondary-1", Some("tab.show_1")),
             bind("secondary-2", Some("tab.show_2")),
             bind("secondary-3", Some("tab.show_3")),
@@ -2192,7 +2196,8 @@ mod tests {
         assert_eq!(bound("secondary-9"), Some(Some("tab.show_last".into())));
         // (Cmd-N, Cmd-O and Shift-Cmd-W are the menus' alone; Ctrl-1 to
         // Ctrl-9 the page's own on an Apple keyboard: keymap.ts)
-        assert_eq!(k[0].bindings.len(), 18);
+        assert_eq!(bound("cmd-r"), Some(Some("view.refresh".into())));
+        assert_eq!(k[0].bindings.len(), 20);
     }
 
     #[test]

@@ -76,6 +76,8 @@ function placeBlock(manager) {
 // main.ts, which cannot be imported here: they are TITLES' names)
 const app = Object.fromEntries(Object.keys(TITLES).map((n) => [n, () => true]));
 const shell = shellBlock();
+// (Cmd is no key to press with on the other keyboards: Windows's own)
+const shellElsewhere = { bindings: Object.fromEntries(Object.entries(shell.bindings).filter(([k]) => !/\bcmd-/.test(k))) };
 const [finder, explorer, otherManager] = ["Finder", "Explorer", "Other"].map(placeBlock);
 for (const [key, command] of [shell, finder, explorer, otherManager].flatMap((b) => Object.entries(b.bindings))) {
   if (command !== null && !(command in TITLES)) throw new Error(`shell.rs binds ${key} to ${command}, which has no title`);
@@ -92,8 +94,8 @@ function keysFor(apple, blocks) {
 const mac = keysFor(true, defaults(true));
 const other = keysFor(false, defaults(false));
 const macApp = keysFor(true, [...defaults(true), shell, finder]);
-const windowsApp = keysFor(false, [...defaults(false), shell, explorer]);
-const linuxApp = keysFor(false, [...defaults(false), shell, otherManager]);
+const windowsApp = keysFor(false, [...defaults(false), shellElsewhere, explorer]);
+const linuxApp = keysFor(false, [...defaults(false), shellElsewhere, otherManager]);
 
 /** The keys of `name` in a cell: those of every page, then those only the
  * applications add, marked (and by the system, where it is one's). */

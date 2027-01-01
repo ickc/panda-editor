@@ -17,6 +17,7 @@ pub mod git;
 pub mod git_export;
 pub mod history;
 pub mod images;
+pub mod includes;
 pub mod keymap;
 pub mod kind;
 pub mod library;

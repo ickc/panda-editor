@@ -105,6 +105,7 @@ Characters of no width (a zero-width space, a word joiner, a byte-order mark) ar
 : The pane beside the editor that shows the note as it reads, drawn by pandoc's rules.
   It is not a view: a note shown as text keeps it.
   It follows the cursor as you write, unless you turn "Reading follows writing" off in Panda's menu.
+  It shows [other files that the note includes, and CSV tables](including.md) too.
 
 ## A para site
 
