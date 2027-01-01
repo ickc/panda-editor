@@ -59,6 +59,7 @@ Changing the view changes how the file is drawn, nothing else: it is the same fi
 **Document**
 : The text styled as you type it.
   Headings are larger, the Markdown marks hide when the cursor is away from them, and formulas and pictures are drawn in place.
+  A picture is drawn when it is alone on its line, written `![text](file.png)` or by reference (`![text][name]`, with `[name]: file.png` anywhere in the note).
   Notes, outlines and notebooks open as documents.
 
 **Table**

@@ -139,7 +139,7 @@ const NAMES = [
   "heading-1", "emphasis", "strong", "code", "link", "link-text", "link-destination", "image", "autolink",
   "heading-marker", "emphasis-marker", "code-marker", "link-marker", "escape", "block-quote", "quote-marker",
   "wikilink", "list-marker", "task-marker", "thematic-break", "inline-math", "display-math", "math-marker",
-  "table",
+  "table", "link-label",
 ];
 const N = (name) => NAMES.indexOf(name) + 1;
 
@@ -369,8 +369,8 @@ test("a formula is drawn from what is between its delimiters", () => {
   assert.deepEqual(drawnOf([[0, 3, "inline-math"]], null), []);
 });
 
-test("an image with a destination of its own is drawn", () => {
-  // `![alt](pic.png)`, `![](p)` and `![i][r]`
+test("an image is drawn by its own destination or its definition's label", () => {
+  // `![alt](pic.png)`, `![](p)` and `![i]` (an image by reference)
   const spans = [
     [0, 15, "image"],
     [0, 2, "link-marker"],
@@ -391,10 +391,22 @@ test("an image with a destination of its own is drawn", () => {
     [26, 27, "link-marker"],
   ];
   assert.deepEqual(drawnOf(spans, null), [
-    { kind: "image", from: 0, to: 15, destination: [7, 14], text: [2, 5] },
-    { kind: "image", from: 16, to: 22, destination: [20, 21], text: null },
+    { kind: "image", from: 0, to: 15, destination: [7, 14], label: null, text: [2, 5] },
+    { kind: "image", from: 16, to: 22, destination: [20, 21], label: null, text: null },
+    { kind: "image", from: 23, to: 30, destination: null, label: [25, 26], text: [25, 26] },
   ]);
-  assert.deepEqual(drawnOf(spans, 15).length, 1);
+  // `![i][r]`: the label after the description
+  const full = [
+    [0, 7, "image"],
+    [0, 2, "link-marker"],
+    [2, 3, "link-text"],
+    [3, 4, "link-marker"],
+    [4, 5, "link-marker"],
+    [5, 6, "link-label"],
+    [6, 7, "link-marker"],
+  ];
+  assert.deepEqual(drawnOf(full, null), [{ kind: "image", from: 0, to: 7, destination: null, label: [5, 6], text: [2, 3] }]);
+  assert.deepEqual(drawnOf(spans, 15).length, 2);
 });
 
 test("the spans of some styles, all of them", () => {

@@ -486,6 +486,9 @@ export interface Drawing extends Places {
   formulas: Map<number, Formula>;
   /** `imageBase`'s. */
   base: string;
+  /** Where the destination of the definition of the label written at
+   * `from`..`to` (of the spans) is, if the text has one. */
+  definedAt(label: readonly [number, number]): readonly [number, number] | undefined;
 }
 
 /** Whether `from`..`to` is all there is on its lines (but for spaces);
@@ -551,7 +554,14 @@ export function drawBlock(
     const widget = new MathWidget(f, true, lines.lines, math.generation);
     return { range: Decoration.replace({ widget, block: true }).range(lines.from, lines.to), to: lines.to };
   }
-  const destination = x.doc.sliceString(x.startOf(d.destination[0]), x.endOf(d.destination[1]));
+  // (`[alt]()` has no destination and refers to nothing)
+  if (d.destination === null && d.text !== null) {
+    const after = x.endOf(d.text[1]);
+    if (x.doc.sliceString(after, after + 2) === "](") return null;
+  }
+  const at = d.destination ?? x.definedAt(d.label!);
+  if (at === undefined) return null;
+  const destination = x.doc.sliceString(x.startOf(at[0]), x.endOf(at[1]));
   const text = d.text === null ? "" : x.doc.sliceString(x.endOf(d.text[0]), x.startOf(d.text[1]));
   const widget = new ImageWidget(destination, text, x.base);
   return { range: Decoration.replace({ widget, block: true }).range(lines.from, lines.to), to: lines.to };

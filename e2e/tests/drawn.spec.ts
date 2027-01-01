@@ -229,6 +229,48 @@ test("an image alone on its line is drawn, at one height", async ({ page }, info
   expect(readDoc(name).toString()).toBe(text);
 });
 
+test("an image by reference is drawn by its definition, and follows it", async ({ page }, info) => {
+  const name = docName(info, "drawn-reference");
+  const dir = name.replace(/[^/]*$/, "");
+  const [box, wide] = [`${info.project.name}-ref-box.svg`, `${info.project.name}-ref-wide.svg`];
+  writeDoc(dir + box, SVG);
+  writeDoc(dir + wide, SVG.replace('width="240"', 'width="300"'));
+  const text = [
+    "![A grey box][Fig  One]",
+    "",
+    "![fig one][]",
+    "",
+    "![Fig one]",
+    "",
+    "![no definition][nowhere]",
+    "",
+    "![far][away]",
+    "",
+    "text",
+    "",
+    `[fig one]: ${box}`,
+    "[away]: https://example.org/x.png",
+    "",
+  ].join("\n");
+  await open(page, name, text);
+  const images = page.locator(".cm-content > .pd-image");
+  await expect(images).toHaveCount(4);
+  const widths = () => images.locator("img").evaluateAll((all) => all.map((i) => (i as HTMLImageElement).naturalWidth));
+  await expect.poll(widths).toEqual([240, 240, 240]);
+  await expect(images.nth(0).locator(".pd-caption")).toHaveText("A grey box");
+  await expect(images.nth(3).locator(".pd-missing")).toContainText("example.org");
+  // no definition: as typed
+  await expect(page.locator(".cm-content .cm-line", { hasText: "nowhere" })).toHaveText("![no definition][nowhere]");
+
+  // the definition changed, far from the images: they follow
+  await page.locator(".cm-content .cm-line", { hasText: "[fig one]:" }).click();
+  await page.keyboard.press("End");
+  for (let k = 0; k < box.length; k++) await page.keyboard.press("Backspace");
+  await page.keyboard.type(wide);
+  await expect.poll(widths).toEqual([300, 300, 300]);
+  await expectOnDisk(name, text.replace(`[fig one]: ${box}`, `[fig one]: ${wide}`));
+});
+
 /** A long document: every section a heading and prose with a formula in
  * it; every fourth a formula on lines of its own; every sixth an image. */
 function longDoc(sections: number, image: string): string {

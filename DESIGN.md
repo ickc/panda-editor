@@ -650,6 +650,8 @@ The rules are `drawnOf` and `drawnIn` in `spans.ts`, the drawings `drawing.ts`.
   TeX being typed often does not stand, so the last drawing that did stays, dimmed, with MathJax's reason.
   The guards are the preview's ("Security rules"), and since the drawing goes into the page itself, every link in it loses its address first.
 - **Images**: only a file of the library is fetched; one from elsewhere is said, with its host. All have one height, known before they load, so nothing moves.
+  An image by reference (`![alt][label]`, `![label][]`, `![label]`) is drawn alike, by the first definition of its label anywhere in the text (of a notebook, its Markdown cells), and again when that changes.
+  The definitions are gathered once a state and only where such an image is (measured: MEASURED).
 - CodeMirror lets only the state's own decorations replace line breaks, so display formulas and images are a field of the state and the rest a view plugin for the lines on screen.
 - A line that begins with a list's or a quotation's markers wraps under its text.
 

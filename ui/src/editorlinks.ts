@@ -17,7 +17,7 @@ import { EditorView, keymap, showTooltip, type Tooltip, type TooltipView } from 
 import { rankPaths } from "./match";
 import { dirOf, hrefOfDestination, markdownLink } from "./paths";
 import type { LinkClick } from "./preview";
-import { definitionsIn, linkAt, normalLabel, spansIn } from "./spans";
+import { definitionsByLabel, linkAt, normalLabel, spansIn } from "./spans";
 import { syntaxOf } from "./styling";
 import { shownName } from "./tree";
 
@@ -59,8 +59,8 @@ export function linkAtPos(state: EditorState, pos: number): { link: EditorLink; 
         break;
       }
       const label = normalLabel(written);
-      const d = definitionsIn(syn.table, syn.names).find((x) => normalLabel(text(x.label)) === label);
-      link = d === undefined ? { none: `no definition of [${written}]` } : { href: hrefOfDestination(text(d.destination)), wikilink: false };
+      const d = definitionsByLabel(syn.table, syn.names, (a, b) => text([a, b])).get(label);
+      link = d === undefined ? { none: `no definition of [${written}]` } : { href: hrefOfDestination(text(d)), wikilink: false };
       break;
     }
   }

@@ -337,12 +337,15 @@ export type Drawn =
   | { kind: "quote"; from: number; to: number }
   /** a formula; `tex` is what is between its delimiters */
   | { kind: "math"; from: number; to: number; display: boolean; tex: readonly [number, number] }
-  /** an image with a destination of its own; `text` its description */
+  /** an image; `text` its description. Its destination is its own, or,
+   * by reference (`![alt][label]`, `![label][]`, `![label]`), that of the
+   * definition of the label at `label` */
   | {
       kind: "image";
       from: number;
       to: number;
-      destination: readonly [number, number];
+      destination: readonly [number, number] | null;
+      label: readonly [number, number] | null;
       text: readonly [number, number] | null;
     };
 
@@ -385,17 +388,16 @@ export function drawnOf(t: SpanTable, names: readonly string[], i: number): Draw
       return { kind: "math", from, to, display: name(i) === "display-math", tex: [t.end[a!]!, t.start[b!]!] };
     }
     case "image": {
-      // (an image by reference has its destination elsewhere: as typed)
-      const destination = childrenOf(t, names, i, "link-destination")[0];
-      if (destination === undefined) return null;
-      const text = childrenOf(t, names, i, "link-text")[0];
-      return {
-        kind: "image",
-        from,
-        to,
-        destination: [t.start[destination]!, t.end[destination]!],
-        text: text === undefined ? null : [t.start[text]!, t.end[text]!],
+      const place = (n: string) => {
+        const j = childrenOf(t, names, i, n)[0];
+        return j === undefined ? null : ([t.start[j]!, t.end[j]!] as const);
       };
+      const destination = place("link-destination");
+      const text = place("link-text");
+      // (`[label]`, or for `[label][]` and `[label]` the description)
+      const label = destination === null ? (place("link-label") ?? text) : null;
+      if (destination === null && label === null) return null;
+      return { kind: "image", from, to, destination, label, text };
     }
     default:
       return null;
@@ -491,6 +493,22 @@ export function definitionsIn(t: SpanTable, names: readonly string[]): { label: 
     if (name(i - 1) !== "link-definition-marker" || name(i + 1) !== "link-definition-marker") continue;
     if (name(i + 2) !== "link-destination" || t.parent[i + 2] !== t.parent[i]) continue;
     out.push({ label: [t.start[i]!, t.end[i]!], destination: [t.start[i + 2]!, t.end[i + 2]!] });
+  }
+  return out;
+}
+
+/** Each label's destination's place, of the definitions in a table: the
+ * first definition of a label is the one that counts. `read` gives a
+ * label's text. */
+export function definitionsByLabel(
+  t: SpanTable,
+  names: readonly string[],
+  read: (from: number, to: number) => string,
+): Map<string, readonly [number, number]> {
+  const out = new Map<string, readonly [number, number]>();
+  for (const d of definitionsIn(t, names)) {
+    const label = normalLabel(read(d.label[0], d.label[1]));
+    if (!out.has(label)) out.set(label, d.destination);
   }
   return out;
 }
