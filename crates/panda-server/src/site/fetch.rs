@@ -39,6 +39,8 @@ pub struct Package {
 /// the same release): the two change together.
 pub const PANDOC: Package = Package {
     url: "https://prefix.dev/pandoc-forge/noarch/libpandoc-wasm-0.1.1-pandoc3_15_pandoc_forge_0.conda",
+    // TODO: the released package's two, known once it is on the channel.
+    // Until then every fetch fails, in words (`the_package_is_pinned`).
     size: 0,
     sha256: "",
     file: "share/libpandoc/libpandoc.wasm",
@@ -444,6 +446,16 @@ mod tests {
         Fetcher::new(p, cache).ready(LIMIT, &|_| ()).unwrap();
         assert_eq!(asked.load(Ordering::SeqCst), 2);
         assert_eq!(std::fs::read(f.path()).unwrap(), WASM);
+    }
+
+    #[test]
+    fn the_package_is_pinned() {
+        let p = PANDOC;
+        for sha in [p.sha256, p.file_sha256] {
+            let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+            assert!(sha.len() == 64 && sha.bytes().all(hex), "{sha:?}");
+        }
+        assert!(p.size > 10_000_000, "{}", p.size);
     }
 
     /// The libpandoc fetched is the one the other builds carry.

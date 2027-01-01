@@ -1986,12 +1986,12 @@ So in the build `site-store`, para runs in the application's process and **pando
     The digest is checked before anything is unpacked, and the wasm's own after.
     A new libpandoc changes the constants with `scripts/libpandoc.sh`.
   - **Kept in the caches' folder**, written beside its place and renamed into it; the files of other versions, and what a crash left half written, are then removed.
-    The kept file's digest is looked at once a process, before its first use: DIGEST_COST, beside the 2 to 3 s that compiling takes.
+    The kept file's digest is looked at once a process, before its first use: 28 ms for its 62 MB on a desktop (37 ms the first time), beside the 2 to 3 s that compiling takes.
     Without it, a damaged file would fail at every start, with nothing the person could do.
   - **What failed is said in place of the page**: the server not reached, the file not there, the download broken off, another file than the one expected, the disk full.
     Beside it is **Retry**. Nothing else tries again but choosing the Site view anew: not typing, and no timer.
   - **Once for the process**, whose windows are each a library with a server of its own: a second Site view waits for the first one's fetch and has its answer.
-  - There is no progress bar, no mirror and no resuming: it is one download of SIZE_MB MB.
+  - There is no progress bar, no mirror and no resuming: it is one download of about 17 MB.
 
 # Words, tests and releases
 
