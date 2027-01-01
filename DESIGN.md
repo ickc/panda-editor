@@ -1978,6 +1978,7 @@ Known: WebKit opens a connection, with no request, for `<link rel=preconnect>`; 
 ### The frame's messages
 
 The site's scripts run beside Panda's and can post anything, so the page takes a message only from the frame's window, with the origin `"null"`, in one of a few checked shapes (`sitemsg.ts`), believes nothing the site could not say of itself, and follows a link only on the person's click.
+Where the browser tells of no click, the link is not followed and the page says so, once for each page loaded, so that a script cannot fill the status line.
 
 ### The macOS application's worker and libpandoc
 

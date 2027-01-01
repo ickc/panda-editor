@@ -139,6 +139,9 @@ export class SiteView {
   private next: string | null = null;
   /** Whether the frame said it is ready. */
   private ready = false;
+  /** A link with no click by the person was told of, for the page loaded:
+   * said once a page, so that a script cannot fill the status line. */
+  private unclicked = false;
   /** The newest page not yet handed to the frame. */
   private latest: { version: number; html: string } | null = null;
   /** The frame's scroll position, as it last said. */
@@ -339,6 +342,7 @@ export class SiteView {
   private load(page: Loaded, again: boolean): void {
     this.loaded = page;
     this.ready = false;
+    this.unclicked = false;
     this.latest = null;
     this.how = "load";
     this.restoreTop = again ? this.top : null;
@@ -394,6 +398,7 @@ export class SiteView {
     const l = this.loaded;
     if (at === undefined || l === null) return;
     this.ready = false;
+    this.unclicked = false;
     this.latest = null;
     this.siteAt = new Map();
     this.restoreTop = at.top > 0 ? at.top : null;
@@ -452,8 +457,11 @@ export class SiteView {
         if (this.walked.length > 0) return;
         if (m.full) {
           // (the frame could not put it in by its blocks: loaded again)
+          // (a script can say so too: not a new page for `unclicked`)
           const l = this.loaded;
+          const unclicked = this.unclicked;
           if (l !== null) this.load(l, true);
+          this.unclicked = unclicked;
           return;
         }
         this.refreshed();
@@ -491,7 +499,12 @@ export class SiteView {
     // followed only at the person's click (the site's scripts can post a
     // link too), where the browser says so
     const ua = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
-    if (ua !== undefined && !ua.isActive) return;
+    if (ua !== undefined && !ua.isActive) {
+      // (a click the browser did not count; or a script's link: once)
+      if (!this.unclicked) this.hooks.say("Not followed: the browser did not tell of a click on the link. Click it again.");
+      this.unclicked = true;
+      return;
+    }
     const l = this.loaded;
     if (l === null) return;
     const target = linkTarget(href, new URL(l.frame, location.origin).href);

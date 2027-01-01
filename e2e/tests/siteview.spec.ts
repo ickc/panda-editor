@@ -523,6 +523,49 @@ test.describe("the Site view", () => {
     await expect(site(page).locator("body")).toContainText("The other note", { timeout: 60_000 });
   });
 
+  test("a link with no click that the browser counts is not followed: said once for a page", async ({ page, context }, info) => {
+    test.setTimeout(150_000);
+    const engine = info.project.name;
+    const server = own("restricted");
+    const notes = writeSite(server.library, `unclicked-${engine}`, { a: SECTIONS, other: OTHER });
+    // (Playwright's clicks count, and its `evaluate` too: the page's flag is the test's)
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "userActivation", { value: { isActive: false, hasBeenActive: true }, writable: true, configurable: true });
+    });
+    await openAt(page, server.url, notes["a"]!);
+    if ((await page.locator("body").getAttribute("data-site")) !== "on") await chooseSite(page, "Intro text.");
+    else await expect(site(page).locator("body")).toContainText("Intro text.", { timeout: 60_000 });
+    // every time it is said, counted
+    await page.evaluate(() => {
+      const w = window as unknown as { said: number };
+      w.said = 0;
+      new MutationObserver((all) => {
+        for (const m of all) for (const n of m.addedNodes) if ((n.textContent ?? "").includes("did not tell of a click")) w.said++;
+      }).observe(document.querySelector("#notice")!, { childList: true, subtree: true });
+    });
+    const said = () => page.evaluate(() => (window as unknown as { said: number }).said);
+    const other = site(page).locator("a", { hasText: "the other note" });
+    await other.click();
+    await expect(page.locator('#notice [data-kind="answer"]')).toContainText("Not followed: the browser did not tell of a click on the link.");
+    const first = await said();
+    expect(first).toBeGreaterThan(0);
+    // a script's links, and a page it asks to have loaded again: no more words
+    await siteEval(page, () => {
+      for (let i = 0; i < 20; i++) parent.postMessage({ panda: "link", href: "https://example.org/script" }, "*");
+      parent.postMessage({ panda: "shown", version: 0, full: true }, "*");
+    });
+    await expect(site(page).locator("body")).toContainText("Intro text.", { timeout: 60_000 });
+    await other.click();
+    await page.waitForTimeout(500);
+    expect(await said()).toBe(first);
+    expect(await editorDoc(page)).toContain("Intro text.");
+    expect(context.pages()).toHaveLength(1);
+    // (the browser counts the next click)
+    await page.evaluate(() => Object.assign(navigator, { userActivation: { isActive: true } }));
+    await other.click();
+    await expect.poll(() => editorDoc(page), { timeout: 20_000 }).toContain("The other note");
+  });
+
   test("a notebook: the page the site's build made of it, as saved; its blocks, its headings, a link to it, a draft", async ({ page }, info) => {
     test.setTimeout(150_000);
     const server = own("restricted");
