@@ -456,6 +456,9 @@ fn linked_at(lib: &Path) -> Remote {
         &root,
         &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()],
     );
+    // (git's maintenance, started in the background by a push, may pack
+    // its objects while a clone copies them)
+    git(&bare, &["config", "maintenance.auto", "false"]);
     git(lib, &["init", "-q", "-b", "main"]);
     ident(lib, "Server");
     git(lib, &["add", "-A"]);
