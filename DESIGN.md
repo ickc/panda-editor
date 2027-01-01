@@ -1054,6 +1054,10 @@ On the iPhone and the iPad (`crates/panda-ios/src/remote.rs`; `Setup::one_window
 Each opens and closes by itself, and an empty side is closed rather than explained.
 Contents lists the headings the core read (`styled`'s `headings`).
 
+- **A formula in a heading is drawn in its entry** by the editor's renderer (`drawing.ts`'s `math`: MathJax, loaded only once a text has a formula to draw).
+  Where the formulas are is the spans', not a search for `$`.
+  Its source shows until it is drawn, and when it fails; the drawing is held to the line's height; the entry's name stays the heading's words.
+  An entry whose heading did not change keeps its drawing, moved with it.
 - **The folds are kept across a reload** as what the page remembers (`folds`, a library's).
   A heading is known by the path of headings' words to it, with a count for those alike: one renamed or gone forgets its fold, and so do those under it.
   They are kept for the notes open in tabs, as the tabs' list is, and follow a note renamed in Panda while it is open; two pages of one library write one value, the last wins.

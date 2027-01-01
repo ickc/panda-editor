@@ -249,6 +249,31 @@ async function writeHeading(page: Page, from: string, to: string): Promise<void>
   await page.keyboard.type(to);
 }
 
+test("a formula in a heading is drawn in its entry, as tall as the others; the name stays the words", async ({ page }, info) => {
+  const text = "# Plain\n\n## Euler’s $e^{i\\pi} + 1 = 0$\n\n## A fraction $\\frac{a}{b}$ here\n\n## Costs $5, not \\$10\n\n## Broken $\\frac{1}$\n";
+  await open(page, docName(info, "contents-math"), text);
+  await fromMenu(page, "Contents");
+  await expect(entries(page)).toHaveCount(5);
+  const euler = entries(page).nth(1);
+  await expect(euler.locator(".words mjx-container")).toHaveCount(1);
+  await expect(euler).toHaveAccessibleName("Euler’s $e^{i\\pi} + 1 = 0$");
+  await expect(entries(page).nth(2).locator(".words mjx-container")).toHaveCount(1);
+  // no formula: text alone; one that fails: its source
+  await expect(entries(page).nth(3).locator("mjx-container")).toHaveCount(0);
+  await expect(entries(page).nth(4).locator("mjx-container")).toHaveCount(0);
+  await expect(entries(page).nth(4)).toContainText("\\frac{1}");
+  const heights = await entries(page).evaluateAll((es) => es.map((e) => Math.round(e.getBoundingClientRect().height)));
+  expect(new Set(heights).size).toBe(1);
+  // a heading added above: the drawing is moved, not made again
+  await euler.locator("mjx-container").evaluate((m) => ((m as unknown as { mark: number }).mark = 1));
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.type("# First\n\n");
+  await expect(entries(page)).toHaveCount(6);
+  await expect(entries(page).nth(2).locator("mjx-container")).toHaveCount(1);
+  expect(await entries(page).nth(2).locator("mjx-container").evaluate((m) => (m as unknown as { mark?: number }).mark)).toBe(1);
+});
+
 test("an entry's words are the reader's: emphasis, a link, code, an image, a note, a formula; one line", async ({ page }, info) => {
   const long = "A very long heading ".repeat(12).trim();
   const text = [
@@ -271,9 +296,10 @@ test("an entry's words are the reader's: emphasis, a link, code, an image, a not
     "Some code() in it",
     "An image seen",
     "A note after",
-    "Euler\u2019s $e^{i\\pi} + 1 = 0$",
+    /^Euler\u2019s /,
     long,
   ]);
+  await expect(entries(page).nth(5)).toHaveAccessibleName("Euler\u2019s $e^{i\\pi} + 1 = 0$");
   // one line, cut with an ellipsis; the whole words its tooltip
   const last = entry(page, "A very long…");
   await expect(last).toHaveAttribute("title", long);
