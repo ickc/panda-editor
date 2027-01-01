@@ -1027,6 +1027,8 @@ test("a block of cells pasted into a pipe table grows it, as one step of undo; a
   await page.keyboard.press("Shift+ArrowRight");
   await fromMenu(page, "Merge the selected cells");
   await expect(cell(page, 1, 0)).toHaveAttribute("colspan", "2");
+  // (a merge makes it a grid table: on the disk before it is read back)
+  await expect.poll(() => readDoc(name).toString()).toContain("+====");
   const before = readDoc(name).toString();
   await cell(page, 0, 0).click();
   await paste("p\nq\n");
