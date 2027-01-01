@@ -13,7 +13,7 @@ xref: true
 ---
 ```
 
-In a folder that is a para site, a note needs no such line when the site's `parasite.toml` has `pandoc-xref` among its filters.
+In a folder that is a para site, a note needs no such line when the site's `parasite.toml` has `pandoc-xref` among its filters: `{ builtin = "pandoc-xref" }`, which needs nothing installed and no trust, or the program.
 
 Give a thing a name in braces, then use the name:
 

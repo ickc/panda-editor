@@ -4696,6 +4696,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pandoc-xref"
+version = "0.3.0"
+source = "git+https://github.com/ickc/pandoc-xref?rev=ae24b0a3f53ca496fcd0788664669514ae6f9408#ae24b0a3f53ca496fcd0788664669514ae6f9408"
+dependencies = [
+ "panir",
+]
+
+[[package]]
 name = "pango"
 version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4747,6 +4755,7 @@ dependencies = [
  "libpandoc-sys",
  "pagefind",
  "pandadown",
+ "pandoc-xref",
  "panir",
  "qcms",
  "quick-xml",

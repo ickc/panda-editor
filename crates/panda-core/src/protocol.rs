@@ -910,6 +910,11 @@ pub enum Message {
         failed: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         slow: bool,
+        /// `failed` is all there is to say: this build shows no page of
+        /// the site (the App Store build's, of a site with a filter that is
+        /// a program), so none shown before stays.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        alone: bool,
         /// The site is being opened (its config and theme read, the first
         /// time or after a change): no page yet, one follows.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -67,6 +67,9 @@ async fn world() -> World {
         &root,
         &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()],
     );
+    // (git's maintenance, started in the background by a push, may pack
+    // its objects while a clone copies them)
+    git(&bare, &["config", "maintenance.auto", "false"]);
     let lib = s.library.path();
     git(lib, &["init", "-q", "-b", "main"]);
     ident(lib, "Server");

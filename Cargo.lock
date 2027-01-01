@@ -3374,6 +3374,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pandoc-xref"
+version = "0.3.0"
+source = "git+https://github.com/ickc/pandoc-xref?rev=ae24b0a3f53ca496fcd0788664669514ae6f9408#ae24b0a3f53ca496fcd0788664669514ae6f9408"
+dependencies = [
+ "panir",
+]
+
+[[package]]
 name = "panir"
 version = "0.2.0"
 source = "git+https://github.com/ickc/panir?rev=bc3c8bfa9e43809e33b6cde6dbc8aa209dfb44cb#bc3c8bfa9e43809e33b6cde6dbc8aa209dfb44cb"
@@ -3400,6 +3408,7 @@ dependencies = [
  "libpandoc-sys",
  "pagefind",
  "pandadown",
+ "pandoc-xref",
  "panir",
  "qcms",
  "quick-xml",

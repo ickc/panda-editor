@@ -67,7 +67,8 @@ struct Profile {
     filters: Vec<Filter>,
 }
 
-/// `{ external = "pandoc-xref" }`, or `wasm` or `lua` and a path.
+/// `{ builtin = "pandoc-xref" }` or `{ external = "pandoc-xref" }`, or
+/// `wasm` or `lua` and a path: whatever its kind, its name is what counts.
 type Filter = std::collections::BTreeMap<String, String>;
 
 impl Numbers {
@@ -143,6 +144,7 @@ mod tests {
         let inside = "site/deep/a.md";
         let marked = |meta: String| !meta.is_empty();
         for filter in [
+            "[read]\nfilters = [{ builtin = \"pandoc-xref\" }]\n",
             "[read]\nfilters = [{ external = \"pandoc-xref\" }]\n",
             "[profiles.html]\nfilters = [{ wasm = \"filters/pandoc-xref.wasm\" }]\n",
         ] {
