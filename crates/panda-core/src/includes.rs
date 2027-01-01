@@ -10,13 +10,18 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use panclude::{Document, Host, Includer, Main};
-use pandadown::panir::{Attr, Block, Div, Inline, Meta, Pandoc};
+use pandadown::panir::{Attr, Block, Div, Inline, Meta};
 
 use crate::library::{self, Library};
 use crate::render::Extensions;
 
 /// How many bytes of other files a preview takes in all.
 pub const INCLUDED_MAX: usize = 1 << 20;
+
+/// How many bytes what is made of them takes in all, as pandoc's JSON: many
+/// times the files' own in a table of small cells, and any number of times
+/// in one whose short rows are filled.
+const TREES_MAX: usize = 20 << 20;
 
 /// csv-table's class, and its key in a note's metadata.
 const CSV_TABLE: &str = "csv-table";
@@ -123,15 +128,17 @@ pub(crate) struct Step<'a> {
     /// neither, and their blocks are not looked at.
     includes: bool,
     tables: bool,
-    /// The metadata that csv-table reads.
-    meta: Meta,
+    /// What the metadata says for every CSV table, read once.
+    defaults: csv_table::Defaults,
 }
 
 impl<'a> Step<'a> {
     pub fn new(text: &str, files: Option<(&'a Library, &'a mut Includes)>) -> Step<'a> {
         let mut files = files;
         if let Some((_, f)) = &mut files {
+            f.includer.begin();
             f.includer.left = INCLUDED_MAX;
+            f.includer.tree_left = TREES_MAX;
         }
         let includes = files.is_some() && text.contains("include");
         Step {
@@ -139,15 +146,13 @@ impl<'a> Step<'a> {
             includes,
             // (an included file may have one)
             tables: includes || text.contains(CSV_TABLE),
-            meta: Meta::new(),
+            defaults: csv_table::Defaults::of(&Meta::new()),
         }
     }
 
     pub fn meta(&mut self, meta: &Meta) {
-        if self.tables
-            && let Some(defaults) = meta.get(CSV_TABLE)
-        {
-            self.meta.insert(CSV_TABLE.into(), defaults.clone());
+        if self.tables {
+            self.defaults = csv_table::Defaults::of(meta);
         }
     }
 
@@ -167,10 +172,10 @@ impl<'a> Step<'a> {
             }
         }
         if self.tables && has_table(blocks) {
-            let mut doc = Pandoc::default();
-            doc.meta = self.meta.clone();
-            doc.blocks = std::mem::take(blocks);
-            let done = csv_table::csv_table_with(&mut doc, &mut |m| {
+            // (what is wrong with the metadata is said once, at the first)
+            let faults = std::mem::take(&mut self.defaults.faults);
+            said.extend(faults.iter().map(|f| format!("CSV tables: {f}.")));
+            let done = csv_table::csv_tables_in(blocks, &self.defaults, &mut |m| {
                 // ("table 1: ...": each is counted from its own block here)
                 let m = m.strip_prefix("table 1: ").unwrap_or(m);
                 // (one whose file is not included has said so)
@@ -181,7 +186,6 @@ impl<'a> Step<'a> {
             if let Err(e) = done {
                 said.push(format!("A CSV table: {e}."));
             }
-            *blocks = std::mem::take(&mut doc.blocks);
         }
         if !said.is_empty() {
             blocks.push(notice(&said));
@@ -205,9 +209,10 @@ fn in_words(w: &panclude::Warning) -> String {
                 "a symbolic link leads outside the library".into()
             }
             "too much is included" => format!(
-                "the preview takes {} MB of other files at most",
+                "the preview takes {} MB of other files at most, and less where a table has many empty cells",
                 INCLUDED_MAX >> 20
             ),
+            "too much is included again" => "the same files are included too often".into(),
             reason => reason.into(),
         },
     };
