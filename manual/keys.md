@@ -394,6 +394,9 @@ There is no Panda menu and no Window menu; these items are only there:
 | Notebook: run this cell and go to the next | Shift-Enter | Shift-Enter | `notebook.run_next` |
 | Notebook: run this cell | Cmd-Enter | Ctrl-Enter | `notebook.run` |
 | Notebook: run all cells |  |  | `notebook.run_all` |
+| Notebook: run above |  |  | `notebook.run_above` |
+| Notebook: run below |  |  | `notebook.run_below` |
+| Notebook: run from here |  |  | `notebook.run_from_here` |
 | Notebook: interrupt the kernel |  |  | `notebook.interrupt` |
 | Notebook: restart the kernel |  |  | `notebook.restart` |
 | Notebook: disconnect from the kernel |  |  | `notebook.disconnect` |

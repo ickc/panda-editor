@@ -307,7 +307,7 @@ export function showMenu(items: MenuItems, place: MenuPlace, label: string, opti
 
 /** A long press of a finger on `e` (iOS's Safari sends no `contextmenu`
  * for it): `then` at its place; the click that ends it is not one. */
-function longPress(e: HTMLElement, then: (at: { x: number; y: number }) => void): void {
+export function longPress(e: HTMLElement, then: (at: { x: number; y: number }) => void): void {
   let timer = 0;
   let from: { x: number; y: number } | null = null;
   let pressed = false;

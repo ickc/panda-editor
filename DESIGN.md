@@ -482,7 +482,7 @@ The types are in `crates/panda-core/src/protocol.rs` and `ui/src/protocol.ts`; a
 | request | fields | answer |
 |---|---|---|
 | `kernel-connect` | `path`, `address`, `token`, `kernel` | `kernel`, or `kernels`, `default` and `wanted` for the person to choose, nothing being started |
-| `kernel-run` | `path`, `version`, `at` or `all` | `queued`; the notebook is saved first, and what runs is the source at that version |
+| `kernel-run` | `path`, `version`, `at` (with `from`: `above`, `below` or `here`) or `all` | `queued`; the notebook is saved first, and what runs is the source at that version |
 | `kernel-interrupt`, `-restart`, `-disconnect`, `-shutdown` | `path` | |
 | `git-base` | `path` | `git-commit`, `text` in the last commit |
 | `git-log` | `path`, `from` | `commits`, 50 a page, `next` |
@@ -650,6 +650,8 @@ The rules are `drawnOf` and `drawnIn` in `spans.ts`, the drawings `drawing.ts`.
   TeX being typed often does not stand, so the last drawing that did stays, dimmed, with MathJax's reason.
   The guards are the preview's ("Security rules"), and since the drawing goes into the page itself, every link in it loses its address first.
 - **Images**: only a file of the library is fetched; one from elsewhere is said, with its host. All have one height, known before they load, so nothing moves.
+  An image by reference (`![alt][label]`, `![label][]`, `![label]`) is drawn alike, by the first definition of its label anywhere in the text (of a notebook, its Markdown cells), and again when that changes.
+  The definitions are gathered once a state and only where such an image is (a note of 0.65 MB, each update of the drawings of whole lines, three engines: 1,000 images by reference 2 to 3 ms, against 1 to 2 for as many inline; 100, no difference).
 - CodeMirror lets only the state's own decorations replace line breaks, so display formulas and images are a field of the state and the rest a view plugin for the lines on screen.
 - A line that begins with a list's or a quotation's markers wraps under its text.
 
@@ -1405,6 +1407,18 @@ A panel over the text with a real HTML table, for the table at the cursor: cells
 - **A cell being typed in is not disturbed by a change from elsewhere** (another page, another program): its text area stays the same element where the table has the same cells, and else gets its focus and caret back (`redraw`, `keepEditing`). The cell is found again by its row's or column's texts (`follow`); where that cannot be told, the editor closes in words, so that nothing typed is written over another cell. Two pages typing in one cell: the last has it.
 - Three levels of showing a command: always visible what is always needed, in context what the selection makes possible, and everything in the menu and the command list.
 
+## A block of cells copied and pasted
+
+In the grid, with cells selected and none being edited, the clipboard's keys take a block of cells as a spreadsheet does (`cellblock.ts`, the core's `paste` operation).
+
+- **Read**: tab-separated text, quoted as Google Sheets and Excel write it; the HTML table only where the clipboard has no text. Text with no tab and no line break is one value, as it is.
+- **Put** from the selection's first cell on, the table grown where the block goes past its edge, in one edit (one step of undo), and selected. A selection that is a whole number of blocks each way is filled.
+- **In a note's table** a value is the cell's source as typed in it, but for two things: in a pipe table a `|` is written `\|`, and a line break is a hard one (a blank line parts paragraphs), which makes the table a grid table. A merged cell under a block of more than one value refuses it, and so does a value that would not read back as its cell.
+- **In a CSV file** a field that already has its value keeps its quoting.
+- **Copied**: the selected cells as that text and as an HTML table, a note's `\|` and hard line breaks undone. Up to 20,000 cells, what the core answers at once; cells of a large file that are not drawn are asked for, and the clipboard given the promise of them.
+- Firefox's and WebKit's clipboard events go where the page's selection is, which is the text behind the grid: the grid hears them first and keeps them, or a paste on a cell would type into the note too. A cut does nothing.
+- While a cell is edited, and in the caption, copy and paste are the system's.
+
 ## CSV files in the table editor
 
 A `.csv` or `.tsv` file opens in the same grid; the document is still the file's text, under every rule.
@@ -1526,6 +1540,8 @@ Panda launches no kernel server, manages no environment and installs no package.
 - **The core is the client**, so the page's policy stays closed: REST and the kernel's WebSocket, the token in the `Authorization` header only.
 - **Nothing runs without a person's act on that run**: not on opening a notebook whatever its metadata says, not on a page's reconnection, not after a restart of the server.
 - One cell at a time, so the core always knows which cell is running: the next is sent after the `execute_reply` and `idle`.
+- "Run above", "run below" and "run from here" (`kernel-run`'s `from`) queue the code cells before the cursor's cell, after it, or it and those after: the core's choice, of the cells it saved. A cursor between two cells is before the second. Like "run all", an error leaves the cells after it unrun.
+  They are in the command list and in the menu of a cell's control (a right-click, the menu key, a long press), which shows with markup hidden; no key is bound.
 - The kernel is the one asked for, else the notebook's own if the server has it, else, for a notebook that names none, the server's default; else the answer lists the server's kernels and nothing is started.
 - "Disconnect" leaves the kernel running on its server; "shut down" stops it.
 

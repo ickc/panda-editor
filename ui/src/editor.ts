@@ -40,6 +40,7 @@ import {
   type Kind,
   type OpenAnswer,
   ProtocolError,
+  type RunFrom,
   type ShownOutput,
   type Style,
   type UpdateJSON,
@@ -465,11 +466,12 @@ export class Session {
   }
 
   /** Power mode: queues the code cell at `at` (a place in the text as it
-   * is now), or every code cell (`"all"`), to run; how many were queued.
+   * is now), the code cells `from` there, or every code cell (`"all"`),
+   * to run; how many were queued.
    * The core is asked at the version this page has confirmed: what was
    * typed is confirmed first, and `at` follows the text meanwhile; asked
    * again once when the text moved on under the request (`bad-version`). */
-  async kernelRun(at: number | "all"): Promise<number> {
+  async kernelRun(at: number | "all", from?: RunFrom): Promise<number> {
     const track: { since: ChangeSet | null } = { since: ChangeSet.empty(this.view.state.doc.length) };
     this.tracking.add(track);
     try {
@@ -483,7 +485,7 @@ export class Session {
           const a =
             at === "all"
               ? await this.conn.request({ t: "kernel-run", path, version, all: true })
-              : await this.conn.request({ t: "kernel-run", path, version, at: since.mapPos(at, 1) });
+              : await this.conn.request({ t: "kernel-run", path, version, at: since.mapPos(at, 1), ...(from === undefined ? {} : { from }) });
           return a.queued;
         } catch (e) {
           if (e instanceof ProtocolError && e.code === "bad-version" && attempt < 1) continue;

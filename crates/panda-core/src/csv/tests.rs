@@ -1007,3 +1007,45 @@ proptest! {
         rows_deleted(Delimiter::Comma, &text, r, c, n)?;
     }
 }
+
+#[test]
+fn a_block_pasted() {
+    let block = |rows: &[&[&str]]| Op::Paste {
+        cells: rows
+            .iter()
+            .map(|r| r.iter().map(|v| v.to_string()).collect())
+            .collect(),
+    };
+    let text = "a,b\n\"1\",2\n3,4\n";
+    // in place: a value that is the field's own keeps its quoting
+    assert_eq!(
+        after(text, Delimiter::Comma, [1, 0], block(&[&["1", "x,y"]])),
+        "a,b\n\"1\",\"x,y\"\n3,4\n"
+    );
+    // past the last row and column: the full rows grow
+    assert_eq!(
+        after(
+            text,
+            Delimiter::Comma,
+            [2, 1],
+            block(&[&["p", "q"], &["r", "two\nlines"]])
+        ),
+        "a,b,\n\"1\",2,\n3,p,q\n,r,\"two\nlines\"\n"
+    );
+    // a short row stays short where nothing is put
+    assert_eq!(
+        after(
+            "a,b,c\n1\n",
+            Delimiter::Comma,
+            [1, 0],
+            block(&[&["2", "", ""]])
+        ),
+        "a,b,c\n2\n"
+    );
+    assert_eq!(
+        after("", Delimiter::Comma, [0, 0], block(&[&["a", "b"]])),
+        "a,b"
+    );
+    // a TSV field holds no tab or line break
+    assert!(ask("a\tb\n", Delimiter::Tab, [0, 0], block(&[&["x\ny"]])).is_err());
+}

@@ -28,7 +28,7 @@ import { splitAddress, transportOf, transportWords } from "./jupyter";
 import { recall, remember } from "./memory";
 import { cellsOf, contentStart, newCodeCell } from "./notebook";
 import { cellAt, nextCell } from "./jupyter";
-import { ConnectionLost, type KernelChoice, type KernelInfo, ProtocolError } from "./protocol";
+import { ConnectionLost, type KernelChoice, type KernelInfo, ProtocolError, type RunFrom } from "./protocol";
 import { record } from "./record";
 
 /** What power mode keeps of a notebook, in its tab. */
@@ -75,6 +75,9 @@ export const POWER_COMMANDS = [
   "notebook.run_next",
   "notebook.run",
   "notebook.run_all",
+  "notebook.run_above",
+  "notebook.run_below",
+  "notebook.run_from_here",
   "notebook.interrupt",
   "notebook.restart",
   "notebook.disconnect",
@@ -196,6 +199,9 @@ export class Power {
       "notebook.run_next": when("notebook.run_next", () => this.runNext()),
       "notebook.run": when("notebook.run", () => this.runHere()),
       "notebook.run_all": when("notebook.run_all", () => this.run("all")),
+      "notebook.run_above": when("notebook.run_above", () => this.runFrom("above")),
+      "notebook.run_below": when("notebook.run_below", () => this.runFrom("below")),
+      "notebook.run_from_here": when("notebook.run_from_here", () => this.runFrom("here")),
       "notebook.interrupt": when("notebook.interrupt", () => this.ask("kernel-interrupt")),
       "notebook.restart": when("notebook.restart", () => this.ask("kernel-restart")),
       "notebook.disconnect": when("notebook.disconnect", () => this.ask("kernel-disconnect")),
@@ -203,10 +209,11 @@ export class Power {
     };
   }
 
-  /** A cell's control pressed (notebook.ts): runs the cell at `at`. */
-  runAt(at: number): void {
+  /** A cell's control pressed or chosen from its menu (notebook.ts):
+   * runs the cell at `at`, or what `what` says of it. */
+  runAt(at: number, what?: RunFrom | "all"): void {
     if ((this.host.tab()?.kernel.info ?? null) === null) return;
-    void this.queue(at);
+    void this.queue(what === "all" ? "all" : at, what === "all" ? undefined : what);
   }
 
   /** The core's `kernel` event for the notebook of `tab`, shown or not. */
@@ -294,15 +301,24 @@ export class Power {
     return true;
   }
 
-  /** Asks the core to queue the cell at `at` (or all). */
-  private async queue(at: number | "all"): Promise<void> {
+  /** "Run above", "Run below", "Run from here": of the cell the cursor is
+   * in. */
+  private runFrom(from: RunFrom): boolean {
+    const view = this.host.tab()?.session.view;
+    if (view === undefined) return false;
+    void this.queue(view.state.selection.main.head, from);
+    return true;
+  }
+
+  /** Asks the core to queue the cell at `at`, those `from` there, or all. */
+  private async queue(at: number | "all", from?: RunFrom): Promise<void> {
     const tab = this.host.tab();
     const s = tab?.session ?? null;
     if (tab === null || s === null) return;
     this.host.ran(tab);
     try {
-      const n = await s.kernelRun(at);
-      if (at === "all") this.host.say(n === 1 ? "1 cell is queued to run." : `${n} cells are queued to run.`);
+      const n = await s.kernelRun(at, from);
+      if (at === "all" || from !== undefined) this.host.say(n === 0 ? "There is no code cell there to run." : n === 1 ? "1 cell is queued to run." : `${n} cells are queued to run.`);
     } catch (e) {
       this.host.say(
         e instanceof ProtocolError

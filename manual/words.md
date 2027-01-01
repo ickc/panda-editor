@@ -41,11 +41,12 @@ Each kind opens in its own view (below).
 : A Jupyter notebook (`.ipynb`).
   Panda shows its cells as one text, with their outputs under them.
   It runs a cell only when you connect the notebook to a Jupyter server, in a library you trust.
+  Then "Notebook: run above", "run below" and "run from here", in the command list or by a right-click on a cell's run button, run the cells on one side of the cursor, stopping at the first error.
 
 **Table file**
 : A file of comma- or tab-separated values (`.csv`, `.tsv`).
   An edit changes the cells it touches and nothing else in the file.
-  One of more than 5,000 rows or 10,000 cells opens as text.
+  One of more than 2,000,000 rows or 100,000 columns opens as text.
 
 **File of text**
 : Code, settings and plain text, such as `.py`, `.toml` or `.txt`: the characters as they are, coloured by their language.
@@ -59,6 +60,7 @@ Changing the view changes how the file is drawn, nothing else: it is the same fi
 **Document**
 : The text styled as you type it.
   Headings are larger, the Markdown marks hide when the cursor is away from them, and formulas and pictures are drawn in place.
+  A picture is drawn when it is alone on its line, written `![text](file.png)` or by reference (`![text][name]`, with `[name]: file.png` anywhere in the note).
   Notes, outlines and notebooks open as documents.
 
 **Table**
@@ -79,6 +81,8 @@ Characters of no width (a zero-width space, a word joiner, a byte-order mark) ar
 **The table editor**
 : Not a view but a panel over one table inside a note: its cells in a grid, as in a spreadsheet.
   Option-Cmd-Enter (Ctrl-Alt-Enter elsewhere) opens it when the cursor is in a table.
+
+  With a cell selected, paste puts a block of cells copied from a spreadsheet there, the table growing to hold it; select several cells (Shift and the arrows, or drag) to copy them to one.
 
 ![The table editor open over a note.](pictures/table.png)
 

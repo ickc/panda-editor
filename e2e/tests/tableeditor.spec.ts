@@ -986,3 +986,52 @@ test("a formula in a cell being edited is drawn under the cell while the caret i
   await page.keyboard.press("Escape");
   await expect(drawn).toHaveCount(0);
 });
+
+test("a block of cells pasted into a pipe table grows it, as one step of undo; a merged cell under it refuses", async ({ page }, info) => {
+  desktop(info);
+  const name = nameOf(info, "te-block");
+  const text = "| a | b |\n|---|---|\n| 1 | 2 |\n";
+  writeDoc(name, text);
+  await openDoc(page, name, text);
+  await cursorAt(page, "| 1");
+  await openByKey(page);
+  const mod = await secondary(page);
+  const paste = (data: string) =>
+    page.evaluate((data) => {
+      const dt = new DataTransfer();
+      dt.setData("text/plain", data);
+      const e = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(e, "clipboardData", { value: dt });
+      document.activeElement!.dispatchEvent(e);
+    }, data);
+  await cell(page, 1, 1).click();
+  await paste("x|y\tz\nw\tv\n");
+  await expectTable(page, name, (t) => expect(t.cells.map((c) => c.text)).toEqual(["a", "b", "", "1", "x\\|y", "z", "", "w", "v"]));
+  await expect(panel(page).locator('[aria-selected="true"]')).toHaveCount(4);
+  await page.keyboard.press(`${mod}+z`);
+  await expectOnDisk(name, text);
+
+  // copied by the keys: a `|` is itself again
+  await page.keyboard.press(`${mod}+Shift+z`);
+  await expect(cell(page, 2, 2)).toHaveText("v");
+  await cell(page, 0, 0).click();
+  await cell(page, 1, 1).click();
+  await page.keyboard.press("Shift+ArrowRight");
+  await page.keyboard.press(`${mod}+c`);
+  await cell(page, 2, 0).click();
+  await page.keyboard.press(`${mod}+v`);
+  await expectTable(page, name, (t) => expect(t.cells.map((c) => c.text)).toEqual(["a", "b", "", "1", "x\\|y", "z", "x\\|y", "z", "v"]));
+
+  // a merged cell where the block would go
+  await cell(page, 1, 0).click();
+  await page.keyboard.press("Shift+ArrowRight");
+  await fromMenu(page, "Merge the selected cells");
+  await expect(cell(page, 1, 0)).toHaveAttribute("colspan", "2");
+  // (a merge makes it a grid table: on the disk before it is read back)
+  await expect.poll(() => readDoc(name).toString()).toContain("+====");
+  const before = readDoc(name).toString();
+  await cell(page, 0, 0).click();
+  await paste("p\nq\n");
+  await expect(page.locator("#notice")).toContainText("merged cell");
+  expect(readDoc(name).toString()).toBe(before);
+});

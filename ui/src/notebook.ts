@@ -17,8 +17,9 @@ import { showFigure } from "./figureload";
 import { icon } from "./icons";
 import { type CellPlace, contentLine } from "./jupyter";
 import { FIGURE_TITLE, type LiveTarget, SCRIPTS_RESTRICTED, SCRIPTS_TRUSTED } from "./live";
+import { longPress, menuOpen, showMenu } from "./menu";
 import "./notebook.css";
-import type { CellShown, ShownItem, ShownOutput } from "./protocol";
+import type { CellShown, RunFrom, ShownItem, ShownOutput } from "./protocol";
 import { hideMarkup, spansOf, syntaxOf } from "./styling";
 
 /** The outputs this page was sent for the open notebook, by hash, and
@@ -306,8 +307,20 @@ export function contentStart(state: EditorState, cell: CellPlace): number {
 }
 
 /** Who runs a cell when its control is pressed (the session gives it):
- * `at` is a place in the cell's text. */
-export const cellRunner = Facet.define<(at: number) => void, ((at: number) => void) | null>({ combine: (values) => values[0] ?? null });
+ * `at` is a place in the cell's text, `what` what of it is run (the cell
+ * itself without it). */
+type CellRunner = (at: number, what?: RunFrom | "all") => void;
+export const cellRunner = Facet.define<CellRunner, CellRunner | null>({ combine: (values) => values[0] ?? null });
+
+/** The menu of a cell's control. */
+const CELL_MENU: readonly (readonly [string, RunFrom | "all" | undefined] | null)[] = [
+  ["Run cell", undefined],
+  null,
+  ["Run above", "above"],
+  ["Run below", "below"],
+  ["Run from here", "here"],
+  ["Run all cells", "all"],
+];
 
 /** The control at a code cell's opening fence: an icon, its words its
  * name and its tooltip (DESIGN, "Icons"). */
@@ -326,13 +339,26 @@ class RunWidget extends WidgetType {
     // (a press keeps the cursor and the focus where they are; the click
     // runs the cell it is at, wherever the text moved it since it was drawn)
     b.addEventListener("mousedown", (e) => e.preventDefault());
-    b.addEventListener("click", (e) => {
-      e.preventDefault();
+    const press = (what?: RunFrom | "all") => {
       const run = view.state.facet(cellRunner);
       if (run === null) return;
       const at = view.posAtDOM(b);
-      run(view.state.doc.lineAt(at).to);
+      run(view.state.doc.lineAt(at).to, what);
+    };
+    b.addEventListener("click", (e) => {
+      e.preventDefault();
+      press();
     });
+    // the cell's menu: a right-click, the menu key, a long press
+    const menu = (at: Element | { x: number; y: number }) => {
+      const items = CELL_MENU.map((x) => (x === null ? null : { label: x[0], keys: "", run: () => press(x[1]) }));
+      showMenu(items, at, "The cell’s menu");
+    };
+    b.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      if (!menuOpen()) menu(e.clientX === 0 && e.clientY === 0 ? b : { x: e.clientX, y: e.clientY });
+    });
+    longPress(b, menu);
     return b;
   }
 

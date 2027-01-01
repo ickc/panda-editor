@@ -242,7 +242,7 @@ export type Request =
   | { t: "kernel-connect"; path: string; address: string; token: string; kernel?: string }
   /** The code cell holding `at` (UTF-16, in the text at `version`), or
    * every code cell (`all`), queued to run. */
-  | { t: "kernel-run"; path: string; version: number; at: number }
+  | { t: "kernel-run"; path: string; version: number; at: number; from?: RunFrom }
   | { t: "kernel-run"; path: string; version: number; all: true }
   | { t: "kernel-interrupt"; path: string }
   | { t: "kernel-restart"; path: string }
@@ -338,6 +338,9 @@ export interface TableFlags {
   window?: TableWindowAsk;
 }
 
+/** Which cells a `kernel-run` takes, of the cell at `at`. */
+export type RunFrom = "above" | "below" | "here";
+
 /** An operation on a table (the core's `table.rs`). */
 export type TableOp =
   | { do: "read" }
@@ -355,6 +358,7 @@ export type TableOp =
   | { do: "align"; align: "default" | "left" | "center" | "right" }
   | { do: "to-grid" }
   | { do: "set-text"; text: string }
+  | { do: "paste"; cells: string[][] }
   | { do: "merge"; rows: number; cols: number }
   | { do: "split" }
   | { do: "new" }

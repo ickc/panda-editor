@@ -57,7 +57,7 @@ import {
   wholeLines,
 } from "./drawing";
 import type { Style } from "./protocol";
-import { drawnIn, drawnOf, halfTypedUnderline, heldHeadings, hiddenIn, type SpanTable, spansIn, spansNamed } from "./spans";
+import { definitionsByLabel, drawnIn, drawnOf, halfTypedUnderline, heldHeadings, hiddenIn, normalLabel, type SpanTable, spansIn, spansNamed } from "./spans";
 
 interface Styled {
   table: SpanTable;
@@ -243,7 +243,12 @@ export function styling(styles: readonly Style[], drawn = true): Extension {
     let x = drawings.get(state);
     if (x === undefined) {
       const p = placesOf(s);
+      const read = (from: number, to: number) => state.doc.sliceString(p.startOf(from), p.endOf(to));
+      // (made when an image by reference is met, once for a state)
+      let defined: Map<string, readonly [number, number]> | undefined;
       x = {
+        definedAt: ([from, to]) =>
+          (defined ??= definitionsByLabel(s.table, names, read)).get(normalLabel(read(from, to))),
         doc: state.doc,
         startOf: p.startOf,
         endOf: p.endOf,

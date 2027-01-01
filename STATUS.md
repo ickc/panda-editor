@@ -31,9 +31,9 @@ The page is tested in WebKit, Chromium and Firefox.
 | Safety | atomic saves; typing on the disk before it is acknowledged; `panda open` answers only under a secret path, new at each run; a change made by another program followed or merged; every version kept in a history, restored from the page, and exported to Git |
 | Editing | the text styled by the reader that makes the preview; markup hidden and formulas, images, task boxes drawn in place; several cursors; images pasted or dropped; HTML pasted as Markdown; spelling, with the system's checker; keys that can be changed |
 | Preview | pandoc's HTML, with formulas and coloured code, scrolled with the text; figures, tables, equations and theorems numbered and referred to, in a note that asks for it; no document's code runs in it |
-| Tables | grid and pipe tables in the text and in a table editor; CSV and TSV files in the same grid |
+| Tables | grid and pipe tables in the text and in a table editor; CSV and TSV files in the same grid; blocks of cells copied from and pasted from a spreadsheet |
 | Formatting | a whole document or library in pandablack's style, when asked for |
-| Notebooks | a Jupyter notebook as Jupytext's Markdown, with its outputs; cells run on a Jupyter server that you name, in a library that you trust |
+| Notebooks | a Jupyter notebook as Jupytext's Markdown, with its outputs; cells run on a Jupyter server that you name, in a library that you trust, one, all, or those above or below |
 | Outlines | TaskPaper files, with an outliner's keys, `@done` and TaskPaper 3's queries |
 | Finding | files by name, words in every note, the headings of the note |
 | Git | what changed, Commit…, a note's changes discarded, and Sync now over SSH |
@@ -44,7 +44,7 @@ The page is tested in WebKit, Chromium and Firefox.
 
 - **No collaboration.** Two pages of one server share a document; two people on two machines meet through Git or a synced folder, and what cannot be merged is kept beside.
 - **Git is small on purpose**: no branches, no staging, no history rewritten, no address over HTTPS.
-- **Limits.** A file over 16 MB (a notebook, 64 MB) is not opened, a note too large to colour is shown plain, and a CSV file of more than 5,000 rows or 10,000 cells opens as text.
+- **Limits.** A file over 16 MB (a notebook, 64 MB) is not opened, a note too large to colour is shown plain, and a CSV file of more than 2,000,000 rows or 100,000 columns opens as text.
 - **Settings are files**, `settings.json` and `keymap.json`: the page's Panda menu has the text's size and light or dark, the rest is typed.
 - **The trash is not emptied by Panda.**
 - **The App Store's build runs no program**: no filter that is a program, and no `git` or `ssh` of the system's.

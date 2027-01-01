@@ -27,6 +27,19 @@ pub struct Update {
     pub changes: ChangeSet,
 }
 
+/// Which cells a `kernel-run` takes, of the cell the cursor is in. A
+/// cursor between two cells is before the second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunFrom {
+    /// The cells before it.
+    Above,
+    /// The cells after it.
+    Below,
+    /// It and the cells after it.
+    Here,
+}
+
 /// What a client asks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
@@ -407,9 +420,9 @@ pub enum Request {
         kernel: Option<String>,
     },
     /// Queues a notebook's code cells to run on its kernel: the one whose
-    /// text holds `at` (UTF-16, in the text at `version`), or `all`. The
-    /// notebook is saved first; what runs is each cell's source at that
-    /// version.
+    /// text holds `at` (UTF-16, in the text at `version`), those `from`
+    /// the cursor at `at`, or `all`. The notebook is saved first; what
+    /// runs is each cell's source at that version.
     #[serde(rename = "kernel-run")]
     KernelRun {
         id: u64,
@@ -419,6 +432,9 @@ pub enum Request {
         at: Option<u32>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         all: bool,
+        /// Not the cell at `at` alone, but the cells this says of it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<RunFrom>,
     },
     /// Interrupts the notebook's kernel; the cells queued are not run.
     #[serde(rename = "kernel-interrupt")]
@@ -1956,6 +1972,7 @@ mod tests {
             r#"{"t":"copy-path","id":50,"path":"a","relative":true}"#,
             r#"{"t":"open-folder","id":51,"remote":true}"#,
             r#"{"t":"duplicate","id":52,"path":"a/c.md"}"#,
+            r#"{"t":"kernel-run","id":53,"path":"a/n.ipynb","version":7,"at":3,"from":"above"}"#,
         ];
         for (i, c) in cases.iter().enumerate() {
             let r = parse_request(c).unwrap();

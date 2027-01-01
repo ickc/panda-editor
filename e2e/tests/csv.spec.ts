@@ -479,3 +479,80 @@ test("how large files open, scroll and edit in the windowed grid (recorded, not 
     info.annotations.push({ type: `csv ${rows}x${cols}`, description: words });
   }
 });
+
+/** A paste on the focused cell of a clipboard that holds `data`, as a
+ * spreadsheet leaves one (an event made in the page, as pastehtml.spec.ts
+ * makes one). */
+async function pasteOnCell(page: Page, data: Record<string, string>): Promise<void> {
+  await page.evaluate((data) => {
+    const dt = new DataTransfer();
+    for (const [type, value] of Object.entries(data)) dt.setData(type, value);
+    const e = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(e, "clipboardData", { value: dt });
+    document.activeElement!.dispatchEvent(e);
+  }, data);
+}
+
+test("a block of cells pasted grows the file, one undo takes it back; a block copied is pasted elsewhere by the keys", async ({ page }, info) => {
+  const name = nameOf(info, "csv-block");
+  const text = 'name,note\n"Ann",x\nBob,y\n';
+  writeDoc(name, text);
+  await openCsv(page, name);
+  const mod = await secondary(page);
+  await cell(page, 2, 1).click();
+  await pasteOnCell(page, { "text/plain": 'p\t"two\r\nlines"\r\nq\tr, s\r\n' });
+  const pasted = 'name,note,\n"Ann",x,\nBob,p,"two\nlines"\n,q,"r, s"\n';
+  await expectOnDisk(name, pasted);
+  await expect(panel(page).locator('[aria-selected="true"]')).toHaveCount(4);
+  await expect(cell(page, 2, 1)).toBeFocused();
+  await page.keyboard.press(`${mod}+z`);
+  await expectOnDisk(name, text);
+  await page.keyboard.press(`${mod}+Shift+z`);
+  await expectOnDisk(name, pasted);
+
+  // copied by the keys and pasted by the keys (the engine's own clipboard)
+  // (another cell first: a click on the one selected edits it)
+  await cell(page, 0, 0).click();
+  await cell(page, 2, 1).click();
+  await page.keyboard.press("Shift+ArrowDown");
+  await page.keyboard.press("Shift+ArrowRight");
+  await page.keyboard.press(`${mod}+c`);
+  await cell(page, 0, 0).click();
+  await page.keyboard.press(`${mod}+v`);
+  await expectOnDisk(name, 'p,"two\nlines",\nq,"r, s",\nBob,p,"two\nlines"\n,q,"r, s"\n');
+
+  // an HTML table, when there is no text
+  await cell(page, 3, 0).click();
+  await pasteOnCell(page, { "text/html": "<table><tr><td>h<br>i</td><td> <b>j</b>\n k </td></tr></table>" });
+  await expectOnDisk(name, 'p,"two\nlines",\nq,"r, s",\nBob,p,"two\nlines"\n"h\ni",j k,"r, s"\n');
+});
+
+test("a block wider than the screen is copied from a large file", async ({ page }, info) => {
+  const name = nameOf(info, "csv-block-far");
+  const rows = Array.from({ length: 2000 }, (_, i) => `${i},v${i}`);
+  writeDoc(name, ["n,v", ...rows].join("\n") + "\n");
+  await openCsv(page, name);
+  const mod = await secondary(page);
+  await cell(page, 1, 0).click();
+  await page.keyboard.press(`${mod}+Shift+End`);
+  await expect(cell(page, 2000, 1)).toBeFocused();
+  await page.keyboard.press(`${mod}+c`);
+  // (pasted into a box of the page's own, to see what was copied)
+  await page.evaluate(() => {
+    const box = document.createElement("textarea");
+    box.id = "paste-into";
+    box.style.cssText = "position:fixed;top:0;left:0;z-index:1000";
+    document.body.append(box);
+    box.focus();
+  });
+  const box = page.locator("#paste-into");
+  await expect
+    .poll(async () => {
+      await box.fill("");
+      await box.focus();
+      await page.keyboard.press(`${mod}+v`);
+      return (await box.inputValue()).split("\n").length;
+    })
+    .toBe(2000);
+  expect(await box.inputValue()).toBe(Array.from({ length: 2000 }, (_, i) => `${i}\tv${i}`).join("\n"));
+});

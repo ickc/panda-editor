@@ -975,13 +975,17 @@ impl Conn {
                 });
             }
             Request::KernelRun {
-                version, at, all, ..
+                version,
+                at,
+                all,
+                from,
+                ..
             } => {
                 let Some(handle) = doc.session() else {
                     return tx.send(&no_kernel());
                 };
                 let d = doc.clone();
-                let queued = blocking(move || d.queue_cells(version, at, all)).await;
+                let queued = blocking(move || d.queue_cells(version, at, all, from)).await;
                 match queued {
                     Ok(jobs) => {
                         let n = jobs.len() as u32;
