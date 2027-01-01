@@ -39,10 +39,8 @@ pub struct Package {
 /// the same release): the two change together.
 pub const PANDOC: Package = Package {
     url: "https://prefix.dev/pandoc-forge/noarch/libpandoc-wasm-0.1.1-pandoc3_15_pandoc_forge_0.conda",
-    // TODO: the released package's two, known once it is on the channel.
-    // Until then every fetch fails, in words (`the_package_is_pinned`).
-    size: 0,
-    sha256: "",
+    size: 16_662_610,
+    sha256: "d80d164730224958006340424c5872adf5801c3cde2fb9e923936e62a42d7fb2",
     file: "share/libpandoc/libpandoc.wasm",
     file_sha256: "4e3b999ff885c28006dd8f3bfc6ad7a05ecd90f634b6cbefd90b788c0d5f567a",
     kept: "libpandoc-wasm-0.1.1.wasm",
