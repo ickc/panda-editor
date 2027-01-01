@@ -14,14 +14,12 @@
 #       (Contents/Resources/licences/libpandoc).
 #   bash site.sh stage-store
 #       the store build's (DESIGN, "The Site view in the App Store build"):
-#       no worker and no libpandoc library, only libpandoc.wasm
-#       (LIBPANDOC_WASM; unset, scripts/libpandoc.sh fetches it with `gh`)
-#       and libpandoc's licence texts (its COPYING.md, GPL-2.0-or-later, and
-#       the wasm module's notices) into site/, which tauri.store.conf.json
-#       bundles as Contents/Resources/libpandoc.wasm and
-#       Contents/Resources/licences/libpandoc. Bundled for now,
-#       fetched once pandoc-forge publishes libpandoc-wasm:
-#       never submitted to the App Store with it in the bundle (GPL).
+#       the licences of the Rust crates alone, into site/. No worker and
+#       nothing of libpandoc, which is GPL and fetched by the application.
+#   bash site.sh no-pandoc APP
+#       fails if APP, the store build's, holds pandoc in any form: a file of
+#       libpandoc's name, or a wasm module of 10 MB or more whatever its
+#       name (libpandoc.wasm has 62).
 #   bash site.sh module
 #       after `stage`: libpandoc.wasm compiled by the staged worker itself
 #       (`panda-site --prepare` in a home of its own: wasmtime's version and
@@ -129,24 +127,26 @@ stage() {
 }
 
 stage_store() {
-    cd "$root"
-    # shellcheck source=SCRIPTDIR/../../scripts/libpandoc.sh
-    . scripts/libpandoc.sh
-    [ -f "$LIBPANDOC_WASM" ] || { echo "site.sh: no $LIBPANDOC_WASM" >&2; exit 1; }
     rm -rf "$here/site"
-    mkdir -p "$here/site/licences"
-    cp "$LIBPANDOC_WASM" "$here/site/libpandoc.wasm"
-    cp "$LIBPANDOC_PREFIX/COPYING.md" "$here/site/licences/COPYING.md"
-    local wasm_notices
-    wasm_notices=$(dirname "$LIBPANDOC_WASM")/libpandoc-wasm-THIRD-PARTY-NOTICES.txt
-    if [ -f "$wasm_notices" ]; then
-        cp "$wasm_notices" "$here/site/licences/THIRD-PARTY-NOTICES-wasm.txt"
-    else
-        echo "site.sh: no $wasm_notices (libpandoc.wasm's notices)" >&2
+    mkdir -p "$here/site"
+    notices
+    ls -l "$here/site"
+}
+
+no_pandoc() {
+    local app=$1 f found=
+    [ -d "$app/Contents" ] || { echo "site.sh: no application at $app" >&2; exit 1; }
+    found=$(find "$app" -iname '*libpandoc*')
+    while IFS= read -r f; do
+        if [ "$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')" = 0061736d ]; then
+            found="$found $f"
+        fi
+    done < <(find "$app" -type f -size +10000000c)
+    if [ -n "$found" ]; then
+        echo "site.sh: pandoc is in the App Store build: $found" >&2
         exit 1
     fi
-    notices
-    ls -l "$here/site" "$here/site/licences"
+    echo "no pandoc in $app"
 }
 
 module() {
@@ -196,7 +196,8 @@ sign() {
 case "${1:-}" in
 stage) stage ;;
 stage-store) stage_store ;;
+no-pandoc) no_pandoc "${2:?site.sh no-pandoc APP}" ;;
 module) module ;;
 sign) sign "${2:?site.sh sign APP}" ;;
-*) echo "usage: site.sh stage | site.sh stage-store | site.sh module | site.sh sign APP" >&2; exit 2 ;;
+*) echo "usage: site.sh stage | site.sh stage-store | site.sh no-pandoc APP | site.sh module | site.sh sign APP" >&2; exit 2 ;;
 esac

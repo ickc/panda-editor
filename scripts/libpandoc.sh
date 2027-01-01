@@ -8,6 +8,8 @@
 # program built here finds it); unset, libpandoc's release below is fetched once into
 # .libpandoc/ (git-ignored) and checked: its SHA256SUMS against the checksum
 # here, and the files against that.
+# (the App Store build fetches the same release's wasm by itself: PANDOC in
+# crates/panda-server/src/site/fetch.rs changes with it)
 libpandoc_release=v0.1.1
 libpandoc_sums=8825303e1e4688746259f33efcc642036d5cfd97dadac7c09fb4f7c4fa8caa32
 # "-musl" on musl's systems (Alpine), which take libpandoc's musl build.

@@ -31,7 +31,7 @@ import type { ViewUpdate } from "@codemirror/view";
 import type { Contents } from "./contents";
 import type { Filtering } from "./filtering";
 import type { Follow } from "./follow";
-import type { NoticeLine } from "./notices";
+import type { NoticeAction, NoticeLine } from "./notices";
 import type { Power } from "./power";
 import type { Kind } from "./protocol";
 import type { Tab } from "./tab";
@@ -127,8 +127,8 @@ export class GroupView {
 
   /** A notice about `tab`'s note (notices.ts), "" when it is no longer
    * true: kept by the tab, and on the status line while it is shown. */
-  notice(tab: Tab, key: string, text: string): void {
-    tab.notices.raise(key, text);
+  notice(tab: Tab, key: string, text: string, action?: NoticeAction): void {
+    tab.notices.raise(key, text, action);
     if (tab === this.showing) tab.notices.showOn(this.place.line, key);
   }
 }
