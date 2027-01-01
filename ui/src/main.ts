@@ -786,9 +786,9 @@ const siteView = new SiteView(element<HTMLIFrameElement>("site-frame"), { bar: e
   },
   openTab: (url) => openTab(url),
   say: (t) => status.say(t),
-  notice: (path, key, text) => {
+  notice: (path, key, text, action) => {
     const tab = tabs.find(path);
-    if (tab !== null) groupView.notice(tab, key, text);
+    if (tab !== null) groupView.notice(tab, key, text, action);
   },
   following: () => following.isOn,
   trusted: () => library.trusted,

@@ -44,6 +44,18 @@ test("a tab's notices: raised, replaced, cleared", () => {
   assert.equal(n.has("removed-on-disk"), false);
 });
 
+test("a tab's notice with a button: shown with it, and without it once raised without", () => {
+  const n = new Notices();
+  const buttons = new Map();
+  const l = { raise: (k, t, d, a) => buttons.set(k, a?.words), clear: (k) => buttons.delete(k) };
+  n.raise("site", "not fetched", { words: "Retry", run: () => {} });
+  n.raiseOn(l);
+  assert.deepEqual([...buttons], [["site", "Retry"]]);
+  n.raise("site", "fetching");
+  n.showOn(l, "site");
+  assert.deepEqual([...buttons], [["site", undefined]]);
+});
+
 /** A line that also keeps each state's dismissal, as the status line's ×. */
 function dismissingLine() {
   const shown = new Map();

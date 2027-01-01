@@ -2,8 +2,6 @@
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
     "resources": {
-      "site/libpandoc.wasm": "libpandoc.wasm",
-      "site/licences/": "licences/libpandoc/",
       "site/third-party-licences.txt": "licences/third-party-licences.txt"
     }
   }

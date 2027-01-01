@@ -33,6 +33,7 @@ import { EditorView, type ViewUpdate } from "@codemirror/view";
 
 import { atEnd } from "./follow";
 import type { Pane } from "./layout";
+import type { NoticeAction } from "./notices";
 import type { ServerEvent } from "./protocol";
 import { frameMessage, headingIds, headOf, isSiteFrame, linkTarget } from "./sitemsg";
 import { headingsIn } from "./spans";
@@ -64,8 +65,9 @@ export interface SiteHooks {
   openTab(url: string): void;
   /** The answer to the person's act (the status line's). */
   say(text: string): void;
-  /** A notice of the note `path` (notices.ts); "" clears it. */
-  notice(path: string, key: string, text: string): void;
+  /** A notice of the note `path` (notices.ts), with its button if it has
+   * one; "" clears it. */
+  notice(path: string, key: string, text: string, action?: NoticeAction): void;
   /** Whether reading follows writing (the person's switch). */
   following(): boolean;
   /** Whether the library is trusted on this device. */
@@ -84,6 +86,11 @@ export const RESTRICTED =
  * Site view", "Preparing"): pandoc's wasm compiled for this computer, once,
  * 12 s to 4.5 minutes as measured. */
 export const PREPARING = "Preparing the Site view for restricted libraries: pandoc is compiled for this computer, once (it can take some minutes)…";
+
+/** Said while pandoc is fetched, a download of `bytes` (DESIGN, "The Site
+ * view in the App Store build"). */
+const fetchingWords = (bytes: number): string =>
+  `Fetching pandoc, which makes the Site view’s pages: a download of ${Math.ceil(bytes / 1e6)} MB, once for this computer…`;
 
 /** Said of a page only the site's build makes, asked for before it. */
 const BUILDING = "The site is being built: the page opens when it is there.";
@@ -196,6 +203,12 @@ export class SiteView {
     this.blank();
     if (path === null) return;
     this.restricted();
+    this.start(path);
+  }
+
+  /** Asks the server for the view of `path`, the note shown. */
+  private start(path: string): void {
+    if (this.path !== path) return;
     this.hooks.start(path).catch((e: unknown) => {
       if (this.path !== path) return;
       this.hooks.notice(path, "site", e instanceof Error ? e.message : String(e));
@@ -273,19 +286,19 @@ export class SiteView {
       this.hooks.notice(path, "site-warnings", w.length === 0 ? "" : `Para’s warnings for this site (${w.length}): ${some}${w.length > 3 ? `; and ${w.length - 3} more` : ""}.`);
     }
     if (e.preparing === true) {
-      this.hooks.notice(path, "site", PREPARING);
+      this.hooks.notice(path, "site", e.fetching === undefined ? PREPARING : fetchingWords(e.fetching));
       return;
     }
     if (e.opening === true) {
       this.hooks.notice(path, "site", "Opening the site (its settings, theme and pages)…");
       return;
     }
-    // (this build shows no page of the site: said alone, in its place)
+    // (no page of the site is shown: said alone, in its place)
     if (e.failed !== undefined && e.alone === true) {
-      this.clearNotices(path);
-      this.restricted();
+      for (const k of ["site-warnings", "site-build"]) this.hooks.notice(path, k, "");
       if (this.loaded !== null) this.blank();
-      this.hooks.notice(path, "site", e.failed);
+      // (a view started again is the person's asking again)
+      this.hooks.notice(path, "site", e.failed, e.retry === true ? { words: "Retry", run: () => this.start(path) } : undefined);
       return;
     }
     if (e.failed !== undefined) {

@@ -989,8 +989,14 @@ export type ServerEvent =
       slow?: boolean;
       /** `failed` alone: no page of the site is shown. */
       alone?: boolean;
+      /** With `failed`: asking for the Site view again (`site`) may mend
+       * it, and nothing else tries (added 2027-01-01). */
+      retry?: boolean;
       opening?: boolean;
       preparing?: boolean;
+      /** With `preparing`: pandoc is being fetched, so many bytes (added
+       * 2027-01-01; the App Store build's). */
+      fetching?: number;
       warnings?: string[];
     }
   /** The whole site of the Site view's note was built (added 2026-12-23),

@@ -122,6 +122,7 @@ This manual is such a site, so you can try it here.
   Only the parts of the page that changed are put in, so it does not jump; a new title or another change to the page's head loads it again, at the same place.
   "Making this note's page…", "slow" and "could not make this page" (with para's message) are said in the status line; when a page cannot be made, the last one made stays.
   The first Site view in a restricted library on a computer (and again after an update of Panda's pandoc) first says "Preparing the Site view…": pandoc is compiled for this computer, once, which takes from half a minute to some minutes, and much memory.
+  The App Store's build of the Mac application comes without pandoc: its first Site view downloads it, once (and again after an update of it), and says so; if that fails, the status line says why, with a Retry button.
 - **A notebook** is shown as last saved, with the outputs in its file: its page is made again with the site, a few seconds after each save, by you or by Jupyter, and nothing in it is run.
   A notebook that the site does not publish (a draft, or one that `parasite.toml` leaves out: a collection takes notebooks only when its `ext` names `.ipynb`) has no page, and the status line says so.
 - **Kept together by headings.** The Site view follows the editor by its headings: the heading at or above the editor's top line (or the cursor's line, when you move the cursor) is shown at the same height.

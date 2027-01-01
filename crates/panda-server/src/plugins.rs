@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::docs::{Docs, Refusal, Shared};
+use crate::https::REQUEST_TIME;
 
 /// The store's folder in the data folder.
 const STORE: &str = "plugins";
@@ -175,7 +176,9 @@ impl Library {
     async fn get(&self, url: String, max: usize) -> Result<Vec<u8>, Refusal> {
         match self.get.get() {
             Some(get) => get(url, None, max).await,
-            None => crate::https::get(&url, None, max).await,
+            None => {
+                (crate::https::get(&url, None, max, REQUEST_TIME).await).map_err(|e| e.to_string())
+            }
         }
         .map_err(refused)
     }
@@ -367,7 +370,8 @@ impl Library {
         let asked = async {
             match self.get.get() {
                 Some(get) => get(url, Some(ask), SUMMARIES_MAX).await,
-                None => crate::https::get(&url, Some(&ask), SUMMARIES_MAX).await,
+                None => (crate::https::get(&url, Some(&ask), SUMMARIES_MAX, REQUEST_TIME).await)
+                    .map_err(|e| e.to_string()),
             }
         };
         let Ok(Ok(bytes)) = tokio::time::timeout(SUMMARIES_TIME, asked).await else {

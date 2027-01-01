@@ -109,7 +109,7 @@ jobs:
           fi
           npx --yes "@tauri-apps/cli@$TAURI_CLI" build --bundles app "${args[@]}"
           app=$CARGO_TARGET_DIR/release/bundle/macos/Panda.app
-          if [ "$FLAVOUR" = github ]; then bash site.sh sign "$app"; fi
+          if [ "$FLAVOUR" = github ]; then bash site.sh sign "$app"; else bash site.sh no-pandoc "$app"; fi
           du -sh "$app"; df -h /
           mkdir "$RUNNER_TEMP/out"
           test "$(lipo -archs "$app/Contents/MacOS/panda-app")" = "$ARCH"
