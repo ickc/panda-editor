@@ -1834,6 +1834,14 @@ body[data-right="closed"] #right-sidebar {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* a formula drawn in a heading is no taller than its line allows, so an
+   entry keeps its height */
+#contents-pane .words mjx-container {
+  display: inline;
+}
+#contents-pane .words mjx-container svg {
+  max-height: 1.4em;
+}
 #contents-pane .arrow {
   flex: none;
   width: 1.1em;

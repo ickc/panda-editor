@@ -48,6 +48,7 @@ The page is tested in WebKit, Chromium and Firefox.
 - **Settings are files**, `settings.json` and `keymap.json`: the page's Panda menu has the text's size and light or dark, the rest is typed.
 - **The trash is not emptied by Panda.**
 - **The App Store's build runs no program**: no filter that is a program, and no `git` or `ssh` of the system's.
+- **Its Site view does not say so**: a site whose configuration names such a filter shows its pages without it, and no warning (para fills a site's warnings at its first build, and the view reads them at the opening).
 - **The Site view** is not on iOS or Android.
 - **Android** has one library, its own folder, which uninstalling removes; no power mode.
 

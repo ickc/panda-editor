@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { Folds, headingKeys } from "../src/folds.ts";
+import { Folds, FOLDS_BYTES, foldsOf, headingKeys, movedFolds, openFolds, withFolds } from "../src/folds.ts";
 import { GroupView } from "../src/groupview.ts";
 import { Notices } from "../src/notices.ts";
 import { Renderings } from "../src/rendering.ts";
@@ -112,7 +112,7 @@ test("a tab's notice told elsewhere on the page is dismissed for its tab, until 
 
 const h = (level, text) => ({ level, text });
 
-test("a heading's key: its level, its words, how many alike before it", () => {
+test("a heading's key: the path of words to it, how many alike before it", () => {
   const keys = headingKeys([h(1, "A"), h(2, "B"), h(2, "B"), h(1, "B")]);
   assert.equal(new Set(keys).size, 4);
   // a heading added above another leaves that one's key as it was
@@ -134,6 +134,47 @@ test("folds are kept through edits; a heading gone takes its fold with it", () =
   f.set(keys[1], true);
   f.set(keys[1], false);
   assert.equal(f.size, 0);
+});
+
+test("a heading renamed forgets its fold and moves no other", () => {
+  const f = new Folds();
+  const hs = [h(1, "A"), h(2, "Notes"), h(3, "x"), h(1, "B"), h(2, "Notes"), h(3, "y")];
+  const keys = headingKeys(hs);
+  f.load([keys[1], keys[4]], () => {});
+  f.keep(headingKeys(hs.with(1, h(2, "Other"))));
+  assert.equal(f.has(keys[1]), false);
+  assert.equal(f.has(keys[4]), true);
+});
+
+test("the folds remembered: told at each change, moved, forgotten, bounded", () => {
+  const told = [];
+  const f = new Folds();
+  f.load(["k"], (keys) => told.push(keys));
+  f.set("k", true);
+  f.keep(["k"]);
+  assert.equal(told.length, 0);
+  f.set("l", true);
+  f.keep(["l"]);
+  assert.deepEqual(told, [["k", "l"], ["l"]]);
+
+  let v = withFolds(null, "a.md", ["k"]);
+  v = withFolds(v, "__proto__", ["p"]);
+  assert.deepEqual(foldsOf(v, "a.md"), ["k"]);
+  assert.deepEqual(foldsOf(v, "__proto__"), ["p"]);
+  assert.deepEqual(foldsOf(v, "other.md"), []);
+  assert.deepEqual(foldsOf("not JSON", "a.md"), []);
+  assert.deepEqual(foldsOf(movedFolds(v, "a.md", "b.md"), "b.md"), ["k"]);
+  assert.equal(movedFolds(v, "none.md", "b.md"), null);
+  assert.equal(openFolds(v, ["a.md", "__proto__"]), null);
+  assert.deepEqual(foldsOf(openFolds(v, ["__proto__"]), "a.md"), []);
+  assert.equal(withFolds(withFolds(null, "a.md", ["k"]), "a.md", []), "{}");
+  // past the bound the note folded longest ago goes; one note's alone, its last
+  const big = ["x".repeat(FOLDS_BYTES / 2)];
+  v = withFolds(withFolds(null, "old.md", big), "new.md", big);
+  assert.deepEqual(foldsOf(v, "old.md"), []);
+  assert.deepEqual(foldsOf(v, "new.md"), big);
+  v = withFolds(null, "a.md", ["k", "x".repeat(FOLDS_BYTES)]);
+  assert.deepEqual(foldsOf(v, "a.md"), ["k"]);
 });
 
 /** A tab as groupview.ts sees it: its editor's element, its session's

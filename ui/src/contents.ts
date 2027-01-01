@@ -8,11 +8,16 @@
 //   preview is shown or not; their words are the core's reader's
 //   `stringify` of each (sent with the spans), a formula as its TeX between `$`. One line an
 //   entry, cut with an ellipsis, the whole words its tooltip.
+// - A formula (the spans say where; a `$` of the words alone is none) is
+//   drawn by the editor's renderer (drawing.ts's `math`: MathJax, loaded
+//   only once a heading has one), its source shown until then or when it
+//   fails. The drawing is no taller than a line, the entry's name stays
+//   the words, and an entry whose heading did not change keeps its drawing.
 // - A tree, expanded at first: one button folds or unfolds all, an
 //   entry's arrow folds it without going to it, its words go there. What is folded is
-//   kept while the document stays open, by its tab (folds.ts: by each
-//   heading's level, words and how many alike come before it, so through
-//   edits); a new heading starts unfolded.
+//   kept while the document stays open, across a reload too, by its tab
+//   (folds.ts: by the path of headings' words to each, so through edits
+//   elsewhere); a new heading starts unfolded.
 // - Navigation only: a click on an entry's words, Enter or Space puts the
 //   editor's cursor at that heading and brings it into view, and the
 //   preview follows as for any move of the cursor (main.ts's `go`); the
@@ -34,11 +39,15 @@
 
 import type { EditorView, ViewUpdate } from "@codemirror/view";
 
+import { formulasOf, math } from "./drawing";
 import { Folds, headingKeys } from "./folds";
 import { icon } from "./icons";
 import type { Kind } from "./protocol";
 import { depthsOf, type Heading, headingAt, headingsIn } from "./spans";
 import { spansOf, syntaxOf } from "./styling";
+
+/** A heading's words, cut at its formulas. */
+type Piece = string | { tex: string; display: boolean; defs: readonly string[] };
 
 /** What is said when there are no headings, by kind. */
 const NONE: Partial<Record<Kind, string>> = {
@@ -56,8 +65,12 @@ export class Contents {
   private depths: number[] = [];
   private parents: boolean[] = [];
   private keys: string[] = [];
-  /** What each entry shows, as last written. */
+  /** Each heading's words with its formulas apart (one piece: none). */
+  private pieces: Piece[][] = [];
+  /** What each entry shows, as last written: its place in the tree, and
+   * its words (`content`: equal, drawn alike). */
   private shown: string[] = [];
+  private contents: string[] = [];
   private readonly items: HTMLElement[] = [];
   /** The headings folded: the document's, kept by its tab (folds.ts). */
   private folded = new Folds();
@@ -97,6 +110,10 @@ export class Contents {
       this.showFolds();
     });
     this.showAll();
+    // (the formulas' code arrived, or another font of theirs)
+    math.listen(() => {
+      if (this.active) this.refresh();
+    });
   }
 
   /** A document is shown in `view` (null: none), with what of it is
@@ -149,6 +166,7 @@ export class Contents {
     const syntax = view === null ? null : syntaxOf(view.state);
     if (view === null || syntax === null) {
       this.headings = [];
+      this.pieces = [];
       this.draw(null);
       return;
     }
@@ -158,6 +176,26 @@ export class Contents {
       return doc.sliceString(a, Math.max(a, Math.min(syntax.endOf(to), doc.length)));
     };
     this.headings = headingsIn(syntax.table, syntax.names, read);
+    // (the formulas looked for only when a heading may have one)
+    const formulas = this.headings.some((h) => h.text.includes("$")) ? [...formulasOf(doc, syntax.table, syntax.names, syntax)] : [];
+    let f = 0;
+    this.pieces = this.headings.map((h) => {
+      const out: Piece[] = [];
+      let at = 0;
+      // (both in the text's order, by their places in the spans' text)
+      while (f < formulas.length && formulas[f]![0] < h.from) f++;
+      for (; f < formulas.length && formulas[f]![0] < h.to; f++) {
+        const { tex, display, defs } = formulas[f]![1];
+        const source = display ? `$$${tex}$$` : `$${tex}$`;
+        const i = h.text.indexOf(source, at);
+        // (one the words leave out: a note's)
+        if (i < 0) continue;
+        out.push(h.text.slice(at, i), { tex, display, defs });
+        at = i + source.length;
+      }
+      out.push(h.text.slice(at));
+      return out;
+    });
     this.draw(NONE[this.kind] ?? "");
   }
 
@@ -165,11 +203,25 @@ export class Contents {
     const hs = this.headings;
     this.depths = depthsOf(hs);
     this.parents = hs.map((_, i) => (this.depths[i + 1] ?? -1) > this.depths[i]!);
-    // a heading's key: its level, its words, how many alike before it;
+    // a heading's key: the path of words to it, and how many alike before
     // (folds of headings gone are forgotten)
     this.keys = headingKeys(hs);
-    this.folded.keep(this.keys);
-    const next = hs.map((h, i) => `${this.depths[i]} ${this.parents[i] ? 1 : 0} ${h.text}`);
+    // (not before the core's spans came: a reload's folds wait for them)
+    if (none !== null) this.folded.keep(this.keys);
+    const contents = hs.map((h, i) => {
+      const pieces = this.pieces[i]!;
+      // (a drawing changes with the renderer's arrival and its font)
+      return pieces.length === 1 ? h.text : `${h.text}\u0000${math.generation}\u0000${JSON.stringify(pieces)}`;
+    });
+    const next = contents.map((c, i) => `${this.depths[i]} ${this.parents[i] ? 1 : 0} ${c}`);
+    // the drawings of entries about to change, for the heading that moved
+    // to another place
+    const drawn = new Map<string, Element>();
+    for (let i = 0; i < this.items.length; i++) {
+      if (this.contents[i] === contents[i]) continue;
+      const d = this.items[i]!.querySelector(".words > .drawn");
+      if (d !== null) drawn.set(this.contents[i]!, d);
+    }
     for (let i = 0; i < next.length; i++) {
       if (this.shown[i] === next[i]) continue;
       let item = this.items[i];
@@ -188,7 +240,7 @@ export class Contents {
       }
       const h = hs[i]!;
       const words = item.querySelector<HTMLElement>(".words")!;
-      words.textContent = h.text === "" ? "(no words)" : h.text;
+      if (this.contents[i] !== contents[i]) this.write(item, words, i, contents[i]!, drawn);
       item.title = h.text;
       item.classList.toggle("untitled", h.text === "");
       item.setAttribute("aria-level", String(this.depths[i]! + 1));
@@ -197,11 +249,44 @@ export class Contents {
     }
     while (this.items.length > next.length) this.items.pop()!.remove();
     this.shown = next;
+    this.contents = contents;
     // one entry is the list's tab stop
     if (this.items.length > 0 && !this.items.some((i) => i.tabIndex === 0)) this.items[0]!.tabIndex = 0;
     const say = hs.length === 0 && none !== null ? none : "";
     if (this.summary.textContent !== say) this.summary.textContent = say;
     this.showFolds();
+  }
+
+  /** Writes the entry's words: its text, or, with formulas, its drawing
+   * (one of `drawn` where a heading had it elsewhere). */
+  private write(item: HTMLElement, words: HTMLElement, i: number, content: string, drawn: Map<string, Element>): void {
+    const text = this.headings[i]!.text;
+    const pieces = this.pieces[i]!;
+    if (pieces.length === 1) {
+      words.textContent = text === "" ? "(no words)" : text;
+      item.removeAttribute("aria-label");
+      return;
+    }
+    // (the name stays the heading's words, whatever is drawn)
+    item.setAttribute("aria-label", text);
+    let box = drawn.get(content);
+    if (box !== undefined) drawn.delete(content);
+    else {
+      box = document.createElement("span");
+      box.className = "drawn";
+      box.setAttribute("aria-hidden", "true");
+      for (const p of pieces) {
+        if (typeof p === "string") {
+          box.append(p);
+          continue;
+        }
+        // (on one line, a displayed formula too)
+        const shown = math.typeset(p.tex, false, p.defs);
+        const source = p.display ? `$$${p.tex}$$` : `$${p.tex}$`;
+        box.append(shown !== null && shown.ok ? shown.node : source);
+      }
+    }
+    words.replaceChildren(box);
   }
 
   /** Each entry's arrow and whether it shows (none under a folded one),
@@ -349,7 +434,7 @@ export class Contents {
         if (e.key.length === 1 && e.key.trim() !== "") {
           const k = e.key.toLowerCase();
           const order = [...shown.slice(here + 1), ...shown.slice(0, here)];
-          this.focusItem(order.find((i) => (i.textContent ?? "").toLowerCase().startsWith(k)));
+          this.focusItem(order.find((i) => this.headings[Number(i.dataset["i"])]!.text.toLowerCase().startsWith(k)));
           break;
         }
         return;
