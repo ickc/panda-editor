@@ -457,6 +457,55 @@ test("the document changed from a second page while the grid is open: the grid f
   }
 });
 
+test("typing in a cell while another page types above the table: no key is lost, the caret stays", async ({ page, browser }, info) => {
+  desktop(info);
+  const name = nameOf(info, "te-typing");
+  writeDoc(name, PIPE);
+  await openDoc(page, name, PIPE);
+  await cursorAt(page, "| c");
+  await openByKey(page);
+  const other = await newContext(browser);
+  const two = await other.newPage();
+  try {
+    await openDoc(two, name, PIPE);
+    await cursorAt(two, "Before.");
+    await cell(page, 2, 1).click();
+    await page.keyboard.press("Enter");
+    const area = page.locator("#table-editor textarea.te-area");
+    await expect(area).toBeFocused();
+    await page.keyboard.type("<>");
+    await page.keyboard.press("ArrowLeft");
+    // (the text area is the same one throughout: a composition of an input
+    // method in it goes on)
+    await area.evaluate((a) => ((a as unknown as { mark: number }).mark = 1));
+    const typed = "abcdefghijklmnopqrstuvwxyz".repeat(3);
+    const more = " and more words of another page".repeat(3);
+    await Promise.all([page.keyboard.type(typed, { delay: 15 }), two.keyboard.type(more, { delay: 12 })]);
+    await expect(area).toBeFocused();
+    await expect(area).toHaveValue(`f<${typed}>`);
+    expect(await area.evaluate((a) => (a as unknown as { mark?: number }).mark)).toBe(1);
+    // a row added above it by the other page's grid: drawn anew, the focus
+    // kept, and what is typed goes to the cell, a row further on now
+    await cursorAt(two, "| c");
+    await openByKey(two);
+    await two.keyboard.press(`${await secondary(two)}+Enter`);
+    await expect.poll(() => grid(page).locator("tr").count()).toBe(4);
+    await expect(area).toBeFocused();
+    await page.keyboard.type("!");
+    const cells = (own: string) => (t: TableRead) => expect(texts(t)).toEqual(["a", "b", "c", "d", "", "", "e", own]);
+    await expectTable(page, name, cells(`f<${typed}!>`));
+    // its row taken away: nothing is written over another cell
+    await cell(two, 3, 0).click();
+    await two.keyboard.press(`${await secondary(two)}+Shift+k`);
+    await expect(panel(page)).toBeHidden();
+    await expect(page.locator('#notice [data-kind="event"]')).toContainText("the cell you were typing in is not in the table any more");
+    await expectTable(page, name, (t) => expect(texts(t)).toEqual(["a", "b", "c", "d", "", ""]));
+    await expect.poll(() => editorText(two)).toContain(`Before.${more}`);
+  } finally {
+    await other.close();
+  }
+});
+
 test("a table in a list item keeps its place in the item", async ({ page }, info) => {
   desktop(info);
   const name = nameOf(info, "te-list");
