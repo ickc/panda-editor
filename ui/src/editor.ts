@@ -33,13 +33,14 @@ import { cursorGap, keptGap } from "./margin";
 import { type GitBase, gitBaseEffects, gitGutter } from "./gitgutter";
 import { kernelConnected, notebookOutputs, outputsArrived } from "./notebook";
 import { type OutlineHost, outlineMode } from "./outline";
-import { type RunFrom,
+import {
   ConnectionLost,
   type FormatAnswer,
   type HelloAnswer,
   type Kind,
   type OpenAnswer,
   ProtocolError,
+  type RunFrom,
   type ShownOutput,
   type Style,
   type UpdateJSON,

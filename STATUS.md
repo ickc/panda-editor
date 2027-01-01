@@ -44,7 +44,7 @@ The page is tested in WebKit, Chromium and Firefox.
 
 - **No collaboration.** Two pages of one server share a document; two people on two machines meet through Git or a synced folder, and what cannot be merged is kept beside.
 - **Git is small on purpose**: no branches, no staging, no history rewritten, no address over HTTPS.
-- **Limits.** A file over 16 MB (a notebook, 64 MB) is not opened, a note too large to colour is shown plain, and a CSV file of more than 5,000 rows or 10,000 cells opens as text.
+- **Limits.** A file over 16 MB (a notebook, 64 MB) is not opened, a note too large to colour is shown plain, and a CSV file of more than 2,000,000 rows or 100,000 columns opens as text.
 - **Settings are files**, `settings.json` and `keymap.json`: the page's Panda menu has the text's size and light or dark, the rest is typed.
 - **The trash is not emptied by Panda.**
 - **The App Store's build runs no program**: no filter that is a program, and no `git` or `ssh` of the system's.

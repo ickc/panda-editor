@@ -338,10 +338,10 @@ export interface TableFlags {
   window?: TableWindowAsk;
 }
 
-/** An operation on a table (the core's `table.rs`). */
 /** Which cells a `kernel-run` takes, of the cell at `at`. */
 export type RunFrom = "above" | "below" | "here";
 
+/** An operation on a table (the core's `table.rs`). */
 export type TableOp =
   | { do: "read" }
   | { do: "replace"; from: number; to: number; text: string; cursor?: number }

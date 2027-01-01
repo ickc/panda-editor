@@ -458,7 +458,7 @@ export class TableEditor {
     clipboard("beforecopy", () => {});
     clipboard("beforepaste", () => {});
     clipboard("copy", (e) => this.copy(e as ClipboardEvent));
-    // (a cut copies: the cells keep their values)
+    // (a cut does nothing: kept from the text behind)
     clipboard("cut", () => {});
     clipboard("paste", (e) => this.paste(e as ClipboardEvent));
     // the text's keys for the table's commands (undo, a row moved) act from
