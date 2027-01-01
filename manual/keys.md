@@ -112,8 +112,8 @@ A switch that is on has a tick beside it, or its words say what choosing it does
 
 - Show Sidebar / Hide Sidebar
 - Show Preview / Hide Preview (Shift-Cmd-V)
-- Refresh Preview (Cmd-R)
 - Site View
+- Refresh Preview (Cmd-R)
 - Show Right Sidebar / Hide Right Sidebar (Option-Cmd-B)
 - Contents
 - History
