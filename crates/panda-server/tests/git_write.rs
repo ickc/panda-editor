@@ -422,9 +422,13 @@ async fn the_flag_as_a_program() {
     all(target_os = "macos", target_arch = "x86_64"),
     ignore = "bounds a time: not on an Intel Mac"
 )]
-// (as slow on Windows; CI runs these tests in a release build too)
+// (as slow on Windows, and at times on a busy Mac; CI runs these tests in
+// a release build too)
 #[cfg_attr(
-    all(windows, debug_assertions),
+    all(
+        any(windows, all(target_os = "macos", not(target_arch = "x86_64"))),
+        debug_assertions
+    ),
     ignore = "bounds a time: in a release build only"
 )]
 async fn a_large_honest_commit_never_turns_git_off() {
