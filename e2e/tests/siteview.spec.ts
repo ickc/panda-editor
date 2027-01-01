@@ -318,6 +318,35 @@ test.describe("the Site view", () => {
     await expect(warnings).toHaveCount(0);
   });
 
+  test("a site this build shows no page of (the App Store's, a filter that is a program): its words, in the page's place", async ({ page }, info) => {
+    test.setTimeout(150_000);
+    const server = own("restricted");
+    const notes = writeSite(server.library, `alone-${info.project.name}`, { a: SECTIONS });
+    // (the server's pages made that build's refusal, from when it is set)
+    let refused = false;
+    const words = "This site’s filter “f.py” is a program.";
+    await page.routeWebSocket(/\/ws$/, (ws) => {
+      const to = ws.connectToServer();
+      ws.onMessage((m) => to.send(m));
+      to.onMessage((m) => {
+        if (!refused || typeof m !== "string" || !m.includes('"t":"site-page"')) return ws.send(m);
+        const { t, path: of, version } = JSON.parse(m) as Record<string, unknown>;
+        ws.send(JSON.stringify({ t, path: of, version, frame: "", failed: words, alone: true }));
+      });
+    });
+    await openAt(page, server.url, notes["a"]!);
+    if ((await page.locator("body").getAttribute("data-site")) !== "on") await chooseSite(page, "Intro text.");
+    else await expect(site(page).locator("body")).toContainText("Intro text.", { timeout: 60_000 });
+    refused = true;
+    await page.locator(".cm-content").click();
+    await page.keyboard.type("x");
+    const notice = page.locator("#notice .states");
+    await expect(notice).toContainText(words, { timeout: 30_000 });
+    await expect(notice).not.toContainText("could not make this page");
+    await expect(notice).not.toContainText("stays below");
+    await expect(page.locator("#site-frame")).toHaveAttribute("src", "about:blank");
+  });
+
   test("a page made again: only the blocks that changed, the scroll, typeset formulas and the page's state kept; a new head is a load", async ({ page }, info) => {
     test.setTimeout(150_000);
     const engine = info.project.name;
