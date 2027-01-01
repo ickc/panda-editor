@@ -213,6 +213,11 @@ pub trait Pages: Send + Sync {
     fn page_url(&self, source: &Path) -> Option<String>;
     /// What opening the site left out, and why.
     fn warnings(&self) -> Vec<String>;
+    /// Why this build shows no page of the site at all, in a sentence for
+    /// the person (`site-store`: a filter of it is a program).
+    fn refusal(&self) -> Option<String> {
+        None
+    }
     /// Builds what is out of date of the whole site; the answers to the
     /// others are the new build's once it ends, and none waits for it.
     fn build(&self) -> Result<Built, String> {
@@ -932,6 +937,9 @@ struct Made {
     warnings: Option<Vec<String>>,
     /// It failed as its worker ended.
     lost: bool,
+    /// The failure is all there is to say: no page of the site is shown
+    /// ([`Pages::refusal`]).
+    alone: bool,
 }
 
 /// A connection's Site view of one note or notebook.
@@ -1444,6 +1452,10 @@ impl Slot {
                 return;
             }
             let Some(o) = s.opened.clone() else { return };
+            // (no page of it is shown: none is built)
+            if o.pages.refusal().is_some() {
+                return;
+            }
             s.building = true;
             o
         };
@@ -1638,6 +1650,7 @@ impl Slot {
                 page: Some(Err(build_too_slow(limit))),
                 warnings: None,
                 lost: false,
+                alone: false,
             };
         }
         let opened = match opened.filter(|o| o.trusted == trusted && o.pages.alive()) {
@@ -1688,11 +1701,24 @@ impl Slot {
                             page: Some(Err(why)),
                             warnings: None,
                             lost: false,
+                            alone: false,
                         };
                     }
                 }
             }
         };
+        if let Some(why) = opened.pages.refusal() {
+            return Made {
+                view: job.view.clone(),
+                version: job.version,
+                trusted,
+                url: String::new(),
+                page: Some(Err(why)),
+                warnings: None,
+                lost: false,
+                alone: true,
+            };
+        }
         let url = opened.pages.page_url(&job.source).unwrap_or_default();
         let page = match &job.text {
             Some(text) => Some(
@@ -1719,6 +1745,7 @@ impl Slot {
             page,
             warnings,
             lost,
+            alone: false,
         }
     }
 
@@ -1831,6 +1858,7 @@ impl View {
             html: None,
             failed: None,
             slow: false,
+            alone: false,
             opening: false,
             preparing: false,
             warnings: None,
@@ -1844,6 +1872,7 @@ impl View {
             html: m.html,
             failed: m.failed,
             slow: m.slow,
+            alone: m.alone,
             opening: m.opening,
             preparing: m.preparing,
             warnings: m.warnings,
@@ -2058,6 +2087,7 @@ impl View {
             }
             Err(why) => self.send(version, |m| {
                 m.failed = Some(why);
+                m.alone = made.alone;
                 m.warnings = warnings;
             }),
         }
@@ -2220,6 +2250,7 @@ struct SitePage {
     html: Option<String>,
     failed: Option<String>,
     slow: bool,
+    alone: bool,
     opening: bool,
     preparing: bool,
     warnings: Option<Vec<String>>,

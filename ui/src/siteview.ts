@@ -280,6 +280,14 @@ export class SiteView {
       this.hooks.notice(path, "site", "Opening the site (its settings, theme and pages)…");
       return;
     }
+    // (this build shows no page of the site: said alone, in its place)
+    if (e.failed !== undefined && e.alone === true) {
+      this.clearNotices(path);
+      this.restricted();
+      if (this.loaded !== null) this.blank();
+      this.hooks.notice(path, "site", e.failed);
+      return;
+    }
     if (e.failed !== undefined) {
       const kept = this.loaded !== null ? " The last page made stays below." : "";
       this.hooks.notice(path, "site", e.slow === true ? e.failed : `The Site view could not make this page: ${e.failed}${kept}`);

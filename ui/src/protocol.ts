@@ -983,6 +983,8 @@ export type ServerEvent =
       html?: string;
       failed?: string;
       slow?: boolean;
+      /** `failed` alone: no page of the site is shown. */
+      alone?: boolean;
       opening?: boolean;
       preparing?: boolean;
       warnings?: string[];

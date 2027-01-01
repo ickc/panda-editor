@@ -1970,6 +1970,10 @@ So in the build `site-store`, para runs in the application's process and **pando
   A call past its limit ends the page's Worker, and a new one starts from the compiled module.
 - **What pandoc can reach**: a read-only `/` that is the server's, through the page's Worker; in a restricted library only the site's and the theme's folders, links resolved.
   Writes go to memory.
+- **A site with a filter that is a program is not shown**, but said: in place of the page, which filter it is, that this build cannot run it, and what the person can do.
+  Its pages without the filter would be other pages than the site's.
+  para names those filters as it opens the site (`Site::programs_left_out`), and nothing of such a site is built.
+  For `pandoc-xref` the remedy is in the site: para has it built in (`{ builtin = "pandoc-xref" }`), and that runs here and in a restricted library.
 - **`ENGINE_IDLE`, 10 minutes**: the engine is kept that long after its last site, since WebKit keeps no compiled module between web views and a new one takes 2 to 3 s; idle, it holds about 600 MB.
   Its window is made with background throttling off, or WebKit suspends it.
 - **libpandoc.wasm** is found by `PANDA_LIBPANDOC_WASM`, then in the bundle, then fetched (`site/fetch.rs`, off: `FETCHED` is `None`).

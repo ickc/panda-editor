@@ -289,6 +289,35 @@ test.describe("the Site view", () => {
     }
   });
 
+  test("a restricted library's site: its program filter said once, para's own run", async ({ page }, info) => {
+    test.setTimeout(150_000);
+    const server = own("restricted");
+    const figure = "---\ntitle: Figures\n---\n\nIntro text.\n\n![A curve](https://example.org/a.png){#fig:a}\n\nSee @fig:a.\n";
+    const shown = async (kind: "external" | "builtin") => {
+      const name = `${kind}-${info.project.name}`;
+      const notes = writeSite(server.library, name, { a: figure });
+      fs.appendFileSync(path.join(server.library, name, "parasite.toml"), `\n[profiles.html]\nfilters = [{ ${kind} = "pandoc-xref" }]\n`);
+      await openAt(page, server.url, notes["a"]!);
+      if ((await page.locator("body").getAttribute("data-site")) !== "on") await chooseSite(page, "Intro text.");
+      else await expect(site(page).locator("body")).toContainText("Intro text.", { timeout: 60_000 });
+    };
+    const warnings = page.locator("#notice .states").getByText("Para’s warnings for this site");
+    await shown("external");
+    await expect(warnings).toHaveCount(1);
+    await expect(warnings).toContainText("Para’s warnings for this site (1): profile `html`: filter `pandoc-xref`: an untrusted site cannot run programs: skipped.");
+    // (after the whole site's build and a page made again, the same)
+    await page.locator(".cm-content").click();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.type("More words.");
+    await expect(site(page).locator("body")).toContainText("More words.", { timeout: 30_000 });
+    await expect(warnings).toHaveCount(1);
+    await expect(warnings).toContainText("(1)");
+    await expect(site(page).locator("figcaption")).not.toContainText("Figure");
+    await shown("builtin");
+    await expect(site(page).locator("figcaption")).toContainText(/Figure\s1/);
+    await expect(warnings).toHaveCount(0);
+  });
+
   test("a page made again: only the blocks that changed, the scroll, typeset formulas and the page's state kept; a new head is a load", async ({ page }, info) => {
     test.setTimeout(150_000);
     const engine = info.project.name;

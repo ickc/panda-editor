@@ -92,6 +92,50 @@ fn wasm_path() -> Option<PathBuf> {
 /// bundle, and fetching off (or not done yet).
 const NO_PANDOC: &str = "pandoc for the Site view is not on this computer.";
 
+/// The most of a filter's name said, in characters: it is a file's of the
+/// library, and a line of the page holds about this.
+const NAME_SAID: usize = 60;
+
+/// The filter that para has built in too: a site that names it as a program
+/// is told how to name that one.
+const BUILT_IN: &str = "pandoc-xref";
+
+/// What is said in place of the page of a site whose configuration names a
+/// program as a filter: the first of `programs`, those para left out as
+/// this build runs none (`Site::programs_left_out`).
+fn program_filter(programs: &[String]) -> Option<String> {
+    let name = programs.first()?;
+    // (hostile text: shown as text, on one line, its direction its own)
+    let mut said: String = name
+        .chars()
+        .map(|c| match c {
+            '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
+                '\u{fffd}'
+            }
+            c if c.is_control() => '\u{fffd}',
+            c => c,
+        })
+        .take(NAME_SAID)
+        .collect();
+    if name.chars().nth(NAME_SAID).is_some() {
+        said.push('…');
+    }
+    let what_to_do = match Path::new(name).file_stem().is_some_and(|s| s == BUILT_IN) {
+        true => format!(
+            "Panda has this one built in: write {{ builtin = \"{BUILT_IN}\" }} in its place in \
+             the site’s {}.",
+            panda_core::site::CONFIG
+        ),
+        false => "Turn the Site view off for the preview of the note, or get Panda from its \
+                  website, which runs them in a library you trust."
+            .into(),
+    };
+    Some(format!(
+        "This site’s filter “{said}” is a program, and the Mac App Store’s Panda cannot run \
+         programs from your library. {what_to_do}"
+    ))
+}
+
 /// Opens sites in this process, with pandoc in the engine page.
 pub struct StoreOpener {
     broker: Arc<Broker>,
@@ -269,9 +313,11 @@ impl Opener for StoreOpener {
             }
         };
         let warnings = site.site().warnings().to_vec();
+        let refusal = program_filter(site.site().programs_left_out());
         Ok(Arc::new(StorePages {
             site,
             warnings,
+            refusal,
             opener: self.me.upgrade().ok_or("Panda is ending.")?,
             gone: AtomicBool::new(false),
         }))
@@ -281,6 +327,8 @@ impl Opener for StoreOpener {
 struct StorePages {
     site: Whole,
     warnings: Vec<String>,
+    /// What is said in place of its pages, if it names a program.
+    refusal: Option<String>,
     opener: Arc<StoreOpener>,
     gone: AtomicBool,
 }
@@ -335,6 +383,10 @@ impl Pages for StorePages {
 
     fn warnings(&self) -> Vec<String> {
         self.warnings.clone()
+    }
+
+    fn refusal(&self) -> Option<String> {
+        self.refusal.clone()
     }
 
     fn stop(&self) {
@@ -640,5 +692,68 @@ mod tests {
         for i in 0..24 {
             assert!(pages.output(&format!("n{i}/")).is_some(), "n{i} is built");
         }
+    }
+
+    /// A filter that is a program is said in place of the page, in either
+    /// trust; a wasm or Lua filter is not one, nor para's own; its name is
+    /// cut; the one para has built in is said to be.
+    #[test]
+    fn a_program_filter_is_said_in_place_of_the_page() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wasm = tmp.path().join("libpandoc.wasm");
+        std::fs::write(&wasm, "").unwrap();
+        let s = StoreOpener::with_wasm(wasm);
+        page(s.broker.clone(), Duration::ZERO);
+        let open = |name: &str, filter: &str, trusted: bool| {
+            let root = tmp.path().join(name);
+            std::fs::create_dir(&root).unwrap();
+            std::fs::write(root.join("f.lua"), "").unwrap();
+            // (the smallest wasm module)
+            std::fs::write(root.join("f.wasm"), b"\0asm\x01\0\0\0").unwrap();
+            std::fs::write(
+                root.join("parasite.toml"),
+                format!(
+                    "[site]\ntitle = \"Made up\"\ntheme = \"para\"\n[read]\nfilters = [{filter}]\n"
+                ),
+            )
+            .unwrap();
+            std::fs::write(root.join("n.md"), "Note.\n").unwrap();
+            let cache = tmp.path().join(format!("{name}-cache"));
+            s.open(&root, trusted, &cache).unwrap().refusal()
+        };
+        for trusted in [false, true] {
+            let said = open(
+                &format!("program-{trusted}"),
+                r#"{ wasm = "f.wasm" }, { external = "pandoc-crossref" }"#,
+                trusted,
+            )
+            .unwrap();
+            assert!(
+                said.starts_with("This site’s filter “pandoc-crossref” is a program"),
+                "{said}"
+            );
+        }
+        let ours = r#"{ wasm = "f.wasm" }, { lua = "f.lua" }, { builtin = "pandoc-xref" }"#;
+        assert_eq!(open("ours", ours, true), None);
+        let said = open("xref", r#"{ external = "pandoc-xref" }"#, true).unwrap();
+        assert!(
+            said.ends_with(
+                "Panda has this one built in: write { builtin = \"pandoc-xref\" } in its place \
+                 in the site’s parasite.toml."
+            ),
+            "{said}"
+        );
+        assert_eq!(open("restricted", r#"{ lua = "f.lua" }"#, false), None);
+        let long = "x".repeat(500);
+        let said = open(
+            "long",
+            &format!(r#"{{ external = "a\u202Eb{long}" }}"#),
+            true,
+        )
+        .unwrap();
+        assert!(
+            said.contains(&format!("“a\u{fffd}b{}…”", "x".repeat(NAME_SAID - 3))),
+            "{said}"
+        );
     }
 }
