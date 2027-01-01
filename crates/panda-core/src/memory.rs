@@ -636,7 +636,7 @@ mod tests {
 
     #[test]
     fn bounded() {
-        // every key at its longest value: a few kilobytes, far under what
+        // every key at its longest value: together far under what
         // a file may be to be read
         let longest = KEYS
             .iter()
@@ -651,6 +651,7 @@ mod tests {
                         // escaped at worst)
                         Kind::Tabs => TABS_BYTES * 2,
                         Kind::Recent => RECENT_BYTES * 2,
+                        Kind::Folds => FOLDS_BYTES * 2,
                     }
             })
             .sum::<usize>();
