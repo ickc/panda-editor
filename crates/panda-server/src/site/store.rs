@@ -100,9 +100,11 @@ const NAME_SAID: usize = 60;
 /// is told how to name that one.
 const BUILT_IN: &str = "pandoc-xref";
 
-/// What is said in place of the page of a site whose configuration names a
+/// What is said in place of the page of a site whose every page has a
 /// program as a filter: the first of `programs`, those para left out as
-/// this build runs none (`Site::programs_left_out`).
+/// this build runs none (`Site::programs_left_out`: `[read]`'s and the
+/// profile `html`'s, which the Site view shows). One of another profile, or
+/// that pages ask for by name, is among para's warnings, the page shown.
 fn program_filter(programs: &[String]) -> Option<String> {
     let name = programs.first()?;
     // (hostile text: shown as text, on one line, its direction its own)
@@ -327,7 +329,7 @@ impl Opener for StoreOpener {
 struct StorePages {
     site: Whole,
     warnings: Vec<String>,
-    /// What is said in place of its pages, if it names a program.
+    /// What is said in place of its pages, if each goes through a program.
     refusal: Option<String>,
     opener: Arc<StoreOpener>,
     gone: AtomicBool,
@@ -704,7 +706,7 @@ mod tests {
         std::fs::write(&wasm, "").unwrap();
         let s = StoreOpener::with_wasm(wasm);
         page(s.broker.clone(), Duration::ZERO);
-        let open = |name: &str, filter: &str, trusted: bool| {
+        let site = |name: &str, config: &str, trusted: bool| {
             let root = tmp.path().join(name);
             std::fs::create_dir(&root).unwrap();
             std::fs::write(root.join("f.lua"), "").unwrap();
@@ -712,14 +714,15 @@ mod tests {
             std::fs::write(root.join("f.wasm"), b"\0asm\x01\0\0\0").unwrap();
             std::fs::write(
                 root.join("parasite.toml"),
-                format!(
-                    "[site]\ntitle = \"Made up\"\ntheme = \"para\"\n[read]\nfilters = [{filter}]\n"
-                ),
+                format!("[site]\ntitle = \"Made up\"\ntheme = \"para\"\n{config}\n"),
             )
             .unwrap();
             std::fs::write(root.join("n.md"), "Note.\n").unwrap();
             let cache = tmp.path().join(format!("{name}-cache"));
-            s.open(&root, trusted, &cache).unwrap().refusal()
+            s.open(&root, trusted, &cache).unwrap()
+        };
+        let open = |name: &str, filter: &str, trusted: bool| {
+            site(name, &format!("[read]\nfilters = [{filter}]"), trusted).refusal()
         };
         for trusted in [false, true] {
             let said = open(
@@ -744,6 +747,25 @@ mod tests {
             "{said}"
         );
         assert_eq!(open("restricted", r#"{ lua = "f.lua" }"#, false), None);
+        // one that the page shown does not go through is a warning alone
+        for (name, config) in [
+            (
+                "another-profile",
+                "[profiles.latex]\nwriter = \"latex\"\ntemplate = \"page.html\"\nfile = \"a.tex\"\n\
+                 filters = [{ external = \"f.py\" }]",
+            ),
+            ("by-name", "[filters]\nf = { external = \"f.py\" }"),
+        ] {
+            let pages = site(name, config, true);
+            assert_eq!(pages.refusal(), None, "{name}");
+            let warnings = pages.warnings();
+            assert!(
+                warnings.len() == 1 && warnings[0].contains("`f.py`"),
+                "{warnings:?}"
+            );
+        }
+        let html = "[profiles.html]\nfilters = [{ external = \"f.py\" }]";
+        assert!(site("html", html, true).refusal().is_some());
         let long = "x".repeat(500);
         let said = open(
             "long",
