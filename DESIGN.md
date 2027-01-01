@@ -722,7 +722,7 @@ When the core's styling arrives within a second of a key and changes the height 
 
 ## What the page remembers
 
-What a person set by using the page (which panels show and how wide, the last note, the files opened last, markup hidden, whitespace shown) is kept **by the core, in the data folder's `memory.json`** (`memory.rs`), a part for each library, and not in the browser: `panda open` has another port, so another origin, each time.
+What a person set by using the page (which panels show and how wide, the last note, the files opened last, markup hidden, whitespace shown, Contents' folds) is kept **by the core, in the data folder's `memory.json`** (`memory.rs`), a part for each library, and not in the browser: `panda open` has another port, so another origin, each time.
 `remember` writes one value; only the keys the core lists, each value checked and bounded.
 `--no-memory` keeps none.
 A person's choices that they would edit are in their settings file instead.
@@ -1053,6 +1053,15 @@ On the iPhone and the iPad (`crates/panda-ios/src/remote.rs`; `Setup::one_window
 **The left side is where the person goes** (the files), **the middle is the note** (the text, the preview), **the right side is about the note** (`Contents`, `History`).
 Each opens and closes by itself, and an empty side is closed rather than explained.
 Contents lists the headings the core read (`styled`'s `headings`).
+
+- **A formula in a heading is drawn in its entry** by the editor's renderer (`drawing.ts`'s `math`: MathJax, loaded only once a text has a formula to draw).
+  Where the formulas are is the spans', not a search for `$`.
+  Its source shows until it is drawn, and when it fails; the drawing is held to the line's height; the entry's name stays the heading's words.
+  An entry whose heading did not change keeps its drawing, moved with it.
+- **The folds are kept across a reload** as what the page remembers (`folds`, a library's).
+  A heading is known by the path of headings' words to it, with a count for those alike: one renamed or gone forgets its fold, and so do those under it.
+  They are kept for the notes open in tabs, as the tabs' list is, and follow a note renamed in Panda while it is open; two pages of one library write one value, the last wins.
+  At most 100 notes and 32 KiB, as the tabs' list; past it the notes folded longest ago are left out, unsaid.
 
 ## The command list
 
