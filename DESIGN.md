@@ -1540,6 +1540,8 @@ Panda launches no kernel server, manages no environment and installs no package.
 - **The core is the client**, so the page's policy stays closed: REST and the kernel's WebSocket, the token in the `Authorization` header only.
 - **Nothing runs without a person's act on that run**: not on opening a notebook whatever its metadata says, not on a page's reconnection, not after a restart of the server.
 - One cell at a time, so the core always knows which cell is running: the next is sent after the `execute_reply` and `idle`.
+- "Run above", "run below" and "run from here" (`kernel-run`'s `from`) queue the code cells before the cursor's cell, after it, or it and those after: the core's choice, of the cells it saved. A cursor between two cells is before the second. Like "run all", an error leaves the cells after it unrun.
+  They are in the command list and in the menu of a cell's control (a right-click, the menu key, a long press), which shows with markup hidden; no key is bound.
 - The kernel is the one asked for, else the notebook's own if the server has it, else, for a notebook that names none, the server's default; else the answer lists the server's kernels and nothing is started.
 - "Disconnect" leaves the kernel running on its server; "shut down" stops it.
 

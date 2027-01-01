@@ -45,7 +45,7 @@ use panda_core::history::{self, History, LinkedNote, Origin};
 use panda_core::notebook::Notebook;
 use panda_core::protocol::{
     Answer, CellShown, ErrorCode, FileEntry, FilterBy, KernelInfo, KernelState, LinkCount,
-    LinksChanged, LinksMode, Message, Removal, RenameInfo, Trust, Update, VersionInfo,
+    LinksChanged, LinksMode, Message, Removal, RenameInfo, RunFrom, Trust, Update, VersionInfo,
 };
 use panda_core::render::{self, Extensions};
 use panda_core::shown::{self, Shown};
@@ -4312,7 +4312,7 @@ impl Doc {
 
     /// `kernel-run` (off the async threads): the notebook saved first,
     /// then the code cell holding `at` (UTF-16, in the text at `version`),
-    /// or every code cell, queued at their places in the carrier, each
+    /// the code cells `from` there, or every code cell, queued at their places in the carrier, each
     /// with its source at that version. A cell running or queued already is
     /// not queued again.
     pub fn queue_cells(
@@ -4320,6 +4320,7 @@ impl Doc {
         version: u64,
         at: Option<u32>,
         all: bool,
+        from: Option<RunFrom>,
     ) -> Result<Vec<(Job, String)>, Refusal> {
         let bad_version = |v: u64| {
             (
@@ -4367,16 +4368,34 @@ impl Doc {
         } else {
             let at = table::byte_of(&text, at.unwrap_or(0))
                 .ok_or((ErrorCode::BadRequest, "`at` is not in the text".to_string()))?;
-            let cell = layout
-                .cells
-                .iter()
-                .find(|c| c.range.start <= at && at <= c.range.end && c.kind == code)
-                .and_then(|c| c.notebook_cell)
-                .ok_or((
-                    ErrorCode::Kernel,
-                    "Not a code cell: only code cells run.".to_string(),
-                ))?;
-            vec![cell]
+            if let Some(from) = from {
+                // (the first cell that does not end before the cursor)
+                let here = layout.cells.partition_point(|c| c.range.end < at);
+                let inside = layout.cells.get(here).is_some_and(|c| c.range.start <= at);
+                let range = match from {
+                    RunFrom::Above => 0..here,
+                    RunFrom::Below => {
+                        (here + usize::from(inside)).min(layout.cells.len())..layout.cells.len()
+                    }
+                    RunFrom::Here => here..layout.cells.len(),
+                };
+                layout.cells[range]
+                    .iter()
+                    .filter(|c| c.kind == code)
+                    .filter_map(|c| c.notebook_cell)
+                    .collect()
+            } else {
+                let cell = layout
+                    .cells
+                    .iter()
+                    .find(|c| c.range.start <= at && at <= c.range.end && c.kind == code)
+                    .and_then(|c| c.notebook_cell)
+                    .ok_or((
+                        ErrorCode::Kernel,
+                        "Not a code cell: only code cells run.".to_string(),
+                    ))?;
+                vec![cell]
+            }
         };
         let mut jobs = Vec::new();
         for cell in cells {

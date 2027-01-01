@@ -41,6 +41,7 @@ Each kind opens in its own view (below).
 : A Jupyter notebook (`.ipynb`).
   Panda shows its cells as one text, with their outputs under them.
   It runs a cell only when you connect the notebook to a Jupyter server, in a library you trust.
+  Then "Notebook: run above", "run below" and "run from here", in the command list or by a right-click on a cell's run button, run the cells on one side of the cursor, stopping at the first error.
 
 **Table file**
 : A file of comma- or tab-separated values (`.csv`, `.tsv`).

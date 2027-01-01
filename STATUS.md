@@ -33,7 +33,7 @@ The page is tested in WebKit, Chromium and Firefox.
 | Preview | pandoc's HTML, with formulas and coloured code, scrolled with the text; figures, tables, equations and theorems numbered and referred to, in a note that asks for it; no document's code runs in it |
 | Tables | grid and pipe tables in the text and in a table editor; CSV and TSV files in the same grid; blocks of cells copied from and pasted from a spreadsheet |
 | Formatting | a whole document or library in pandablack's style, when asked for |
-| Notebooks | a Jupyter notebook as Jupytext's Markdown, with its outputs; cells run on a Jupyter server that you name, in a library that you trust |
+| Notebooks | a Jupyter notebook as Jupytext's Markdown, with its outputs; cells run on a Jupyter server that you name, in a library that you trust, one, all, or those above or below |
 | Outlines | TaskPaper files, with an outliner's keys, `@done` and TaskPaper 3's queries |
 | Finding | files by name, words in every note, the headings of the note |
 | Git | what changed, Commit…, a note's changes discarded, and Sync now over SSH |

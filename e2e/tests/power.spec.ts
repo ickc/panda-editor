@@ -318,3 +318,50 @@ test("the token is nowhere the page keeps anything", async ({ page }, info) => {
   expect(await page.content()).not.toContain(TOKEN);
   await run(page, "debug.record");
 });
+
+test("run above, below and from here, by the command list and the cell's menu; an error stops them", async ({ page }, info) => {
+  test.setTimeout(120_000);
+  const name = `t/${info.project.name}-power/from.ipynb`;
+  writeDoc(
+    name,
+    notebook([
+      code("a1", "print('one')"),
+      md("m2", "Between them."),
+      code("b2", "print('two')"),
+      code("c3", "raise ValueError('stop')"),
+      code("d4", "print('four')"),
+    ]),
+  );
+  await open(page, name, "Between them.");
+  expect(await offered(page, "notebook.run_above")).toBe(false);
+  await connect(page);
+  /** What ran, as the file has it: each code cell's count, then cleared. */
+  const ran = () => (JSON.parse(readDoc(name).toString()).cells as Cell[]).filter((c) => c.cell_type === "code").map((c) => c.execution_count !== null);
+  const idle = () => expect(page.locator("#kernel")).toHaveAttribute("data-state", "idle", { timeout: 20_000 });
+
+  // from a Markdown cell: above it one cell, and nothing else
+  await line(page, "Between them.").click();
+  await run(page, "notebook.run_above");
+  await expect.poll(ran, { timeout: 20_000 }).toEqual([true, false, false, false]);
+  await idle();
+  // from here: down to the error, where it stops
+  await line(page, "print('two')").click();
+  await run(page, "notebook.run_from_here");
+  await expect.poll(ran, { timeout: 20_000 }).toEqual([true, true, true, false]);
+  await idle();
+  await expect(page.locator("pre.pd-out-text", { hasText: "four" })).toHaveCount(0);
+  // below: the cells after the cursor's, by the command and by the menu
+  await line(page, "raise ValueError").click();
+  await run(page, "notebook.run_below");
+  await expect.poll(ran, { timeout: 20_000 }).toEqual([true, true, true, true]);
+  await idle();
+
+  await fromMenu(page, "Hide markup");
+  const control = page.getByRole("button", { name: "Run this cell" }).nth(1);
+  await control.click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "The cell’s menu" });
+  await expect(menu.getByRole("menuitem")).toHaveText(["Run cell", "Run above", "Run below", "Run from here", "Run all cells"]);
+  await menu.getByRole("menuitem", { name: "Run above" }).click();
+  await expect(page.locator("#notice")).toContainText("1 cell is queued");
+  await shutDown(page);
+});

@@ -2620,7 +2620,7 @@ function makeTab(path: string, opened: OpenAnswer, parent: HTMLElement | null): 
             () => (keysOf(keys).get("table.open_editor") ?? []).map((k) => shownKeys(k, apple)).join(", "),
           ),
           // a code cell's run control (power mode)
-          kind === "notebook" ? [cellRunner.of((at) => power.runAt(at)), liveHooks.of(liveForEditor)] : [],
+          kind === "notebook" ? [cellRunner.of((at, what) => power.runAt(at, what)), liveHooks.of(liveForEditor)] : [],
         ]
       : kind === "csv"
         ? [
