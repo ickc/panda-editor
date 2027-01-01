@@ -1971,7 +1971,7 @@ So in the build `site-store`, para runs in the application's process and **pando
   A call past its limit ends the page's Worker, and a new one starts from the compiled module.
 - **What pandoc can reach**: a read-only `/` that is the server's, through the page's Worker; in a restricted library only the site's and the theme's folders, links resolved.
   Writes go to memory.
-- **A site whose every page goes through a program is not shown**, but said: in place of the page, which filter it is, that this build cannot run it, and what the person can do.
+- **A site whose every page goes through a program is not shown**, but said: in place of the page, which filters they are, all of them at once (a site is not mended of one to fail of the next), that this build cannot run them, and what the person can do.
   Its pages without the filter would be other pages than the site's.
   Those are the filters of `[read]` and of the profile `html`, the one the Site view shows; para names them as it opens the site (`Site::programs_left_out`), and nothing of such a site is built.
   A program of another profile, or one under `[filters]` that only the pages naming it go through, is a warning above the page, as in a restricted library; a page that names one is shown without it, under that warning.

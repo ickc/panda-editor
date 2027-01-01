@@ -3375,8 +3375,8 @@ dependencies = [
 
 [[package]]
 name = "pandoc-xref"
-version = "0.3.0"
-source = "git+https://github.com/ickc/pandoc-xref?rev=ae24b0a3f53ca496fcd0788664669514ae6f9408#ae24b0a3f53ca496fcd0788664669514ae6f9408"
+version = "0.3.1"
+source = "git+https://github.com/ickc/pandoc-xref?rev=383328dc2e4513262fb464b1f182166f1181f793#383328dc2e4513262fb464b1f182166f1181f793"
 dependencies = [
  "panir",
 ]

@@ -95,19 +95,57 @@ const NO_PANDOC: &str = "pandoc for the Site view is not on this computer.";
 /// The most of a filter's name said, in characters: it is a file's of the
 /// library, and a line of the page holds about this.
 const NAME_SAID: usize = 60;
+/// The most filters named in it; of more, how many.
+const NAMES_SAID: usize = 8;
 
 /// The filter that para has built in too: a site that names it as a program
 /// is told how to name that one.
 const BUILT_IN: &str = "pandoc-xref";
 
 /// What is said in place of the page of a site whose every page has a
-/// program as a filter: the first of `programs`, those para left out as
+/// program as a filter: every one of `programs`, those para left out as
 /// this build runs none (`Site::programs_left_out`: `[read]`'s and the
 /// profile `html`'s, which the Site view shows). One of another profile, or
 /// that pages ask for by name, is among para's warnings, the page shown.
+///
+/// All are named at once: a site is not mended of one to fail of the next.
 fn program_filter(programs: &[String]) -> Option<String> {
-    let name = programs.first()?;
-    // (hostile text: shown as text, on one line, its direction its own)
+    let ours = |name: &&String| Path::new(name).file_stem().is_some_and(|s| s == BUILT_IN);
+    let config = panda_core::site::CONFIG;
+    let others = programs.iter().filter(|p| !ours(p)).count();
+    let without = "turn the Site view off for the preview of the note, or get Panda from its website, \
+                   which runs them in a library you trust.";
+    let what_to_do = match (programs.len(), others) {
+        (0, _) => return None,
+        (1, 0) => format!(
+            "Panda has this one built in: write {{ builtin = \"{BUILT_IN}\" }} in its place in the \
+             site’s {config}."
+        ),
+        (n, others) if others == n => format!("T{}", &without[1..]),
+        _ => format!(
+            "Panda has {BUILT_IN} built in: write {{ builtin = \"{BUILT_IN}\" }} in its place in \
+             the site’s {config}. For the rest, {without}"
+        ),
+    };
+    let mut names: Vec<String> = programs.iter().take(NAMES_SAID).map(|p| said(p)).collect();
+    let more = programs.len() - names.len();
+    if more > 0 {
+        names.push(format!("{more} more"));
+    }
+    let last = names.pop()?;
+    let these = match names.is_empty() {
+        true => format!("filter {last} is a program"),
+        false => format!("filters {} and {last} are programs", names.join(", ")),
+    };
+    Some(format!(
+        "This site’s {these}, and the Mac App Store’s Panda cannot run programs from your \
+         library. {what_to_do}"
+    ))
+}
+
+/// A filter's name in quotation marks, cut: hostile text, shown as text, on
+/// one line, its direction its own.
+fn said(name: &str) -> String {
     let mut said: String = name
         .chars()
         .map(|c| match c {
@@ -122,20 +160,7 @@ fn program_filter(programs: &[String]) -> Option<String> {
     if name.chars().nth(NAME_SAID).is_some() {
         said.push('…');
     }
-    let what_to_do = match Path::new(name).file_stem().is_some_and(|s| s == BUILT_IN) {
-        true => format!(
-            "Panda has this one built in: write {{ builtin = \"{BUILT_IN}\" }} in its place in \
-             the site’s {}.",
-            panda_core::site::CONFIG
-        ),
-        false => "Turn the Site view off for the preview of the note, or get Panda from its \
-                  website, which runs them in a library you trust."
-            .into(),
-    };
-    Some(format!(
-        "This site’s filter “{said}” is a program, and the Mac App Store’s Panda cannot run \
-         programs from your library. {what_to_do}"
-    ))
+    format!("“{said}”")
 }
 
 /// Opens sites in this process, with pandoc in the engine page.
@@ -746,6 +771,29 @@ mod tests {
             ),
             "{said}"
         );
+        // several are all named, the built-in one's way out with them
+        let two = r#"{ external = "pandoc-crossref" }, { external = "pantable" }"#;
+        let said = open("two", two, true).unwrap();
+        assert!(
+            said.starts_with(
+                "This site’s filters “pandoc-crossref” and “pantable” are programs, and"
+            ) && said.contains("library. Turn the Site view off"),
+            "{said}"
+        );
+        let three = r#"{ external = "a.py" }, { external = "pandoc-xref" }, { external = "b.py" }"#;
+        let said = open("three", three, true).unwrap();
+        assert!(
+            said.starts_with(
+                "This site’s filters “a.py”, “pandoc-xref” and “b.py” are programs, and"
+            ) && said.contains("Panda has pandoc-xref built in")
+                && said.contains("For the rest, turn the Site view off"),
+            "{said}"
+        );
+        let many: Vec<String> = (0..40)
+            .map(|i| format!(r#"{{ external = "f{i}.py" }}"#))
+            .collect();
+        let said = open("many", &many.join(", "), true).unwrap();
+        assert!(said.contains("“f7.py” and 32 more are programs"), "{said}");
         assert_eq!(open("restricted", r#"{ lua = "f.lua" }"#, false), None);
         // one that the page shown does not go through is a warning alone
         for (name, config) in [
