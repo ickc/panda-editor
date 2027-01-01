@@ -29,7 +29,7 @@ pub const MEMORY_FILE: &str = "memory.json";
 
 /// A memory file larger than this is not read (its keys and values
 /// cannot add up to it: `bounded`).
-const FILE_MAX: u64 = 128 << 10;
+const FILE_MAX: u64 = 256 << 10;
 
 /// The longest value: a note's path.
 const VALUE_MAX: usize = 4096;
@@ -66,6 +66,11 @@ enum Kind {
     /// of them, or empty), and nothing else; at most `TABS_BYTES` in all.
     /// An empty list is the person's: every tab was closed.
     Tabs,
+    /// The folded headings of a library's open notes (Contents):
+    /// `{"path":["key",...],...}`, each path as in [`Kind::Tabs`], at most
+    /// `TABS_MAX` of them, its keys the page's own strings (only stored),
+    /// at most `FOLDS_BYTES` in all.
+    Folds,
     /// A list of paths, a JSON array: each as in [`Kind::Tabs`], once, at
     /// most `RECENT_MAX` of them, at most `RECENT_BYTES` in all.
     Recent,
@@ -109,6 +114,17 @@ fn tabs_ok(value: &str) -> bool {
         && [&t.current, &t.temporary]
             .iter()
             .all(|p| p.is_empty() || seen.contains(p.as_str()))
+}
+
+/// The longest value of the folded headings, in bytes of its JSON (the
+/// page leaves out the notes folded longest ago: `folds.ts`).
+pub const FOLDS_BYTES: usize = 32 << 10;
+
+/// Whether `value` is the folded headings of notes ([`Kind::Folds`]).
+fn folds_ok(value: &str) -> bool {
+    value.len() <= FOLDS_BYTES
+        && serde_json::from_str::<BTreeMap<String, Vec<String>>>(value)
+            .is_ok_and(|notes| notes.len() <= TABS_MAX && notes.keys().all(|p| path_ok(p)))
 }
 
 /// Whether `p` is a path a list may hold.
@@ -163,6 +179,8 @@ const KEYS: &[(&str, Scope, Kind)] = &[
     // the Site view chosen in place of the preview, for this library's
     // notes in a para site (2026-12-10)
     ("site", Scope::Library, Kind::OneOf(&["on", "off"])),
+    // Contents' folded headings of this library's open notes
+    ("folds", Scope::Library, Kind::Folds),
     // the Jupyter server last connected to (power mode; never its token)
     ("jupyter", Scope::Device, Kind::Address),
 ];
@@ -196,6 +214,7 @@ pub fn check(key: &str, value: &str) -> Result<Scope, String> {
         }
         Kind::Tabs => tabs_ok(value),
         Kind::Recent => recent_ok(value),
+        Kind::Folds => folds_ok(value),
     };
     if ok {
         Ok(*scope)
@@ -349,6 +368,29 @@ mod tests {
             assert!(check("jupyter", bad).is_err(), "{bad}");
         }
         assert!(check("jupyter", &format!("http://{}", "a".repeat(2048))).is_err());
+    }
+
+    #[test]
+    fn folded_headings_checked_and_bounded() {
+        for ok in ["{}", r#"{"a/b.md":["0 [\"A\"]"]}"#] {
+            assert_eq!(check("folds", ok), Ok(Scope::Library), "{ok}");
+        }
+        for bad in [
+            "",
+            "[]",
+            r#"{"":[]}"#,
+            r#"{"a\nb":[]}"#,
+            r#"{"a.md":[1]}"#,
+            r#"{"a.md":"x"}"#,
+        ] {
+            assert!(check("folds", bad).is_err(), "{bad}");
+        }
+        let long = format!(r#"{{"a.md":["{}"]}}"#, "x".repeat(FOLDS_BYTES));
+        assert!(check("folds", &long).is_err());
+        let many: BTreeMap<String, Vec<String>> = (0..=TABS_MAX)
+            .map(|i| (format!("{i}.md"), Vec::new()))
+            .collect();
+        assert!(check("folds", &serde_json::to_string(&many).unwrap()).is_err());
     }
 
     fn tabs(paths: &[&str], current: &str, temporary: &str) -> String {

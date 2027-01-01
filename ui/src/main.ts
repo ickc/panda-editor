@@ -13,6 +13,7 @@ import "./drawn.css";
 import { ALL_EDITOR_COMMANDS, availableIn, commandsOf, indentOf, notebookOnly, outlineOnly, pasteSetting, TITLES } from "./commands";
 import { Connection } from "./connection";
 import { Contents } from "./contents";
+import { foldsOf, movedFolds, openFolds, withFolds } from "./folds";
 import { type Kept, keptIn, keptText, Session, sendKept, setLibraryReadOnly } from "./editor";
 import { type EditorLink, followLinks, linkAtPos, noteCompletion } from "./editorlinks";
 import { askOutline } from "./outline";
@@ -1465,10 +1466,20 @@ function saveTabs(): void {
   } catch {
     // not kept: a reload opens the address's note alone
   }
+  // (a note closed: what was folded in it is forgotten; the address's may
+  // still be on its way)
+  const folds = openFolds(recall("folds"), [...paths, placeOfHash(location.hash).path]);
+  if (folds !== null) remember("folds", folds);
   // (the library's, for a fresh page: two pages of one library write the
   // same list, the last to change its tabs wins)
   const remembered = rememberedTabs(paths, shown, temporary);
   if (recall("tabs") !== remembered) remember("tabs", remembered);
+}
+
+/** A note renamed keeps what was folded in it. */
+function renameFolds(from: string, to: string): void {
+  const folds = movedFolds(recall("folds"), from, to);
+  if (folds !== null) remember("folds", folds);
 }
 
 /** The group's temporary tab, if any (VS Code's preview editor: opened by
@@ -2622,6 +2633,9 @@ function makeTab(path: string, opened: OpenAnswer, parent: HTMLElement | null): 
         : [],
   );
   made = new Tab(session);
+  const tab = made;
+  // (folded as it was before a reload; a rename moves them, `renameFolds`)
+  tab.folds.load(foldsOf(recall("folds"), path), (keys) => remember("folds", withFolds(recall("folds"), tab.path, keys)));
   gitBaseOf(made);
   // (the person changed its note: a temporary tab is kept open)
   session.edited = () => keepTab(made);
@@ -3087,6 +3101,7 @@ conn.onEvent((e) => {
   const session = tab.session;
   switch (e.t) {
     case "renamed":
+      renameFolds(e.path, e.to);
       // (a tab not shown takes its new name; the bar, the address and the
       // last note are the current tab's)
       if (!shown) {

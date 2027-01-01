@@ -202,6 +202,53 @@ test("the contents fold: the arrow moves nothing, collapse all and expand all, t
   await expect.poll(() => editorDoc(page)).toBe(`${text}\n## Three.a\n\n### Three.a.i\n`);
 });
 
+test("the contents' folds are kept across a reload and a rename; a heading renamed forgets its own", async ({ page }, info) => {
+  const dir = `t/${info.project.name}-contents-kept`;
+  const text = "# One\n\n## Notes\n\n### x\n\n# Two\n\n## Notes\n\n### y\n";
+  await open(page, `${dir}/a.md`, text);
+  await fromMenu(page, "Contents");
+  const words = ["One", "Notes", "x", "Two", "Notes", "y"];
+  await expect(entries(page)).toHaveText(words);
+  const nth = (i: number) => entries(page).nth(i);
+  const expanded = async (one: string, two: string) => {
+    await expect(nth(1)).toHaveAttribute("aria-expanded", one);
+    await expect(nth(4)).toHaveAttribute("aria-expanded", two);
+  };
+  // two alike, under different headings: each its own
+  await nth(4).locator(".arrow").click();
+  await expanded("true", "false");
+  await page.reload();
+  await expect(entries(page)).toHaveText(words);
+  await expanded("true", "false");
+  // renamed in Panda: the note's folds go with it
+  const row = page.locator(`#tree [role="treeitem"][data-path="${dir}/a.md"]`);
+  await row.focus();
+  await page.keyboard.press("F2");
+  await page.keyboard.type("b");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#file")).toHaveText(`${dir}/b.md`);
+  await page.reload();
+  await expect(entries(page)).toHaveText(words);
+  await expanded("true", "false");
+  // a heading above it renamed: its fold is forgotten, and stays so when
+  // the words come back
+  await nth(1).locator(".arrow").click();
+  await writeHeading(page, "# Two", "# Three");
+  await expect(nth(3)).toHaveText("Three");
+  await expanded("false", "true");
+  await writeHeading(page, "# Three", "# Two");
+  await expect(nth(3)).toHaveText("Two");
+  await expanded("false", "true");
+});
+
+/** Retypes the line `from` as `to`, in the editor. */
+async function writeHeading(page: Page, from: string, to: string): Promise<void> {
+  await page.locator(".cm-line", { hasText: new RegExp(`^${from}$`) }).click();
+  await page.keyboard.press("End");
+  for (let i = 0; i < from.length; i++) await page.keyboard.press("Backspace");
+  await page.keyboard.type(to);
+}
+
 test("an entry's words are the reader's: emphasis, a link, code, an image, a note, a formula; one line", async ({ page }, info) => {
   const long = "A very long heading ".repeat(12).trim();
   const text = [

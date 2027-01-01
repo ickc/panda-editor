@@ -10,9 +10,9 @@
 //   entry, cut with an ellipsis, the whole words its tooltip.
 // - A tree, expanded at first: one button folds or unfolds all, an
 //   entry's arrow folds it without going to it, its words go there. What is folded is
-//   kept while the document stays open, by its tab (folds.ts: by each
-//   heading's level, words and how many alike come before it, so through
-//   edits); a new heading starts unfolded.
+//   kept while the document stays open, across a reload too, by its tab
+//   (folds.ts: by the path of headings' words to each, so through edits
+//   elsewhere); a new heading starts unfolded.
 // - Navigation only: a click on an entry's words, Enter or Space puts the
 //   editor's cursor at that heading and brings it into view, and the
 //   preview follows as for any move of the cursor (main.ts's `go`); the
@@ -165,10 +165,11 @@ export class Contents {
     const hs = this.headings;
     this.depths = depthsOf(hs);
     this.parents = hs.map((_, i) => (this.depths[i + 1] ?? -1) > this.depths[i]!);
-    // a heading's key: its level, its words, how many alike before it;
+    // a heading's key: the path of words to it, and how many alike before
     // (folds of headings gone are forgotten)
     this.keys = headingKeys(hs);
-    this.folded.keep(this.keys);
+    // (not before the core's spans came: a reload's folds wait for them)
+    if (none !== null) this.folded.keep(this.keys);
     const next = hs.map((h, i) => `${this.depths[i]} ${this.parents[i] ? 1 : 0} ${h.text}`);
     for (let i = 0; i < next.length; i++) {
       if (this.shown[i] === next[i]) continue;

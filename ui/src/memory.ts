@@ -4,7 +4,8 @@
 // event record's switch, the last note of the library, the files opened last
 // (the start screen's), its open tabs (for a
 // fresh page: a relaunch, a new window), whether its notes in a para site
-// show the Site view in place of the preview, and (power mode) the
+// show the Site view in place of the preview, its open notes' folded
+// headings, and (power mode) the
 // address of the Jupyter server last connected to, never its token. The core keeps
 // them in the data folder of its device, sends them with `hello` and is
 // told each change (`remember`), so that a browser that forgets its
@@ -23,13 +24,13 @@
 // copy is lost, nothing else.
 
 /** The values the page remembers; each module reads and watches its own. */
-export type Key = "left" | "preview" | "panel" | "markup" | "follow" | "whitespace" | "spelling" | "record" | "last" | "recent" | "tabs" | "jupyter" | "site";
+export type Key = "left" | "preview" | "panel" | "markup" | "follow" | "whitespace" | "spelling" | "record" | "last" | "recent" | "tabs" | "jupyter" | "site" | "folds";
 
-const KEYS: readonly Key[] = ["left", "preview", "panel", "markup", "follow", "whitespace", "spelling", "record", "last", "recent", "tabs", "jupyter", "site"];
+const KEYS: readonly Key[] = ["left", "preview", "panel", "markup", "follow", "whitespace", "spelling", "record", "last", "recent", "tabs", "jupyter", "site", "folds"];
 /** The keys whose values are the library's (the core keeps them in the
  * library's folder of its data folder; the browser's copy is named after the
  * library). */
-const OF_THE_LIBRARY: ReadonlySet<Key> = new Set(["last", "recent", "tabs", "site"]);
+const OF_THE_LIBRARY: ReadonlySet<Key> = new Set(["last", "recent", "tabs", "site", "folds"]);
 /** The keys with no copy in the browser's storage: the core's alone. The
  * open tabs are read at the first `hello` only, so a copy would draw nothing
  * sooner; and a server that keeps nothing (`--no-memory`) restores no tabs
