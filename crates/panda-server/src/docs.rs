@@ -2771,7 +2771,8 @@ impl Doc {
 
     /// `render` with `fresh`: the preview made again, the files it includes
     /// read again (DESIGN, "Included files and CSV tables"). What changed is
-    /// sent to every page that follows it.
+    /// sent to every page that follows it. Call it off the async threads: it
+    /// waits for a rendering under way.
     pub fn refresh(&self, id: u64, tx: &Outbox) {
         if let Err((code, message)) = self.styled_kind() {
             return tx.send(&Message::error(Some(id), code, message));

@@ -441,10 +441,16 @@ impl Conn {
             }
             Request::Render { id, path, fresh } => {
                 if let Some(doc) = self.followed(id, &path) {
-                    match fresh {
-                        true => doc.refresh(id, &self.tx),
-                        false => doc.render_whole(id, &path, &self.tx),
+                    if !fresh {
+                        return doc.render_whole(id, &path, &self.tx);
                     }
+                    // (it waits for a rendering under way)
+                    let tx = self.tx.clone();
+                    let _ = blocking(move || {
+                        doc.refresh(id, &tx);
+                        Ok(())
+                    })
+                    .await;
                 }
             }
             Request::Style { id, path } => {

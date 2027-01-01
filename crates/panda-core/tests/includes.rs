@@ -186,3 +186,25 @@ fn pandoc_xref_is_given_what_is_included() {
         "{trees}"
     );
 }
+
+#[test]
+fn many_uneven_tables_stay_in_proportion() {
+    let f = |n: usize, columns: usize, rows: usize| {
+        let table = format!(
+            "``` csv-table\n{}{}\n```\n\n",
+            ",".repeat(columns - 1),
+            "\na".repeat(rows)
+        );
+        let text = table.repeat(n);
+        let html = render_note(&text, default_extensions(), None, &[], None).html;
+        (text.len(), html)
+    };
+    // (large ones, each a million cells if it were filled, of 3 KB; and
+    // small ones that are filled: no more than a few cells for each byte)
+    for (n, columns, rows) in [(50, 1_000, 999), (2_000, 12, 8)] {
+        let (text, html) = f(n, columns, rows);
+        let cells = html.matches("<td").count() + html.matches("<th").count();
+        assert_eq!(html.matches("<table").count(), n);
+        assert!(cells < 8 * text, "{cells} of {text}");
+    }
+}
