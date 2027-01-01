@@ -572,6 +572,13 @@ async fn a_csv_file_is_one_table_of_its_text() {
 #[tokio::test]
 async fn a_csv_file_grown_wide_on_disk_is_refused_in_words() {
     let s = start().await;
+    // (put in place whole, as git does: a file written over can be read while
+    // it is empty, which is an update of its own)
+    let replace = |text: &str| {
+        let new = tempfile::NamedTempFile::new_in(s.file("")).unwrap();
+        std::fs::write(new.path(), text).unwrap();
+        new.persist(s.file("d.csv")).unwrap();
+    };
     std::fs::write(s.file("d.csv"), "a,b\n1,2\n").unwrap();
     let mut c = Client::connect(&s).await;
     let a = c.request(json!({"t": "open", "path": "d.csv"})).await;
@@ -584,7 +591,7 @@ async fn a_csv_file_grown_wide_on_disk_is_refused_in_words() {
     assert_eq!(a["table"]["rows"], 2, "{a}");
     // (20,000 columns by 20,001 rows from 40 KB: a window of it)
     let wide = format!("{}\n{}", ",".repeat(19_999), "\n".repeat(20_000));
-    std::fs::write(s.file("d.csv"), &wide).unwrap();
+    replace(&wide);
     c.wait(|m| m["t"] == "updates" && m["updates"][0]["client"] == "disk")
         .await;
     let v = v + 1;
@@ -610,7 +617,7 @@ async fn a_csv_file_grown_wide_on_disk_is_refused_in_words() {
         ",".repeat(panda_core::csv::MAX_COLUMNS),
         "\n".repeat(20_000)
     );
-    std::fs::write(s.file("d.csv"), &wider).unwrap();
+    replace(&wider);
     c.wait(|m| m["t"] == "updates" && m["updates"][0]["client"] == "disk")
         .await;
     let v = v + 1;
