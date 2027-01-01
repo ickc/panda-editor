@@ -511,8 +511,9 @@ export class Follow {
    * left (and, where the engine tells this page, by its events): acted
    * on once the button is up and no other click came for `CLICKS_MS`.
    * `changed`: the preview's content changed since the last look (a
-   * render): a selection then collapsed is the render's doing (its node
-   * replaced), not a click. */
+   * render): a selection then collapsed may be the render's doing, not a
+   * click: where one was, and its node was taken out, which leaves it on
+   * an element. */
   private clicked(doc: Document, changed: boolean): void {
     this.listen(doc);
     const sel = doc.getSelection();
@@ -531,8 +532,9 @@ export class Follow {
     this.seen = sel.isCollapsed ? "collapsed" : "range";
     const key: Seen = [node, sel.anchorOffset, sel.focusNode, sel.focusOffset];
     if (key.some((v, i) => v !== this.lastSeen[i])) {
+      const moved = changed && this.lastSeen[0] !== null && (node === this.lastSeen[0] || node.nodeType === Node.ELEMENT_NODE);
       this.lastSeen = key;
-      if (sel.isCollapsed) this.gesture = changed ? null : { word: false, link: linked, up: null };
+      if (sel.isCollapsed) this.gesture = moved ? null : { word: false, link: linked, up: null };
       else {
         // one word, all at once (a drag grows a letter at a time, and
         // starts collapsed: that selection is the person's, left alone);

@@ -210,6 +210,29 @@ async function expectText(name: string, want: string): Promise<void> {
   await expect.poll(() => readDoc(name).toString("utf8") === want, { message: `${name} on disk`, timeout: 20_000 }).toBe(true);
 }
 
+test("the file changed by another program while a cell is typed in: the focus and the caret stay, rows added above or below", async ({ page }, info) => {
+  const name = nameOf(info, "csv-typing");
+  writeDoc(name, "a,b\n1,2\n3,4\n");
+  await openCsv(page, name);
+  await cell(page, 2, 1).click();
+  await page.keyboard.press("F2");
+  const area = page.locator("#table-editor textarea.te-area");
+  await expect(area).toBeFocused();
+  await page.keyboard.type("<>");
+  await page.keyboard.press("ArrowLeft");
+  await expectOnDisk(name, "a,b\n1,2\n3,4<>\n");
+  writeDoc(name, "a,b\n1,2\n3,4<>\n5,6\n");
+  await expect(cell(page, 3, 0)).toHaveText("5");
+  await expect(area).toBeFocused();
+  await page.keyboard.type("x");
+  await expectOnDisk(name, "a,b\n1,2\n3,4<x>\n5,6\n");
+  writeDoc(name, "a,b\n0,0\n1,2\n3,4<x>\n5,6\n");
+  await expect(cell(page, 4, 0)).toHaveText("5");
+  await expect(area).toBeFocused();
+  await page.keyboard.type("y");
+  await expectOnDisk(name, "a,b\n0,0\n1,2\n3,4<xy>\n5,6\n");
+});
+
 test("a file of 200,000 rows opens in the grid, drawn near the screen; the end by the keys, its last row edited (that row's bytes only); a key at the top after scrolling back", async ({ page }, info) => {
   test.setTimeout(120_000);
   const name = nameOf(info, "csv-big");

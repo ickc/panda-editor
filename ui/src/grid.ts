@@ -199,6 +199,26 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLEl
   return e;
 }
 
+/** The texts of a table's rows, or of its columns, each as one; the cell
+ * at `own` with `text`. */
+function linesOf(m: TableModel, by: "row" | "col", own?: Point, text?: string): string[] {
+  const out: string[][] = Array.from({ length: by === "row" ? m.rows : m.columns.length }, () => []);
+  for (const c of m.cells) out[c[by]]?.push(own !== undefined && c.row === own[0] && c.col === own[1] ? text! : c.text);
+  return out.map((x) => JSON.stringify(x));
+}
+
+/** Where line `i` of `before` is in `after`: a line of the same texts,
+ * with the lines before it, or those after it, as they were; or the only
+ * one of these texts. Null: none, or not known which. */
+function wentTo(before: string[], after: string[], i: number): number | null {
+  const own = before[i];
+  const more = after.length - before.length;
+  if (after[i] === own && before.slice(0, i).every((x, k) => x === after[k])) return i;
+  if (after[i + more] === own && before.slice(i + 1).every((x, k) => x === after[i + more + 1 + k])) return i + more;
+  const first = after.indexOf(own!);
+  return first >= 0 && first === after.lastIndexOf(own!) ? first : null;
+}
+
 export class TableEditor {
   private view: EditorView | null = null;
   /** The table is a CSV or TSV file's whole text (`open`'s `csv`). */
@@ -833,9 +853,16 @@ export class TableEditor {
         if (!this.host.narrow()) view.focus();
         return;
       }
+      if (!this.follow(a.table)) {
+        this.dismiss("the cell you were typing in is not in the table any more, or moved (the table was changed elsewhere)");
+        if (!this.host.narrow()) view.focus();
+        return;
+      }
       this.model = a.table;
       this.at = a.table.from;
       this.render();
+      // (typed while the table was being read: written in its cell)
+      if (this.editing !== null) this.typed(this.editing.typing, this.editing.area.value);
     });
   }
 
@@ -859,6 +886,9 @@ export class TableEditor {
         for (;;) {
           const now = t.text;
           if (view === null || this.view !== view || now === t.written) return;
+          // (the table is to be read again, its cells perhaps elsewhere:
+          // written after that, `readAgain`)
+          if (this.reading && t.cell !== null && this.editing?.typing === t) return;
           const cell = t.cell ?? this.activePoint() ?? [0, 0];
           const op: TableOp = t.cell === null ? { do: "caption", text: now } : { do: "set-text", text: now };
           this.busy++;
@@ -1003,21 +1033,64 @@ export class TableEditor {
     const onCell = document.activeElement instanceof HTMLElement && this.table.contains(document.activeElement) && document.activeElement.dataset["row"] !== undefined;
     this.table.setAttribute("aria-rowcount", String(m.rows));
     this.table.setAttribute("aria-colcount", String(nc));
-    this.table.replaceChildren(...sections);
+    const held = this.redraw(sections);
     // the caption, under the grid wherever the source has it
     if (document.activeElement !== this.captionField) {
       this.captionField.value = m.caption?.text ?? "";
       this.caption = null;
     }
-    this.keepEditing();
+    this.keepEditing(held);
     this.showSelection();
     if (onCell) this.focusActive();
   }
 
-  /** A cell being edited keeps its text area (and its caret) when the
-   * grid is drawn again; one that is not drawn any more (a windowed grid
-   * scrolled away from it) ends, what was typed written already. */
-  private keepEditing(): void {
+  /** The caret of the cell being edited, if it has the focus: asked
+   * before the grid is drawn again, which takes its text area out of the
+   * page, and the focus with it. */
+  private caretHeld(): [number, number] | null {
+    const area = this.editing?.area;
+    return area !== undefined && document.activeElement === area ? [area.selectionStart, area.selectionEnd] : null;
+  }
+
+  /** The table's rows replaced by `sections`. While a cell is edited and
+   * the table has the same cells as before (another page typed, in it or
+   * elsewhere), only the other cells are: the text area is not touched, so
+   * that no key and no input method's composition in it is lost. Else the
+   * caret to give back (`keepEditing`). */
+  private redraw(sections: HTMLTableSectionElement[]): [number, number] | null {
+    const held = this.caretHeld();
+    const e = this.editing;
+    const td = e === null ? null : this.tdOf(e.cell);
+    const old = [...this.table.rows];
+    const rows = sections.flatMap((x) => [...x.rows]);
+    const shape = (x: HTMLTableCellElement) => [x.tagName, x.dataset["row"], x.dataset["col"], x.rowSpan, x.colSpan].join();
+    const alike =
+      td !== null &&
+      td.contains(e!.area) &&
+      this.table.children.length === sections.length &&
+      old.length === rows.length &&
+      old.every((a, i) => {
+        const b = rows[i]!;
+        return a.parentElement!.className === b.parentElement!.className && a.sectionRowIndex === b.sectionRowIndex && [...a.cells].map(shape).join(";") === [...b.cells].map(shape).join(";");
+      });
+    if (!alike) {
+      this.table.replaceChildren(...sections);
+      return held;
+    }
+    old.forEach((a, i) => {
+      const cells = [...rows[i]!.cells];
+      [...a.cells].forEach((x, j) => {
+        if (x === td) x.style.textAlign = cells[j]!.style.textAlign;
+        else x.replaceWith(cells[j]!);
+      });
+    });
+    return null;
+  }
+
+  /** A cell being edited keeps its text area, and its caret (`held`) when
+   * the grid is drawn again; one that is not drawn any more (a windowed
+   * grid scrolled away from it) ends, what was typed written already. */
+  private keepEditing(held: [number, number] | null): void {
     const e = this.editing;
     if (e === null) return;
     const td = this.tdOf(e.cell);
@@ -1025,14 +1098,39 @@ export class TableEditor {
       this.editing = null;
       return;
     }
-    const { selectionStart, selectionEnd } = e.area;
-    const had = document.activeElement === e.area;
-    td.replaceChildren(e.area);
+    if (!td.contains(e.area)) td.replaceChildren(e.area);
     td.classList.add("te-editing");
-    if (had) {
-      e.area.focus();
-      e.area.setSelectionRange(selectionStart, selectionEnd);
+    if (held !== null) {
+      e.area.focus({ preventScroll: true });
+      e.area.setSelectionRange(...held);
     }
+  }
+
+  /** The table read again is `next`: the cell being edited, known by its
+   * place, is where its row and its column are now (another page may have
+   * added, moved or taken away some). False: that cannot be told, and what
+   * is typed must not be written over another cell. */
+  private follow(next: TableModel): boolean {
+    const e = this.editing;
+    const m = this.model;
+    if (e === null || m === null) return true;
+    const size = m.rows === next.rows && m.columns.length === next.columns.length;
+    // (of a windowed grid the cells drawn: a row not drawn is as an empty one)
+    const [r, c] = e.cell;
+    const text = e.typing.written;
+    if (size && next.cells.some((x) => x.row === r && x.col === c && x.text === text)) return true;
+    const row = wentTo(linesOf(m, "row", e.cell, text), linesOf(next, "row"), r);
+    const col = m.columns.length === next.columns.length ? c : wentTo(linesOf(m, "col", e.cell, text), linesOf(next, "col"), c);
+    // (columns added: no row has the same texts, and the other way round)
+    const at: Point | null = m.columns.length === next.columns.length ? (row === null ? null : [row, c]) : m.rows === next.rows && col !== null ? [r, col] : null;
+    // (the same cell typed in by both: the last to type has it, as in the text)
+    if (at === null) return size;
+    if (at[0] !== r || at[1] !== c) {
+      e.cell = e.typing.cell = at;
+      this.anchor = this.focus = at;
+      this.lines = null;
+    }
+    return true;
   }
 
   // ---- a windowed grid (a CSV file's: DESIGN, "A windowed grid")
@@ -1129,6 +1227,7 @@ export class TableEditor {
     this.table.setAttribute("aria-rowcount", String(m.rows));
     this.table.setAttribute("aria-colcount", String(nc));
     this.table.style.width = `${g.x[c1]! - g.x[c0]!}px`;
+    const held = this.caretHeld();
     this.table.replaceChildren(cols, head, body);
     // the head as drawn; a line of a row as drawn, when the rows are
     // taller than the measure said (it only grows: no back and forth)
@@ -1144,7 +1243,7 @@ export class TableEditor {
       }
     }
     this.place();
-    this.keepEditing();
+    this.keepEditing(held);
     this.showSelection();
     if (onCell) this.focusActive(false);
     // the cell the keys reached, now drawn: its focus, and shown
