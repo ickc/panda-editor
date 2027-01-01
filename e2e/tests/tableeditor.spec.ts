@@ -1035,3 +1035,277 @@ test("a block of cells pasted into a pipe table grows it, as one step of undo; a
   await expect(page.locator("#notice")).toContainText("merged cell");
   expect(readDoc(name).toString()).toBe(before);
 });
+
+/** What a copy on the focused cell puts on the clipboard (an event made
+ * in the page). */
+const copied = (page: Page) =>
+  page.evaluate(() => {
+    const dt = new DataTransfer();
+    const e = new Event("copy", { bubbles: true, cancelable: true });
+    Object.defineProperty(e, "clipboardData", { value: dt });
+    document.activeElement!.dispatchEvent(e);
+    return dt.getData("text/plain");
+  });
+
+/** A paste on the focused cell. */
+const pasted = (page: Page, text: string) =>
+  page.evaluate((text) => {
+    const dt = new DataTransfer();
+    dt.setData("text/plain", text);
+    const e = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(e, "clipboardData", { value: dt });
+    document.activeElement!.dispatchEvent(e);
+  }, text);
+
+const onDisk = (name: string) => readDoc(name).toString("utf8").split("\n");
+/** The cells of a pipe table's line, without their padding. */
+const cellsOf = (line: string | undefined) => (line ?? "").split("|").slice(1, -1).map((c) => c.trim());
+
+test("a pipe table of 1,500 rows draws the rows in view only; the keys, a selection, a block, rows moved and undo reach all of it", async ({ page }, info) => {
+  desktop(info);
+  test.setTimeout(90_000);
+  const name = nameOf(info, "te-window");
+  const row = (a: string, b: string) => `| ${a.padEnd(8)} | ${b.padStart(8)} |`;
+  const lines = [row("a", "b"), "|----------|---------:|"];
+  for (let r = 1; r < 1500; r++) lines.push(row(`r${r} x`, `r${r} y`));
+  const text = `${lines.join("\n")}\n\n: The caption\n`;
+  writeDoc(name, text);
+  await page.goto(hrefOf(name));
+  await expect(page.locator("#status")).toHaveAttribute("data-state", /saved|saving/);
+  await page.locator(".cm-content .cm-line").first().click({ position: { x: 20, y: 8 } });
+  await expect(page.getByRole("button", { name: "Open the table editor" })).toHaveCount(1);
+  const s = await secondary(page);
+  await openByKey(page);
+  await expect(cell(page, 0, 0)).toBeFocused();
+  await expect(grid(page)).toHaveAttribute("aria-rowcount", "1500");
+  const drawn = () => panel(page).locator("tbody tr").count();
+  expect(await drawn()).toBeLessThan(300);
+  // the alignment; the caption under the last row, reached from it
+  expect(await cell(page, 1, 1).evaluate((e) => getComputedStyle(e).textAlign)).toBe("right");
+  await page.keyboard.press(`${s}+End`);
+  await expect(cell(page, 1499, 1)).toBeFocused();
+  await expect(cell(page, 1499, 1)).toBeInViewport();
+  await expect(cell(page, 1, 0)).toHaveCount(0);
+  await expect(cell(page, 0, 0)).toBeInViewport();
+  await page.keyboard.press("ArrowDown");
+  const caption = page.getByRole("textbox", { name: "The table’s caption" });
+  await expect(caption).toBeFocused();
+  await expect(caption).toHaveValue("The caption");
+  const [last, under] = [await cell(page, 1499, 1).boundingBox(), await caption.boundingBox()];
+  expect(under!.y).toBeGreaterThanOrEqual(last!.y + last!.height - 1);
+  await page.keyboard.press("Escape");
+  await expect(cell(page, 1499, 1)).toBeFocused();
+  // typed in the last row, and Enter, Tab past the end: a new row
+  await page.keyboard.type("end");
+  await page.keyboard.press("Tab");
+  await expect(cell(page, 1500, 0)).toBeFocused();
+  await expect(grid(page)).toHaveAttribute("aria-rowcount", "1501");
+  await expect.poll(() => cellsOf(onDisk(name)[1500])).toEqual(["r1499 x", "end"]);
+  await page.keyboard.press(`${s}+z`);
+  await expect(grid(page)).toHaveAttribute("aria-rowcount", "1500");
+  // a selection past what is drawn, copied whole
+  await page.keyboard.press(`${s}+Home`);
+  await expect(cell(page, 0, 0)).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press(`${s}+Shift+End`);
+  await expect(cell(page, 1499, 1)).toBeFocused();
+  await expect(cell(page, 1400 + 90, 0)).toHaveAttribute("aria-selected", "true");
+  const block = (await copied(page)).trimEnd().split(/\r?\n/);
+  expect(block).toHaveLength(1499);
+  expect(block[0]).toBe("r1 x\tr1 y");
+  expect(block[1498]).toBe("r1499 x\tend");
+  // scrolled by the wheel's way: the rows there drawn, the head kept
+  const box = panel(page).locator(".te-scroll");
+  await box.evaluate((e) => (e.scrollTop = e.scrollHeight / 2));
+  await expect(cell(page, 750, 0)).toBeAttached();
+  await expect(cell(page, 0, 0)).toBeInViewport();
+  expect(await drawn()).toBeLessThan(300);
+  // a block pasted, a row inserted, moved and deleted there
+  await cell(page, 750, 0).click();
+  await pasted(page, "p1\tp2\r\np3\tp4\r\n");
+  await expect.poll(() => onDisk(name).slice(751, 753).map(cellsOf)).toEqual([["p1", "p2"], ["p3", "p4"]]);
+  await expect(panel(page).locator('[aria-selected="true"]')).toHaveCount(4);
+  await cell(page, 752, 0).click();
+  await page.keyboard.press(`${s}+Enter`);
+  await expect(cell(page, 753, 0)).toBeFocused();
+  await expect(grid(page)).toHaveAttribute("aria-rowcount", "1501");
+  await page.keyboard.type("new");
+  await page.keyboard.press("Escape");
+  await expect.poll(() => cellsOf(onDisk(name)[754])).toEqual(["new", ""]);
+  await fromMenu(page, "Move the row up");
+  await expect.poll(() => cellsOf(onDisk(name)[753])).toEqual(["new", ""]);
+  await expect(cell(page, 752, 0)).toBeFocused();
+  await fromMenu(page, "Delete the row");
+  await expect(grid(page)).toHaveAttribute("aria-rowcount", "1500");
+  // undone to the table as it was opened
+  for (let i = 0; i < 12; i++) await page.keyboard.press(`${s}+z`);
+  await expect.poll(() => onDisk(name).join("\n")).toBe(text);
+  await expect(grid(page)).toHaveAttribute("aria-rowcount", "1500");
+  await page.keyboard.press("Escape");
+  await expect(panel(page)).toBeHidden();
+});
+
+test("a grid table of many cells: two head rows kept at the top, a row's lines, a merge across columns, the foot; a merge across rows draws it whole", async ({ page }, info) => {
+  desktop(info);
+  test.setTimeout(90_000);
+  const name = nameOf(info, "te-window-grid");
+  const border = (c = "-") => `+${Array(4).fill(c.repeat(8)).join("+")}+`;
+  const row = (words: string[]) => `|${words.map((w) => ` ${w.padEnd(7)}`).join("|")}|`;
+  const at = (r: number) => Array.from({ length: 4 }, (_, c) => `${r}-${c}`);
+  const lines = [border(), row(at(0)), border(), row(at(1)), border("=")];
+  for (let r = 2; r < 600; r++) {
+    if (r === 300) lines.push(`|${` ${r}-0`.padEnd(17)}|${[2, 3].map((c) => ` ${r}-${c}`.padEnd(8)).join("|")}|`);
+    else lines.push(row(at(r)));
+    if (r === 200) lines.push(row(["more", "", "", ""]));
+    lines.push(border(r >= 598 ? "=" : "-"));
+  }
+  writeDoc(name, `${lines.join("\n")}\n`);
+  await page.goto(hrefOf(name));
+  await expect(page.locator("#status")).toHaveAttribute("data-state", /saved|saving/);
+  await page.locator(".cm-content .cm-line").nth(1).click({ position: { x: 20, y: 8 } });
+  await expect(page.getByRole("button", { name: "Open the table editor" })).toHaveCount(1);
+  const s = await secondary(page);
+  await openByKey(page);
+  await expect(grid(page)).toHaveAttribute("aria-rowcount", "600");
+  const drawn = () => panel(page).locator("[role=row]").count();
+  expect(await drawn()).toBeLessThan(300);
+  await page.keyboard.press(`${s}+End`);
+  await expect(cell(page, 599, 3)).toBeFocused();
+  await expect(panel(page).locator("tfoot [data-row]")).toHaveCount(4);
+  // both head rows, one under the other
+  const [h0, h1] = [await cell(page, 0, 0).boundingBox(), await cell(page, 1, 0).boundingBox()];
+  await expect(cell(page, 1, 0)).toBeInViewport();
+  expect(Math.abs(h1!.y - (h0!.y + h0!.height))).toBeLessThan(3);
+  const box = panel(page).locator(".te-scroll");
+  const to = async (r: number) => {
+    await box.evaluate((e, f) => (e.scrollTop = e.scrollHeight * f - e.clientHeight / 2), r / 600);
+    await expect(cell(page, r, 0)).toBeInViewport();
+  };
+  await to(300);
+  const wide = (await cell(page, 300, 0).boundingBox())!.width;
+  expect(wide).toBeCloseTo((await cell(page, 301, 0).boundingBox())!.width + (await cell(page, 301, 1).boundingBox())!.width, -1);
+  await to(200);
+  expect((await cell(page, 200, 0).boundingBox())!.height).toBeGreaterThan((await cell(page, 201, 0).boundingBox())!.height * 1.4);
+  // cells merged across rows: all of it drawn
+  await cell(page, 201, 1).click();
+  await page.keyboard.press("Shift+ArrowDown");
+  await tool(page, "Merge the selected cells").click();
+  await expect(cell(page, 201, 1)).toHaveAttribute("rowspan", "2");
+  expect(await drawn()).toBe(600);
+  await expect(cell(page, 201, 1)).toBeInViewport();
+  await page.keyboard.press(`${s}+z`);
+  await expect.poll(drawn).toBeLessThan(300);
+});
+
+// By hand (TABLE_MEASURE=1 scripts/e2e tests/tableeditor.spec.ts -g "by
+// hand"): a note's pipe tables up to the limit (DESIGN, "A windowed
+// grid"). TABLE_MEASURE may name the sizes, as ROWSxCOLUMNS
+// separated by commas. Each time is from the key's event until the page has
+// drawn what it did (the frame after it), or the document has it.
+test("by hand: a note's large pipe tables, opened, typed in and moved through (recorded, not asserted)", async ({ page }, info) => {
+  const asked = process.env["TABLE_MEASURE"] ?? "";
+  test.skip(asked === "" || info.project.name === "iphone", "a measurement, run by hand: TABLE_MEASURE=1 scripts/e2e tests/tableeditor.spec.ts");
+  test.setTimeout(1_200_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const s = await secondary(page);
+  for (const size of (asked === "1" ? "200x2,1000x2,2500x2,2500x4,5000x2" : asked).split(",")) {
+    const [rows, cols] = size.split("x").map(Number) as [number, number];
+    const name = nameOf(info, `te-measure-${size}`);
+    const row = (cells: string[]) => `| ${cells.map((c) => c.padEnd(16)).join(" | ")} |`;
+    const lines = [row(Array.from({ length: cols }, (_, c) => `head ${c}`)), `|${Array(cols).fill("-".repeat(18)).join("|")}|`];
+    for (let r = 1; r < rows; r++) lines.push(row(Array.from({ length: cols }, (_, c) => `r${r} c${c}`)));
+    writeDoc(name, `${lines.join("\n")}\n`);
+    await page.goto(hrefOf(name));
+    await expect(page.locator(".cm-content")).toContainText("r1 c0");
+    await expect(page.locator("#status")).toHaveAttribute("data-state", /saved|saving/);
+    await page.locator(".cm-content .cm-line").first().click({ position: { x: 20, y: 8 } });
+    await expect(page.getByRole("button", { name: "Open the table editor" })).toHaveCount(1);
+    await page.evaluate(() => {
+      const w = window as unknown as { probe: { key: number; want: string; at: number } };
+      w.probe = { key: 0, want: "", at: 0 };
+      document.addEventListener("keydown", (e) => (w.probe.key = e.timeStamp), true);
+      const seen = () => {
+        const p = w.probe;
+        const [what, arg] = p.want.split("|") as [string, string];
+        const active = document.activeElement;
+        const done =
+          what === "focus"
+            ? active?.matches(arg) === true
+            : what === "area"
+              ? active instanceof HTMLTextAreaElement && active.value === arg
+              : what === "text" && (document.querySelector(".cm-content")?.textContent ?? "").includes(arg);
+        if (!done) return;
+        p.want = "";
+        requestAnimationFrame(() => setTimeout(() => (p.at = performance.now() - p.key), 0));
+      };
+      new MutationObserver(seen).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true });
+      for (const name of ["focusin", "input"]) document.addEventListener(name, seen, true);
+    });
+    type Probe = { probe: { want: string; at: number } };
+    const measured = async (want: string, act: () => Promise<void>) => {
+      await page.evaluate((want) => Object.assign((window as unknown as Probe).probe, { want, at: 0 }), want);
+      await act();
+      await expect.poll(() => page.evaluate(() => (window as unknown as Probe).probe.at), { message: want, timeout: 30_000 }).toBeGreaterThan(0);
+      const at = await page.evaluate(() => (window as unknown as Probe).probe.at);
+      // (what the key left to do, the grid drawn again or a save, is over)
+      await page.waitForTimeout(300);
+      return at;
+    };
+    const at = (r: number, c: number) => `focus|#table-editor [data-row="${r}"][data-col="${c}"]`;
+    const opens: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      if (i > 0) {
+        await page.keyboard.press("Escape");
+        await expect(panel(page)).toBeHidden();
+        await page.waitForTimeout(300);
+      }
+      opens.push(await measured(at(0, 0), () => page.keyboard.press(`${s}+Alt+Enter`)));
+    }
+    // the next row, by the arrow
+    const arrows: number[] = [];
+    for (let r = 1; r <= 8; r++) arrows.push(await measured(at(r, 0), () => page.keyboard.press("ArrowDown")));
+    // the same held down, 30 at a key's repeat: how far the last is behind
+    const held = await measured(at(38, 0), async () => {
+      for (let i = 0; i < 30; i++) {
+        await page.keyboard.down("ArrowDown");
+        await page.waitForTimeout(30);
+      }
+      await page.keyboard.up("ArrowDown");
+    });
+    await page.keyboard.press(`${s}+Home`);
+    await expect(cell(page, 0, 0)).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    // keys in a cell that stay in its column's width, then past it: until
+    // the cell shows them, and until the text has them
+    let typed = "r1 c0";
+    const keys: Record<string, number[]> = { shown: [], text: [], "wider, shown": [], "wider, text": [] };
+    for (const [kind, letters] of [["", "abcdefg"], ["wider, ", "hijklmnopqrs"]] as const) {
+      for (let i = 0; i < letters.length; i++) {
+        typed += letters[i]!;
+        const which = i % 2 === 0 ? "shown" : "text";
+        keys[kind + which]!.push(await measured(which === "shown" ? `area|${typed}` : `text|${typed}`, () => page.keyboard.type(letters[i]!)));
+      }
+    }
+    // Enter: the next row, what was typed written and the grid drawn again
+    // behind it; the cell typed in next, until its letter is shown
+    const enters: number[] = [];
+    const after: number[] = [];
+    for (let r = 2; r <= 6; r++) {
+      enters.push(await measured(at(r, 0), () => page.keyboard.press("Enter")));
+      after.push(
+        await measured("area|xy", async () => {
+          await page.keyboard.press("x");
+          await page.keyboard.press("Enter");
+          await page.keyboard.press("ArrowUp");
+          await page.keyboard.press("x");
+          await page.keyboard.press("y");
+        }),
+      );
+    }
+    await page.keyboard.press("Escape");
+    const words = `open ${summary(opens)}; arrow ${summary(arrows)}; the last of 30 held ${Math.round(held)}; key ${Object.entries(keys).map(([k, v]) => `${k} ${summary(v)}`).join("; ")}; Enter ${summary(enters)}; x after moves ${summary(after)}`;
+    console.log(`table (${info.project.name}) ${size}: ${words}`);
+    info.annotations.push({ type: `table ${size} (ms)`, description: words });
+  }
+});

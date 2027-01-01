@@ -380,7 +380,8 @@ export interface TableModel {
    * row's and those of the body rows `rows[0]..rows[1]`, in the columns
    * `columns[0]..columns[1]`; `before` is the lines of the body rows
    * before `rows[0]`, `lines` of all of them; a column's `width` is its
-   * widest line's characters (at most 40). */
+   * widest line's characters (at most 40). The core answers a note's table
+   * whole: the page gives a large one its window (grid.ts's `hold`). */
   window?: TableWindow;
 }
 
