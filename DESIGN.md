@@ -1402,6 +1402,7 @@ A panel over the text with a real HTML table, for the table at the cursor: cells
 - A pipe table stays one while it still can be (`keep-pipe`), and else becomes a grid table, said once.
 - Its undo stops where it was opened.
 - Escape always closes it, and it never closes in silence: when the table went or the note changed, it says so.
+- **A cell being typed in is not disturbed by a change from elsewhere** (another page, another program): its text area stays the same element where the table has the same cells, and else gets its focus and caret back (`redraw`, `keepEditing`). The cell is found again by its row's or column's texts (`follow`); where that cannot be told, the editor closes in words, so that nothing typed is written over another cell. Two pages typing in one cell: the last has it.
 - Three levels of showing a command: always visible what is always needed, in context what the selection makes possible, and everything in the menu and the command list.
 
 ## CSV files in the table editor
