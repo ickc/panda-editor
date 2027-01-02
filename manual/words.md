@@ -84,6 +84,8 @@ Characters of no width (a zero-width space, a word joiner, a byte-order mark) ar
 
   With a cell selected, paste puts a block of cells copied from a spreadsheet there, the table growing to hold it; select several cells (Shift and the arrows, or drag) to copy them to one.
 
+  In a table of more than 2,000 cells a long line of a cell is cut with "…" in the grid; editing the cell shows all of it.
+
 ![The table editor open over a note.](pictures/table.png)
 
 ## Tabs

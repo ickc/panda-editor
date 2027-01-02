@@ -1465,13 +1465,32 @@ A `.csv` or `.tsv` file opens in the same grid; the document is still the file's
 
 ## A windowed grid
 
-The core answers a part of the table (`window`), and the page draws the rows and columns on screen and one screen around them, in a box as large as the whole.
-An edit reads and writes the rows it touches.
+The page draws the rows and columns on screen and one screen around them, in a box as large as the whole.
+Of a CSV file the core answers that part of the table (`window`), and an edit reads and writes the rows it touches.
 Nothing is kept between requests: reading where the rows start is a few milliseconds at the file cap.
 
-The bounds, set by measuring where it stops being usable: 2,000,000 rows (`MAX_ROWS`; past it a turn of the wheel jumps many rows), 100,000 columns (`MAX_COLUMNS`; each answer carries every column's width), 20,000 cells an answer (`MAX_ANSWER_CELLS`).
+The bounds of a CSV file, set by measuring where it stops being usable: 2,000,000 rows (`MAX_ROWS`; past it a turn of the wheel jumps many rows), 100,000 columns (`MAX_COLUMNS`; each answer carries every column's width), 20,000 cells an answer (`MAX_ANSWER_CELLS`).
 Beyond, the file opens as text.
 The browser's own find sees only the rows drawn.
+
+**A note's table of more than 2,000 cells** (`WHOLE_CELLS`) is drawn by the same code.
+The core answers it whole, at most 10,000 cells, and the page cuts the part to draw from it, so that a scroll asks nothing and a selection, a copy and the keys have every cell.
+Its head rows stay at the top, and its caption is under the last row.
+As in a CSV file, a row is as high as its lines and a line longer than its column (32 characters at most) is cut with an ellipsis until the cell is edited; a smaller table wraps it.
+A table with a cell merged across rows, or with more than 10 head rows, is drawn whole at any size: such a cell's rows could not be drawn apart.
+Known: a change from elsewhere while a cell of a windowed grid is typed in draws it again, its text and caret kept, but an input method's composition in it ends.
+
+Measured on a pipe table of short cells, in ms, the median of a few in each engine (WebKit / Chromium / Firefox), from the key to the page drawn (`TABLE_MEASURE=1`):
+
+| rows by columns | drawn | open | arrow | a key in a cell | Enter, to the next row |
+|---|---|---|---|---|---|
+| 200 by 2 | whole | 25 / 29 / 19 | 16 / 2 / 3 | 26 / 8 / 6 | 20 / 12 / 10 |
+| 1,000 by 2 | whole | 60 / 47 / 68 | 14 / 3 / 4 | 17 / 24 / 16 | 63 / 32 / 29 |
+| 2,500 by 2 | whole, as before | 206 / 158 / 86 | 44 / 10 / 12 | 69 / 34 / 34 | 207 / 78 / 82 |
+| 5,000 by 2 | whole, as before | 426 / 325 / 373 | 116 / 20 / 29 | 107 / 66 / 25 | 411 / 225 / 169 |
+| 5,000 by 2 | windowed | 69 / 90 / 92 | 18 / 2 / 7 | 57 / 26 / 3 | 16 / 6 / 10 |
+
+At 5,000 rows the text has the key after 227 / 76 / 65 ms: the core writes the table again, and the preview draws it.
 
 # Notebooks
 
@@ -1978,6 +1997,7 @@ Known: WebKit opens a connection, with no request, for `<link rel=preconnect>`; 
 ### The frame's messages
 
 The site's scripts run beside Panda's and can post anything, so the page takes a message only from the frame's window, with the origin `"null"`, in one of a few checked shapes (`sitemsg.ts`), believes nothing the site could not say of itself, and follows a link only on the person's click.
+Where the browser tells of no click, the link is not followed and the page says so, once for each page loaded, so that a script cannot fill the status line.
 
 ### The macOS application's worker and libpandoc
 

@@ -2989,7 +2989,7 @@ dialog::backdrop {
   }
 }
 
-/* ---- a windowed grid (a CSV file's; grid.ts, DESIGN "A windowed grid")
+/* ---- a windowed grid (a CSV file's, a note's large table; grid.ts, DESIGN "A windowed grid")
    The part of the table drawn is placed in a box as large as the whole
    table, so the scroll bars are the table's: each row as many lines high
    as its cell of the most lines (no wrapping: a cell's line is cut with an
@@ -3034,6 +3034,12 @@ dialog::backdrop {
   top: 0;
   left: 0;
   min-height: 100%;
+}
+/* (a note's caption, under the table, which is placed in the sheet) */
+#table-editor.te-windowed .te-caption {
+  position: absolute;
+  bottom: 0.25rem;
+  left: 0;
 }
 #table-editor .te-probe {
   position: absolute;

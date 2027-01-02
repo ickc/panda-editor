@@ -46,6 +46,10 @@
 // on what is drawn; a cell the keys reach that is not drawn is asked for
 // and then given the focus. The browser's own find sees only what is
 // drawn.
+//
+// A note's table of many cells is drawn in the same way (`hold`): the core
+// answers it whole, and the part drawn is cut from it here, at once. One
+// with cells merged across rows is drawn whole, whatever its size.
 
 import { redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
 import { type EditorState, type Extension, StateField } from "@codemirror/state";
@@ -124,6 +128,24 @@ const BOX_MOST = 15_000_000;
 /** The most cells the core puts in an answer (csv.rs's
  * `MAX_ANSWER_CELLS`): a request asks for no more. */
 const ANSWER_CELLS = 20_000;
+
+/** A note's table of more cells than this is windowed (up to it the whole
+ * is drawn: its columns as the browser makes them, its long lines
+ * wrapped). Measured (e2e/tests/tableeditor.spec.ts, "by hand: a note's
+ * large pipe tables"; the table in DESIGN, "A windowed grid"): drawn whole
+ * in WebKit, the slowest, Enter takes 0.06 s at 2,000 cells, 0.2 s at
+ * 5,000 and 0.4 s at 10,000, the most a note's table has. */
+const WHOLE_CELLS = 2_000;
+
+/** The most head rows of a windowed grid, which stay at the top as it
+ * scrolls. */
+const HEAD_MOST = 10;
+
+/** The widest column's characters (csv.rs's `WIDTH_MOST`). */
+const WIDTH_MOST = 40;
+
+/** How many rows are the table's head, its first. */
+const headRows = (m: TableModel): number => (m.parts[0]?.kind === "head" ? m.parts[0].rows : 0);
 
 /** A windowed grid's measures, in pixels: a line of a row (a row of one
  * line's height), the head row's height, a character's width, and where
@@ -275,12 +297,15 @@ export class TableEditor {
   private lines: { cell: Point; text: string; at: [number, number][] } | null = null;
   /** The formula at the caret of the cell being edited, drawn under it. */
   private readonly drawn = liveMath();
-  /** A windowed grid's measures (a CSV file's), and its asking: a part
+  /** A windowed grid's measures, and its asking: a part
    * asked for, another to ask after it, the point to show when it comes. */
   private geo: Geometry | null = null;
   private fetching = false;
   private fetchAgain = false;
   private revealAfter: Point | null = null;
+  /** A note's windowed table: the lines of its body before each of its
+   * body's rows, and of all (`hold`). */
+  private linesTo: number[] = [];
 
   private readonly tools: HTMLElement;
   private readonly scroll: HTMLElement;
@@ -534,9 +559,9 @@ export class TableEditor {
     this.view = view;
     this.csv = csv;
     this.opened++;
-    this.model = a.table;
     this.at = a.table.from;
     this.anchor = this.focus = a.cell ?? [0, 0];
+    this.hold(a.table);
     this.editing = null;
     this.caption = null;
     this.unwritten.clear();
@@ -769,7 +794,7 @@ export class TableEditor {
 
   /** The table editor's flags for a cell. */
   private flags(cell: Point) {
-    const window = this.wanted();
+    const window = this.csv ? this.wanted() : undefined;
     return { cell, "keep-pipe": true, "read-after": true, ...(window === undefined ? {} : { window }) } as const;
   }
 
@@ -827,7 +852,7 @@ export class TableEditor {
    * when the text changed meanwhile by other means. */
   private took(a: TableAnswer, moved: boolean): void {
     if (a.table !== undefined && !moved) {
-      this.model = a.table;
+      this.hold(a.table);
       this.at = a.table.from;
       this.tookLines(a);
     } else this.readAgain();
@@ -858,7 +883,7 @@ export class TableEditor {
       const at = () => Math.min(this.at, view.state.doc.length);
       let why = "";
       let tooLarge = false;
-      const window = () => this.wanted();
+      const window = () => (this.csv ? this.wanted() : undefined);
       let a = await readTable(view, at, undefined, (w, large) => ((why = w), (tooLarge = large)), window);
       // (once more, a moment later: another page's typing on its way)
       if (a === "refused") {
@@ -891,7 +916,7 @@ export class TableEditor {
         if (!this.host.narrow()) view.focus();
         return;
       }
-      this.model = a.table;
+      this.hold(a.table);
       this.at = a.table.from;
       this.render();
       // (typed while the table was being read: written in its cell)
@@ -1014,6 +1039,30 @@ export class TableEditor {
     return null;
   }
 
+  /** A cell's element. */
+  private cellDrawn(m: TableModel, c: Cell, head: boolean): HTMLTableCellElement {
+    const td = document.createElement(head ? "th" : "td");
+    td.setAttribute("role", head ? "columnheader" : "gridcell");
+    td.dataset["row"] = String(c.row);
+    td.dataset["col"] = String(c.col);
+    td.setAttribute("aria-colindex", String(c.col + 1));
+    if (c.rows > 1) td.rowSpan = c.rows;
+    if (c.cols > 1) td.colSpan = c.cols;
+    td.tabIndex = -1;
+    const align = m.columns[c.col]?.align ?? "default";
+    if (align !== "default") td.style.textAlign = align;
+    td.append(el("span", { className: "te-text", textContent: c.text }));
+    return td;
+  }
+
+  /** The caption as the model has it, under the grid wherever the source
+   * has it (not while it is typed in). */
+  private showCaption(m: TableModel): void {
+    if (document.activeElement === this.captionField) return;
+    this.captionField.value = m.caption?.text ?? "";
+    this.caption = null;
+  }
+
   /** Draws the grid (and the caption) from the model; the selection kept
    * within it; a cell being edited keeps its text area. */
   private render(): void {
@@ -1041,22 +1090,7 @@ export class TableEditor {
       sec.className = `te-${part.kind}`;
       for (let r = row; r < row + part.rows; r++) {
         const tr = el("tr", {}, { role: "row", "aria-rowindex": String(r + 1) });
-        for (const c of byRow.get(r) ?? []) {
-          const head = part.kind === "head";
-          const td = document.createElement(head ? "th" : "td");
-          td.setAttribute("role", head ? "columnheader" : "gridcell");
-          td.dataset["row"] = String(c.row);
-          td.dataset["col"] = String(c.col);
-          td.setAttribute("aria-colindex", String(c.col + 1));
-          if (c.rows > 1) td.rowSpan = c.rows;
-          if (c.cols > 1) td.colSpan = c.cols;
-          td.tabIndex = -1;
-          const align = m.columns[c.col]?.align ?? "default";
-          if (align !== "default") td.style.textAlign = align;
-          const text = el("span", { className: "te-text", textContent: c.text });
-          td.append(text);
-          tr.append(td);
-        }
+        for (const c of byRow.get(r) ?? []) tr.append(this.cellDrawn(m, c, part.kind === "head"));
         sec.append(tr);
       }
       sections.push(sec);
@@ -1067,11 +1101,7 @@ export class TableEditor {
     this.table.setAttribute("aria-rowcount", String(m.rows));
     this.table.setAttribute("aria-colcount", String(nc));
     const held = this.redraw(sections);
-    // the caption, under the grid wherever the source has it
-    if (document.activeElement !== this.captionField) {
-      this.captionField.value = m.caption?.text ?? "";
-      this.caption = null;
-    }
+    this.showCaption(m);
     this.keepEditing(held);
     this.showSelection();
     if (onCell) this.focusActive();
@@ -1166,7 +1196,66 @@ export class TableEditor {
     return true;
   }
 
-  // ---- a windowed grid (a CSV file's: DESIGN, "A windowed grid")
+  // ---- a windowed grid (DESIGN, "A windowed grid")
+
+  /** Takes the table the core answered. A note's, which comes whole, is
+   * given the part of it to draw when it has many cells (and stays
+   * windowed while it is open), its columns' widths and its rows' lines
+   * counted as csv.rs counts a file's; the part is the one drawn before,
+   * for the scroll to move. */
+  private hold(m: TableModel): void {
+    const was = this.model?.window;
+    this.model = m;
+    if (this.csv) return;
+    if (m.cells.length <= WHOLE_CELLS && this.geo === null) return;
+    const head = headRows(m);
+    if (head > HEAD_MOST || m.cells.some((c) => c.rows > 1)) return;
+    const lines = new Array<number>(m.rows).fill(1);
+    const widths = new Array<number>(m.columns.length).fill(0);
+    for (const c of m.cells) {
+      const own = c.text.split("\n");
+      lines[c.row] = Math.max(lines[c.row]!, own.length);
+      if (c.cols === 1) for (const l of own) widths[c.col] = Math.max(widths[c.col]!, Math.min(WIDTH_MOST, l.length));
+    }
+    m.columns.forEach((c, i) => (c.width = widths[i]!));
+    this.linesTo = [0];
+    for (let r = head; r < m.rows; r++) this.linesTo.push(this.linesTo[r - head]! + lines[r]!);
+    m.window = this.cut(
+      m,
+      was === undefined ? { row: this.focus[0] - 50, rows: 100, columns: [0, m.columns.length] } : { row: was.rows[0], rows: was.rows[1] - was.rows[0], columns: was.columns },
+    );
+  }
+
+  /** The part of a note's table `ask` asks for, as the core answers a CSV
+   * file's (every column where cells are merged across some). */
+  private cut(m: TableModel, ask: TableWindowAsk): TableWindow {
+    const to = this.linesTo;
+    const head = headRows(m);
+    const nc = m.columns.length;
+    let r = ask.row ?? 0;
+    if (ask.line !== undefined) {
+      // (the last row that starts at the line or before it)
+      let hi = m.rows - 1 - head;
+      let lo = 0;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (to[mid]! <= ask.line) lo = mid;
+        else hi = mid - 1;
+      }
+      r = head + lo;
+    }
+    const r0 = Math.max(head, Math.min(r, m.rows - 1));
+    const r1 = Math.min(m.rows, r0 + ask.rows);
+    const c0 = Math.min(ask.columns[0], nc - 1);
+    const merged = m.cells.some((c) => c.cols > 1);
+    return {
+      rows: [r0, r1],
+      columns: merged ? [0, nc] : [c0, Math.max(c0 + 1, Math.min(nc, ask.columns[1]))],
+      before: to[r0 - head]!,
+      lines: to[m.rows - head]!,
+      heights: Array.from({ length: Math.max(0, r1 - r0) }, (_, i) => to[r0 - head + i + 1]! - to[r0 - head + i]!),
+    };
+  }
 
   /** Back to a grid drawn whole (a note's table). */
   private unwindow(): void {
@@ -1211,8 +1300,8 @@ export class TableEditor {
     return { height: Math.min(t, BOX_MOST), width: Math.min(wide, BOX_MOST), v, vw, sy, sx };
   }
 
-  /** Draws the part of the table the core answered: its head row (which
-   * stays at the top as the rows scroll) and its rows, each as high as
+  /** Draws the window of the table: its head rows (which
+   * stay at the top as the rows scroll) and its rows, each as high as
    * its lines, in its columns, placed in the box where they are in the
    * table. */
   private renderWindow(m: TableModel, w: TableWindow): void {
@@ -1239,49 +1328,51 @@ export class TableEditor {
     const row = (r: number, head: boolean): HTMLTableRowElement => {
       const tr = el("tr", {}, { role: "row", "aria-rowindex": String(r + 1) });
       if (!head) tr.style.height = `${(w.heights[r - r0] ?? 1) * g.line}px`;
-      for (const c of byRow.get(r) ?? []) {
-        const td = document.createElement(head ? "th" : "td");
-        td.setAttribute("role", head ? "columnheader" : "gridcell");
-        td.dataset["row"] = String(c.row);
-        td.dataset["col"] = String(c.col);
-        td.setAttribute("aria-colindex", String(c.col + 1));
-        td.tabIndex = -1;
-        td.append(el("span", { className: "te-text", textContent: c.text }));
-        tr.append(td);
-      }
+      for (const c of byRow.get(r) ?? []) if (c.col >= c0 && c.col < c1) tr.append(this.cellDrawn(m, c, head));
       return tr;
     };
+    const heads = headRows(m);
     const head = el("thead", { className: "te-head" });
-    head.append(row(0, true));
+    for (let r = 0; r < heads; r++) head.append(row(r, true));
     const body = el("tbody", { className: "te-body" });
-    for (let r = r0; r < r1; r++) body.append(row(r, false));
+    const foot = el("tfoot", { className: "te-foot" });
+    const rows: HTMLTableRowElement[] = [];
+    for (let r = r0; r < r1; r++) {
+      const tr = row(r, false);
+      rows.push(tr);
+      (this.partOf(r)?.kind === "foot" ? foot : body).append(tr);
+    }
     const a = document.activeElement;
     const onCell = a === this.table || (a instanceof HTMLElement && this.table.contains(a) && a.dataset["row"] !== undefined);
     this.table.setAttribute("aria-rowcount", String(m.rows));
     this.table.setAttribute("aria-colcount", String(nc));
     this.table.style.width = `${g.x[c1]! - g.x[c0]!}px`;
     const held = this.caretHeld();
-    this.table.replaceChildren(cols, head, body);
+    this.table.replaceChildren(cols, ...[head, body, foot].filter((x) => x.rows.length > 0));
     // the head as drawn; a line of a row as drawn, when the rows are
     // taller than the measure said (it only grows: no back and forth)
-    g.head = head.getBoundingClientRect().height || g.line;
-    if (r1 - r0 >= 2) {
-      const first = body.firstElementChild!.getBoundingClientRect();
-      const last = body.lastElementChild!.getBoundingClientRect();
+    g.head = heads === 0 ? 0 : head.getBoundingClientRect().height || g.line;
+    // (each head row under the one before)
+    const tops = [...head.rows].map((tr) => tr.offsetTop);
+    for (const tr of [...head.rows].slice(1)) for (const th of tr.cells) th.style.top = `${tops[tr.rowIndex]! - tops[0]!}px`;
+    if (rows.length >= 2) {
+      const first = rows[0]!.getBoundingClientRect();
+      const last = rows[rows.length - 1]!.getBoundingClientRect();
       const lines = w.heights.reduce((x, y) => x + y, 0);
       const pitch = (last.bottom - first.top) / lines;
       if (pitch > g.line + 0.05) {
         g.line = pitch;
-        [...body.children].forEach((tr, i) => ((tr as HTMLElement).style.height = `${(w.heights[i] ?? 1) * pitch}px`));
+        rows.forEach((tr, i) => (tr.style.height = `${(w.heights[i] ?? 1) * pitch}px`));
       }
     }
+    this.showCaption(m);
     this.place();
     this.keepEditing(held);
     this.showSelection();
     if (onCell) this.focusActive(false);
     // the cell the keys reached, now drawn: its focus, and shown
     const p = this.revealAfter;
-    if (p !== null && (p[0] === 0 || (p[0] >= r0 && p[0] < r1))) {
+    if (p !== null && (p[0] < heads || (p[0] >= r0 && p[0] < r1))) {
       this.revealAfter = null;
       if (onCell) this.focusActive();
       else this.reveal(p);
@@ -1297,7 +1388,10 @@ export class TableEditor {
     const g = this.geo;
     if (w === undefined || g === null) return;
     const b = this.box();
-    this.sheet.style.height = `${b.height}px`;
+    // (a note's caption is under the table)
+    const under = this.csv ? 0 : this.captionField.offsetHeight + 16;
+    this.sheet.style.height = `${b.height + under}px`;
+    this.sheet.style.minWidth = this.csv ? "" : "100%";
     this.sheet.style.width = `${b.width}px`;
     this.table.style.top = `${w.before * g.line - this.scroll.scrollTop * (b.sy - 1)}px`;
     this.table.style.left = `${g.x[w.columns[0]]! - this.scroll.scrollLeft * (b.sx - 1)}px`;
@@ -1330,7 +1424,7 @@ export class TableEditor {
     const top = (s.y - g.head) / g.line - margin;
     const bottom = (s.y + s.v - g.head) / g.line + margin;
     const drawn = w.heights.reduce((x, y) => x + y, 0);
-    const rows = (w.rows[0] <= 1 || w.before <= top) && (w.rows[1] >= m.rows || w.before + drawn >= bottom);
+    const rows = (w.rows[0] <= headRows(m) || w.before <= top) && (w.rows[1] >= m.rows || w.before + drawn >= bottom);
     const [c0, c1] = w.columns;
     const cols = (c0 === 0 || g.x[c0]! <= s.x - s.vw / 4) && (c1 >= m.columns.length || g.x[c1]! >= s.x + s.vw * 1.25);
     return rows && cols;
@@ -1351,11 +1445,11 @@ export class TableEditor {
 
   /** The part of the table a request asks for: the screen and one more
    * above, below and on each side; around the cell the keys reached when
-   * it is not drawn. None for a grid that is not windowed. */
+   * it is not drawn. None for a grid drawn whole. */
   private wanted(): TableWindowAsk | undefined {
     const m = this.model;
     const g = this.geo;
-    if (!this.csv || m?.window === undefined || g === null) return undefined;
+    if (m?.window === undefined || g === null) return undefined;
     const s = this.screen();
     const nc = m.columns.length;
     const p = this.revealAfter === null ? null : [Math.min(this.revealAfter[0], m.rows - 1), Math.min(this.revealAfter[1], nc - 1)];
@@ -1365,13 +1459,25 @@ export class TableEditor {
     const columns: [number, number] = [c0, c1];
     // (no more than an answer holds, the head row's included)
     const rows = Math.max(1, Math.min(Math.ceil((3 * s.v) / g.line) + 2, Math.floor(ANSWER_CELLS / (c1 - c0)) - 1));
-    if (p !== null && p[0]! > 0) return { row: Math.max(1, p[0]! - Math.floor(rows / 2)), rows, columns };
+    const head = headRows(m);
+    if (p !== null && p[0]! >= head) return { row: Math.max(head, p[0]! - Math.floor(rows / 2)), rows, columns };
     return { line: Math.max(0, Math.floor((s.y - g.head - s.v) / g.line)), rows, columns };
   }
 
   /** Asks the core for the part of the table the screen shows (after
-   * what waits; one request at a time, the screen's place when it goes). */
+   * what waits; one request at a time, the screen's place when it goes).
+   * A note's is here already: drawn at once. */
   private fetchWindow(): void {
+    const m = this.model;
+    const wanted = this.csv ? undefined : this.wanted();
+    if (m?.window !== undefined && wanted !== undefined) {
+      const w = this.cut(m, wanted);
+      const other = JSON.stringify(w) !== JSON.stringify(m.window);
+      m.window = w;
+      if (other || this.revealAfter !== null) this.render();
+      this.revealAfter = null;
+      return;
+    }
     if (this.fetching) {
       this.fetchAgain = true;
       return;
@@ -1424,7 +1530,7 @@ export class TableEditor {
     const x1 = g.x[c + 1]!;
     if (x1 - x0 > s.vw || x0 < x) x = x0;
     else if (x1 > x + s.vw) x = x1 - s.vw;
-    if (r > 0) {
+    if (r >= headRows(m)) {
       if (r < w.rows[0] || r >= w.rows[1]) {
         this.revealAfter = p;
         this.fetchWindow();
@@ -1461,10 +1567,11 @@ export class TableEditor {
       const row = Number(td.dataset["row"]);
       const col = Number(td.dataset["col"]);
       const on = row >= r.r0 && row <= r.r1 && col >= r.c0 && col <= r.c1;
-      td.setAttribute("aria-selected", String(on));
       const is = active !== null && active[0] === row && active[1] === col;
-      td.tabIndex = is ? 0 : -1;
-      td.classList.toggle("te-active", is);
+      // (only what changes: a cell written to is styled again)
+      if (td.getAttribute("aria-selected") !== String(on)) td.setAttribute("aria-selected", String(on));
+      if (td.tabIndex !== (is ? 0 : -1)) td.tabIndex = is ? 0 : -1;
+      if (td.classList.contains("te-active") !== is) td.classList.toggle("te-active", is);
     }
     this.refreshTools();
   }
@@ -1634,8 +1741,8 @@ export class TableEditor {
     const m = this.model;
     const c = this.activeCell();
     if (m === null || c === null) return;
-    if (m.window !== undefined) {
-      // (a windowed grid: by rows and columns, every cell one of each)
+    if (this.csv) {
+      // (a CSV file's grid: by rows and columns, every cell one of each)
       const nc = m.columns.length;
       const [r, col] = [c.row, c.col];
       const next: Point | null = forward ? (col + 1 < nc ? [r, col + 1] : r + 1 < m.rows ? [r + 1, 0] : null) : col > 0 ? [r, col - 1] : r > 0 ? [r - 1, nc - 1] : null;
@@ -1729,7 +1836,7 @@ export class TableEditor {
       );
     };
     const w = m.window;
-    const held = w === undefined || (r.c0 >= w.columns[0] && r.c1 < w.columns[1] && (r.r1 === 0 || (Math.max(1, r.r0) >= w.rows[0] && r.r1 < w.rows[1])));
+    const held = !this.csv || w === undefined || (r.c0 >= w.columns[0] && r.c1 < w.columns[1] && (r.r1 === 0 || (Math.max(1, r.r0) >= w.rows[0] && r.r1 < w.rows[1])));
     if (held) {
       const block = values(m);
       e.clipboardData.setData("text/plain", writeTsv(block));

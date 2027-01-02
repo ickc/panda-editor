@@ -26,8 +26,8 @@ use crate::render::Extensions;
 
 /// The most rows of a table in a note that its commands and the table
 /// editor work on (DESIGN, "The table editor": measured in the grid, which
-/// draws every cell of a note's table; a CSV file's grid is windowed, and
-/// has its own bounds, `csv.rs`).
+/// draws the rows in view of a large one, but all of one with cells merged
+/// across rows; a CSV file's has its own bounds, `csv.rs`).
 pub const MAX_ROWS: usize = 5_000;
 /// The most cells (rows by columns) of such a table.
 pub const MAX_CELLS: usize = 10_000;
