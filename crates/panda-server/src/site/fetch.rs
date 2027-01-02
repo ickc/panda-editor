@@ -38,12 +38,12 @@ pub struct Package {
 /// The libpandoc that parasite is built against (scripts/libpandoc.sh has
 /// the same release): the two change together.
 pub const PANDOC: Package = Package {
-    url: "https://prefix.dev/pandoc-forge/noarch/libpandoc-wasm-0.1.1-pandoc3_15_pandoc_forge_0.conda",
-    size: 16_662_610,
-    sha256: "d80d164730224958006340424c5872adf5801c3cde2fb9e923936e62a42d7fb2",
+    url: "https://prefix.dev/pandoc-forge/noarch/libpandoc-wasm-0.2.0-pandoc3_15_pandoc_forge_0.conda",
+    size: 16_673_480,
+    sha256: "131dec0445157fadf5ebfc49c94da7661b88dd220b7855de8e2b436b56812545",
     file: "share/libpandoc/libpandoc.wasm",
-    file_sha256: "4e3b999ff885c28006dd8f3bfc6ad7a05ecd90f634b6cbefd90b788c0d5f567a",
-    kept: "libpandoc-wasm-0.1.1.wasm",
+    file_sha256: "6a238c010bc677c925fe392f1a66bf07911e1f797e9febd47ea1a2b6140e9f23",
+    kept: "libpandoc-wasm-0.2.0.wasm",
 };
 
 /// What the names of the files kept begin with, whatever their version.
@@ -436,7 +436,7 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 1);
         assert_eq!(told.load(Ordering::SeqCst), 2);
         assert_eq!(std::fs::read(f.path()).unwrap(), WASM);
-        assert_eq!(names(&cache), ["libpandoc-wasm-0.1.1.wasm", "other"]);
+        assert_eq!(names(&cache), [PANDOC.kept, "other"]);
 
         let next = Fetcher::new(p, cache.clone());
         next.ready(LIMIT, &|_| panic!("fetched again")).unwrap();
