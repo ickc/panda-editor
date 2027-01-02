@@ -458,6 +458,32 @@ impl Client {
         self.wait(|m| m["id"] == json!(id)).await
     }
 
+    /// The whole listing, as `list` answers it when its folders are read in
+    /// time; on a busy machine the answer may be `arriving`, and the rest
+    /// comes after it (`Docs::list`): put together here, sorted by path.
+    pub async fn list(&mut self) -> Value {
+        let mut l = self.request(json!({"t": "list"})).await;
+        if l["arriving"] != true {
+            return l;
+        }
+        let mut files = l["files"].as_array().cloned().unwrap_or_default();
+        let mut folders = l["folders"].as_array().cloned().unwrap_or_default();
+        loop {
+            let more = self.event("listing").await;
+            files.extend(more["files"].as_array().cloned().unwrap_or_default());
+            folders.extend(more["folders"].as_array().cloned().unwrap_or_default());
+            if more["whole"] == true {
+                break;
+            }
+        }
+        files.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+        folders.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+        l["files"] = files.into();
+        l["folders"] = folders.into();
+        l.as_object_mut().unwrap().remove("arriving");
+        l
+    }
+
     /// Trusts the library (DESIGN, "Trusting a library"), as the page's
     /// "Trust this library" does: power mode needs it.
     pub async fn trust(&mut self) {

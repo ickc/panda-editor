@@ -96,7 +96,7 @@ async fn every_write_is_refused_and_nothing_is_made() {
     assert!(hello.get("notes").is_none(), "{hello}");
     // reading: the list (what opens as text: no pictures), a note, its
     // rendering
-    let list = c.request(json!({"t": "list"})).await;
+    let list = c.list().await;
     let mut names: Vec<&str> = list["files"]
         .as_array()
         .unwrap()

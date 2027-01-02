@@ -95,7 +95,7 @@ async fn typing_not_yet_saved_is_merged_with_a_change_made_while_away() {
 async fn the_list_is_current_on_return() {
     let s = start_full(Duration::from_millis(50), None, None, false).await;
     let mut c = Client::connect(&s).await;
-    let l = c.request(json!({"t": "list"})).await;
+    let l = c.list().await;
     let listed = l["files"].as_array().unwrap().len();
     // made, removed, a folder made with a note in it, a folder removed
     std::fs::write(s.file("new.md"), "new\n").unwrap();
@@ -123,7 +123,7 @@ async fn the_list_is_current_on_return() {
     assert_eq!(paths(&f["gone"]), ["crlf.md", "sub", "sub/b.md"]);
     assert_eq!(paths(&f["folders"]), ["more"]);
     // the list the page asks for again is what it now has
-    let l = c.request(json!({"t": "list"})).await;
+    let l = c.list().await;
     assert_eq!(l["files"].as_array().unwrap().len(), r.files);
     // nothing new: nothing said
     let r = recheck(&s).await;
@@ -135,7 +135,7 @@ async fn the_list_is_current_on_return() {
 async fn what_the_pages_did_meanwhile_is_not_said_again() {
     let s = start_full(Duration::from_millis(50), None, None, false).await;
     let mut c = Client::connect(&s).await;
-    c.request(json!({"t": "list"})).await;
+    c.list().await;
     // a page makes a note and removes another: the pages are told then
     let made = c
         .request(json!({"t": "create", "path": "made.md", "text": ""}))

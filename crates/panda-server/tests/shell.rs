@@ -173,7 +173,7 @@ fn a_check_on_return_and_a_reported_change_through_the_running_server() {
         };
         c.request(json!({"t": "hello", "protocol": 0, "client": "test"}))
             .await;
-        c.request(json!({"t": "list"})).await;
+        c.list().await;
         c.request(json!({"t": "open", "path": "a.md"})).await;
         std::fs::write(library.join("b.md"), "two\n").unwrap();
         let r = running.recheck().unwrap();
@@ -426,7 +426,7 @@ fn the_persons_settings_file_in_drafts_and_nothing_else_of_its_folder() {
         .unwrap();
     client.block_on(async {
         let mut c = page(&base).await;
-        let list = c.request(json!({"t": "list"})).await;
+        let list = c.list().await;
         let names: Vec<&str> = list["files"]
             .as_array()
             .unwrap()
@@ -616,7 +616,7 @@ fn leaving_a_switch_and_a_forget_never_wait_on_a_rescan() {
         };
         c.request(json!({"t": "hello", "protocol": 0, "client": "test"}))
             .await;
-        c.request(json!({"t": "list"})).await;
+        c.list().await;
         let opened = c.request(json!({"t": "open", "path": "n.md"})).await;
         let version = opened["version"].as_u64().unwrap();
         // a note that came while away: the re-scan asks about it, slowly

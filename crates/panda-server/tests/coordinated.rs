@@ -156,7 +156,7 @@ async fn opening_and_saving_are_coordinated_and_the_temporary_is_never_in_the_li
     t.calls();
     // the list and search: never coordinated (they read names, and many
     // files)
-    let list = c.request(json!({"t": "list"})).await;
+    let list = c.list().await;
     assert_eq!(list["t"], "ok", "{list}");
     let found = c.request(json!({"t": "search", "query": "text"})).await;
     assert!(!found["hits"].as_array().unwrap().is_empty(), "{found}");
@@ -433,7 +433,7 @@ async fn a_note_not_on_the_device_is_marked_and_not_searched_unless_asked() {
     t.rec.remote.lock().unwrap().insert(away.clone());
     let mut c = Client::connect(&t.s).await;
     t.calls();
-    let list = c.request(json!({"t": "list"})).await;
+    let list = c.list().await;
     let files = list["files"].as_array().unwrap();
     for f in files {
         // (the field only where it is true)
@@ -528,7 +528,7 @@ async fn temporaries_left_by_a_stopped_save_are_looked_for_in_pandas_folder_only
 async fn a_rescan_asks_only_about_what_changed_and_tells_the_marks_that_changed() {
     let t = start(false).await;
     let mut c = Client::connect(&t.s).await;
-    let list = c.request(json!({"t": "list"})).await;
+    let list = c.list().await;
     let n = list["files"].as_array().unwrap().len();
     assert!(n >= 2, "{list}");
     let asked = || std::mem::take(&mut *t.rec.asked.lock().unwrap()).len();

@@ -228,7 +228,7 @@ async fn a_conflict_keeps_both_texts() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     // and the copy reached the list of every page
-    let list = c.request(json!({"t": "list"})).await;
+    let list = c.list().await;
     assert!(
         list["files"]
             .as_array()

@@ -151,7 +151,7 @@ async fn a_notebook_opens_styled_with_its_outputs() {
     std::fs::write(s.file("n.ipynb"), &bytes).unwrap();
     std::fs::write(s.file("m.ipynb"), &bytes).unwrap();
     let mut c = Client::connect(&s).await;
-    let list = c.request(json!({"t": "list"})).await;
+    let list = c.list().await;
     let entry = list["files"]
         .as_array()
         .unwrap()

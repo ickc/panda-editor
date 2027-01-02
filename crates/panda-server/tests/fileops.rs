@@ -111,7 +111,7 @@ async fn every_request_and_its_refusals_and_every_page_hears() {
     // (never told as a file; the event may carry the files made just before)
     assert!(!present(&f, "ideas/later"), "{f}");
     // the list has the folders, the empty one too
-    let l = c.request(json!({"t": "list"})).await;
+    let l = c.list().await;
     assert!(
         l["folders"]
             .as_array()
@@ -389,7 +389,7 @@ async fn a_path_is_the_name_on_disk_exactly() {
     std::fs::write(s.file("caf\u{e9}.md"), "nfc\n").unwrap();
     std::fs::write(s.file("nai\u{308}ve.md"), "nfd\n").unwrap();
     let mut c = Client::connect(&s).await;
-    let l = c.request(json!({"t": "list"})).await;
+    let l = c.list().await;
     let listed: Vec<&str> = l["files"]
         .as_array()
         .unwrap()
@@ -486,7 +486,7 @@ async fn a_rename_to_another_case_by_another_program() {
     std::fs::rename(s.file("a.md"), s.file("A.md")).unwrap();
     c.wait(|m| m["t"] == "removed" && m["path"] == "a.md").await;
     c.wait(|m| present(m, "A.md")).await;
-    let l = c.request(json!({"t": "list"})).await;
+    let l = c.list().await;
     assert!(!l.to_string().contains("\"a.md\""), "{l}");
     let o = c.request(json!({"t": "open", "path": "A.md"})).await;
     assert_eq!(o["text"], text, "{o}");
@@ -633,7 +633,7 @@ async fn the_watcher_does_not_take_the_cores_operations_for_changes_from_outside
     c.request(json!({"t": "remove", "path": "crlf.md"})).await;
     // the watcher's events come and go
     tokio::time::sleep(Duration::from_millis(500)).await;
-    c.request(json!({"t": "list"})).await;
+    c.list().await;
     for m in &c.pending {
         assert!(m["t"] != "removed" && m["t"] != "conflict", "{m}");
         assert!(
@@ -789,7 +789,7 @@ async fn a_file_is_duplicated_beside_itself_byte_for_byte() {
         "Makefile copy 2.txt"
     );
     assert_eq!(bytes("Makefile copy.txt"), b"all:\n");
-    let l = c.request(json!({"t": "list"})).await;
+    let l = c.list().await;
     assert!(l.to_string().contains("\"Makefile copy.txt\""), "{l}");
 
     // the copy opens, with a history of its own that begins with it
