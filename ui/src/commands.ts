@@ -1056,11 +1056,11 @@ export const linkOnPaste: Extension = EditorView.domEventHandlers({
  * settings file's `paste`: on unless it is "plain"). */
 export const pasteSetting = Facet.define<boolean, boolean>({ combine: (values) => values[0] ?? true });
 
-/** The largest clipboard of HTML converted, in characters (UTF-16 units):
- * a larger one is pasted plain, and said. Measured (DESIGN, "HTML pasted
- * as Markdown", its table): where the slowest engine (Firefox) holds the
- * page a second. */
-export const PASTE_HTML_MAX = 4_000_000;
+/** The largest clipboard of HTML parsed, in characters (UTF-16 units): a
+ * larger one is pasted plain, and said. Most of a large one is styles,
+ * which cost little; what is converted is bounded by its elements and its
+ * text (pastehtml.ts, `PASTE_ELEMENTS_MAX`). */
+export const PASTE_HTML_MAX = 50_000_000;
 
 /** Until when (`performance.now()`) the next paste is a plain one: Paste
  * and Match Style's key was pressed and the system's own paste follows. */
@@ -1126,7 +1126,14 @@ export const htmlPaste: Extension = EditorView.domEventHandlers({
     const convert = (m: typeof import("./pastehtml")) => {
       // (typed into or changed meanwhile: the plain text stays)
       if (view.state.doc !== pasted) return;
-      const md = m.htmlToMarkdown(html, (h) => new DOMParser().parseFromString(h, "text/html"), view.state.facet(indentSetting));
+      let md: string | null;
+      try {
+        md = m.htmlToMarkdown(html, (h) => new DOMParser().parseFromString(h, "text/html"), view.state.facet(indentSetting));
+      } catch (e) {
+        if (!(e instanceof m.TooLarge)) throw e;
+        state.facet(sayFacet)?.(`Pasted as plain text: it has ${e.what} Panda turns into Markdown.`);
+        return;
+      }
       if (md === null || md === view.state.sliceDoc(from, to)) return;
       view.dispatch(
         view.state.update({

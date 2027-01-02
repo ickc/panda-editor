@@ -930,7 +930,9 @@ Turndown converts, and **`pastehtml.ts` makes it safe**, since Turndown is not a
 - a link keeps its address only for `http`, `https` and `mailto`, an image only for a web address, which the preview does not fetch;
 - no rule writes HTML: a table that cannot be a pipe table is flattened.
 
-`PASTE_HTML_MAX`, 4,000,000 characters, is where the slowest engine is held for a second; a larger one is pasted plain, and the page says so.
+A conversion's time goes by what is converted, so that is what is bounded: 250,000 elements, 4,000,000 characters of text, 10,000,000 places (columns times rows) in tables, each at most 1.5 seconds in the slowest engine.
+The clipboard's own length is not its size: a browser writes each element's styles into what it copies, and a table of 360 rows was 5 million characters. Only the parser's input is bounded by it (`PASTE_HTML_MAX`, 50,000,000).
+Over any of these the plain text is pasted, and the page says so.
 
 ### Paste
 

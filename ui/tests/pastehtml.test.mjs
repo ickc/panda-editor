@@ -18,7 +18,7 @@ import test from "node:test";
 
 import domino from "@mixmark-io/domino";
 
-import { destination, escapeText, htmlToMarkdown, pipesEscaped } from "../src/pastehtml.ts";
+import { destination, escapeText, htmlToMarkdown, PASTE_ELEMENTS_MAX, pipesEscaped, TooLarge } from "../src/pastehtml.ts";
 
 const parse = (html) => domino.createDocument(html);
 const clip = (name) => readFileSync(new URL(`clipboards/${name}`, import.meta.url), "utf8");
@@ -287,4 +287,30 @@ test("pipesEscaped: a cell's pipes, not in code, not escaped twice", () => {
   assert.equal(pipesEscaped("\\| x"), "\\| x");
   assert.equal(pipesEscaped("`` a`|`b `` |"), "`` a`|`b `` \\|");
   assert.equal(pipesEscaped("`open | no close"), "`open \\| no close");
+});
+
+test("a small table in a browser's styles, 5 million characters of them, is a table", () => {
+  const style = ` style="${Array.from({ length: 130 }, (_, i) => `--tw-prop-${i}: 0 0 #0000`).join("; ")}"`;
+  const row = (c, n) => `<tr${style}>${`<${c}${style}>${n}</${c}>`.repeat(3)}</tr>`;
+  const html = `<table${style}><thead${style}>${row("th", "h")}</thead><tbody${style}>${Array.from({ length: 359 }, (_, i) => row("td", i)).join("")}</tbody></table>`;
+  assert.ok(html.length > 4_500_000, String(html.length));
+  const lines = md(html).split("\n");
+  assert.equal(lines.length, 361);
+  assert.match(lines[0], /^\| h +\| h +\| h +\|$/);
+  assert.match(lines[360], /^\| 358 \| 358 \| 358 \|$/);
+});
+
+test("a table's head of two rows: one delimiter row, after the first", () => {
+  const out = md("<table><thead><tr><th>a</th><th>b</th></tr><tr><th>c</th><th>d</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table>");
+  assert.deepEqual(out.split("\n").map((l) => l.replace(/ +/g, " ")), ["| a | b |", "| --- | --- |", "| c | d |", "| 1 | 2 |"]);
+});
+
+test("items are numbered from the list's start, text between them or not", () => {
+  assert.equal(md('<ol start="9"><li>a</li>\n<li>b</li>\n<li>c</li></ol>'), "9. a\n10. b\n11. c");
+});
+
+test("too much to convert is said, not tried: elements, cells by colspan, places in a table", () => {
+  assert.throws(() => md("<b>x</b>".repeat(PASTE_ELEMENTS_MAX + 1)), TooLarge);
+  assert.throws(() => md(`<table><tr>${"<td>a</td>".repeat(1000)}</tr>${"<tr><td colspan=1000>x</td></tr>".repeat(1000)}</table>`), TooLarge);
+  assert.throws(() => md(`<table><tr>${"<td>a</td>".repeat(4000)}</tr>${"<tr><td>x</td></tr>".repeat(4000)}</table>`), TooLarge);
 });

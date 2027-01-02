@@ -245,11 +245,23 @@ test("a clipboard of HTML over the limit is pasted as its plain text, and the st
   writeDoc(name, "");
   await openDoc(page, name, "");
   await cursorAt(page, 0);
-  // (4,000,000 characters: PASTE_HTML_MAX)
-  const html = "<p><b>big</b></p>".repeat(Math.ceil(4_000_001 / 16));
+  // (250,000 elements: PASTE_ELEMENTS_MAX)
+  const html = "<p><b>big</b></p>".repeat(130_000);
   await paste(page, info, html, "big text");
   await expectOnDisk(name, "big text");
-  await expect(page.locator("#notice")).toContainText("more than the 4 million Panda turns into Markdown");
+  await expect(page.locator("#notice")).toContainText("more than the 0.25 million Panda turns into Markdown");
+});
+
+test("a small table in millions of characters of styles, as a browser copies it, is pasted as a table", async ({ page }, info) => {
+  const name = docName(info, "pastehtml-styled");
+  writeDoc(name, "");
+  await openDoc(page, name, "");
+  await cursorAt(page, 0);
+  const style = ` style="${Array.from({ length: 130 }, (_, i) => `--tw-prop-${i}: 0 0 #0000`).join("; ")}"`;
+  const html = `<table${style}>${`<tr${style}>${`<th${style}>cell</th>`.repeat(3)}</tr>`.repeat(360)}</table>`;
+  expect(html.length).toBeGreaterThan(4_500_000);
+  await paste(page, info, html, "cell");
+  await expect.poll(async () => (await editorDoc(page)).split("\n").filter((l) => l.startsWith("| cell")).length).toBe(360);
 });
 
 /** The hostile clipboard: what would run, fetch or be markup if any of it
