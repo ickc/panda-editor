@@ -719,7 +719,8 @@ The preview shows what a note takes from other files with [panclude](https://git
   A file opened alone includes none.
 - **A restricted library gains nothing by it**: no program runs, nothing outside the folder is read, and what is included is shown under the same rules as the note's own text ("Security rules").
 - **1 MB of other files in a note at most** (`INCLUDED_MAX`), each counted as often as it is included, since files that include others twice double at each level.
-  What is past it is said.
+  What is made of them is bounded too (`TREES_MAX`, 20 MB as pandoc's JSON, which 1 MB of ordinary files does not reach): a table's short rows are filled with empty cells, so a file of 3 KB can become megabytes.
+  What is past either is said.
 - **A key reads no file.** What was read is kept, as text and as blocks, until one of the files changes.
 - **A changed file refreshes the preview.**
   Nothing more is watched for it: the library's watcher already tells of every file, and the core asks whether an open note has read it, by itself or through a file it includes, or has looked for it in vain.

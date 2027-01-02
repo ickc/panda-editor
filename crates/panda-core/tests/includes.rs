@@ -208,3 +208,47 @@ fn many_uneven_tables_stay_in_proportion() {
         assert!(cells < 8 * text, "{cells} of {text}");
     }
 }
+
+#[test]
+fn files_that_become_much_are_bounded() {
+    // (a file of 3 KB whose table is 200,000 cells once it is filled)
+    let table = format!(
+        "|{}\n|{}\n{}",
+        "a|".repeat(450),
+        "-|".repeat(450),
+        "|a|\n".repeat(440)
+    );
+    let names: Vec<String> = (0..30).map(|n| format!("notes/{n}.md")).collect();
+    let mut files: Vec<(&str, &str)> = vec![("notes/note.md", "")];
+    files.extend(names.iter().map(|n| (n.as_str(), table.as_str())));
+    let mut f = Folder::new(&files);
+    // one file many times, and many files once: in blocks of their own, and
+    // all in one
+    let one: String = "::: {include=0.md}\n:::\n\n".repeat(30);
+    let many: String = (0..30)
+        .map(|n| format!("::: {{include={n}.md}}\n:::\n\n"))
+        .collect();
+    for text in [&one, &many, &format!("::::: a\n{many}:::::\n")] {
+        let html = f.render(text).html;
+        assert!(html.contains("<table") && html.contains("at most, and less where"));
+        assert!(html.len() < 10 << 20, "{}", html.len());
+    }
+}
+
+#[test]
+fn what_the_metadata_has_for_csv_tables_is_read_once() {
+    let tables = "``` csv-table\na,b\n```\n\n".repeat(3_000);
+    let note =
+        |key: &str, value: &str| format!("---\ncsv-table:\n  {key}: {value}\n---\n\n{tables}");
+    let html = |text: &str| render_note(text, default_extensions(), None, &[], None).html;
+    let long = html(&note("aligns", &"q".repeat(100_000)));
+    assert!(
+        long.contains("is not auto") && long.len() < 2 << 20,
+        "{}",
+        long.len()
+    );
+    // (said at the first table, and the tables made)
+    let unknown = html(&note("wrong", "1"));
+    assert_eq!(unknown.matches("has no option wrong").count(), 1);
+    assert_eq!(unknown.matches("<table").count(), 3_000);
+}
