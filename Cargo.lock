@@ -3392,8 +3392,8 @@ dependencies = [
 
 [[package]]
 name = "pandoc-xref"
-version = "0.3.1"
-source = "git+https://github.com/ickc/pandoc-xref?rev=f210caea0f202d77cc191ee41576b2104837eb77#f210caea0f202d77cc191ee41576b2104837eb77"
+version = "0.4.0"
+source = "git+https://github.com/ickc/pandoc-xref?rev=8e76550bdad0f81a71fd7282bd265252bae34eef#8e76550bdad0f81a71fd7282bd265252bae34eef"
 dependencies = [
  "panir",
 ]
@@ -3410,7 +3410,7 @@ dependencies = [
 
 [[package]]
 name = "parasite"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
