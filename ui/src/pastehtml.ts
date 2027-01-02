@@ -45,6 +45,27 @@ const DROPPED = new Set([
   "HEAD", "TITLE", "META", "LINK", "BASE", "XML", "DIALOG", "SLOT",
 ]);
 
+/** The most converted, past which the plain text is pasted and it is said:
+ * elements, and characters of text. They are what a conversion's time goes
+ * by; the clipboard's own length is not, as a browser writes every style of
+ * every element into what it copies, and a table of 360 rows can be 5
+ * million characters (DESIGN, "HTML pasted as Markdown"). */
+export const PASTE_ELEMENTS_MAX = 250_000;
+export const PASTE_TEXT_MAX = 4_000_000;
+/** And a table's columns times its rows, filled or not. */
+const PASTE_PLACES_MAX = 10_000_000;
+
+/** Thrown for a clipboard over those: `what` it has too much of. */
+export class TooLarge extends Error {
+  readonly what: string;
+  constructor(what: string) {
+    super(what);
+    this.what = what;
+  }
+}
+
+const millions = (n: number) => `${(n / 1e6).toFixed(2)} million`;
+
 /** What makes a clipboard's HTML more than its plain text in a wrapper:
  * with none of these, the plain text is pasted. */
 const FORMATTING = "a[href],img,b,strong,i,em,code,pre,h1,h2,h3,h4,h5,h6,ul,ol,table,blockquote,del,s,strike,hr";
@@ -190,6 +211,10 @@ const NOT_IN_PIPE_TABLE = "ul,ol,h1,h2,h3,h4,h5,h6,hr,blockquote,pre,table";
 function clean(doc: Document): Element | null {
   const body = doc.body;
   if (body === null) return null;
+  const elements = body.getElementsByTagName("*").length;
+  if (elements > PASTE_ELEMENTS_MAX) throw new TooLarge(`${millions(elements)} elements, more than the ${millions(PASTE_ELEMENTS_MAX)}`);
+  const length = (body.textContent ?? "").length;
+  if (length > PASTE_TEXT_MAX) throw new TooLarge(`${millions(length)} characters of text, more than the ${millions(PASTE_TEXT_MAX)}`);
   // a code editor's copy (VS Code's and the like): one box of lines in
   // `white-space: pre`, coloured spans: its plain text
   const top = Array.from(body.children).filter((e) => e.nodeName !== "META" && e.nodeName !== "STYLE" && !(e.nodeName === "BR" && e.classList.contains("Apple-interchange-newline")));
@@ -224,7 +249,7 @@ function clean(doc: Document): Element | null {
       const weight = /font-weight\s*:\s*(\d+|bold)/.exec(s)?.[1];
       if (weight !== undefined && (weight === "bold" || Number(weight) >= 600)) wrapChildren(span, "strong");
       if (/font-style\s*:\s*italic/.test(s)) wrapChildren(span, "em");
-      if (/text-decoration[^;]*line-through/.test(s)) wrapChildren(span, "del");
+      if (s.split(";").some((d) => /^\s*text-decoration/.test(d) && d.includes("line-through"))) wrapChildren(span, "del");
     }
   }
   // a line break in a code block is a line's end
@@ -233,14 +258,31 @@ function clean(doc: Document): Element | null {
   for (const br of all(body, "br")) if (trailingBreak(br)) br.parentNode?.removeChild(br);
   // a cell over several columns: that many cells, the others empty (the
   // plugin would write a delimiter row the reader takes for none), at most
-  // as many as the widest row has
+  // as many as the widest row has (and the cells added count as elements)
+  let added = 0;
+  let places = 0;
   for (const table of all(body, "table")) {
-    const widest = Math.max(1, ...all(table, "tr").map((tr) => tr.children.length));
+    const rows = all(table, "tr");
+    const widest = rows.reduce((w, tr) => Math.max(w, tr.children.length), 1);
+    // (the plugin goes through every row for each column's alignment)
+    places += widest * rows.length;
+    if (places > PASTE_PLACES_MAX) throw new TooLarge(`a table of ${widest} columns and ${rows.length} rows, more than`);
     for (const cell of all(table, "td[colspan],th[colspan]")) {
       const span = Math.min(parseInt(cell.getAttribute("colspan") ?? "1", 10) || 1, widest);
       cell.removeAttribute("colspan");
+      added += span - 1;
+      if (elements + added > PASTE_ELEMENTS_MAX) throw new TooLarge(`more than ${millions(PASTE_ELEMENTS_MAX)} cells, the most`);
       for (let i = 1; i < span; i++) cell.parentNode?.insertBefore(doc.createElement(cell.nodeName.toLowerCase()), cell.nextSibling);
     }
+  }
+  // a table's head is one row: the others of a `<thead>` go to its body
+  // (the plugin would write a delimiter row after each)
+  for (const head of all(body, "thead")) {
+    const rows = Array.from(head.children).filter((r) => r.nodeName === "TR");
+    if (rows.length < 2) continue;
+    const rest = doc.createElement("tbody");
+    for (const r of rows.slice(1)) rest.appendChild(r);
+    head.parentNode?.insertBefore(rest, head.nextSibling);
   }
   // a table's caption: a paragraph before it (the plugin would write it
   // unescaped)
@@ -303,6 +345,30 @@ export function pipesEscaped(text: string): string {
   return out;
 }
 
+/** Whether a table has one row at most: asked once a table, not for every
+ * cell of it. */
+const oneRow = new WeakMap<Element, boolean>();
+function hasOneRow(table: Element): boolean {
+  let one = oneRow.get(table);
+  if (one === undefined) oneRow.set(table, (one = table.querySelectorAll("tr").length <= 1));
+  return one;
+}
+
+/** A list item's place among its parent's elements, from 0: each from the
+ * one before it, which Turndown has asked for already. */
+const places = new WeakMap<Element, number>();
+function placeOf(el: Element): number {
+  let back = 0;
+  let at: Element | null = el;
+  while (at !== null && !places.has(at)) {
+    at = at.previousElementSibling ?? null;
+    back++;
+  }
+  const place = at === null ? back - 1 : places.get(at)! + back;
+  places.set(el, place);
+  return place;
+}
+
 /** The one Turndown, made at the first paste and kept; its indentation
  * is set before each conversion. */
 let made: { service: TurndownService; indent: { now: Indent } } | null = null;
@@ -336,12 +402,12 @@ function service(): { service: TurndownService; indent: { now: Indent } } {
       const table = el.closest("table") ?? null;
       const row = el.parentNode as Element | null;
       // (a table of one cell, or none: its content as it is)
-      if (table === null || row === null || (table.querySelectorAll("tr").length <= 1 && row.children.length <= 1)) return content;
+      if (table === null || row === null || (hasOneRow(table) && row.children.length <= 1)) return content;
       // one line: breaks and paragraphs a space; every `|` escaped
       let text = content.replace(/\\\n/g, " ").replace(/\s*\n\s*/g, " ").trim();
       text = pipesEscaped(text);
       while (text.length < 3) text += " ";
-      return (Array.prototype.indexOf.call(row.children, el) === 0 ? "| " : " ") + text + " |";
+      return ((el.previousElementSibling ?? null) === null ? "| " : " ") + text + " |";
     },
   });
   s.addRule("pandaCode", {
@@ -412,7 +478,7 @@ function service(): { service: TurndownService; indent: { now: Indent } } {
       if (parent?.nodeName === "OL") {
         const raw = parent.getAttribute("start");
         const start = raw !== null && /^\s*\d{1,9}\s*$/.test(raw) ? parseInt(raw, 10) : 1;
-        marker = `${start + Array.prototype.indexOf.call(parent.children, el)}. `;
+        marker = `${start + placeOf(el)}. `;
       }
       const paragraph = /\n$/.test(content);
       // (a task's box and its text one space apart)
@@ -429,7 +495,7 @@ function service(): { service: TurndownService; indent: { now: Indent } } {
 /** The clipboard's HTML as Markdown, or null where its plain text is to
  * be pasted: it is a code editor's, or nothing in it is formatting (a
  * link, emphasis, a heading, a list, a table, code, an image...). `parse`
- * makes the inert document; `indent` is the person's level, for a list
+ * makes the inert document (throws `TooLarge`); `indent` is the person's level, for a list
  * in a list. */
 export function htmlToMarkdown(html: string, parse: ParseHtml, indent: Indent = 4): string | null {
   const body = clean(parse(html));

@@ -62,7 +62,7 @@ async fn an_outline_is_kept_byte_for_byte_as_a_note_is() {
         .to_vec();
     std::fs::write(s.file("todo.taskpaper"), &bytes).unwrap();
     let mut c = Client::connect(&s).await;
-    let list = c.request(json!({"t": "list"})).await;
+    let list = c.list().await;
     let entry = list["files"]
         .as_array()
         .unwrap()

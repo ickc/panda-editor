@@ -213,6 +213,6 @@ async fn what_cannot_be_sent_is_not_sent() {
         "{a}"
     );
     // the connection held all along
-    let a = c.request(json!({"t": "list"})).await;
+    let a = c.list().await;
     assert!(a["files"].is_array());
 }

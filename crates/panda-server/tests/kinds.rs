@@ -99,7 +99,7 @@ async fn the_core_says_each_files_kind() {
             .unwrap()
             .contains(&json!("makefile"))
     );
-    let list = c.request(json!({"t": "list"})).await;
+    let list = c.list().await;
     assert_eq!(
         kinds(&list),
         [
@@ -637,6 +637,6 @@ async fn a_csv_file_grown_wide_on_disk_is_refused_in_words() {
             "{a}"
         );
     }
-    let a = c.request(json!({"t": "list"})).await;
+    let a = c.list().await;
     assert!(a["files"].is_array(), "{a}");
 }

@@ -201,7 +201,7 @@ async fn until_text(c: &mut Client, want: &str) {
 async fn typing_is_saved_through_pandas_own_folder_and_nothing_is_made_beside() {
     let s = start_alone(Duration::from_millis(50), |_| {}).await;
     let mut c = Client::connect_to(s.addr).await;
-    let list = c.request(json!({"t": "list"})).await;
+    let list = c.list().await;
     assert_eq!(list["files"].as_array().unwrap().len(), 1, "{list}");
     assert_eq!(list["files"][0]["path"], "note.md");
     assert_eq!(list["folders"], json!([]));
@@ -500,7 +500,7 @@ async fn a_file_alone_on_ios_is_read_and_saved_through_the_coordinator() {
     let mut c = Client::connect_to(s.addr).await;
     // the list: the one file, not coordinated (asked only whether it is
     // downloaded)
-    let list = c.request(json!({"t": "list"})).await;
+    let list = c.list().await;
     assert_eq!(list["files"].as_array().unwrap().len(), 1, "{list}");
     assert_eq!(list["files"][0]["path"], "note.md");
     assert_eq!(calls(&s, &rec), Vec::<String>::new());
@@ -533,7 +533,7 @@ async fn a_file_alone_on_ios_is_read_and_saved_through_the_coordinator() {
         .unwrap()
         .insert(panda_core::paths::real(&s.file()).unwrap());
     std::fs::write(s.file(), format!("three {TEXT}")).unwrap();
-    let list = c.request(json!({"t": "list"})).await;
+    let list = c.list().await;
     assert_eq!(list["files"][0]["remote"], true, "{list}");
     // restricted, and never trusted by itself
     let hello = c

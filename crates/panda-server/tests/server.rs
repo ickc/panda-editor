@@ -32,7 +32,7 @@ async fn each_message_of_protocol_0() {
     // its address serves another folder)
     assert!(hello["library-id"].as_str().is_some_and(|i| !i.is_empty()));
     // list
-    let list = c.request(json!({"t": "list"})).await;
+    let list = c.list().await;
     let paths: Vec<&str> = list["files"]
         .as_array()
         .unwrap()
@@ -302,7 +302,7 @@ async fn bad_requests_are_answered_and_the_connection_lives() {
         pending: VecDeque::new(),
     };
     // nothing before hello
-    let e = c.request(json!({"t": "list"})).await;
+    let e = c.list().await;
     assert_eq!(e["code"], "protocol");
     let e = c
         .request(json!({"t": "hello", "protocol": 1, "client": "x"}))
