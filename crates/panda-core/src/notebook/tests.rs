@@ -2001,7 +2001,24 @@ fn one_cell_edit_holds(seed: u64) -> Result<bool, TestCaseError> {
             .unwrap();
         nb.read_alike(b)
     };
-    let near = chunk.saturating_sub(1)..(chunk + 2).min(nb.written.chunks.len());
+    // (an edit that leaves its cell open, so that it runs on into the next
+    // one, reaches the cell after that too)
+    let open = nb.written.chunks.get(chunk + 1).is_some_and(|(_, next)| {
+        let lines = |t: &str| -> Vec<String> {
+            py::splitlines(t).into_iter().map(str::to_string).collect()
+        };
+        let new = lines(&text);
+        let end = next.end + new.len() - lines(nb.text()).len();
+        reads_as(
+            &nb.metadata,
+            &new[nb.written.chunks[chunk].1.start..end],
+            false,
+        )
+        .len()
+            != 3
+    });
+    let near =
+        chunk.saturating_sub(1)..(chunk + 2 + usize::from(open)).min(nb.written.chunks.len());
     match nb.with_text(&text) {
         Ok(saved) => {
             prop_assert!(
@@ -2088,6 +2105,10 @@ fn the_hunts_counterexamples_hold() {
         // closing line then opens one that runs to the end of the text,
         // into the next cell (dropped by the save before; refused now)
         5923026724744415115,
+        // The closing line of a Markdown cell's fence replaced: it runs on
+        // into the next cell, which a misread run follows (refused rightly,
+        // two cells from the run)
+        16840361756499093196,
     ] {
         if let Err(e) = one_cell_edit_holds(seed) {
             panic!("seed {seed}: {e}");
